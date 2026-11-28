@@ -2096,7 +2096,7 @@ def add_device_firmware(*, base_url=ONLINE_URL, cache=FIRMWARE_CACHE, now=None,
                         keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS, package_keyring=None,
                         current_system=DEFAULT_CURRENT_SYSTEM, firmware_sets_dir=FIRMWARE_SETS,
                         state_dir=DEFAULT_STATE_DIR, store_dir=REAL_STORE_DIR, profile=DEFAULT_PROFILE,
-                        opener=None, runner=None, media_root=DEFAULT_MEDIA_ROOT):
+                        opener=None, runner=None, media_root=DEFAULT_MEDIA_ROOT, trigger_path=DEFAULT_TRIGGER):
     run = runner or _base.default_runner
     cache = Path(cache)
     toplevel = current_toplevel(current_system)
@@ -2129,6 +2129,8 @@ def add_device_firmware(*, base_url=ONLINE_URL, cache=FIRMWARE_CACHE, now=None,
         needed, pending, paths, absent = pending_work()
         if not (needed or pending):
             return nothing
+        if os.path.lexists(trigger_path):
+            fail('Finish or cancel the staged update before adding device firmware.')
         download = []
         offline = False
         if needed:

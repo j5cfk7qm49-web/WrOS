@@ -436,7 +436,8 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     'firmware', [], '1000', euid=0, runner=run,
                     base_url='http://channel.test/', opener=Opener(), cache=root / 'firmware-download',
                     keyring=keyring, signers=signers, now=moment + timedelta(minutes=1),
-                    state_dir=root / 'state', current_system=current_system, profile=profile,
+                    state_dir=root / 'state', trigger_path=root / 'system-update',
+                    current_system=current_system, profile=profile,
                     firmware_sets_dir=sets, store_dir=store, media_root=root / 'media')
             finally:
                 os.umask(previous)
@@ -561,6 +562,18 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(asked, [])
             self.assertEqual([cmd[1] for cmd in commands], ['detect'])
             self.assertFalse((root / 'firmware-download').exists())
+
+    def test_firmware_waits_for_a_pending_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            invoke, asked, commands, _, _ = self._device_firmware(root)
+            trigger = root / 'system-update'
+            trigger.symlink_to(root / 'not-present')
+            with self.assertRaisesRegex(ValueError, 'Finish or cancel the staged update'):
+                invoke()
+            self.assertTrue(trigger.is_symlink())
+            self.assertEqual(asked, [])
+            self.assertEqual([cmd[1] for cmd in commands], ['detect'])
 
     def test_firmware_verb_returns_update_first_for_a_different_store_path(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
