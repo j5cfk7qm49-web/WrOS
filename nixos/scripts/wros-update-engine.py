@@ -844,6 +844,9 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
         last_applied = store.last_applied()
         tx_id = secrets.token_hex(16)
         partial = store.dir / f'staged.{tx_id}.partial'
+        late_cache = store.dir / 'late-firmware' / review_id
+        if os.path.lexists(late_cache.parent):
+            require_private_entry(late_cache.parent, 'dir')
         try:
             raw = verify_open_nixos_bundle(
                 bundle_dir, keyring=keyring, signers=signers, now=when, last_applied=last_applied,
@@ -863,7 +866,7 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
                     require_private_entry(source, 'dir')
                 firmware_missing = prepare_update_firmware(
                     source, partial, raw['closure'], store_dir=store_dir, run=run,
-                    base_url=base_url if online else None, opener=opener)
+                    base_url=base_url if online else None, opener=opener, late_cache=late_cache)
                 target = Path(store_dir) / Path(manifest['toplevel']).name
                 require_early_firmware(firmware_missing, Path(current_system), target)
             if os.path.lexists(store.staged):
@@ -889,6 +892,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
                 pass
             store.publish(trigger_path)
             raise
+        if late_cache.is_dir():
+            shutil.rmtree(late_cache, ignore_errors=True)
         update_gc_roots(store, gcroots_dir=gcroots_dir, current_system=current_system)
         store.publish(trigger_path)
     return {
@@ -1002,7 +1007,8 @@ def copy_verified_cache_file(source, item, destination):
         fail(f'staged binary-cache file hash mismatch after copy: {item["path"]}')
 
 
-def import_update_firmware(source, staged, packages, *, store_dir, run, base_url=None, opener=None):
+def import_update_firmware(source, staged, packages, *, store_dir, run,
+                           base_url=None, opener=None, late_cache=None):
     packages = [package for package in packages if not store_has_path(package['store_path'], store_dir)]
     files = [item for package in packages for item in package['files']]
     if not packages:
@@ -1015,11 +1021,7 @@ def import_update_firmware(source, staged, packages, *, store_dir, run, base_url
             if base_url is None or os.path.lexists(src):
                 copy_verified_cache_file(bundle, item, dst)
             else:
-                try:
-                    http_stream_to_file(base_url + item['path'], dst, item['size'], item['sha256'], opener=opener)
-                except (OSError, ValueError) as error:
-                    detail = str(error).replace(f' {FETCH_KEPT}', '')
-                    fail(f'Could not download update firmware {src.name}: {detail}')
+                download_late_firmware(late_cache, base_url, item, dst, opener)
     copy_verified_firmware(staged, {package['store_path'] for package in packages}, run)
     for directory in (staged / 'cache/nar', staged / 'cache'):
         fsync_dir(directory)
@@ -1036,7 +1038,29 @@ def copy_verified_firmware(staged, wanted, run):
         fail(f'failed to import verified update firmware: {_tail(res)}')
 
 
-def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url, opener):
+def download_late_firmware(cache, base_url, item, dst, opener):
+    # The update state lock covers this cache. Keep only the signed review being staged.
+    for directory in (cache.parent, cache, cache / 'cache', cache / 'cache/nar'):
+        _make_fetch_dir(directory)
+    for old in cache.parent.iterdir():
+        if old != cache and HEX64_RE.fullmatch(old.name):
+            require_private_entry(old, 'dir')
+            shutil.rmtree(old)
+    path = cache / item['path']
+    part = path.with_name(path.name + '.part')
+    size, sha = item['size'], item['sha256']
+    if _saved_download_size(path, size, sha) != size:
+        remaining = size - _saved_download_size(part, size, sha, allow_short=True)
+        require_free_space(cache, remaining + size)
+        try:
+            http_stream_to_file(base_url + item['path'], path, size, sha, opener=opener)
+        except (OSError, ValueError) as error:
+            fail(f'Could not download update firmware {path.name}: {error}')
+    with _base.BundleDir(cache, strict=True) as source:
+        copy_verified_cache_file(source, item, dst)
+
+
+def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url, opener, late_cache):
     """Finish firmware while staging can reach the channel. Apply at boot stays offline."""
     import_verified_closure(staged, closure, run=run, store_dir=store_dir)
     firmware = closure['firmware']
@@ -1064,7 +1088,8 @@ def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url
         if listed & attempted or any(not firmware[name]['files'] for name in listed):
             fail(f'update firmware is still missing: {", ".join(sorted(listed))}')
         import_update_firmware(source, staged, [firmware[name] for name in sorted(listed)],
-                               store_dir=store_dir, run=run, base_url=base_url, opener=opener)
+                               store_dir=store_dir, run=run, base_url=base_url, opener=opener,
+                               late_cache=late_cache)
         attempted |= listed
 
 

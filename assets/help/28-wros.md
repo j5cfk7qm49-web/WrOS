@@ -76,7 +76,9 @@ partway, choose **Check for WrOS updates** again to carry on where it stopped.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. An online update can download
-extra firmware then. Once it's staged, you can restart offline.
+extra firmware then. If staging stops because that download was interrupted,
+try to stage the same update again to continue the download. Once it's staged,
+you can restart offline.
 If the staged update lists missing firmware, those devices may stop working.
 WrOS waits for you to choose whether to restart or cancel. An update that lacks
 firmware this laptop needs early in startup can't be staged.

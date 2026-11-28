@@ -718,6 +718,45 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertLess(imported, ensures[1])
             self.assertLess(ensures[1], boot)
 
+    def test_staging_resumes_a_target_firmware_download_after_a_failed_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            got, paths, online, cache, _, _, closure = self._firmware_update(root, target_missing=('ath9k_htc',))
+            state = dict(state_dir=root / 'state', trigger_path=root / 'system-update', gcroots_dir=root / 'gcroots')
+            review = self.engine.review_bundle(got['path'], state_dir=state['state_dir'], **paths)
+            nar = closure['firmware']['ath9k-htc']['files'][1]['path']
+            ranges = []
+            online_opener = online['opener']
+
+            def open_download(request, timeout):
+                url = request if isinstance(request, str) else request.full_url
+                if not url.endswith(nar):
+                    return online_opener.open(url, timeout)
+                byte_range = None if isinstance(request, str) else request.get_header('Range')
+                ranges.append(byte_range)
+                data = (root / 'bundle' / nar).read_bytes()
+                if len(ranges) <= self.engine.FETCH_TRIES:
+                    return io.BytesIO(data[:3])
+                response = io.BytesIO(data[3:] if byte_range == 'bytes=3-' else data)
+                if byte_range == 'bytes=3-':
+                    response.status = 206
+                    response.headers = {'Content-Range': f'bytes 3-{len(data) - 1}/{len(data)}'}
+                return response
+
+            online['opener'] = mock.Mock(open=open_download)
+
+            def stage():
+                return self.engine.stage_update(got['path'], review['review_id'], allowed_prefixes=(str(root),),
+                                                download_cache=cache, **online, **paths, **state)
+
+            with mock.patch.object(self.engine, 'RETRY_PAUSE', 0):
+                with self.assertRaisesRegex(ValueError, 'cut short'):
+                    stage()
+                self.assertFalse(os.path.lexists(state['trigger_path']))
+                self.assertEqual(list(state['state_dir'].glob('staged.*.partial')), [])
+                self.assertEqual(stage()['status'], 'staged')
+            self.assertEqual(ranges[-1], 'bytes=3-')
+
     def test_staging_refuses_target_firmware_with_a_bad_signed_hash(self):
         with tempfile.TemporaryDirectory(prefix='wros-firmware-bad-hash-') as tmp:
             self._stage_firmware_update(Path(tmp), target_missing=('ath9k_htc',), tamper=True)
