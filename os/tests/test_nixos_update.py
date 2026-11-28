@@ -113,7 +113,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
     def _make_signed_bundle(self, root, *, version='0.1.0~rc14',
                             toplevel='/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-wros-0.1.0-rc14',
                             moment=None, tamper_nar=False, baseline=None, orphan_narinfo=False,
-                            upstream=False, firmware=()):
+                            upstream=False, firmware=(), firmware_subdir=False):
         moment = moment or datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
         until = moment + timedelta(days=14)
         gnupg = root / 'gnupg'
@@ -218,6 +218,10 @@ class NixosUpdateEngineTests(unittest.TestCase):
             closure['thin'] = True
         if firmware:
             closure['firmware'] = {}
+            firmware_dir = bundle / 'firmware' if firmware_subdir else bundle
+            if firmware_subdir:
+                closure['firmware_subdir'] = True
+                (firmware_dir / 'cache/nar').mkdir(parents=True)
             for digit, name in zip('bcd', firmware, strict=True):
                 store_path = '/nix/store/' + digit * 32 + '-' + name
                 archive = f'nar/{name}.nar.zst'
@@ -225,7 +229,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 for rel, data in ((digit * 32 + '.narinfo', f'StorePath: {store_path}\nURL: {archive}\n'.encode()),
                                   (archive, name.encode())):
                     rel = 'cache/' + rel
-                    (bundle / rel).write_bytes(data)
+                    (firmware_dir / rel).write_bytes(data)
                     files.append({'path': rel, 'sha256': hashlib.sha256(data).hexdigest(),
                                   'size': len(data), 'store_path': store_path})
                 closure['firmware'][name] = {'store_path': store_path, 'files': files}
@@ -264,9 +268,10 @@ class NixosUpdateEngineTests(unittest.TestCase):
 
         return bundle, paths, mock.patch.object(self.engine, 'http_get', side_effect=get_metadata)
 
-    def _firmware_update(self, root, *, present=(), running=(), detected=('rtw88',), target_missing=(), early=()):
+    def _firmware_update(self, root, *, present=(), running=(), detected=('rtw88',), target_missing=(), early=(),
+                         firmware_subdir=False):
         bundle, keyring, signers, moment = self._make_signed_bundle(
-            root, firmware=('rtw88', 'ath9k-htc', 'rtw89'))
+            root, firmware=('rtw88', 'ath9k-htc', 'rtw89'), firmware_subdir=firmware_subdir)
         closure = self.engine.parse_closure_manifest((bundle / 'closure-manifest.json').read_bytes())
         packages = closure['firmware']
         store_dir = root / 'store'
@@ -745,18 +750,26 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertLess(ensures[1], boot)
 
     def test_staging_resumes_a_target_firmware_download_after_a_failed_attempt(self):
+        for firmware_subdir in (False, True):
+            with self.subTest(firmware_subdir=firmware_subdir):
+                self._check_target_firmware_resume(firmware_subdir)
+
+    def _check_target_firmware_resume(self, firmware_subdir):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            got, paths, online, cache, _, _, closure = self._firmware_update(root, target_missing=('ath9k_htc',))
+            got, paths, online, cache, _, _, closure = self._firmware_update(
+                root, target_missing=('ath9k_htc',), firmware_subdir=firmware_subdir)
             state = dict(state_dir=root / 'state', trigger_path=root / 'system-update', gcroots_dir=root / 'gcroots')
             review = self.engine.review_bundle(got['path'], state_dir=state['state_dir'], **paths)
-            nar = closure['firmware']['ath9k-htc']['files'][1]['path']
+            prefix = 'firmware/' if firmware_subdir else ''
+            nar = prefix + closure['firmware']['ath9k-htc']['files'][1]['path']
+            late_url = online['base_url'] + nar
             ranges = []
             online_opener = online['opener']
 
             def open_download(request, timeout):
                 url = request if isinstance(request, str) else request.full_url
-                if not url.endswith(nar):
+                if url != late_url:
                     return online_opener.open(url, timeout)
                 byte_range = None if isinstance(request, str) else request.get_header('Range')
                 ranges.append(byte_range)
