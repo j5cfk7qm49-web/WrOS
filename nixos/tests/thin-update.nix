@@ -7,7 +7,7 @@
 # on the cache is refused. A good update stages only the firmware the fixture hardware needs.
 let
   secretKeyFile = ./keys/test-signer.sec.asc;
-  nextVersion = "${version}+thin";
+  nextVersion = "0.1.0~rc33";
   pciAlias = "pci:v00008086d0000100Esv00000000sd00000000bc02sc00i00";
 
   fixtureFirmware = name: pkgs.writeTextFile {
@@ -16,6 +16,7 @@ let
     text = "thin test firmware ${name}\n";
   };
   firmwarePackages = {
+    test-seed = fixtureFirmware "seed";
     test-needed = fixtureFirmware "needed";
     test-unused = fixtureFirmware "unused";
   };
@@ -28,13 +29,19 @@ let
   firmwareTable = pkgs.writeText "wros-thin-firmware-table.json" (builtins.toJSON {
     format = 1;
     packages = {
+      test-seed = entry firmwarePackages.test-seed "wros_thin_seed";
       test-needed = entry firmwarePackages.test-needed "e1000";
       test-unused = entry firmwarePackages.test-unused "wros_thin_unused";
     };
   });
 
+  seedBoot = pkgs.writeShellScript "wros-test-seed-boot" ''
+    test "$1" = boot
+    test "$(cat ${firmwarePackages.test-seed}/lib/firmware/thin-seed.bin)" = 'thin test firmware seed'
+  '';
   toplevel = pkgs.runCommandCC "wros-thin-test-system" { nativeBuildInputs = [ pkgs.kmod ]; } ''
-    mkdir -p "$out"
+    mkdir -p "$out/bin"
+    ln -s ${seedBoot} "$out/bin/switch-to-configuration"
     echo "${pkgs.hello} ${pkgs.jq}" > "$out/refs"
     cp ${firmwareTable} "$out/wros-firmware.json"
     version=6.0.0-thin-test
@@ -81,13 +88,13 @@ let
     for f in "$out"/nar/*; do printf X | dd of="$f" bs=1 count=1 conv=notrunc status=none; done
   '';
 
-  thinBundle = pkgs.runCommand "wros-thin-test-bundle" {
+  signedBundle = thin: pkgs.runCommand "wros-test-bundle-${if thin then "thin" else "full"}" {
     nativeBuildInputs = [ pkgs.gnupg pkgs.python3 pkgs.zstd ];
   } ''
     mkdir -p "$out" keep
     cp -r ${unsigned}/. "$out/"
     chmod -R u+w "$out"
-    python3 - "$out" "${fakeCache}" keep <<'EOF'
+    python3 - "$out" "${fakeCache}" keep "${if thin then "thin" else "full"}" <<'EOF'
     import hashlib, importlib.util, json, sys
     from datetime import datetime, timedelta, timezone
     from email.utils import format_datetime
@@ -97,11 +104,14 @@ let
     spec.loader.exec_module(tool)
     out, cache, keep = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     manifest = json.loads((out / 'closure-manifest.json').read_text())
-    manifest['cache_files'], manifest['thin'] = tool.thin_out(
-        out, manifest['cache_files'], cache.as_uri() + '/', manifest['toplevel'], keep)
-    assert manifest['thin'], 'nothing came from the stand-in cache'
-    left = [f['path'] for f in manifest['cache_files'] if (out / f['path']).is_file()]
-    assert len(left) <= 3, left  # nix-cache-info, and the system's .narinfo and archive
+    if sys.argv[4] == 'thin':
+        manifest['cache_files'], manifest['thin'] = tool.thin_out(
+            out, manifest['cache_files'], cache.as_uri() + '/', manifest['toplevel'], keep,
+            keep_store_paths=['${firmwarePackages.test-seed}'])
+        assert manifest['thin'], 'nothing came from the stand-in cache'
+        left = [f['path'] for f in manifest['cache_files'] if (out / f['path']).is_file()]
+        assert len(left) <= 5, left  # cache metadata, system and seed
+    tool.separate_firmware_cache(out, manifest)
     raw = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
     (out / 'closure-manifest.json').write_bytes(raw)
     now = datetime.now(timezone.utc).replace(microsecond=0)
@@ -118,8 +128,11 @@ let
     fpr=$(gpg --batch --with-colons --fingerprint --list-secret-keys | awk -F: '/^fpr:/ { print $10; exit }')
     gpg --batch --yes --local-user "$fpr" --clearsign --output "$out/InRelease" "$out/Release"
   '';
+  thinBundle = signedBundle true;
+  fullBundle = signedBundle false;
 
   engine = "${wrosPackages.wros-helpers}/lib/wros-update/engine.py";
+  rc32 = import ./rc32-update-engines.nix { inherit pkgs; };
   fetch = cacheDir: ''
     unshare --mount sh -ec 'mount --bind /run/wros-test-bus /sys/bus; exec "$@"' sh python3 -I -c "
     import importlib.util, json
@@ -139,7 +152,10 @@ in
 pkgs.testers.runNixOSTest {
   name = "wros-thin-update";
 
-  nodes.machine = { lib, ... }: {
+  nodes.machine = { };
+  nodes.transition = { };
+  nodes.offline = { };
+  defaults = { ... }: {
     imports = [ ../modules/updates.nix ];
     _module.args = {
       inherit version;
@@ -149,7 +165,7 @@ pkgs.testers.runNixOSTest {
       googleClients = null;
     };
     wros.updates.trustDir = ./keys;
-    environment.etc."wros/version".text = "${version}\n";
+    environment.etc."wros/version".text = "0.1.0~rc32\n";
     environment.etc."wros/update-upstream-url".text = "http://127.0.0.1:8001/\n";
     environment.systemPackages = [ pkgs.python3 wrosPackages.wros-helpers ];
     system.systemBuilderCommands = ''
@@ -194,14 +210,43 @@ pkgs.testers.runNixOSTest {
         machine.succeed("journalctl -u cache2 | grep -q 'GET /nar/'")
         firmware = json.loads(machine.succeed("cat /srv/channel/closure-manifest.json"))["firmware"]
         for name, package in firmware.items():
-            check = machine.succeed if name == "test-needed" else machine.fail
+            check = machine.fail if name == "test-unused" else machine.succeed
             check(f"nix-store --check-validity {package['store_path']}")
             for entry in package["files"]:
-                check(f"test -f {got['path']}/{entry['path']}")
-                check(f"journalctl -u channel | grep -F 'GET /{entry['path']} '")
+                check(f"test -f {got['path']}/firmware/{entry['path']}")
+                check(f"journalctl -u channel | grep -F 'GET /firmware/{entry['path']} '")
         generation = "/nix/var/wros/firmware/" + os.path.basename("${toplevel}")
         packages = json.loads(machine.succeed(f"cat {generation}/packages.json"))
         assert packages["packages"] == ["test-needed"], packages
         assert machine.succeed(f"cat {generation}/lib/firmware/thin-needed.bin").strip() == "thin test firmware needed"
+
+    machine.shutdown()
+    with subtest("shipped rc32 engine fetches the thin release and imports the system seed"):
+        transition.start()
+        transition.wait_for_unit("multi-user.target")
+        for name, path in (("channel", "${thinBundle}"), ("cache", "${fakeCache}"), ("rc32", "${rc32}")):
+            transition.copy_from_host(path, f"/srv/{name}")
+        transition.succeed("systemd-run --unit channel -p WorkingDirectory=/srv/channel python3 -m http.server 8000 --bind 127.0.0.1")
+        transition.succeed("systemd-run --unit cache -p WorkingDirectory=/srv/cache python3 -m http.server 8001 --bind 127.0.0.1")
+        transition.wait_for_open_port(8000)
+        transition.wait_for_open_port(8001)
+        transition.fail("nix-store --check-validity ${firmwarePackages.test-seed}")
+        transition.copy_from_host("${./rc32-stage.py}", "/srv/rc32-stage.py")
+        transition.succeed("python3 -I /srv/rc32-stage.py /srv/rc32/nixos/scripts/wros-update-engine.py http://127.0.0.1:8000/")
+        transition.succeed("nix-store --check-validity ${toplevel} ${firmwarePackages.test-seed}")
+        transition.succeed("journalctl -u cache | grep -q 'GET /nar/'")
+        transition.fail("journalctl -u channel | grep -F 'GET /firmware/'")
+
+    transition.shutdown()
+    with subtest("shipped rc32 engine applies the signed full release from offline media"):
+        offline.start()
+        offline.wait_for_unit("multi-user.target")
+        offline.fail("nix-store --check-validity ${toplevel} ${firmwarePackages.test-seed}")
+        offline.copy_from_host("${fullBundle}", "/run/wros-update/media/full")
+        offline.copy_from_host("${rc32}", "/srv/rc32")
+        offline.copy_from_host("${./rc32-stage.py}", "/srv/rc32-stage.py")
+        offline.succeed("python3 -I /srv/rc32-stage.py /srv/rc32/nixos/scripts/wros-update-engine.py /run/wros-update/media/full")
+        offline.succeed("nix-store --check-validity ${toplevel} ${firmwarePackages.test-seed}")
+        offline.fail("nix-store --check-validity ${firmwarePackages.test-unused}")
   '';
 }

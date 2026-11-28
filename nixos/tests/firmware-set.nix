@@ -74,13 +74,74 @@ pkgs.testers.runNixOSTest {
 
   nodes = {
     installer = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.installed.system.build.toplevel) ]; };
-    installed = encryptedDisk.mkInstalledNode (generation "first");
-    updated = encryptedDisk.mkInstalledNode (generation "second");
+    installed = encryptedDisk.mkInstalledNode {
+      imports = [ (generation "first") ];
+      wros.updates.trustDir = ./keys;
+      environment.systemPackages = [ pkgs.python3 ];
+      environment.etc."wros/update-upstream-url".text = "http://127.0.0.1:8000/upstream/\n";
+    };
+    updated = encryptedDisk.mkInstalledNode {
+      imports = [ (generation "second") ];
+      environment.etc."wros/version".text = lib.mkForce "0.1.0~rc33\n";
+    };
   };
 
   testScript = { nodes, ... }:
     let
-      nextClosure = pkgs.closureInfo { rootPaths = [ nodes.updated.system.build.toplevel ]; };
+      rc32 = import ./rc32-update-engines.nix { inherit pkgs; };
+      unsigned = import ../pkgs/update-bundle.nix {
+        inherit pkgs lib;
+        version = "0.1.0~rc33";
+        src = ../..;
+        baselineToplevel = nodes.installed.system.build.toplevel;
+        systemToplevel = nodes.updated.system.build.toplevel;
+      };
+      signed = pkgs.runCommand "wros-rc32-firmware-test-channel" {
+        nativeBuildInputs = [ pkgs.coreutils pkgs.gnupg pkgs.python3 ];
+      } ''
+        mkdir "$out"
+        cp -r ${unsigned}/. "$out/"
+        chmod u+w "$out/cache" "$out/cache/nar" "$out/closure-manifest.json"
+        # Serve a non-firmware package from the local upstream mirror. Keep the early and
+        # late firmware with the system cache, as the signed release does for the Stream seed.
+        python3 - "$out" <<'PY'
+        import json, sys
+        from pathlib import Path
+        bundle = Path(sys.argv[1])
+        manifest_path = bundle / 'closure-manifest.json'
+        manifest = json.loads(manifest_path.read_bytes())
+        files = manifest['cache_files']
+        package = next(item['store_path'] for item in files
+                       if item['path'].startswith('cache/nar/') and item['store_path']
+                       and item['store_path'] != manifest['toplevel']
+                       and 'firmware' not in Path(item['store_path']).name)
+        for item in files:
+            if item.get('store_path') == package:
+                relative = item['path'].removeprefix('cache/')
+                mirror = bundle / 'upstream' / relative
+                mirror.parent.mkdir(parents=True, exist_ok=True)
+                (bundle / item['path']).rename(mirror)
+                item['url'] = 'https://cache.nixos.org/' + relative
+        manifest['thin'] = True
+        manifest_path.write_text(json.dumps(manifest) + '\n')
+        PY
+        hash=$(sha256sum "$out/closure-manifest.json" | cut -d' ' -f1)
+        size=$(stat -c %s "$out/closure-manifest.json")
+        {
+          echo 'Origin: WrOS'
+          echo 'Label: WrOS NixOS updates'
+          echo 'Suite: wros-nixos-updates'
+          echo "Date: $(date -uR)"
+          echo "Valid-Until: $(date -uR -d '+14 days')"
+          echo 'Architectures: amd64'
+          echo 'SHA256:'
+          echo " $hash $size closure-manifest.json"
+        } > "$out/Release"
+        export GNUPGHOME="$TMPDIR/gnupg"
+        mkdir -m 0700 "$GNUPGHOME"
+        gpg --batch --import ${./keys/test-signer.sec.asc}
+        gpg --batch --yes --clearsign --output "$out/InRelease" "$out/Release"
+      '';
     in ''
     ${encryptedDisk.pythonPreamble}
 
@@ -117,16 +178,22 @@ pkgs.testers.runNixOSTest {
         boot_and_unlock()
         check_firmware(first, "first")
 
-    with subtest("GRUB creates a set when a generation is staged without one"):
-        installed.succeed("nix-store --load-db < ${nextClosure}/registration")
-        installed.succeed(f"nix-env --option substitute false --profile {profile} --set {second}")
+    with subtest("GRUB boots the firmware brought by the shipped rc32 online updater"):
         second_set = f"/nix/var/wros/firmware/{Path(second).name}"
         installed.fail(f"test -e {second_set}")
-        installed.succeed(f"{second}/bin/switch-to-configuration boot")
+        installed.fail(f"nix-store --check-validity {second}")
+        installed.copy_from_host("${signed}", "/srv/rc33-channel")
+        installed.copy_from_host("${rc32}", "/srv/rc32")
+        installed.copy_from_host("${./rc32-stage.py}", "/srv/rc32-stage.py")
+        installed.succeed("systemd-run --unit channel -p WorkingDirectory=/srv/rc33-channel python3 -m http.server 8000 --bind 127.0.0.1")
+        installed.wait_for_open_port(8000)
+        installed.succeed("python3 -I /srv/rc32-stage.py /srv/rc32/nixos/scripts/wros-update-engine.py http://127.0.0.1:8000/")
+        installed.succeed("journalctl -u channel | grep -F 'GET /upstream/nar/'")
         installed.succeed(f"test -f {second_set}/packages.json")
         installed.shutdown()
         boot_and_unlock()
         check_firmware(second, "second")
+        assert installed.succeed("cat /etc/wros/version").strip() == "0.1.0~rc33"
 
     with subtest("A failed older appender cannot remove a working recovery entry"):
         first_name = Path(first).name
