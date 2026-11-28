@@ -520,6 +520,19 @@ def verify_cache_file(path, item):
         fail(f'binary-cache file {item["path"]} failed SHA-256 or size check against signed closure-manifest.json')
 
 
+def optional_cache_directory(bundle_root, relative):
+    directory = bundle_root
+    for part in Path(relative).parts:
+        directory /= part
+        try:
+            mode = directory.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(mode):
+            fail(f'binary-cache directory must be a real directory: {directory.relative_to(bundle_root)}')
+    return directory
+
+
 def verify_closure_archives(bundle_root, closure, *, store_dir=Path('/nix/store'), allow_skipped_present=False,
                             allow_upstream_missing=False, firmware_prefix=''):
     """Verify every binary-cache file (.narinfo, .nar.zst, nix-cache-info) against the signed manifest BEFORE import."""
@@ -527,6 +540,14 @@ def verify_closure_archives(bundle_root, closure, *, store_dir=Path('/nix/store'
     if bundle_root.is_symlink() or not bundle_root.is_dir():
         fail('update bundle directory must be a regular directory')
     require_baseline(closure, store_dir)
+    cache_paths = ('cache', firmware_prefix + 'cache') if firmware_prefix else ('cache',)
+    cache_dirs = []
+    for cache_path in cache_paths:
+        cache_dir = optional_cache_directory(bundle_root, cache_path)
+        if cache_dir is not None:
+            # NAR files have one more parent. Check it before opening signed entries.
+            optional_cache_directory(bundle_root, cache_path + '/nar')
+            cache_dirs.append(cache_dir)
     expected_rels = set()
     for item in closure['cache_files']:
         rel = item['path']
@@ -549,15 +570,12 @@ def verify_closure_archives(bundle_root, closure, *, store_dir=Path('/nix/store'
             if os.path.lexists(bundle_root / rel):
                 verify_cache_file(bundle_root / rel, item)
                 expected_rels.add(rel)
-    cache_paths = ('cache', firmware_prefix + 'cache') if firmware_prefix else ('cache',)
-    for cache_path in cache_paths:
-        cache_dir = bundle_root / cache_path
-        if cache_dir.is_dir():
-            for extra in sorted(cache_dir.rglob('*')):
-                if extra.is_file() or extra.is_symlink():
-                    rel = extra.relative_to(bundle_root).as_posix()
-                    if rel not in expected_rels:
-                        fail(f'unindexed file refused in binary cache: {rel}')
+    for cache_dir in cache_dirs:
+        for extra in cache_dir.rglob('*'):
+            if extra.is_symlink() or extra.is_file():
+                rel = extra.relative_to(bundle_root).as_posix()
+                if rel not in expected_rels:
+                    fail(f'unindexed file refused in binary cache: {rel}')
 
 
 def verify_open_nixos_bundle(bundle_dir, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,

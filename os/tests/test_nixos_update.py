@@ -799,6 +799,29 @@ class NixosUpdateEngineTests(unittest.TestCase):
                                          download_cache=cache, **online, **paths, **state)
             self.assertFalse(os.path.lexists(state['trigger_path']))
 
+    def test_bundle_verification_requires_real_cache_directories(self):
+        closure = {'cache_files': [], 'firmware': {}}
+        for relative in ('cache', 'firmware', 'firmware/cache', 'cache/nar'):
+            for symlink in (False, True):
+                with self.subTest(relative=relative, symlink=symlink), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    bundle = root / 'bundle'
+                    path = bundle / relative
+                    path.parent.mkdir(parents=True)
+                    if symlink:
+                        outside = root / 'outside'
+                        outside.mkdir()
+                        path.symlink_to(outside, target_is_directory=True)
+                    else:
+                        path.touch()
+                    with self.assertRaisesRegex(ValueError, 'binary-cache directory must be a real directory'):
+                        self.engine.verify_closure_archives(bundle, closure, firmware_prefix='firmware/')
+
+    def test_bundle_verification_allows_an_absent_optional_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            closure = {'cache_files': [], 'firmware': {}}
+            self.engine.verify_closure_archives(tmp, closure, firmware_prefix='firmware/')
+
     def test_staging_requires_real_cache_directories(self):
         for firmware in (False, True):
             with self.subTest(firmware=firmware), tempfile.TemporaryDirectory() as tmp:
