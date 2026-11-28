@@ -15,7 +15,22 @@
       # One package set for the installed system, the live medium, the VM tests and the packages.
       pkgs = import nixpkgs {
         inherit system;
-        overlays = [ (import rust-overlay) ];
+        overlays = [
+          (import rust-overlay)
+          (_final: prev: {
+            replaceVars = src: replacements:
+              if prev.lib.hasSuffix "/nixos/modules/system/boot/loader/grub/install-grub.pl" (toString src) then
+                prev.replaceVarsWith {
+                  inherit src replacements;
+                  # Preserve the boot menu and archives if an older WrOS appender fails.
+                  postBuild = ''
+                    substituteInPlace "$out" \
+                      --replace-fail 'if ($current) {' 'if ($current || -e "$path/wros-firmware.json") {'
+                  '';
+                }
+              else prev.replaceVars src replacements;
+          })
+        ];
         config.allowUnfreePredicate = pkg:
           builtins.elem (nixpkgs.lib.getName pkg) [
             "linux-firmware"

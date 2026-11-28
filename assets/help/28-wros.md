@@ -78,7 +78,8 @@ A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. An online update can download
 extra firmware then. Once it's staged, you can restart offline.
 Each installed version keeps its own firmware. **Go back to** `<version>` starts
-the previous version with the firmware it had before. The repair controls under **Recovery status,
+the previous version with the firmware it had before. If WrOS can't rebuild its
+startup firmware, it keeps the existing boot menu. The repair controls under **Recovery status,
 repair and staged update** lead to **Repair now from retained verified packages**.
 On NixOS, this re-activates the current generation. The cached APT package-plan
 preview is not available on NixOS.

@@ -128,6 +128,17 @@ pkgs.testers.runNixOSTest {
         boot_and_unlock()
         check_firmware(second, "second")
 
+    with subtest("A failed older appender cannot remove a working recovery entry"):
+        first_name = Path(first).name
+        first_set = f"/nix/var/wros/firmware/{first_name}/packages.json"
+        archive = f"/boot/kernels/{first_name}-secrets"
+        installed.succeed(f"grep -F {first_name}-secrets /boot/grub/grub.cfg")
+        installed.succeed(f"sha256sum /boot/grub/grub.cfg {archive} > /run/wros-original-boot")
+        installed.succeed(f"mv {first_set} {first_set}.saved; echo broken > {first_set}")
+        installed.fail(f"{second}/bin/switch-to-configuration boot")
+        installed.succeed("sha256sum -c /run/wros-original-boot")
+        installed.succeed(f"mv {first_set}.saved {first_set}")
+
     with subtest("Go back restores the first generation's early and late firmware"):
         installed.succeed(f"nix-env --option substitute false --profile {profile} --rollback")
         installed.succeed(f"{first}/bin/switch-to-configuration boot")
