@@ -766,15 +766,11 @@ def write_nixos_tree(bundle_dir, raw, partial, tx_id, when, *,
     partial.mkdir(mode=0o700)
     (partial / 'cache/nar').mkdir(parents=True, mode=0o700)
     (partial / 'metadata').mkdir(mode=0o700)
-    for item in missing_files:
-        src = bundle_dir / item['path']
-        dst = partial / item['path']
-        dst.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        shutil.copyfile(src, dst, follow_symlinks=False)
-        os.chmod(dst, 0o600)
-        sha, size = sha256_file(dst)
-        if sha != item['sha256'] or size != item['size']:
-            fail(f'staged binary-cache file hash mismatch after copy: {item["path"]}')
+    with _base.BundleDir(bundle_dir, strict=True) as source:
+        for item in missing_files:
+            dst = partial / item['path']
+            dst.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            copy_verified_cache_file(source, item, dst)
     metadata_hashes = {}
     for name, data in [*raw['meta'].items(), (CLOSURE_MANIFEST_NAME, raw['closure_raw'])]:
         atomic_write(partial / 'metadata' / name, data, mode=0o600)
@@ -988,34 +984,30 @@ def import_verified_closure(staged_dir, closure, *, run=None, store_dir=Path('/n
         fail(f'nix-store --verify-path failed after importing {closure["toplevel"]}')
 
 
+def copy_verified_cache_file(source, item, destination):
+    sha, size = source.copy(item['path'], destination, limit=item['size'])
+    if sha != item['sha256'] or size != item['size']:
+        fail(f'staged binary-cache file hash mismatch after copy: {item["path"]}')
+
+
 def import_update_firmware(source, staged, packages, *, store_dir, run, base_url=None, opener=None):
     packages = [package for package in packages if not store_has_path(package['store_path'], store_dir)]
     files = [item for package in packages for item in package['files']]
     if not packages:
         return
     require_free_space(staged, sum(item['size'] for item in files))
-    for item in files:
-        src = source / item['path']
-        dst = staged / item['path']
-        if src.is_file():
-            with regular_stream(src) as stream, dst.open('xb') as output:
-                remaining = item['size']
-                while remaining and (chunk := stream.read(min(65536, remaining))):
-                    remaining -= len(chunk)
-                    output.write(chunk)
-                if stream.read(1):
-                    fail(f'firmware file exceeds its signed size: {item["path"]}')
-        elif base_url is not None:
-            try:
-                http_stream_to_file(base_url + item['path'], dst, item['size'], item['sha256'], opener=opener)
-            except (OSError, ValueError) as error:
-                detail = str(error).replace(f' {FETCH_KEPT}', '')
-                fail(f'Could not download update firmware {src.name}: {detail}')
-        else:
-            fail(f'update bundle is missing firmware file {item["path"]}')
-        verify_cache_file(dst, item)
-        with dst.open('rb') as stream:
-            os.fsync(stream.fileno())
+    with _base.BundleDir(source, strict=True) as bundle:
+        for item in files:
+            src = source / item['path']
+            dst = staged / item['path']
+            if base_url is None or os.path.lexists(src):
+                copy_verified_cache_file(bundle, item, dst)
+            else:
+                try:
+                    http_stream_to_file(base_url + item['path'], dst, item['size'], item['sha256'], opener=opener)
+                except (OSError, ValueError) as error:
+                    detail = str(error).replace(f' {FETCH_KEPT}', '')
+                    fail(f'Could not download update firmware {src.name}: {detail}')
     copy_verified_firmware(staged, {package['store_path'] for package in packages}, run)
     for directory in (staged / 'cache/nar', staged / 'cache'):
         fsync_dir(directory)

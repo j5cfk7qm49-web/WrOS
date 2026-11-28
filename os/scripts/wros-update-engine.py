@@ -235,6 +235,7 @@ class BundleDir:
         if not path.is_absolute() or '..' in path.parts:
             fail(message)
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        descriptor = None
         try:
             if strict:
                 descriptor = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -245,6 +246,8 @@ class BundleDir:
             else:
                 descriptor = os.open(path, flags)
         except OSError:
+            if descriptor is not None:
+                os.close(descriptor)
             fail(message)
         self.fd = descriptor
         self.path = path
@@ -316,7 +319,7 @@ class BundleDir:
                 digest.update(chunk)
         return digest.hexdigest(), size
 
-    def copy(self, rel, destination, mode=0o600):
+    def copy(self, rel, destination, mode=0o600, *, limit=ARCHIVE_LIMIT):
         """Copy one regular file to a new private destination, hashing the bytes written."""
         digest = hashlib.sha256()
         size = 0
@@ -325,8 +328,9 @@ class BundleDir:
             with os.fdopen(descriptor, 'wb') as target:
                 while chunk := stream.read(1024 * 1024):
                     size += len(chunk)
-                    if size > ARCHIVE_LIMIT:
-                        fail(f'update archive exceeds 1 GiB limit: {rel}')
+                    if size > limit:
+                        maximum = '1 GiB limit' if limit == ARCHIVE_LIMIT else 'signed size'
+                        fail(f'update archive exceeds {maximum}: {rel}')
                     digest.update(chunk)
                     target.write(chunk)
                 target.flush()

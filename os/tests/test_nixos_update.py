@@ -690,6 +690,38 @@ class NixosUpdateEngineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='wros-firmware-bad-hash-') as tmp:
             self._stage_firmware_update(Path(tmp), target_missing=('ath9k_htc',), tamper=True)
 
+    def test_staging_requires_real_cache_directories(self):
+        for firmware in (False, True):
+            with self.subTest(firmware=firmware), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bundle = root / 'bundle'
+                cache = bundle / 'cache'
+                cache.mkdir(parents=True)
+                (cache / 'nar').symlink_to(root / 'archives', target_is_directory=True)
+                (root / 'archives').mkdir()
+                data = b'signed archive'
+                (root / 'archives' / 'test.nar.zst').write_bytes(data)
+                item = {'path': 'cache/nar/test.nar.zst', 'size': len(data),
+                        'sha256': hashlib.sha256(data).hexdigest()}
+                staged = root / 'staged'
+                when = datetime.now(timezone.utc)
+                run = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+                with mock.patch.object(self.engine, 'require_free_space'):
+                    with self.assertRaisesRegex(ValueError, 'symlinked directory'):
+                        if firmware:
+                            (staged / 'cache/nar').mkdir(parents=True)
+                            package = {'files': [item], 'store_path': '/nix/store/' + 'a' * 32 + '-firmware'}
+                            self.engine.import_update_firmware(bundle, staged, [package],
+                                                               store_dir=root / 'store', run=run)
+                        else:
+                            raw = {'closure': {'toplevel': 'test', 'cache_files': [item], 'version': 'test'},
+                                   'meta': {}, 'closure_raw': b'{}', 'review_id': 'test',
+                                   'fingerprint': 'test', 'action': 'upgrade',
+                                   'release': {'suite': 'test', 'date': when, 'valid_until': when}}
+                            self.engine.write_nixos_tree(bundle, raw, staged, 'test', when)
+                self.assertFalse(os.path.lexists(staged / item['path']))
+                run.assert_not_called()
+
     def test_old_generation_folders_are_pruned_after_generations_are_deleted(self):
         with tempfile.TemporaryDirectory(prefix='wros-firmware-prune-') as tmp:
             root = Path(tmp)
