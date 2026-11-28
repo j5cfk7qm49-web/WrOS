@@ -3058,6 +3058,7 @@ struct UpdateWorld {
     sim: Arc<Mutex<Simulated>>,
     calls: Arc<Mutex<Vec<Request>>>,
     fail_stage: Arc<AtomicBool>,
+    stage_without_firmware: Arc<AtomicBool>,
     cancel_is_noop: Arc<AtomicBool>,
     repair_is_noop: Arc<AtomicBool>,
 }
@@ -3081,7 +3082,31 @@ impl Backend for WorldBackend {
             }
             _ => {}
         }
-        world.sim.lock().unwrap().request(request)
+        let reply = world.sim.lock().unwrap().request(request)?;
+        if world.stage_without_firmware.load(Ordering::Relaxed)
+            && let Reply::UpdateStaged(staged) = &reply
+        {
+            let output = serde_json::json!({
+                "status": "staged", "transaction_id": staged.transaction_id,
+                "review_id": staged.review_id, "packages": staged.packages,
+                "restart_required": true, "firmware_missing": ["ath9k_htc"],
+            });
+            return Ok(Reply::UpdateStaged(wros_sys::system_views::update_staged(
+                &output.to_string(),
+                &staged.review_id,
+            )?));
+        }
+        if world.stage_without_firmware.load(Ordering::Relaxed)
+            && let Reply::Recovery(recovery) = &reply
+            && recovery.staged_update
+        {
+            let mut output = serde_json::to_value(recovery)?;
+            output["firmware_missing"] = serde_json::json!(["ath9k_htc"]);
+            return Ok(Reply::Recovery(wros_sys::system_views::recovery_status(
+                &output.to_string(),
+            )?));
+        }
+        Ok(reply)
     }
 }
 impl UpdateWorld {
@@ -3090,6 +3115,7 @@ impl UpdateWorld {
             sim: Arc::new(Mutex::new(Simulated::laptop())),
             calls: Arc::default(),
             fail_stage: Arc::default(),
+            stage_without_firmware: Arc::default(),
             cancel_is_noop: Arc::default(),
             repair_is_noop: Arc::default(),
         };
@@ -3825,6 +3851,32 @@ fn a_failed_stage_of_an_unchanged_update_says_so_and_stays_on_the_confirmation()
     desk.key(KeyCode::Enter);
     wait_system(&mut desk);
     assert_eq!(world.state(), UpdateState::Staged);
+}
+
+#[test]
+fn staging_with_missing_firmware_shows_the_warning_before_restart() {
+    let mut desk = Desk::open(book("stage-missing-firmware", true), 100, 30);
+    let world = UpdateWorld::install(&mut desk);
+    world.stage_without_firmware.store(true, Ordering::Relaxed);
+    system_panel(&mut desk, 5);
+    wait_system(&mut desk);
+    reach_confirm(&mut desk);
+    set_backup(&mut desk, true, false);
+    desk.choose("Back up, stage and restart");
+    backup_answers(&mut desk, Ok(true));
+    wait_chain(&mut desk);
+    assert_eq!(route(&desk), Route::UpdateStaged);
+    assert!(
+        desk.shows("Missing firmware: ath9k_htc"),
+        "{}",
+        desk.rows().join("\n")
+    );
+    assert!(desk.shows("Restart now to install the staged update"));
+    assert_eq!(world.count(|r| matches!(r, Request::Power(_))), 0);
+
+    // A fresh writing session only gets the public recovery state.
+    desk.app.deck.shell.update_flow.staged = None;
+    assert!(desk.shows("Missing firmware: ath9k_htc"));
 }
 
 #[test]

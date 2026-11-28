@@ -217,6 +217,8 @@ pub struct RecoveryInfo {
     pub unconfigured_packages: Vec<String>,
     pub staged_update: bool,
     pub staged_packages: Vec<String>,
+    #[serde(default)]
+    pub firmware_missing: Vec<String>,
     pub update_state: UpdateState,
     /// The version going back would install ("wros 0.1.0~rc5"), when one is kept.
     #[serde(default)]
@@ -262,6 +264,8 @@ pub struct UpdateStaged {
     pub review_id: String,
     pub packages: usize,
     pub restart_required: bool,
+    #[serde(default)]
+    pub firmware_missing: Vec<String>,
 }
 
 /// A staged app-only update installed while WrOS runs.

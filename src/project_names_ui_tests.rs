@@ -23,6 +23,7 @@ fn recovery(probation: bool, staged_update: bool) -> wros_sys::RecoveryInfo {
         unconfigured_packages: Vec::new(),
         staged_update,
         staged_packages: Vec::new(),
+        firmware_missing: Vec::new(),
         update_state: wros_sys::UpdateState::default(),
         previous_version: Some("wros 0.1.0~rc21".into()),
         probation,

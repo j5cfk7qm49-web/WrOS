@@ -408,6 +408,27 @@ pub(super) fn staged_rows(app: &App) -> Vec<Entry> {
         "Not now · leave the update staged",
         Choice::UpdateAbandon,
     )];
+    let missing = flow
+        .staged
+        .as_ref()
+        .map(|staged| staged.firmware_missing.as_slice())
+        .or_else(|| {
+            app.deck
+                .shell
+                .recovery
+                .as_ref()
+                .filter(|recovery| recovery.staged_update)
+                .map(|recovery| recovery.firmware_missing.as_slice())
+        })
+        .unwrap_or_default();
+    if !missing.is_empty() {
+        rows.push(info("Some devices may stop working after this update."));
+        rows.extend(
+            missing
+                .iter()
+                .map(|name| info(format!("Missing firmware: {name}"))),
+        );
+    }
     if flow.staged.as_ref().is_some_and(|s| !s.restart_required) {
         rows.push(Entry::new(
             "Install now · only the writing app restarts",
@@ -1232,7 +1253,12 @@ impl App {
         self.update_notice(text);
     }
     pub(crate) fn on_update_staged(&mut self, staged: wros_sys::UpdateStaged) {
-        let text = if staged.restart_required {
+        let text = if !staged.firmware_missing.is_empty() {
+            format!(
+                "Update staged with missing firmware: {}. Some devices may stop working. Review the staged update before restarting.",
+                staged.firmware_missing.join(", ")
+            )
+        } else if staged.restart_required {
             format!(
                 "Staged {} (transaction {}). Restart to install it; you can cancel until then.",
                 plural(staged.packages, "package", "packages"),
@@ -1248,7 +1274,9 @@ impl App {
         let showing = self.in_update_flow();
         let flow = &mut self.deck.shell.update_flow;
         flow.chain = match flow.chain {
-            Some(Chain::Staging { restart: true }) => Some(Chain::Confirming),
+            Some(Chain::Staging { restart: true }) if staged.firmware_missing.is_empty() => {
+                Some(Chain::Confirming)
+            }
             _ => None,
         };
         flow.staged = Some(staged);

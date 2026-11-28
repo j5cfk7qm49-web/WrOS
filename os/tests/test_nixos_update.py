@@ -264,7 +264,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
 
         return bundle, paths, mock.patch.object(self.engine, 'http_get', side_effect=get_metadata)
 
-    def _firmware_update(self, root, *, present=(), running=(), detected=('rtw88',), target_missing=()):
+    def _firmware_update(self, root, *, present=(), running=(), detected=('rtw88',), target_missing=(), early=()):
         bundle, keyring, signers, moment = self._make_signed_bundle(
             root, firmware=('rtw88', 'ath9k-htc', 'rtw89'))
         closure = self.engine.parse_closure_manifest((bundle / 'closure-manifest.json').read_bytes())
@@ -272,7 +272,9 @@ class NixosUpdateEngineTests(unittest.TestCase):
         store_dir = root / 'store'
         current = store_dir / ('f' * 32 + '-current')
         current.mkdir(parents=True)
-        (current / 'wros-firmware.json').touch()
+        (current / 'wros-firmware.json').write_text(json.dumps({
+            'packages': {name: {'initrd': True} for name in early},
+        }))
         current_system = root / 'current-system'
         current_system.symlink_to(current)
         sets = root / 'firmware'
@@ -649,14 +651,20 @@ class NixosUpdateEngineTests(unittest.TestCase):
         staged = stage()
         self.assertEqual(staged['status'], 'staged')
         self.assertFalse(any(cmd[-1] == 'boot' for cmd in commands))
+        store = self.engine.Store(state['state_dir'])
+        store.publish(state['trigger_path'])
+        recovery = self.engine.inspect_recovery(state_dir=state['state_dir'], trigger_path=state['trigger_path'])
+        self.assertEqual(recovery['firmware_missing'], staged['firmware_missing'])
         self.engine.prune_old_generations_and_gc(
-            self.engine.Store(state['state_dir']), profile=root / 'profile',
+            store, profile=root / 'profile',
             current_system=paths['current_system'], run=online['runner'],
             gcroots_dir=state['gcroots_dir'], trigger_path=state['trigger_path'])
         self.assertFalse(any(cmd[1:2] == ['prune'] for cmd in commands))
         applied = self.engine.execute_offline_boot_transaction(
             profile=root / 'profile', runner=online['runner'], **paths, **state)
         self.assertEqual(applied['status'], 'completed')
+        recovery = self.engine.inspect_recovery(state_dir=state['state_dir'], trigger_path=state['trigger_path'])
+        self.assertEqual(recovery['firmware_missing'], [])
         return staged, commands, asked[len(before_staging):], closure
 
     def test_staging_imports_the_firmware_and_writes_the_new_generations_set_before_boot(self):
@@ -689,6 +697,18 @@ class NixosUpdateEngineTests(unittest.TestCase):
     def test_staging_refuses_target_firmware_with_a_bad_signed_hash(self):
         with tempfile.TemporaryDirectory(prefix='wros-firmware-bad-hash-') as tmp:
             self._stage_firmware_update(Path(tmp), target_missing=('ath9k_htc',), tamper=True)
+
+    def test_staging_refuses_to_drop_required_early_firmware(self):
+        with tempfile.TemporaryDirectory(prefix='wros-firmware-early-') as tmp:
+            root = Path(tmp)
+            got, paths, online, cache, _, _, _ = self._firmware_update(
+                root, running=('old_early',), target_missing=('old_early',), early=('old_early',))
+            state = dict(state_dir=root / 'state', trigger_path=root / 'system-update', gcroots_dir=root / 'gcroots')
+            review = self.engine.review_bundle(got['path'], state_dir=state['state_dir'], **paths)
+            with self.assertRaisesRegex(ValueError, 'required early-boot firmware: old_early'):
+                self.engine.stage_update(got['path'], review['review_id'], allowed_prefixes=(str(root),),
+                                         download_cache=cache, **online, **paths, **state)
+            self.assertFalse(os.path.lexists(state['trigger_path']))
 
     def test_staging_requires_real_cache_directories(self):
         for firmware in (False, True):

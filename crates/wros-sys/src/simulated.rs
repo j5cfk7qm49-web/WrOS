@@ -81,6 +81,7 @@ impl Default for Simulated {
                 unconfigured_packages: vec![],
                 staged_update: false,
                 staged_packages: vec![],
+                firmware_missing: vec![],
                 update_state: UpdateState::Idle,
                 previous_version: None,
                 probation: false,
@@ -501,6 +502,7 @@ impl Backend for Simulated {
                     review_id,
                     packages: review.packages.len(),
                     restart_required: !self.staged_live,
+                    firmware_missing: Vec::new(),
                 }))
             }
             Request::VerifyUpdateBundle { bundle_dir } => {
@@ -541,6 +543,7 @@ impl Backend for Simulated {
                     review_id: "0".repeat(64),
                     packages: 1,
                     restart_required: true,
+                    firmware_missing: Vec::new(),
                 }))
             }
             Request::ReportUpdateReady => {

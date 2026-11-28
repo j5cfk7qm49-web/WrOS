@@ -158,12 +158,18 @@ class Store(_base.Store):
             target = previous_generation(DEFAULT_PROFILE)
         except (OSError, ValueError):
             target = None
-        if target is None:
-            return
         try:
             status = json.loads(read_regular_bytes(self.status_path, 262144).decode('utf-8'))
-            if isinstance(status, dict) and status.get('previous_version') != target[2]:
+            if not isinstance(status, dict):
+                return
+            before = status.copy()
+            if target is not None:
                 status['previous_version'] = target[2]
+            if status.get('update_state') == 'staged':
+                latest = next(reversed(self.records() if records is None else records), {})
+                if latest.get('transaction_id') == status.get('transaction_id') and latest.get('firmware_missing'):
+                    status['firmware_missing'] = sorted(firmware_names(latest, 'firmware_missing'))
+            if status != before:
                 atomic_write(self.status_path, json_bytes(status), mode=0o644, dir_mode=0o755)
         except (OSError, ValueError):
             pass  # best effort, as the base publish is
@@ -858,6 +864,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
                 firmware_missing = prepare_update_firmware(
                     source, partial, raw['closure'], store_dir=store_dir, run=run,
                     base_url=base_url if online else None, opener=opener)
+                target = Path(store_dir) / Path(manifest['toplevel']).name
+                require_early_firmware(firmware_missing, Path(current_system), target)
             if os.path.lexists(store.staged):
                 remove_staged(store)
             os.rename(partial, store.staged)
@@ -869,7 +877,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
         try:
             store.append('staged', tx_id, when, packages=labels, review_id=raw['review_id'],
                          signer=raw['fingerprint'], suite=raw['release']['suite'],
-                         date=raw['release']['date'].isoformat(), toplevel=manifest['toplevel'])
+                         date=raw['release']['date'].isoformat(), toplevel=manifest['toplevel'],
+                         firmware_missing=firmware_missing)
             os.symlink(str(store.staged), trigger_path)
             fsync_dir(trigger_path.parent)
         except BaseException:
@@ -1061,6 +1070,19 @@ def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url
 
 def firmware_prefix(closure):
     return 'firmware/' if closure['firmware_subdir'] else ''
+
+
+def require_early_firmware(missing, *systems):
+    if not missing:
+        return
+    required = set()
+    for system in systems:
+        table = system / 'wros-firmware.json'
+        if table.is_file():
+            packages = json.loads(read_regular_bytes(table, LIMIT))['packages']
+            required.update(name for name in missing if packages.get(name, {}).get('initrd') is True)
+    if required:
+        fail(f'This update is missing required early-boot firmware: {", ".join(sorted(required))}')
 
 
 def switch_system_generation(toplevel, *, profile=DEFAULT_PROFILE, live=False, run=None,
@@ -1564,6 +1586,7 @@ def inspect_recovery(mountinfo_text=None, state_dir=DEFAULT_STATE_DIR,
         'unconfigured_packages': [],
         'staged_update': staged_update,
         'staged_packages': staged_packages,
+        'firmware_missing': public.get('firmware_missing', []) if staged_update else [],
         'update_state': update_state,
         'previous_version': prev,
         'probation': public.get('probation') is True,

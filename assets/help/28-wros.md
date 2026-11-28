@@ -77,6 +77,9 @@ To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a U
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. An online update can download
 extra firmware then. Once it's staged, you can restart offline.
+If the staged update lists missing firmware, those devices may stop working.
+WrOS waits for you to choose whether to restart or cancel. An update that lacks
+firmware this laptop needs early in startup can't be staged.
 Each installed version keeps its own firmware. **Go back to** `<version>` starts
 the previous version with the firmware it had before. If WrOS can't rebuild its
 startup firmware, it keeps the existing boot menu. The repair controls under **Recovery status,

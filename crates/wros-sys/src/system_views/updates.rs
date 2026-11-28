@@ -59,6 +59,8 @@ pub fn recovery_status(output: &str) -> Result<RecoveryInfo> {
         unconfigured_packages: Vec<String>,
         staged_update: bool,
         staged_packages: Vec<String>,
+        #[serde(default)]
+        firmware_missing: Vec<String>,
         update_state: UpdateState,
         #[serde(default)]
         previous_version: Option<String>,
@@ -90,6 +92,12 @@ pub fn recovery_status(output: &str) -> Result<RecoveryInfo> {
     for pkg in &raw.staged_packages {
         label(pkg)?;
     }
+    ensure!(
+        raw.firmware_missing
+            .iter()
+            .all(|name| firmware_package_name(name)),
+        "invalid missing firmware package name"
+    );
     Ok(RecoveryInfo {
         root_filesystem: raw.root_filesystem,
         root_device: raw.root_device,
@@ -100,6 +108,7 @@ pub fn recovery_status(output: &str) -> Result<RecoveryInfo> {
         unconfigured_packages: raw.unconfigured_packages,
         staged_update: raw.staged_update,
         staged_packages: raw.staged_packages,
+        firmware_missing: raw.firmware_missing,
         update_state: raw.update_state,
         previous_version: match raw.previous_version {
             Some(version) => {
@@ -349,6 +358,7 @@ pub fn update_staged(output: &str, expected_review_id: &str) -> Result<UpdateSta
         review_id: raw.review_id,
         packages: raw.packages,
         restart_required: raw.restart_required,
+        firmware_missing: raw.firmware_missing,
     })
 }
 
@@ -386,6 +396,7 @@ pub fn update_gone_back(output: &str) -> Result<UpdateStaged> {
         review_id: raw.review_id,
         packages: raw.packages,
         restart_required: raw.restart_required,
+        firmware_missing: Vec::new(),
     })
 }
 
