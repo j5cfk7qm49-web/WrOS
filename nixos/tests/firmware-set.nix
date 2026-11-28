@@ -131,8 +131,9 @@ pkgs.testers.runNixOSTest {
           echo 'Origin: WrOS'
           echo 'Label: WrOS NixOS updates'
           echo 'Suite: wros-nixos-updates'
-          echo "Date: $(date -uR)"
-          echo "Valid-Until: $(date -uR -d '+14 days')"
+          # The rc32 test driver also uses a fixed clock, so cached fixtures stay valid.
+          echo 'Date: Sun, 01 Jan 2040 00:00:00 +0000'
+          echo 'Valid-Until: Sun, 15 Jan 2040 00:00:00 +0000'
           echo 'Architectures: amd64'
           echo 'SHA256:'
           echo " $hash $size closure-manifest.json"
@@ -187,7 +188,10 @@ pkgs.testers.runNixOSTest {
         installed.copy_from_host("${./rc32-stage.py}", "/srv/rc32-stage.py")
         installed.succeed("systemd-run --unit channel -p WorkingDirectory=/srv/rc33-channel python3 -m http.server 8000 --bind 127.0.0.1")
         installed.wait_for_open_port(8000)
-        installed.succeed("python3 -I /srv/rc32-stage.py /srv/rc32/nixos/scripts/wros-update-engine.py http://127.0.0.1:8000/")
+        installed.succeed(
+            "python3 -I /srv/rc32-stage.py /srv/rc32/nixos/scripts/wros-update-engine.py "
+            "http://127.0.0.1:8000/ 2040-01-02T00:00:00+00:00"
+        )
         installed.succeed("journalctl -u channel | grep -F 'GET /upstream/nar/'")
         installed.succeed(f"test -f {second_set}/packages.json")
         installed.shutdown()
