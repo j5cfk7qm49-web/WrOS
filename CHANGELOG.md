@@ -11,6 +11,20 @@
   Firmware for a new device*. WrOS looks for matching firmware on the update
   site or on a WrOS USB stick when you're offline.
 
+**Also in rc33**
+
+- On WrOS's own screen the pointer moves a pixel at a time with your hand
+  instead of jumping from cell to cell (#176).
+- If an update's download stops partway, choose *Check for WrOS updates* again
+  and it carries on where it stopped. Short drops are retried on their own
+  (#179).
+- *Power › Lock* locks straight away, and unlocking brings you back where you
+  were (#181).
+- The W r O S tiles and the ⏻ Power tile keep their pictures after you open
+  another project (#182).
+- The *Taught words* list explains how a word gets there when it's empty, and
+  citations accept pages written with commas, like `12, 15`.
+
 ## 0.1.0~rc32 · Where your project is kept, a copy in one file, Grimoire 0.9
 
 WrOS's writing app now includes Grimoire 0.8 and 0.9.
