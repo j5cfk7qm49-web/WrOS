@@ -30,6 +30,7 @@ CREATABLE_DIRS = {SETS.parent, SETS, ROOTS, LIB}
 FIRMWARE = Path('lib/firmware')
 STORE_NAME = re.compile(r'[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+?=-]+')
 PACKAGE_NAME = re.compile(r'[a-z0-9]+(?:[-_][a-z0-9]+)*')
+GEMINI_LAKE_GRAPHICS = ('pci:v00008086d00003184', 'pci:v00008086d00003185')
 MIN_BOOT_FREE = 64 * 1024 * 1024
 
 
@@ -119,7 +120,7 @@ def hardware_modules(sys_root, modules_root):
         versions = [path.name for path in (modules_root / 'lib/modules').iterdir() if path.is_dir()]
     except OSError:
         versions = []
-    modules = set()
+    modules = {}
     unknown = set()
     for alias in sorted(aliases):
         names = []
@@ -135,17 +136,18 @@ def hardware_modules(sys_root, modules_root):
             except (OSError, UnicodeError, subprocess.TimeoutExpired):
                 pass
         if names:
-            modules.update(names)
+            for name in names:
+                modules.setdefault(name.replace('-', '_'), set()).add(alias)
         else:
             unknown.add(alias)
     try:
         for line in (sys_root / 'proc/modules').read_text().splitlines():
             fields = line.split()
             if fields:
-                modules.add(fields[0])
+                modules.setdefault(fields[0].replace('-', '_'), set())
     except (OSError, UnicodeError):
         pass
-    return {name.replace('-', '_') for name in modules}, unknown
+    return modules, unknown
 
 
 def exchange(source, target):
@@ -288,7 +290,12 @@ class Firmware:
             for module in entry['modules']:
                 by_module.setdefault(module.replace('-', '_'), []).append(name)
         selected = set()
-        for module in modules & by_module.keys():
+        for module in modules.keys() & by_module.keys():
+            if module == 'i915' and 'i915-glk' in by_module[module]:
+                aliases = modules[module]
+                gemini_lake = aliases and all(alias.startswith(GEMINI_LAKE_GRAPHICS) for alias in aliases)
+                selected.add('i915-glk' if gemini_lake else 'i915')
+                continue
             selected.add(max(by_module[module], key=lambda name: (
                 name in running, self.in_store(packages[name]), packages[name]['nar_size'], name,
             )))

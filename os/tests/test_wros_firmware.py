@@ -20,7 +20,9 @@ PROFILE = Path('/nix/var/nix/profiles/system')
 CURRENT = Path('/run/current-system')
 BOOTED = Path('/run/booted-system')
 OUT = Path('/boot/initrd-secrets')
-ALIASES = ('pci:v00001234d00000001', 'usb:v1234p0002', 'pci:v00001234d00000003')
+TIGER_LAKE = 'pci:v00008086d00009A49'
+GEMINI_LAKE = ('pci:v00008086d00003184', 'pci:v00008086d00003185')
+ALIASES = (TIGER_LAKE, 'usb:v1234p0002', 'pci:v00001234d00000003')
 
 
 def store(name):
@@ -63,10 +65,12 @@ class FirmwareTests(unittest.TestCase):
         version.mkdir(parents=True)
         # kmod reads depmod's binary indices. Generate those and the text fixtures
         # from tiny objects with just a module alias, without a running kernel build.
-        for module, alias in zip(('i915', 'btusb'), ALIASES):
+        for module, aliases in (('i915', (TIGER_LAKE, *GEMINI_LAKE)), ('btusb', (ALIASES[1],))):
             subprocess.run(
                 ['cc', '-x', 'c', '-c', '-o', version / f'{module}.ko', '-'],
-                input=f'const char alias[] __attribute__((section(".modinfo"))) = "alias={alias}*";',
+                input='\n'.join(
+                    f'const char alias_{index}[] __attribute__((section(".modinfo"))) = "alias={alias}*";'
+                    for index, alias in enumerate(aliases)),
                 text=True, check=True, capture_output=True,
             )
         for name in ('modules.order', 'modules.builtin', 'modules.builtin.modinfo'):
@@ -140,21 +144,24 @@ class FirmwareTests(unittest.TestCase):
         result = self.run_tool('detect', '--system', self.new)
         self.assertEqual(result['unknown'], [ALIASES[2]])
 
-    def test_a_module_two_packages_share_picks_one(self):
+    def test_tiger_lake_needs_full_i915_even_if_only_the_seed_is_installed(self):
+        shutil.rmtree(self.disk(self.packages['i915']['store_path']))
         self.assertEqual(self.run_tool('detect', '--system', self.new)['packages'],
                          ['bt-intel', 'i915', 'rtw88'])
-        full = self.disk(self.packages['i915']['store_path'])
-        full.rename(full.with_name('full-i915-offline'))
-        self.assertEqual(self.run_tool('detect', '--system', self.new)['packages'],
-                         ['bt-intel', 'i915-glk', 'rtw88'])
-        shutil.rmtree(self.disk(self.packages['i915-glk']['store_path']))
+        self.assertEqual(self.run_tool('ensure', self.new)['missing'], ['i915'])
+
+    def test_gemini_lake_uses_the_trimmed_i915_seed(self):
+        for alias in GEMINI_LAKE:
+            with self.subTest(alias=alias):
+                self.disk('/sys/bus/test/devices/0/modalias').write_text(alias + '\n')
+                self.assertEqual(self.run_tool('detect', '--system', self.new)['packages'],
+                                 ['bt-intel', 'i915-glk', 'rtw88'])
+        self.assertEqual(self.run_tool('ensure', self.new)['packages'], ['bt-intel', 'i915-glk', 'rtw88'])
+
+    def test_i915_uses_the_full_package_for_mixed_graphics_devices(self):
+        self.disk('/sys/bus/test/devices/2/modalias').write_text(GEMINI_LAKE[0] + '\n')
         self.assertEqual(self.run_tool('detect', '--system', self.new)['packages'],
                          ['bt-intel', 'i915', 'rtw88'])
-        self.package('i915-glk', ['i915'], 'intel/glk.bin', early=True)
-        self.run_tool('ensure', self.old)
-        full.with_name('full-i915-offline').rename(full)
-        self.assertEqual(self.run_tool('detect', '--system', self.new)['packages'],
-                         ['bt-intel', 'i915-glk', 'rtw88'])
 
     def test_ensure_keeps_the_running_sets_packages(self):
         self.run_tool('ensure', self.old, '--add', 'sof')

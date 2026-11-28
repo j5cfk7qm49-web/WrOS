@@ -96,9 +96,11 @@
   - `detect --system <toplevel> [--sys-root /] [--modules <dir>]` → `{"packages": [...], "unknown": [...]}`. It reads every `<sys-root>/sys/bus/*/devices/*/modalias`, resolves each with `modprobe -d <modules root> -S <kernel version> --resolve-alias`, adds `<sys-root>/proc/modules`' names, and maps module names to packages through the table. The kernel version and modules root come from `<toplevel>/kernel-modules/lib/modules/*`.
   - **Packages that share a module** (`i915` and the Stream's trimmed `i915-glk` both map from
     `i915`): a module picks exactly one of them. Prefer one already in the running set; else
-    the largest (by `nar_size`) present in the store; else the largest. So the Stream keeps
-    i915-glk (its seed), and a new Intel laptop installed from the ISO gets the full i915. Test:
-    `test_a_module_two_packages_share_picks_one`.
+    the largest (by `nar_size`) present in the store; else the largest. For `i915`, use the
+    trimmed `i915-glk` seed only when all detected `i915` aliases are Intel Gemini Lake graphics
+    (PCI IDs `8086:3184` or `8086:3185`). Otherwise use full `i915`, regardless of the running
+    set or store contents. Tests cover Tiger Lake with only the seed available, both Gemini
+    Lake IDs, and mixed graphics devices.
   - `ensure <toplevel> [--add NAME…]` writes the folder and GC roots for that generation. It unions the detected names, `--add`, and the names in the running and target generations' `packages.json` files. It uses packages present in the store and reports `missing`. It builds a `.new-<generation>` folder and swaps it with the existing folder using `renameat2(RENAME_EXCHANGE)`. It uses plain rename when there is no existing folder. It never leaves an emptier set.
   - `initrd <toplevel> <out-file>` writes an uncompressed `newc` cpio of that generation's folder, for `initrd: true` packages only, at `wros-firmware/<file>` with symlinks resolved. It refuses if the file's filesystem would drop below 64 MiB free. With no folder, it runs `ensure` first.
   - `link <toplevel>` points `/lib/firmware` at that generation's folder (creating `/lib` if missing; replacing only a symlink it owns; refusing a real directory). With no folder, it runs `ensure` first.
