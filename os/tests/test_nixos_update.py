@@ -677,7 +677,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
             with mock.patch.object(self.engine, 'RETRY_PAUSE', 0):
                 with self.assertRaisesRegex(ValueError, 'failed SHA-256'):
                     stage()
-            self.assertFalse(state['trigger_path'].exists())
+            self.assertFalse(os.path.lexists(state['trigger_path']))
             package = closure['firmware']['ath9k-htc']['store_path']
             self.assertFalse(any(package in cmd for cmd in commands))
             return
