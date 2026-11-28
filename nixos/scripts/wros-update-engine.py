@@ -2164,7 +2164,7 @@ def add_device_firmware(*, base_url=ONLINE_URL, cache=FIRMWARE_CACHE, now=None,
             fail('Finish or cancel the staged update before adding device firmware.')
         download = []
         offline = False
-        if needed:
+        if absent:
             try:
                 inrelease, _, closure = read_online_manifest(
                     base_url, now, resolve_trust_anchor(keyring), resolve_trust_anchor(signers),
@@ -2172,17 +2172,17 @@ def add_device_firmware(*, base_url=ONLINE_URL, cache=FIRMWARE_CACHE, now=None,
             except FIRMWARE_CONNECTION_ERRORS:
                 offline = True
             else:
-                channel = {name: closure['firmware'].get(name.replace('_', '-')) for name in needed}
+                channel = {name: closure['firmware'].get(name.replace('_', '-')) for name in absent}
                 different = sorted(name for name, package in channel.items()
                                    if package is not None and package['store_path'] != paths[name])
                 if different:
                     return {'status': 'update-first', 'packages': different}
                 # Seed firmware may be listed with no extra files because it ships in the system.
                 unavailable = sorted(name for name, package in channel.items()
-                                     if package is None or (name in absent and not package['files']))
+                                     if package is None or not package['files'])
                 if unavailable:
                     return {'status': 'not-in-channel', 'packages': unavailable}
-                download = [channel[name] for name in sorted(needed & absent)]
+                download = [channel[name] for name in sorted(absent)]
 
         # GRUB makes the system passed to `boot` its default entry.
         if toplevel != current_toplevel(profile):

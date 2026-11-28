@@ -349,7 +349,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
                  for name, package in packages.items()}
         table['unlisted'] = {'store_path': '/nix/store/' + 'e' * 32 + '-unlisted'}
         if different is not None:
-            table[different]['store_path'] = '/nix/store/' + 'e' * 32 + '-previous-firmware'
+            table[different]['store_path'] = '/nix/store/' + 'h' * 32 + '-previous-firmware'
         store = root / 'store'
         if stick:
             for name in ('rtw88', 'ath9k_htc'):
@@ -593,6 +593,15 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(invoke(), {'status': 'update-first', 'packages': ['rtw88']})
             self.assertEqual(asked, ['InRelease', 'closure-manifest.json'])
             self.assertEqual([cmd[1] for cmd in commands], ['detect'])
+
+    def test_firmware_uses_the_running_systems_package_from_the_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            invoke, asked, commands, packages, _ = self._device_firmware(
+                Path(tmp), detected=('rtw88', 'ath9k_htc'), present=('rtw88',), different='rtw88')
+            self.assertEqual(invoke(), {'status': 'added', 'packages': ['ath9k_htc', 'rtw88']})
+            self.assertCountEqual(asked, ['InRelease', 'closure-manifest.json', 'cache/nix-cache-info',
+                                          *(f['path'] for f in packages['ath9k-htc']['files'])])
+            self.assertEqual([cmd[1] for cmd in commands if cmd[0] != 'nix'], ['detect', 'ensure', 'boot'])
 
     def test_firmware_verb_reports_packages_absent_from_the_channel(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
