@@ -445,6 +445,7 @@ def parse_closure_manifest(raw_bytes):
         'thin': bool(manifest.get('thin', False)),
         'cache_files': cleaned_files,
         'firmware': cleaned_firmware,
+        'firmware_subdir': manifest.get('firmware_subdir') is True,
     }
 
 
@@ -520,7 +521,7 @@ def verify_cache_file(path, item):
 
 
 def verify_closure_archives(bundle_root, closure, *, store_dir=Path('/nix/store'), allow_skipped_present=False,
-                            allow_upstream_missing=False):
+                            allow_upstream_missing=False, firmware_prefix=''):
     """Verify every binary-cache file (.narinfo, .nar.zst, nix-cache-info) against the signed manifest BEFORE import."""
     bundle_root = Path(bundle_root)
     if bundle_root.is_symlink() or not bundle_root.is_dir():
@@ -544,17 +545,19 @@ def verify_closure_archives(bundle_root, closure, *, store_dir=Path('/nix/store'
         expected_rels.add(rel)
     for package in closure['firmware'].values():
         for item in package['files']:
-            rel = item['path']
+            rel = firmware_prefix + item['path']
             if os.path.lexists(bundle_root / rel):
                 verify_cache_file(bundle_root / rel, item)
                 expected_rels.add(rel)
-    cache_dir = bundle_root / 'cache'
-    if cache_dir.is_dir():
-        for extra in sorted(cache_dir.rglob('*')):
-            if extra.is_file() or extra.is_symlink():
-                rel = extra.relative_to(bundle_root).as_posix()
-                if rel not in expected_rels:
-                    fail(f'unindexed file refused in binary cache: {rel}')
+    cache_paths = ('cache', firmware_prefix + 'cache') if firmware_prefix else ('cache',)
+    for cache_path in cache_paths:
+        cache_dir = bundle_root / cache_path
+        if cache_dir.is_dir():
+            for extra in sorted(cache_dir.rglob('*')):
+                if extra.is_file() or extra.is_symlink():
+                    rel = extra.relative_to(bundle_root).as_posix()
+                    if rel not in expected_rels:
+                        fail(f'unindexed file refused in binary cache: {rel}')
 
 
 def verify_open_nixos_bundle(bundle_dir, *, keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
@@ -592,7 +595,7 @@ def verify_open_nixos_bundle(bundle_dir, *, keyring=DEFAULT_KEYRING, signers=DEF
     closure = parse_closure_manifest(manifest_raw)
     verify_closure_archives(
         bundle_dir, closure, store_dir=store_dir, allow_skipped_present=allow_skipped_present,
-        allow_upstream_missing=allow_upstream_missing)
+        allow_upstream_missing=allow_upstream_missing, firmware_prefix=firmware_prefix(closure))
     installed_ver = current_installed_version(version_file=version_file, current_system=current_system)
     action = 'install'
     if installed_ver is not None:
@@ -1028,6 +1031,10 @@ def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url
     """Finish firmware while staging can reach the channel. Apply at boot stays offline."""
     import_verified_closure(staged, closure, run=run, store_dir=store_dir)
     firmware = closure['firmware']
+    prefix = firmware_prefix(closure)
+    source /= prefix
+    if base_url is not None:
+        base_url += prefix
     # An online download contains only the firmware fetch selected. A full offline bundle
     # carries every package, so let target detection choose from it below.
     if base_url is not None:
@@ -1050,6 +1057,10 @@ def prepare_update_firmware(source, staged, closure, *, store_dir, run, base_url
         import_update_firmware(source, staged, [firmware[name] for name in sorted(listed)],
                                store_dir=store_dir, run=run, base_url=base_url, opener=opener)
         attempted |= listed
+
+
+def firmware_prefix(closure):
+    return 'firmware/' if closure['firmware_subdir'] else ''
 
 
 def switch_system_generation(toplevel, *, profile=DEFAULT_PROFILE, live=False, run=None,
@@ -1792,7 +1803,11 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
         for old in cache.glob('.partial-*'):
             if old != partial and stat.S_ISDIR(old.lstat().st_mode):
                 shutil.rmtree(old)
-        for directory in (partial, partial / 'cache', partial / 'cache/nar'):
+        prefix = firmware_prefix(closure)
+        directories = [partial, partial / 'cache', partial / 'cache/nar']
+        if prefix:
+            directories.extend(partial / (prefix + name) for name in ('', 'cache', 'cache/nar'))
+        for directory in directories:
             _make_fetch_dir(directory)
 
         total = done = 0
@@ -1803,10 +1818,10 @@ def fetch_online(*, base_url=ONLINE_URL, cache=ONLINE_CACHE, now=None,
             wanted = {name.replace('_', '-') for name in names}
             for name, package in closure['firmware'].items():
                 if name in wanted and not store_has_path(package['store_path'], store_dir):
-                    files.extend(package['files'])
+                    files.extend(item | {'path': prefix + item['path']} for item in package['files'])
                     continue
                 for item in package['files']:
-                    path = partial / item['path']
+                    path = partial / (prefix + item['path'])
                     path.unlink(missing_ok=True)
                     path.with_name(path.name + '.part').unlink(missing_ok=True)
         for item in files:
@@ -1917,7 +1932,8 @@ def download_device_firmware(cache, inrelease, closure, packages, *, base_url, o
             downloads.append(item)
     require_free_space(cache, needed_bytes)
     for item in downloads:
-        http_stream_to_file(base_url + item['path'], partial / item['path'], item['size'], item['sha256'],
+        prefix = '' if item is info else firmware_prefix(closure)
+        http_stream_to_file(base_url + prefix + item['path'], partial / item['path'], item['size'], item['sha256'],
                             opener=opener)
     for item in files:
         verify_cache_file(partial / item['path'], item)

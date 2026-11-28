@@ -31,6 +31,7 @@ Built by [`nixos/pkgs/update-bundle.nix`](../nixos/pkgs/update-bundle.nix) or [`
     <store-hash>.narinfo        # One .narinfo per store path in the bundle
     nar/
       <file-hash>.nar.zst       # Zstandard-compressed NAR archive referenced by the .narinfo
+  firmware/cache/               # Optional firmware's .narinfo and nar/ entries in signed bundles
 ```
 
 - **Full vs. delta bundles (`U5`)**:
@@ -42,8 +43,9 @@ Built by [`nixos/pkgs/update-bundle.nix`](../nixos/pkgs/update-bundle.nix) or [`
   and the package's `files`, with the cache paths, SHA-256 hashes and sizes of
   its `.narinfo` and compressed NAR. The HP Stream seed entries have empty
   `files` lists because their files are indexed in `cache_files` for older
-  updaters. Both the delta and thin bundles retain the firmware cache files
-  for hosting on Pages.
+  updaters. The signed `firmware_subdir` flag places optional firmware files
+  under `firmware/cache/` so rc32 can read the system cache on an rc33 stick.
+  Full, delta and thin bundles retain those files for firmware-aware updaters.
 
 ## 3. Pre-import verification & import through Nix (`U2`)
 

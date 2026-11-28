@@ -326,10 +326,11 @@ def check_firmware_files(staging, closure):
     for name, package in closure['firmware'].items():
         files = package['files']
         listed = {item['path']: item for item in files} if files else system_files
+        root = staging / 'firmware' if files and closure['firmware_subdir'] else staging
         narinfo = store_narinfo_path(package['store_path'])
         if narinfo not in listed or listed[narinfo]['url'] is not None:
             raise BuildError(f'firmware package {name} lacks its local .narinfo')
-        info = narinfo_fields((staging / narinfo).read_text(encoding='utf-8'))
+        info = narinfo_fields((root / narinfo).read_text(encoding='utf-8'))
         archive = 'cache/' + info.get('URL', '')
         if info.get('StorePath') != package['store_path'] or archive not in listed:
             raise BuildError(f'firmware package {name} lacks its archive or has the wrong store path')
@@ -337,11 +338,23 @@ def check_firmware_files(staging, closure):
             rel = item['path']
             if item['url'] is not None:
                 raise BuildError(f'firmware file {rel} must be hosted in the bundle')
-            check_firmware_size(rel, (staging / rel).stat().st_size)
+            check_firmware_size(rel, (root / rel).stat().st_size)
             if files:
-                actual = cache_file_entry(staging, rel, item['store_path'])
+                actual = cache_file_entry(root, rel, item['store_path'])
                 if actual['sha256'] != item['sha256'] or actual['size'] != item['size']:
                     raise BuildError(f'firmware file {rel} does not match its manifest hash or size')
+
+
+def separate_firmware_cache(staging, manifest):
+    """Keep the optional files outside cache/, which pre-firmware updaters scan."""
+    if manifest.get('firmware_subdir') is True:
+        return
+    files = [item['path'] for package in manifest.get('firmware', {}).values() for item in package['files']]
+    if files:
+        (staging / 'firmware/cache/nar').mkdir(parents=True)
+        for rel in files:
+            (staging / rel).rename(staging / 'firmware' / rel)
+        manifest['firmware_subdir'] = True
 
 
 def load_engine():
@@ -478,9 +491,9 @@ def build(args):
         engine.parse_closure_manifest(manifest_path.read_bytes())
         upstream_files = Path(tempfile.mkdtemp(prefix='wros-nixos-upstream-'))
         manifest_data = prepare_manifest(staging, args, upstream_files)
-        if args.thin or (args.baseline_store_paths is not None and args.baseline_toplevel is not None):
-            manifest_path.write_text(json.dumps(manifest_data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        manifest_bytes = manifest_path.read_bytes()
+        separate_firmware_cache(staging, manifest_data)
+        manifest_bytes = (json.dumps(manifest_data, indent=2, sort_keys=True) + '\n').encode()
+        manifest_path.write_bytes(manifest_bytes)
         closure = engine.parse_closure_manifest(manifest_bytes)
         check_firmware_files(staging, closure)
         release = (
@@ -506,7 +519,8 @@ def build(args):
             engine._base.TRUSTED_UID = os.geteuid()
             # Check the cache a laptop fetches for the system update, including upstream files.
             # The optional firmware files were checked separately before signing.
-            optional_firmware = {staging / item['path'] for package in closure['firmware'].values()
+            optional_firmware = {staging / engine.firmware_prefix(closure) / item['path']
+                                 for package in closure['firmware'].values()
                                  for item in package['files']}
             whole = Path(check) / 'whole'
             shutil.copytree(staging, whole, ignore=lambda directory, names: [

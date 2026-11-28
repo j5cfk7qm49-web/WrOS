@@ -4,13 +4,16 @@ rc15 first went out with an archive missing: sudo.pam (new in rc15) and passwd.p
 rc14) have identical contents, so they share one .nar.zst, which the manifest credited to
 passwd.pam; the delta dropped it, and the laptop's update failed at the restart that installs it.
 """
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
 import lzma
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -355,7 +358,8 @@ class Firmware(unittest.TestCase):
         self.assertEqual([call.args[0] for call in fetch.call_args_list], list(remote))
         self.assertFalse((output / 'cache/nar/gone.nar.zst').exists())
         self.assertFalse((output / 'cache/nar/shared.nar.zst').exists())
-        self.assertTrue(all((output / rel).is_file() for rel in self.driver_files | self.seed_files))
+        self.assertTrue(all((output / 'firmware' / rel).is_file() for rel in self.driver_files))
+        self.assertTrue(all((output / rel).is_file() for rel in self.seed_files))
         signed = json.loads((output / 'closure-manifest.json').read_text())
         self.assertTrue(signed['thin'])
         self.assertEqual(signed['firmware'], manifest['firmware'])
@@ -367,6 +371,66 @@ class Firmware(unittest.TestCase):
             stream.truncate(95_000_001)
         with self.assertRaisesRegex(tool.BuildError, 'ath9k.*95 MB'):
             self.collect()
+
+    def test_the_shipped_rc32_engine_can_apply_the_signed_full_usb_bundle(self):
+        # Reproduce with git archive v0.1.0-rc32 nixos/scripts/wros-update-engine.py
+        # os/scripts/wros-update-engine.py. The Nix Python suite has no checkout history.
+        old_tree = self.root / 'rc32'
+        with tarfile.open(Path(__file__).with_name('rc32-update-engines.tar.gz')) as archive:
+            archive.extractall(old_tree, filter='data')
+        base = old_tree / 'os/scripts/wros-update-engine.py'
+        base.write_text(base.read_text().replace('/usr/bin/gpgv', shutil.which('gpgv')))
+        spec = importlib.util.spec_from_file_location('rc32_engine', old_tree / 'nixos/scripts/wros-update-engine.py')
+        engine = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(engine)
+        engine.TRUSTED_UID = engine._base.TRUSTED_UID = os.geteuid()
+
+        keys = ROOT / 'nixos/tests/keys'
+        fingerprint = (keys / 'update-signers').read_text().strip()
+        home = self.root / 'gnupg'
+        home.mkdir(mode=0o700)
+        subprocess.run(['gpg', '--batch', '--homedir', str(home), '--import',
+                        str(keys / 'test-signer.sec.asc')], check=True, capture_output=True)
+        (self.staging / 'closure-manifest.json').write_text(json.dumps(self.collect()))
+        output = self.root / 'usb'
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        args = tool.parse_args([str(self.staging), '--out', str(output), '--gnupg-home', str(home),
+                                '--key-id', fingerprint, '--expect-fingerprint', fingerprint, '--date', now.isoformat()])
+        with mock.patch.dict(tool.ENV, PATH=os.environ['PATH']):
+            tool.build(args)
+        version = self.root / 'version'
+        version.write_text('0.1.0~rc32\n')
+        store = self.root / 'store'
+        store.mkdir()
+        paths = dict(keyring=keys / 'wros-archive-keyring.gpg', signers=keys / 'update-signers',
+                     now=now + timedelta(minutes=1), current_system=self.root / 'current-system',
+                     store_dir=store, state_dir=self.root / 'state')
+        modern = tool.load_engine()
+        modern.TRUSTED_UID = modern._base.TRUSTED_UID = os.geteuid()
+        self.assertTrue(modern.verify_bundle(output, version_file=version,
+                                            **{k: v for k, v in paths.items() if k != 'state_dir'})['verified'])
+        review = engine.review_bundle(output, version_file=version, **paths)
+        self.assertEqual(review['packages'][0]['to_version'], '0.1.0~rc33')
+        state = dict(trigger_path=self.root / 'system-update', gcroots_dir=self.root / 'gcroots')
+        staged = engine.stage_update(output, review['review_id'], allowed_prefixes=(str(self.root),),
+                                     version_file=version, **paths, **state)
+        self.assertEqual(staged['status'], 'staged')
+        copied = []
+
+        def run(cmd):
+            if cmd[0] == 'nix' and 'copy' in cmd:
+                for arg in cmd:
+                    if arg.startswith('/nix/store/'):
+                        copied.append(arg)
+                        (store / Path(arg).name).mkdir()
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+        applied = engine.execute_offline_boot_transaction(profile=self.root / 'profile', runner=run,
+                                                         **paths, **state)
+        self.assertEqual(applied['status'], 'completed')
+        self.assertIn(self.SEED, copied)
+        self.assertNotIn(self.DRIVER, copied)
+        self.assertTrue(all((output / 'firmware' / rel).is_file() for rel in self.driver_files))
 
 
 if __name__ == '__main__':

@@ -73,6 +73,7 @@ and capacity. Open Settings › Updates and recovery › Updates.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
 update bundle by path** for an offline NixOS update bundle. If the download stops
 partway, choose **Check for WrOS updates** again to carry on where it stopped.
+To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. An online update can download
 extra firmware then. Once it's staged, you can restart offline.
