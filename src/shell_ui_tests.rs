@@ -3655,6 +3655,29 @@ fn back_up_stage_and_restart_carries_on_while_the_writer_looks_elsewhere() {
 }
 
 #[test]
+fn firmware_waits_until_backup_then_stage_finishes() {
+    let mut desk = Desk::open(book("firmware-waits-for-update", true), 100, 30);
+    let world = UpdateWorld::install(&mut desk);
+    system_panel(&mut desk, 5);
+    wait_system(&mut desk);
+    reach_confirm(&mut desk);
+    set_backup(&mut desk, true, false);
+    desk.choose("Back up, then stage");
+    desk.app.deck.shell.backup.job = Some(crate::backup_service::Job::running_for_test(None));
+    close_all(&mut desk);
+    system_panel(&mut desk, 5);
+    wait_system(&mut desk);
+    desk.key(KeyCode::Home);
+    desk.choose("Firmware for a new device");
+    assert!(!desk.app.deck.busy);
+    assert!(desk.shows("Firmware can be added after the update backup and staging finish."));
+    assert_eq!(world.count(|r| *r == Request::AddDeviceFirmware), 0);
+    backup_answers(&mut desk, Ok(true));
+    wait_chain(&mut desk);
+    assert_eq!(world.stages().len(), 1);
+}
+
+#[test]
 #[cfg(unix)]
 fn power_restarts_only_the_writing_app_once_nothing_is_running() {
     let mut desk = Desk::open(book("restart-app", true), 80, 24);

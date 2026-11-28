@@ -185,6 +185,11 @@ pub(super) fn updates_panel(app: &App) -> Vec<Entry> {
             "Firmware for a new device",
             Choice::AddDeviceFirmware,
         ));
+        if app.deck.shell.update_flow.chain.is_some() {
+            rows.push(info(
+                "Firmware can be added after the update backup and staging finish.",
+            ));
+        }
     }
     rows.extend([
         Entry::new(
@@ -746,6 +751,12 @@ impl App {
         self.deck.request(Request::FetchOnlineUpdate);
     }
     pub(super) fn add_device_firmware(&mut self) {
+        if self.deck.shell.update_flow.chain.is_some() {
+            self.update_notice(
+                "Wait for the update backup and staging to finish before adding device firmware.",
+            );
+            return;
+        }
         if self.deck.busy {
             self.update_notice("A system request is still running. Wait for it, then try again.");
             return;
