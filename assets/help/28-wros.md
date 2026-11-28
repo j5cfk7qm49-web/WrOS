@@ -92,9 +92,9 @@ preview is not available on NixOS.
 If a new device needs firmware, plug it in. Open **Settings › Updates and recovery
 › Updates** and choose **Firmware for a new device**. WrOS checks what your laptop
 needs and tries the update site if the matching firmware isn't already on this
-laptop. If it can't reach the site or the transfer keeps cutting short, it looks for a WrOS
-USB stick. When you're offline, plug in a stick for the version of WrOS you're
-running before choosing the row. WrOS checks that the firmware on the stick
+laptop. If it can't reach the site or the transfer keeps cutting short, it looks
+for a WrOS USB stick. When you're offline, leave only a stick for the version of
+WrOS you're running plugged in before choosing the row. WrOS checks that the firmware on the stick
 matches your installed version before adding it. When it finishes, unplug the
 device and plug it in again, or restart.
 If WrOS asks you to update first, the system update brings the firmware.

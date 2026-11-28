@@ -1890,7 +1890,7 @@ fn firmware_for_a_new_device_shows_each_result_in_updates() {
         (
             FirmwareStatus::NotOnStick,
             vec!["rtw88"],
-            "This WrOS USB stick doesn't have the matching firmware. Try a stick for this version of WrOS, or connect to the internet.",
+            "This WrOS USB stick doesn't have the matching firmware. Leave only a stick for this version of WrOS plugged in and try again, or connect to the internet.",
         ),
     ] {
         let mut desk = Desk::open(book(&format!("firmware-{status:?}"), true), 140, 30);
