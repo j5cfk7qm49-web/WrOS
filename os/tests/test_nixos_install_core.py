@@ -115,7 +115,8 @@ class InstallOrder(unittest.TestCase):
             'user_password': 'writer-secret-password', 'session_nonce': '0' * 32,
         }
 
-    def install(self, tmp, check_disk, *, detected=(), firmware_paths=None, missing=(), calls=None):
+    def install(self, tmp, check_disk, *, detected=(), firmware_paths=None, missing=(), calls=None,
+                firmware_hash='a' * 64, firmware_size=1024, damaged=False):
         target = Path(tmp) / 'target'
         closure = self.closure(tmp)
         calls = [] if calls is None else calls
@@ -127,8 +128,14 @@ class InstallOrder(unittest.TestCase):
                 (target / 'boot/EFI/BOOT/BOOTX64.EFI').write_bytes(b'grub')
             if argv == ['cat', f'{SYSTEM}/wros-firmware.json']:
                 return json.dumps({'format': 1, 'packages': {
-                    name: {'store_path': path} for name, path in (firmware_paths or {}).items()
+                    name: {'store_path': path, 'nar_sha256': firmware_hash, 'nar_size': firmware_size}
+                    for name, path in (firmware_paths or {}).items()
                 }})
+            if 'path-info' in argv:
+                return json.dumps({path: {'narHash': 'sha256-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=',
+                                          'narSize': 1024} for path in (firmware_paths or {}).values()})
+            if argv[:2] == ['nix-store', '--verify-path'] and damaged:
+                raise ValueError('live store contents are damaged')
             if argv[:2] == ['cryptsetup', 'luksUUID']:
                 return 'luks-uuid'
             return firmware_reply(argv, packages=detected, missing=missing)
@@ -143,12 +150,15 @@ class InstallOrder(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             calls = []
+
+            def run(argv, **_kwargs):
+                calls.append(argv)
+                return firmware_reply(argv)
+
             with self.assertRaisesRegex(ValueError, 'not the disk chosen'):
                 core.install_target(self.params(), target_root=Path(tmp) / 't',
-                                    closure_file=self.closure(tmp),
-                                    runner=lambda argv, **kw: calls.append(argv),
-                                    check_disk=refuse)
-            self.assertEqual(calls, [])
+                                    closure_file=self.closure(tmp), runner=run, check_disk=refuse)
+            self.assertEqual(calls, [[FIRMWARE, 'detect', '--system', SYSTEM]])
 
     def closure(self, tmp):
         path = Path(tmp) / 'closure'
@@ -162,7 +172,7 @@ class InstallOrder(unittest.TestCase):
         self.assertEqual(checked, [('vdb', IDENTITY)])
         self.assertTrue(proof['passed'])
         flat = [' '.join(c) for c in calls]
-        self.assertEqual(calls[0][:2], ['sgdisk', '--zap-all'])
+        self.assertEqual(calls[1][:2], ['sgdisk', '--zap-all'])
         install = next(i for i, c in enumerate(flat) if c.startswith('nixos-install '))
         self.assertIn('--no-bootloader', calls[install])
         useradd = next(i for i, c in enumerate(flat) if ' useradd ' in c)
@@ -192,7 +202,20 @@ class InstallOrder(unittest.TestCase):
                             paths['radeon'], paths['rtw88']])
         ensure = calls.index([FIRMWARE, '--root', str(target), 'ensure', SYSTEM, '--add', 'radeon', 'rtw88'])
         boot = next(i for i, argv in enumerate(calls) if 'switch-to-configuration boot' in ' '.join(argv))
-        self.assertEqual([install, detect, copy, ensure, boot], sorted([install, detect, copy, ensure, boot]))
+        verify = calls.index(['nix-store', '--verify-path', paths['radeon'], paths['rtw88']])
+        erase = next(i for i, argv in enumerate(calls) if argv[0] == 'sgdisk')
+        self.assertEqual([detect, verify, erase, install, copy, ensure, boot],
+                         sorted([detect, verify, erase, install, copy, ensure, boot]))
+
+    def test_bad_live_firmware_leaves_the_target_disk_untouched(self):
+        path = '/nix/store/11111111111111111111111111111111-radeon'
+        for mismatch in ({'firmware_hash': 'b' * 64}, {'firmware_size': 1025}, {'damaged': True}):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+                with self.assertRaisesRegex(ValueError, 'Firmware.*radeon|live store contents are damaged'):
+                    self.install(tmp, lambda disk, identity: None, detected=('radeon',),
+                                 firmware_paths={'radeon': path}, calls=calls, **mismatch)
+                self.assertFalse(any(argv[0] == 'sgdisk' for argv in calls))
 
     def test_install_stops_before_grub_when_ensuring_the_set_reports_missing_firmware(self):
         calls = []

@@ -14,6 +14,7 @@ wheel, installs the boot loader last, and writes the nonce-bound completion proo
 Before the first write it re-checks that the target is still the disk the session chose
 (dev, size, diskseq) and that nothing on it is mounted, swapped on or held open.
 """
+import base64
 import hashlib
 import json
 import os
@@ -249,11 +250,31 @@ def seed_mutable_target_state(target_root, params):
     (target_root / 'var/lib/wros-update/public').mkdir(parents=True, mode=0o755, exist_ok=True)
 
 
+def live_firmware_paths(closure, runner):
+    detected = json.loads(runner([FIRMWARE_TOOL, 'detect', '--system', closure]))['packages']
+    if not detected:
+        return detected, []
+    packages = json.loads(runner(['cat', f'{closure}/wros-firmware.json']))['packages']
+    paths = [packages[name]['store_path'] for name in detected]
+    info = json.loads(runner(['nix', '--extra-experimental-features', 'nix-command', 'path-info',
+                              '--offline', '--json', '--json-format', '1', *paths], timeout=COPY_TIMEOUT))
+    for name, path in zip(detected, paths, strict=True):
+        entry = packages[name]
+        expected = 'sha256-' + base64.b64encode(bytes.fromhex(entry['nar_sha256'])).decode('ascii')
+        record = info.get(path, {}) or {}
+        require(record.get('narHash') == expected and record.get('narSize') == entry['nar_size'],
+                f'Firmware on the WrOS USB stick does not match its hash or size: {name}')
+    # The database describes the expected NAR. Verify the actual live store contents as well.
+    runner(['nix-store', '--verify-path', *paths], timeout=COPY_TIMEOUT)
+    return detected, paths
+
+
 def install_target(params, *, target_root=DEFAULT_TARGET_ROOT, closure_file=DEFAULT_CLOSURE_FILE,
                    runner=run_cmd, check_disk=check_target_disk):
     disk_dev, esp_part, luks_part = partition_paths(params['target_disk'])
     closure = closure_file.read_text(encoding='utf-8').strip()
     require(closure.startswith('/nix/store/'), 'invalid installed-system-closure store path')
+    detected, firmware_paths = live_firmware_paths(closure, runner)
 
     # 0. The last check before the first write: still the chosen disk, and nothing on it in use.
     check_disk(params['target_disk'], params['target_identity'])
@@ -297,15 +318,11 @@ def install_target(params, *, target_root=DEFAULT_TARGET_ROOT, closure_file=DEFA
     runner(['nixos-install', '--root', str(target_root), '--system', closure,
             '--no-channel-copy', '--no-root-passwd', '--no-bootloader'], timeout=COPY_TIMEOUT)
 
-    # Detect with the live hardware and the installed kernel's table, while all the USB's
-    # packages are available. The helper validates the table in the immutable live store.
-    detected = json.loads(runner([FIRMWARE_TOOL, 'detect', '--system', closure]))['packages']
-    if detected:
-        packages = json.loads(runner(['cat', f'{closure}/wros-firmware.json']))['packages']
+    if firmware_paths:
         # These are local builds from the installer medium, with no binary-cache signatures.
         runner(['nix', '--extra-experimental-features', 'nix-command', 'copy', '--offline',
                 '--from', 'local', '--to', f'local?root={target_root}', '--no-check-sigs',
-                *(packages[name]['store_path'] for name in detected)], timeout=COPY_TIMEOUT)
+                *firmware_paths], timeout=COPY_TIMEOUT)
     # Carry over the live detection result without activating the target via nixos-enter.
     ensure = [FIRMWARE_TOOL, '--root', str(target_root), 'ensure', closure]
     if detected:
