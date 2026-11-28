@@ -25,23 +25,22 @@
                   # Keep an older WrOS generation bootable with its existing firmware archive.
                   postBuild = ''
                     substituteInPlace "$out" \
-                      --replace-fail 'if (system("$path/append-initrd-secrets", $initrdSecretsPathTemp) != 0) {
-          if ($current) {' \
+                      --replace-fail 'if (system("$path/append-initrd-secrets", $initrdSecretsPathTemp) != 0) {' \
                         'my $appenderFailed = system("$path/append-initrd-secrets", $initrdSecretsPathTemp) != 0;
-        my $wrosFirmware = -e "$path/wros-firmware.json";
-        my $reuseArchive = $appenderFailed && $wrosFirmware && !$current && -f $initrdSecretsPath && -s _;
-        if ($reuseArchive) {
-          say STDERR "warning: keeping the existing firmware archive for \"$name\", an older generation";
-        } elsif ($appenderFailed) {
-          if ($current || $wrosFirmware) {' \
-                      --replace-fail 'if (-e $initrdSecretsPathTemp && ! -z _) {
-            rename $initrdSecretsPathTemp, $initrdSecretsPath or die "failed to move initrd secrets into place: $!\n";' \
-                        'if ($reuseArchive || (-e $initrdSecretsPathTemp && ! -z _)) {
-            if ($reuseArchive) {
-                unlink $initrdSecretsPathTemp;
-            } else {
-                rename $initrdSecretsPathTemp, $initrdSecretsPath or die "failed to move initrd secrets into place: $!\n";
-            }'
+                            my $wrosFirmware = -e "$path/wros-firmware.json";
+                            my $reuseArchive = $appenderFailed && $wrosFirmware && !$current && -f $initrdSecretsPath && -s _;
+                            if ($reuseArchive) {
+                              say STDERR "warning: keeping the existing firmware archive for \"$name\", an older generation";
+                            } elsif ($appenderFailed) {' \
+                      --replace-fail 'if ($current) {' 'if ($current || $wrosFirmware) {' \
+                      --replace-fail 'if (-e $initrdSecretsPathTemp && ! -z _) {' \
+                        'if ($reuseArchive || (-e $initrdSecretsPathTemp && ! -z _)) {' \
+                      --replace-fail 'rename $initrdSecretsPathTemp, $initrdSecretsPath or die "failed to move initrd secrets into place: $!\n";' \
+                        'if ($reuseArchive) {
+                                    unlink $initrdSecretsPathTemp;
+                                } else {
+                                    rename $initrdSecretsPathTemp, $initrdSecretsPath or die "failed to move initrd secrets into place: $!\n";
+                                }'
                   '';
                 }
               else prev.replaceVars src replacements;
