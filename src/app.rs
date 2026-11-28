@@ -2708,8 +2708,14 @@ impl App {
             Action::Cut => self.cut(),
             Action::Copy => self.copy_selection(),
             Action::Lock => {
+                let before = self.msg.clone();
+                let previous_save = self.last_attempt;
                 self.request_console_lock();
+                let save_failed = self.last_attempt != previous_save
+                    && matches!(self.save_state, SaveState::Failed(_));
                 if !self.deck.lock_requested
+                    && !save_failed
+                    && self.msg == before
                     && let Some(notice) = self.deck.shell.notices.latest()
                 {
                     self.msg = notice.into();

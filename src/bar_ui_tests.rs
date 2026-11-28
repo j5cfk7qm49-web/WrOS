@@ -935,6 +935,36 @@ fn lock_from_the_power_menu_comes_back_to_the_page() {
 }
 
 #[test]
+fn lock_from_the_power_menu_reports_why_saving_failed() {
+    let mut d = Desk::open(book("bar-lock-save-failed", true), 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("These words stay in the buffer. ");
+    d.app.deck.lock_available = true;
+    let document = d.app.project.nodes[d.app.open.unwrap()].path.clone();
+    fs::remove_file(&document).unwrap();
+    fs::create_dir(&document).unwrap();
+
+    d.menu(&["Power", "Lock"]);
+    assert!(!d.app.deck.lock_requested);
+    assert!(
+        d.app
+            .msg
+            .contains("editable document must be a regular file")
+    );
+    assert!(d.app.msg.contains("Both buffers retained"));
+    assert!(
+        d.app
+            .editor
+            .text()
+            .contains("These words stay in the buffer.")
+    );
+
+    let message = d.app.msg.clone();
+    d.app.run_action(crate::palette::Action::Lock);
+    assert_eq!(d.app.msg, message);
+}
+
+#[test]
 fn settings_rows_open_the_settings_box_on_their_group() {
     let mut d = Desk::open(book("bar-settings", true), 120, 35);
     d.menu(&["Settings", "System"]);
