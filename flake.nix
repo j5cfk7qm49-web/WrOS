@@ -22,10 +22,26 @@
               if prev.lib.hasSuffix "/nixos/modules/system/boot/loader/grub/install-grub.pl" (toString src) then
                 prev.replaceVarsWith {
                   inherit src replacements;
-                  # Preserve the boot menu and archives if an older WrOS appender fails.
+                  # Keep an older WrOS generation bootable with its existing firmware archive.
                   postBuild = ''
                     substituteInPlace "$out" \
-                      --replace-fail 'if ($current) {' 'if ($current || -e "$path/wros-firmware.json") {'
+                      --replace-fail 'if (system("$path/append-initrd-secrets", $initrdSecretsPathTemp) != 0) {
+          if ($current) {' \
+                        'my $appenderFailed = system("$path/append-initrd-secrets", $initrdSecretsPathTemp) != 0;
+        my $wrosFirmware = -e "$path/wros-firmware.json";
+        my $reuseArchive = $appenderFailed && $wrosFirmware && !$current && -f $initrdSecretsPath && -s _;
+        if ($reuseArchive) {
+          say STDERR "warning: keeping the existing firmware archive for \"$name\", an older generation";
+        } elsif ($appenderFailed) {
+          if ($current || $wrosFirmware) {' \
+                      --replace-fail 'if (-e $initrdSecretsPathTemp && ! -z _) {
+            rename $initrdSecretsPathTemp, $initrdSecretsPath or die "failed to move initrd secrets into place: $!\n";' \
+                        'if ($reuseArchive || (-e $initrdSecretsPathTemp && ! -z _)) {
+            if ($reuseArchive) {
+                unlink $initrdSecretsPathTemp;
+            } else {
+                rename $initrdSecretsPathTemp, $initrdSecretsPath or die "failed to move initrd secrets into place: $!\n";
+            }'
                   '';
                 }
               else prev.replaceVars src replacements;

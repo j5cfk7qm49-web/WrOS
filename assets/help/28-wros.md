@@ -83,8 +83,10 @@ If the staged update lists missing firmware, those devices may stop working.
 WrOS waits for you to choose whether to restart or cancel. An update that lacks
 firmware this laptop needs early in startup can't be staged.
 Each installed version keeps its own firmware. **Go back to** `<version>` starts
-the previous version with the firmware it had before. If WrOS can't rebuild its
-startup firmware, it keeps the existing boot menu. The repair controls under **Recovery status,
+the previous version with the firmware it had before. If WrOS can't rebuild an
+older version's startup firmware, the boot menu can still use the copy it already
+has. If that copy is missing or the new default's firmware can't be built, WrOS
+keeps the existing boot menu. The repair controls under **Recovery status,
 repair and staged update** lead to **Repair now from retained verified packages**.
 On NixOS, this re-activates the current generation. The cached APT package-plan
 preview is not available on NixOS.

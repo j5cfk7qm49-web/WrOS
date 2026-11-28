@@ -195,16 +195,30 @@ pkgs.testers.runNixOSTest {
         check_firmware(second, "second")
         assert installed.succeed("cat /etc/wros/version").strip() == "0.1.0~rc33"
 
-    with subtest("A failed older appender cannot remove a working recovery entry"):
+    with subtest("An older generation keeps its existing archive when regeneration fails"):
         first_name = Path(first).name
         first_set = f"/nix/var/wros/firmware/{first_name}/packages.json"
         archive = f"/boot/kernels/{first_name}-secrets"
-        installed.succeed(f"grep -F {first_name}-secrets /boot/grub/grub.cfg")
-        installed.succeed(f"sha256sum /boot/grub/grub.cfg {archive} > /run/wros-original-boot")
+        installed.succeed(f"sha256sum {archive} > /run/wros-original-archive")
         installed.succeed(f"mv {first_set} {first_set}.saved; echo broken > {first_set}")
+        installed.succeed(f"{second}/bin/switch-to-configuration boot")
+        installed.succeed(f"grep -F {first_name}-secrets /boot/grub/grub.cfg")
+        installed.succeed("sha256sum -c /run/wros-original-archive")
+
+    with subtest("A failed older appender without an archive blocks menu publication"):
+        installed.succeed("sha256sum /boot/grub/grub.cfg > /run/wros-original-menu")
+        installed.succeed(f"mv {archive} {archive}.saved")
         installed.fail(f"{second}/bin/switch-to-configuration boot")
-        installed.succeed("sha256sum -c /run/wros-original-boot")
+        installed.succeed("sha256sum -c /run/wros-original-menu")
+        installed.succeed(f"mv {archive}.saved {archive}")
         installed.succeed(f"mv {first_set}.saved {first_set}")
+
+    with subtest("A failed default appender blocks menu publication even with an archive"):
+        second_set = f"/nix/var/wros/firmware/{Path(second).name}/packages.json"
+        installed.succeed(f"mv {second_set} {second_set}.saved; echo broken > {second_set}")
+        installed.fail(f"{second}/bin/switch-to-configuration boot")
+        installed.succeed("sha256sum -c /run/wros-original-menu")
+        installed.succeed(f"mv {second_set}.saved {second_set}")
 
     with subtest("Go back restores the first generation's early and late firmware"):
         installed.succeed(f"nix-env --option substitute false --profile {profile} --rollback")
