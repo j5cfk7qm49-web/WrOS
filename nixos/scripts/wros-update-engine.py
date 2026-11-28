@@ -1650,6 +1650,10 @@ FETCH_KEPT = 'Downloaded files are kept so the next try can continue.'
 FETCH_LOCK_NAME = '.fetch.lock'
 
 
+class IncompleteDownload(ValueError):
+    """The response ended before the complete file could be verified."""
+
+
 class FetchProgress:
     """How far a download got, for Settings to show (#167): cache/progress.json, replaced
     atomically at most twice a second. The cache directory is root's (0755), so the writer
@@ -1776,6 +1780,8 @@ def http_stream_to_file(url, dest_path, expected_size, expected_sha256, opener=N
             if total >= expected_size:
                 part.unlink()
             if attempt == FETCH_TRIES:
+                if total < expected_size:
+                    raise IncompleteDownload(f'download of {dest_path.name} was cut short. {FETCH_KEPT}')
                 problem = ('exceeds expected size' if total > expected_size or total > ARCHIVE_LIMIT
                            else 'failed SHA-256 or size check')
                 fail(f'downloaded file {dest_path.name} {problem}. {FETCH_KEPT}')
@@ -2160,7 +2166,7 @@ def add_device_firmware(*, base_url=ONLINE_URL, cache=FIRMWARE_CACHE, now=None,
             try:
                 download_device_firmware(cache, inrelease, closure, download,
                                          base_url=base_url, opener=opener, run=run)
-            except FIRMWARE_CONNECTION_ERRORS:
+            except (*FIRMWARE_CONNECTION_ERRORS, IncompleteDownload):
                 offline = True
         if offline and absent:
             outcome = import_stick_firmware({name: table[name] for name in absent},

@@ -340,7 +340,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertTrue(all(f['path'] not in asked for f in closure['firmware']['rtw89']['files']))
 
     def _device_firmware(self, root, *, detected=('rtw88',), installed=(), present=(), different=None,
-                         offline=False, stick=False, drop_download=False):
+                         offline=False, stick=False, drop_download=False, short_download=False):
         bundle, keyring, signers, moment = self._make_signed_bundle(
             root, firmware=('rtw88', 'ath9k-htc', 'rtw89'))
         manifest = json.loads((bundle / 'closure-manifest.json').read_bytes())
@@ -379,11 +379,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
 
         class Opener:
             def open(self, url, timeout=None):
-                rel = url.removeprefix('http://channel.test/')
+                rel = (url if isinstance(url, str) else url.full_url).removeprefix('http://channel.test/')
                 asked.append(rel)
                 if offline or (drop_download and rel.startswith('cache/')):
                     raise urllib.error.URLError('no connection')
-                return io.BytesIO((bundle / rel).read_bytes())
+                body = (bundle / rel).read_bytes()
+                return io.BytesIO(body[:3] if short_download and '/nar/' in rel else body)
 
         def run(cmd, **streams):
             commands.append(cmd)
@@ -536,6 +537,16 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertIn('cache/nix-cache-info', asked)
             self.assertEqual(commands.count(['nix-store', '--import']), 1)
 
+    def test_firmware_can_use_a_stick_after_a_repeatedly_short_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            invoke, asked, commands, packages, _ = self._device_firmware(
+                Path(tmp), stick=True, short_download=True)
+            with mock.patch.object(self.engine, 'RETRY_PAUSE', 0):
+                self.assertEqual(invoke(), {'status': 'added', 'packages': ['rtw88']})
+            archive = packages['rtw88']['files'][1]['path']
+            self.assertEqual(asked.count(archive), self.engine.FETCH_TRIES)
+            self.assertEqual(commands.count(['nix-store', '--import']), 1)
+
     def test_firmware_verb_adds_only_missing_packages(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
             root = Path(tmp)
@@ -593,7 +604,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
     def test_firmware_verb_refuses_a_bad_signed_archive_hash(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
             root = Path(tmp)
-            invoke, _, commands, packages, _ = self._device_firmware(root)
+            invoke, _, commands, packages, _ = self._device_firmware(root, stick=True)
             archive = root / 'bundle' / packages['rtw88']['files'][1]['path']
             archive.write_bytes(b'X' * archive.stat().st_size)
             with mock.patch.object(self.engine, 'RETRY_PAUSE', 0):
@@ -1041,7 +1052,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
         url, asked = self._serve_downloads({'/archive': body}, short={'/archive': [7] * 4})
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / 'archive'
-            with self.assertRaisesRegex(ValueError, 'SHA-256 or size check.*files are kept'):
+            with self.assertRaisesRegex(ValueError, 'cut short.*files are kept'):
                 self.engine.http_stream_to_file(url + '/archive', dest, len(body),
                                                 hashlib.sha256(body).hexdigest())
             self.assertFalse(dest.exists())
