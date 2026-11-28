@@ -152,27 +152,21 @@ class Store(_base.Store):
     """The Debian engine's state store; on NixOS "the version going back installs", as Settings
     and the recovery menu show it, is the previous system generation's when there is one."""
 
-    def publish(self, trigger_path=None, records=None):
-        super().publish(trigger_path, records)
+    def status_fields(self, status, latest):
+        fields = {}
         try:
             target = previous_generation(DEFAULT_PROFILE)
         except (OSError, ValueError):
             target = None
-        try:
-            status = json.loads(read_regular_bytes(self.status_path, 262144).decode('utf-8'))
-            if not isinstance(status, dict):
-                return
-            before = status.copy()
-            if target is not None:
-                status['previous_version'] = target[2]
-            if status.get('update_state') == 'staged':
-                latest = next(reversed(self.records() if records is None else records), {})
-                if latest.get('transaction_id') == status.get('transaction_id') and latest.get('firmware_missing'):
-                    status['firmware_missing'] = sorted(firmware_names(latest, 'firmware_missing'))
-            if status != before:
-                atomic_write(self.status_path, json_bytes(status), mode=0o644, dir_mode=0o755)
-        except (OSError, ValueError):
-            pass  # best effort, as the base publish is
+        if target is not None:
+            fields['previous_version'] = target[2]
+        if (status['update_state'] == 'staged' and latest.get('transaction_id') == status['transaction_id']
+                and latest.get('firmware_missing')):
+            try:
+                fields['firmware_missing'] = sorted(firmware_names(latest, 'firmware_missing'))
+            except ValueError:
+                pass
+        return fields
 summarize = _base.summarize
 read_public_status = _base.read_public_status
 clear_partials = _base.clear_partials

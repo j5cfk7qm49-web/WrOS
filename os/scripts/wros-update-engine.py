@@ -1273,6 +1273,10 @@ class Store:
         json_write(self.replay_path, {'version': 1, 'date': date.isoformat(), 'transaction_id': tx_id,
                                       'review_id': review_id})
 
+    def status_fields(self, status, latest):
+        """Add platform-specific fields to the public status before it is written."""
+        return {}
+
     def publish(self, trigger_path=None, records=None):
         """Mirror the derived state to public/status.json (best effort never blocks a transaction)."""
         try:
@@ -1286,6 +1290,7 @@ class Store:
             last = records[-1] if records else {}
             status['went_back'] = last.get('state') == 'completed' and last.get('rollback') is True
             status['went_back_automatically'] = status['went_back'] and last.get('automatic') is True
+            status.update(self.status_fields(status, last))
             self.prepare()
             atomic_write(self.status_path, json_bytes(status), mode=0o644, dir_mode=0o755)
         except (OSError, ValueError):

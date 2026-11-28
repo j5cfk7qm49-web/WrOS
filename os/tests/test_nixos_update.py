@@ -700,6 +700,23 @@ class NixosUpdateEngineTests(unittest.TestCase):
         self.assertEqual(recovery['firmware_missing'], [])
         return staged, commands, asked[len(before_staging):], closure
 
+    def test_staged_status_publishes_missing_firmware_in_its_first_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = self.engine.Store(root / 'state')
+            store.staged.mkdir(parents=True)
+            trigger = root / 'system-update'
+            trigger.symlink_to(store.staged, target_is_directory=True)
+            record = {'state': 'staged', 'transaction_id': 'update', 'firmware_missing': ['rtw88', 'i915']}
+            base = self.engine._base
+            with mock.patch.object(base, 'atomic_write', wraps=base.atomic_write) as write, \
+                    mock.patch.object(self.engine, 'atomic_write', write):
+                store.publish(trigger, [record])
+            write.assert_called_once()
+            path, data = write.call_args.args
+            self.assertEqual(path, store.status_path)
+            self.assertEqual(json.loads(data)['firmware_missing'], ['i915', 'rtw88'])
+
     def test_staging_imports_the_firmware_and_writes_the_new_generations_set_before_boot(self):
         with tempfile.TemporaryDirectory(prefix='wros-firmware-stage-') as tmp:
             staged, commands, late, closure = self._stage_firmware_update(Path(tmp), target_missing=('unlisted',))
