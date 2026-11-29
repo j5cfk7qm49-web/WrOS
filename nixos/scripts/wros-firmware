@@ -301,11 +301,24 @@ class Firmware:
             )))
         return selected, unknown
 
-    def resolved_firmware(self, path, directory):
+    def resolved_firmware(self, path, directory, *, folder=False):
+        # A package may link one of its own folders (sof-firmware: intel/sof-ace-tplg ->
+        # sof-ipc4-tplg); with folder=True that is accepted, still only inside the package.
         resolved = path.resolve(strict=True)
-        if not resolved.is_relative_to(directory) or not trusted(resolved.lstat(), stat.S_ISREG):
+        info = resolved.lstat()
+        kind_ok = trusted(info, stat.S_ISREG) or (folder and trusted(info, stat.S_ISDIR))
+        if not resolved.is_relative_to(directory) or not kind_ok:
             raise FirmwareError(f'Expected a trusted firmware file inside {directory}: {path}')
         return resolved
+
+    def early_files(self, relative, target, store_dir):
+        """The files an early-boot set entry puts in the initrd: one file, or a linked folder's."""
+        directory = self.directory(store_dir)
+        resolved = self.resolved_firmware(self.disk(target), directory, folder=True)
+        if not resolved.is_dir():
+            return {relative: resolved}
+        return {relative / path.relative_to(resolved): self.resolved_firmware(path, directory)
+                for path, _ in firmware_paths(resolved)}
 
     def set_links(self, system, names, packages):
         directory = self.disk(SETS / system.name / FIRMWARE)
@@ -372,7 +385,7 @@ class Firmware:
                     relative = path.relative_to(directory)
                     link = firmware / relative
                     if stat.S_ISLNK(info.st_mode):
-                        self.resolved_firmware(path, directory)
+                        self.resolved_firmware(path, directory, folder=True)
                     if not link.is_symlink():
                         link.parent.mkdir(parents=True, exist_ok=True)
                         link.symlink_to(logical / relative)
@@ -409,7 +422,7 @@ class Firmware:
         files = {}
         for relative, (target, store_dir, early) in self.set_links(system, names, entries).items():
             if early:
-                files[relative] = self.resolved_firmware(self.disk(target), self.directory(store_dir))
+                files.update(self.early_files(relative, target, store_dir))
         archive = cpio_entries(files)
         size = archive_size(archive)
         space = os.statvfs(parent)

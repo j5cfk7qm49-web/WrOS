@@ -235,6 +235,29 @@ class FirmwareTests(unittest.TestCase):
             'wros-firmware/intel/full.bin': (0o100644, b'i915'),
         })
 
+    def test_a_package_may_link_one_of_its_own_folders(self):
+        # sof-firmware 2025.12.2 ships intel/sof-ace-tplg -> sof-ipc4-tplg; rc33's first build
+        # refused it, and the HP Stream's update failed at the restart (GRUB's appender).
+        firmware = self.disk(store('wros-firmware-i915') / 'lib/firmware/intel')
+        (firmware / 'tplg').mkdir()
+        (firmware / 'tplg' / 'a.bin').write_bytes(b'topology')
+        (firmware / 'tplg-alias').symlink_to('tplg')
+        self.run_tool('initrd', self.new, OUT)
+        link = self.disk(SETS / self.new.name / 'lib/firmware/intel/tplg-alias')
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link),
+                         str(store('wros-firmware-i915') / 'lib/firmware/intel/tplg-alias'))
+        entries = read_newc(self.disk(OUT).read_bytes())
+        self.assertEqual(entries['wros-firmware/intel/tplg-alias/a.bin'], (0o100644, b'topology'))
+        self.assertEqual(entries['wros-firmware/intel/tplg/a.bin'], (0o100644, b'topology'))
+
+    def test_a_folder_link_leaving_its_package_is_refused(self):
+        elsewhere = self.disk('/elsewhere')
+        elsewhere.mkdir()
+        firmware = self.disk(store('wros-firmware-i915') / 'lib/firmware/intel')
+        (firmware / 'outside').symlink_to(elsewhere)
+        self.run_tool('ensure', self.new, error='trusted firmware file')
+
     def test_initrd_refuses_when_boot_is_almost_full(self):
         output = self.disk(OUT)
         output.write_bytes(b'old archive')
