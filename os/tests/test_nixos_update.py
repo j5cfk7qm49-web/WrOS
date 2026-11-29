@@ -1654,5 +1654,43 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 self.assertIn('multi-user.target', log)
                 self.assertIn('reboot', log)
 
+    def test_a_cache_folder_swapped_for_a_symlink_after_the_check_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix='wros-cache-swap-') as tmp:
+            root = Path(tmp)
+            bundle = root / 'bundle'
+            nar_dir = bundle / 'cache/nar'
+            nar_dir.mkdir(parents=True)
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / 'sneaky.nar.zst').write_bytes(b'sneaky')
+            closure = {'cache_files': [], 'firmware': {}}
+
+            def swap_nar_for_symlink():
+                shutil.rmtree(nar_dir)
+                nar_dir.symlink_to(outside, target_is_directory=True)
+
+            with self.assertRaisesRegex(ValueError, r'cache/nar'):
+                self.engine.verify_closure_archives(bundle, closure, before_walk=swap_nar_for_symlink)
+
+    def test_a_symlinked_firmware_prefix_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix='wros-fw-prefix-link-') as tmp:
+            root = Path(tmp)
+            bundle = root / 'bundle'
+            (bundle / 'cache').mkdir(parents=True)
+            outside = root / 'outside'
+            (outside / 'cache').mkdir(parents=True)
+            (bundle / 'firmware').symlink_to(outside, target_is_directory=True)
+            closure = {'cache_files': [], 'firmware': {}}
+
+            with self.assertRaisesRegex(ValueError, r'binary-cache directory must be a real directory: firmware'):
+                self.engine.verify_closure_archives(bundle, closure, firmware_prefix='firmware/')
+
+    def test_an_absent_optional_cache_is_still_allowed(self):
+        with tempfile.TemporaryDirectory(prefix='wros-absent-opt-cache-') as tmp:
+            bundle = Path(tmp) / 'bundle'
+            (bundle / 'cache').mkdir(parents=True)
+            closure = {'cache_files': [], 'firmware': {}}
+            self.engine.verify_closure_archives(bundle, closure, firmware_prefix='firmware/')
+
 if __name__ == '__main__':
     unittest.main()

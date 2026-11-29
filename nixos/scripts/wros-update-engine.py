@@ -10,6 +10,7 @@ marked healthy.
 """
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
 import http.client
 import fcntl
@@ -556,60 +557,132 @@ def verify_cache_file(path, item):
         fail(f'binary-cache file {item["path"]} failed SHA-256 or size check against signed closure-manifest.json')
 
 
-def optional_cache_directory(bundle_root, relative):
-    directory = bundle_root
-    for part in Path(relative).parts:
-        directory /= part
+def _open_optional_dir(parent_fd, relative, stack, *, prefix=''):
+    """Open a relative directory chain from parent_fd without following symlinks."""
+    current = parent_fd
+    seen = [prefix] if prefix else []
+    parts = Path(relative).parts
+    for index, part in enumerate(parts):
+        seen.append(part)
+        rel_str = '/'.join(seen)
         try:
-            mode = directory.lstat().st_mode
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
         except FileNotFoundError:
+            if current != parent_fd:
+                os.close(current)
             return None
-        if not stat.S_ISDIR(mode):
-            fail(f'binary-cache directory must be a real directory: {directory.relative_to(bundle_root)}')
-    return directory
+        except OSError as exc:
+            if current != parent_fd:
+                os.close(current)
+            if exc.errno in (errno.ENOTDIR, errno.ELOOP):
+                fail(f'binary-cache directory must be a real directory: {rel_str}')
+            raise
+        if current != parent_fd:
+            os.close(current)
+        if index == len(parts) - 1:
+            stack.callback(os.close, next_fd)
+            return next_fd
+        current = next_fd
+    return None
+
+
+def _verify_cache_file_at(dir_fd, name, item):
+    """Open and verify a cache file relative to an already-open dir_fd. Returns False if absent."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EISDIR, errno.ENOTDIR):
+            fail(f'binary-cache entry must be a regular file: {item["path"]}')
+        raise
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            fail(f'binary-cache entry must be a regular file: {item["path"]}')
+        digest = hashlib.sha256()
+        actual_size = 0
+        while chunk := stream.read(65536):
+            digest.update(chunk)
+            actual_size += len(chunk)
+    if digest.hexdigest() != item['sha256'] or actual_size != item['size']:
+        fail(f'binary-cache file {item["path"]} failed SHA-256 or size check against signed closure-manifest.json')
+    return True
+
+
+def _walk_cache_fd(dir_fd, prefix):
+    """Lazily yield bundle-relative file paths under an open directory fd, refusing symlinks."""
+    with os.scandir(dir_fd) as entries:
+        for entry in entries:
+            rel = f'{prefix}/{entry.name}'
+            if entry.is_symlink():
+                fail(f'binary-cache entry must not be a symlink: {rel}')
+            if entry.is_dir(follow_symlinks=False):
+                try:
+                    child_fd = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+                except OSError as exc:
+                    if exc.errno in (errno.ENOTDIR, errno.ELOOP):
+                        fail(f'binary-cache directory must be a real directory: {rel}')
+                    raise
+                try:
+                    yield from _walk_cache_fd(child_fd, rel)
+                finally:
+                    os.close(child_fd)
+            else:
+                yield rel
 
 
 def verify_closure_archives(bundle_root, closure, *, store_dir=Path('/nix/store'), allow_skipped_present=False,
-                            allow_upstream_missing=False, firmware_prefix=''):
+                            allow_upstream_missing=False, firmware_prefix='', before_walk=None):
     """Verify every binary-cache file (.narinfo, .nar.zst, nix-cache-info) against the signed manifest BEFORE import."""
     bundle_root = Path(bundle_root)
-    if bundle_root.is_symlink() or not bundle_root.is_dir():
+    try:
+        root_fd = os.open(bundle_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
         fail('update bundle directory must be a regular directory')
-    require_baseline(closure, store_dir)
-    cache_paths = ('cache', firmware_prefix + 'cache') if firmware_prefix else ('cache',)
-    cache_dirs = []
-    for cache_path in cache_paths:
-        cache_dir = optional_cache_directory(bundle_root, cache_path)
-        if cache_dir is not None:
-            # NAR files have one more parent. Check it before opening signed entries.
-            optional_cache_directory(bundle_root, cache_path + '/nar')
-            cache_dirs.append(cache_dir)
-    expected_rels = set()
-    for item in closure['cache_files']:
-        rel = item['path']
-        file_path = bundle_root / rel
-        sp = item.get('store_path')
-        if not file_path.exists():
-            if allow_skipped_present and sp and sp != closure['toplevel'] and store_has_path(sp, store_dir=store_dir):
-                continue
-            if is_upstream(item):
-                if allow_upstream_missing:
-                    # The Pages channel of a thin bundle: the laptop fetches these itself.
+    with ExitStack() as stack:
+        stack.callback(os.close, root_fd)
+        require_baseline(closure, store_dir)
+        cache_paths = ('cache', firmware_prefix + 'cache') if firmware_prefix else ('cache',)
+        open_dirs = {}
+        cache_fds = []
+        for cache_path in cache_paths:
+            cache_fd = _open_optional_dir(root_fd, cache_path, stack)
+            if cache_fd is not None:
+                open_dirs[cache_path] = cache_fd
+                cache_fds.append((cache_path, cache_fd))
+                # NAR files have one more parent. Open it through cache_fd before reading signed entries.
+                nar_fd = _open_optional_dir(cache_fd, 'nar', stack, prefix=cache_path)
+                if nar_fd is not None:
+                    open_dirs[cache_path + '/nar'] = nar_fd
+        expected_rels = set()
+        for item in closure['cache_files']:
+            rel = item['path']
+            rel_path = Path(rel)
+            parent_fd = open_dirs.get(rel_path.parent.as_posix())
+            sp = item.get('store_path')
+            present = parent_fd is not None and _verify_cache_file_at(parent_fd, rel_path.name, item)
+            if not present:
+                if allow_skipped_present and sp and sp != closure['toplevel'] and store_has_path(sp, store_dir=store_dir):
                     continue
-                fail(NEEDS_INTERNET)
-            fail(f'missing binary-cache file {rel}')
-        verify_cache_file(file_path, item)
-        expected_rels.add(rel)
-    for package in closure['firmware'].values():
-        for item in package['files']:
-            rel = firmware_prefix + item['path']
-            if os.path.lexists(bundle_root / rel):
-                verify_cache_file(bundle_root / rel, item)
-                expected_rels.add(rel)
-    for cache_dir in cache_dirs:
-        for extra in cache_dir.rglob('*'):
-            if extra.is_symlink() or extra.is_file():
-                rel = extra.relative_to(bundle_root).as_posix()
+                if is_upstream(item):
+                    if allow_upstream_missing:
+                        # The Pages channel of a thin bundle: the laptop fetches these itself.
+                        continue
+                    fail(NEEDS_INTERNET)
+                fail(f'missing binary-cache file {rel}')
+            expected_rels.add(rel)
+        for package in closure['firmware'].values():
+            for item in package['files']:
+                rel = firmware_prefix + item['path']
+                rel_path = Path(rel)
+                parent_fd = open_dirs.get(rel_path.parent.as_posix())
+                if parent_fd is not None and _verify_cache_file_at(parent_fd, rel_path.name, item):
+                    expected_rels.add(rel)
+        if before_walk is not None:
+            before_walk()
+        for cache_path, cache_fd in cache_fds:
+            for rel in _walk_cache_fd(cache_fd, cache_path):
                 if rel not in expected_rels:
                     fail(f'unindexed file refused in binary cache: {rel}')
 
