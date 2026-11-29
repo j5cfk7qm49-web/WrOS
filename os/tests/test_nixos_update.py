@@ -1685,6 +1685,23 @@ class NixosUpdateEngineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'binary-cache directory must be a real directory: firmware'):
                 self.engine.verify_closure_archives(bundle, closure, firmware_prefix='firmware/')
 
+    def test_a_fifo_in_place_of_a_cache_file_is_refused_without_waiting(self):
+        # CodeRabbit, PR #189: a blocking open() on a FIFO with no writer never returns.
+        import signal
+        with tempfile.TemporaryDirectory(prefix='wros-fifo-cache-') as tmp:
+            os.mkfifo(Path(tmp) / 'x.narinfo')
+            item = {'path': 'cache/x.narinfo', 'sha256': '0' * 64, 'size': 1}
+            dir_fd = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY)
+            previous = signal.signal(signal.SIGALRM, lambda *_: self.fail('opening the FIFO blocked'))
+            signal.alarm(5)
+            try:
+                with self.assertRaisesRegex(ValueError, 'must be a regular file: cache/x.narinfo'):
+                    self.engine._verify_cache_file_at(dir_fd, 'x.narinfo', item)
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+                os.close(dir_fd)
+
     def test_an_absent_optional_cache_is_still_allowed(self):
         with tempfile.TemporaryDirectory(prefix='wros-absent-opt-cache-') as tmp:
             bundle = Path(tmp) / 'bundle'

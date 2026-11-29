@@ -589,7 +589,9 @@ def _open_optional_dir(parent_fd, relative, stack, *, prefix=''):
 def _verify_cache_file_at(dir_fd, name, item):
     """Open and verify a cache file relative to an already-open dir_fd. Returns False if absent."""
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        # O_NONBLOCK: a FIFO with no writer would otherwise block here before the fstat check.
+        # It changes nothing for a regular file.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     except FileNotFoundError:
         return False
     except OSError as exc:
