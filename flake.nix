@@ -266,6 +266,7 @@
         keyboard-preview = vmTest ./nixos/tests/keyboard-preview.nix;
         console-lock = vmTest ./nixos/tests/console-lock.nix;
         update-goback = vmTest ./nixos/tests/update-goback.nix;
+        update-apply-fails = vmTest ./nixos/tests/update-apply-fails.nix;
         recovery-menu = vmTest ./nixos/tests/recovery-menu.nix;
         install-encrypted = vmTest ./nixos/tests/install-encrypted.nix;
         live-session = vmTest ./nixos/tests/live-session.nix;

@@ -56,7 +56,11 @@ in
       unitConfig = {
         DefaultDependencies = false;
         ConditionPathIsSymbolicLink = "/system-update";
+        # Backstop if run-offline-boot crashes before continuing the boot: bring up
+        # multi-user.target, while "fail" backs off if a fallback reboot is already queued.
+        OnFailureJobMode = "fail";
       };
+      onFailure = [ "multi-user.target" ];
       requires = [ "sysinit.target" ];
       after = [ "sysinit.target" "system-update-pre.target" ];
       before = [ "system-update.target" "shutdown.target" ];
@@ -65,6 +69,9 @@ in
         Type = "oneshot";
         Environment = "WROS_SYSTEMD_OFFLINE_UPDATE=1";
         ExecStart = "${wrosPkgs.paths.helperPaths.update} run-offline-boot";
+        # A successful update queues reboot, which stops this unit with SIGTERM; treat that
+        # as clean completion so OnFailure never races with the reboot.
+        SuccessExitStatus = "SIGTERM";
         ProtectHome = true;
         LimitCORE = 0;
         TimeoutStartSec = "2100s";

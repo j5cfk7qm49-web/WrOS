@@ -47,6 +47,7 @@ in
       pkgs.gnupg
       pkgs.kmod
       pkgs.nix
+      pkgs.systemd
       pkgs.restic
       pkgs.rclone
       pkgs.e2fsprogs
@@ -77,6 +78,8 @@ in
     # The shared updater uses an absolute path to gpgv, as on the installed system.
     substituteInPlace os/scripts/wros-update-engine.py \
       --replace-fail "/usr/bin/gpgv" "${pkgs.gnupg}/bin/gpgv"
+    substituteInPlace nixos/scripts/wros-update-engine.py \
+      --replace-fail "/run/current-system/sw/bin/systemctl" "${pkgs.systemd}/bin/systemctl"
     sed -i -e 's#/usr/bin/rclone#${pkgs.rclone}/bin/rclone#g' -e 's#/usr/bin/restic#${pkgs.restic}/bin/restic#g' \
       -e 's#/usr/bin/python3#${python}/bin/python3#g' \
       os/scripts/wros-backup os/scripts/wros-sync os/scripts/wros-ytm os/scripts/wros-link.py

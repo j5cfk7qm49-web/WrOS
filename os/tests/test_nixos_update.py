@@ -1598,5 +1598,61 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertIn('was modified', res['message'])
 
 
+    def test_a_failed_boot_apply_continues_the_boot_with_a_systemctl_that_exists(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(self.engine, 'reserved_role'),
+            mock.patch.object(self.engine, 'owned_trigger', return_value=True),
+            mock.patch.object(self.engine, 'execute_offline_boot_transaction',
+                              side_effect=ValueError('switch-to-configuration boot failed: disk full')),
+            mock.patch.object(self.engine.subprocess, 'run', side_effect=fake_run),
+            mock.patch('sys.stderr', stderr),
+        ):
+            with self.assertRaisesRegex(ValueError, 'switch-to-configuration boot failed'):
+                self.engine.main(['run-offline-boot'], {'WROS_SYSTEMD_OFFLINE_UPDATE': '1'})
+
+        self.assertEqual(len(calls), 1, calls)
+        cmd = calls[0][0]
+        self.assertEqual(cmd, [self.engine.SYSTEMCTL, '--no-block', 'isolate', 'multi-user.target'])
+        self.assertTrue(os.path.isabs(cmd[0]), cmd[0])
+        self.assertNotEqual(cmd[0], '/usr/bin/systemctl')
+        self.assertTrue(Path(cmd[0]).is_file(), f'configured systemctl does not exist: {cmd[0]}')
+        self.assertIn('offline update failed', stderr.getvalue())
+        self.assertIn('multi-user.target', stderr.getvalue())
+
+    def test_when_continuing_the_boot_fails_it_reboots_into_the_current_version(self):
+        for label, first_outcome in (
+            ('nonzero', subprocess.CompletedProcess([], 1, '', 'isolate refused')),
+            ('oserror', OSError('exec failed')),
+        ):
+            with self.subTest(label):
+                calls = []
+
+                def fake_run(cmd, **kwargs):
+                    calls.append(cmd)
+                    if len(calls) == 1:
+                        if isinstance(first_outcome, Exception):
+                            raise first_outcome
+                        return first_outcome
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+                stderr = io.StringIO()
+                with mock.patch('sys.stderr', stderr):
+                    self.engine.continue_boot_after_failure(run=fake_run)
+
+                self.assertEqual(calls, [
+                    [self.engine.SYSTEMCTL, '--no-block', 'isolate', 'multi-user.target'],
+                    [self.engine.SYSTEMCTL, '--no-block', 'reboot'],
+                ])
+                log = stderr.getvalue()
+                self.assertIn('multi-user.target', log)
+                self.assertIn('reboot', log)
+
 if __name__ == '__main__':
     unittest.main()

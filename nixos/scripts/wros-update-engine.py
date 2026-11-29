@@ -96,6 +96,7 @@ DEFAULT_CURRENT_SYSTEM = Path('/run/current-system')
 DEFAULT_GCROOTS_DIR = Path('/nix/var/nix/gcroots/wros')
 DEFAULT_VERSION_FILE = Path('/etc/wros/version')
 FIRMWARE_TOOL = DEFAULT_CURRENT_SYSTEM / 'sw/bin/wros-firmware'
+SYSTEMCTL = '/run/current-system/sw/bin/systemctl'
 FIRMWARE_SETS = Path('/nix/var/wros/firmware')
 LIVE_MEDIA_LABEL = 'WROS_LIVE'
 FIRMWARE_CONNECTION_ERRORS = (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError,
@@ -186,7 +187,42 @@ tls_clock_failure = _base.tls_clock_failure
 server_agrees = _base.server_agrees
 CLOCK_FAILURES = _base.CLOCK_FAILURES
 CLOCK_FLOOR = _base.CLOCK_FLOOR
-continue_boot_after_failure = _base.continue_boot_after_failure
+def continue_boot_after_failure(run=None):
+    """A failed or unverified offline update must not leave the machine stalled in
+    system-update.target. Its trigger is already gone, so isolate multi-user.target
+    (which runs wros-update-reconcile before greetd). If that fails, fall back to
+    rebooting into the current generation."""
+    run = run or subprocess.run
+    print('wros-update: continuing boot into multi-user.target', file=sys.stderr, flush=True)
+    try:
+        result = run(
+            [SYSTEMCTL, '--no-block', 'isolate', 'multi-user.target'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=15, check=False, env=safe_env(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = str(exc)
+    else:
+        if result.returncode == 0:
+            return
+        reason = _tail(result)
+    print(
+        f'wros-update: continuing boot into multi-user.target failed ({reason}); '
+        'falling back to reboot into the current version',
+        file=sys.stderr, flush=True,
+    )
+    try:
+        reboot = run(
+            [SYSTEMCTL, '--no-block', 'reboot'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=15, check=False, env=safe_env(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f'wros-update: fallback reboot failed ({exc})', file=sys.stderr, flush=True)
+    else:
+        if reboot.returncode != 0:
+            print(f'wros-update: fallback reboot failed ({_tail(reboot)})',
+                  file=sys.stderr, flush=True)
 reserved_role = _base.reserved_role
 
 
@@ -2314,14 +2350,14 @@ def main(argv=None, environ=None):
                 continue_boot_after_failure()
             raise
         if ours and result.get('status') == 'completed':
-            subprocess.run(['systemctl', '--no-block', 'reboot'],
+            subprocess.run([SYSTEMCTL, '--no-block', 'reboot'],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=15, check=True, env=safe_env())
     elif argv == ['reconcile']:
         reserved_role(environ, 'WROS_SYSTEMD_RECONCILE')
         result = reconcile()
         if result.get('status') == 'going-back':
-            subprocess.run(['systemctl', '--no-block', 'reboot'],
+            subprocess.run([SYSTEMCTL, '--no-block', 'reboot'],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=15, check=False, env=safe_env())
     elif argv == ['rescue-repair']:

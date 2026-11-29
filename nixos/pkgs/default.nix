@@ -54,6 +54,7 @@ let
       pkgs.gnupg
       pkgs.kmod
       pkgs.nix
+      pkgs.systemd
       pkgs.util-linux
       pkgs.stdenv.cc
       pkgs.kbd
@@ -78,6 +79,8 @@ let
     # the store's gpgv. Give the source copy under test the same one.
     substituteInPlace os/scripts/wros-update-engine.py \
       --replace-fail "/usr/bin/gpgv" "${pkgs.gnupg}/bin/gpgv"
+    substituteInPlace nixos/scripts/wros-update-engine.py \
+      --replace-fail "/run/current-system/sw/bin/systemctl" "${pkgs.systemd}/bin/systemctl"
     # The rebase kit ships only in Argon handover zips, not in the product tree.
     if [ -f rebase-kit/test_check_rebase.py ]; then python3 rebase-kit/test_check_rebase.py; fi
     python3 -m unittest test_keyboard test_clock test_sound test_media_key test_passwd_helper \
