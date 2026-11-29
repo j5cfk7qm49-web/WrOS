@@ -24,8 +24,10 @@ mod top;
 
 pub(super) use dropdown::draw_dropdowns;
 pub(crate) use info::{InfoBar, focus_warning};
-pub(crate) use progress::{ProgressBar, ProgressState, progress_cells};
+pub(crate) use progress::{ProgressBar, ProgressState};
 pub(crate) use top::TopBar;
+#[cfg(test)]
+pub(crate) use progress::progress_cells;
 
 /// No dropdown is taller than this many rows; a short screen scrolls them.
 pub const MAX_ROWS: usize = 12;
