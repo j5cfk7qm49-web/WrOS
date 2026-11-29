@@ -190,14 +190,14 @@ CLOCK_FAILURES = _base.CLOCK_FAILURES
 CLOCK_FLOOR = _base.CLOCK_FLOOR
 def continue_boot_after_failure(run=None):
     """A failed or unverified offline update must not leave the machine stalled in
-    system-update.target. Its trigger is already gone, so isolate multi-user.target
+    system-update.target. Its trigger is already gone, so isolate graphical.target
     (which runs wros-update-reconcile before greetd). If that fails, fall back to
     rebooting into the current generation."""
     run = run or subprocess.run
-    print('wros-update: continuing boot into multi-user.target', file=sys.stderr, flush=True)
+    print('wros-update: continuing boot into graphical.target', file=sys.stderr, flush=True)
     try:
         result = run(
-            [SYSTEMCTL, '--no-block', 'isolate', 'multi-user.target'],
+            [SYSTEMCTL, '--no-block', 'isolate', 'graphical.target'],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=15, check=False, env=safe_env(),
         )
@@ -208,7 +208,7 @@ def continue_boot_after_failure(run=None):
             return
         reason = _tail(result)
     print(
-        f'wros-update: continuing boot into multi-user.target failed ({reason}); '
+        f'wros-update: continuing boot into graphical.target failed ({reason}); '
         'falling back to reboot into the current version',
         file=sys.stderr, flush=True,
     )
@@ -2417,7 +2417,7 @@ def main(argv=None, environ=None):
             result = execute_offline_boot_transaction()
         except ValueError as exc:
             if ours:
-                # Say why first: continuing the boot isolates multi-user.target, which stops this
+                # Say why first: continuing the boot isolates graphical.target, which stops this
                 # unit, so the caller's error report would never be written.
                 print(f'wros-update: offline update failed: {exc}', file=sys.stderr, flush=True)
                 continue_boot_after_failure()

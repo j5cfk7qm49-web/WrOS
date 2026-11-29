@@ -101,7 +101,7 @@ pkgs.testers.runNixOSTest {
     installed.succeed("sync")
 
     # Restart into system-update.target. switch-to-configuration boot fails; with no key
-    # pressed, the machine must carry on into multi-user.target and greetd on the old generation.
+    # pressed, the machine must carry on into graphical.target and greetd on the old generation.
     restart(installed)
     wait_for_disk_prompt(installed)
     installed.send_chars("update-disk-passphrase")

@@ -1619,12 +1619,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
 
         self.assertEqual(len(calls), 1, calls)
         cmd = calls[0][0]
-        self.assertEqual(cmd, [self.engine.SYSTEMCTL, '--no-block', 'isolate', 'multi-user.target'])
+        self.assertEqual(cmd, [self.engine.SYSTEMCTL, '--no-block', 'isolate', 'graphical.target'])
         self.assertTrue(os.path.isabs(cmd[0]), cmd[0])
         self.assertNotEqual(cmd[0], '/usr/bin/systemctl')
         self.assertTrue(Path(cmd[0]).is_file(), f'configured systemctl does not exist: {cmd[0]}')
         self.assertIn('offline update failed', stderr.getvalue())
-        self.assertIn('multi-user.target', stderr.getvalue())
+        self.assertIn('graphical.target', stderr.getvalue())
 
     def test_when_continuing_the_boot_fails_it_reboots_into_the_current_version(self):
         for label, first_outcome in (
@@ -1647,11 +1647,11 @@ class NixosUpdateEngineTests(unittest.TestCase):
                     self.engine.continue_boot_after_failure(run=fake_run)
 
                 self.assertEqual(calls, [
-                    [self.engine.SYSTEMCTL, '--no-block', 'isolate', 'multi-user.target'],
+                    [self.engine.SYSTEMCTL, '--no-block', 'isolate', 'graphical.target'],
                     [self.engine.SYSTEMCTL, '--no-block', 'reboot'],
                 ])
                 log = stderr.getvalue()
-                self.assertIn('multi-user.target', log)
+                self.assertIn('graphical.target', log)
                 self.assertIn('reboot', log)
 
     def test_a_cache_folder_swapped_for_a_symlink_after_the_check_is_refused(self):

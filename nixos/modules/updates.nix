@@ -57,10 +57,10 @@ in
         DefaultDependencies = false;
         ConditionPathIsSymbolicLink = "/system-update";
         # Backstop if run-offline-boot crashes before continuing the boot: bring up
-        # multi-user.target, while "fail" backs off if a fallback reboot is already queued.
+        # graphical.target, while "fail" backs off if a fallback reboot is already queued.
         OnFailureJobMode = "fail";
       };
-      onFailure = [ "multi-user.target" ];
+      onFailure = [ "graphical.target" ];
       requires = [ "sysinit.target" ];
       after = [ "sysinit.target" "system-update-pre.target" ];
       before = [ "system-update.target" "shutdown.target" ];
