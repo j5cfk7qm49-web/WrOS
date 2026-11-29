@@ -192,6 +192,83 @@
         done < <(jq -r '.packages | to_entries[] | [.key, .value.store_path, .value.nar_sha256, .value.nar_size] | @tsv' "$table")
       '';
 
+      firmwareSets = pkgs.runCommand "wros-firmware-sets-check" {
+        nativeBuildInputs = [ pkgs.python3 pkgs.nix ];
+        firmwareTool = ./nixos/scripts/wros-firmware;
+        firmwareTable = wrosSystem.config.system.build.wrosFirmwareTable;
+        firmwarePackages = builtins.attrValues wrosSystem.config.wros.firmware;
+      } ''
+        python3 - "$out" <<'EOF'
+        import importlib.machinery
+        import importlib.util
+        import json
+        import os
+        from pathlib import Path
+        import stat
+        import subprocess
+        import sys
+
+        loader = importlib.machinery.SourceFileLoader('wros_firmware', os.environ['firmwareTool'])
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        tool = importlib.util.module_from_spec(spec)
+        loader.exec_module(tool)
+
+        table = json.loads(Path(os.environ['firmwareTable']).read_text(encoding='utf-8'))
+        packages = table['packages']
+        assert packages, 'firmware table has no packages'
+
+        first_pkg = next(iter(packages.values()))['store_path']
+        tool.TRUSTED_UID = os.stat(first_pkg).st_uid
+        fw = tool.Firmware(Path('/'))
+
+        lines = ['Package\tEntries\tEarly\tNAR bytes']
+        for name, entry in sorted(packages.items()):
+            store_path = Path(entry['store_path'])
+            store_dir = store_path / tool.FIRMWARE
+            current = store_dir
+            entries = 0
+            early_count = 0
+            try:
+                for path, info in tool.firmware_paths(store_dir):
+                    current = path
+                    entries += 1
+                    if stat.S_ISLNK(info.st_mode):
+                        fw.resolved_firmware(path, store_dir, folder=True)
+                    if entry['initrd']:
+                        relative = path.relative_to(store_dir)
+                        early = fw.early_files(relative, store_dir / relative, store_dir)
+                        if not early:
+                            raise RuntimeError('early_files returned no files')
+                        early_count += len(early)
+            except Exception as exc:
+                print(f'firmware-sets failed for {name} at {current}: {exc}', file=sys.stderr)
+                sys.exit(1)
+            if entries == 0:
+                print(f'firmware-sets failed for {name} at {store_dir}: no firmware files found', file=sys.stderr)
+                sys.exit(1)
+
+            proc = subprocess.Popen(['nix-store', '--dump', str(store_path)], stdout=subprocess.PIPE)
+            actual_nar = 0
+            assert proc.stdout is not None
+            while chunk := proc.stdout.read(65536):
+                actual_nar += len(chunk)
+            if proc.wait() != 0:
+                print(f'firmware-sets failed for {name} at {store_path}: nix-store --dump failed', file=sys.stderr)
+                sys.exit(1)
+            expected_nar = entry['nar_size']
+            if abs(actual_nar - expected_nar) > expected_nar * 0.01:
+                print(
+                    f'firmware-sets failed for {name} at {store_path}: '
+                    f'NAR size {actual_nar} differs from table {expected_nar} by more than 1%',
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            lines.append(f'{name}\t{entries}\t{early_count}\t{actual_nar}')
+
+        Path(sys.argv[1]).write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        EOF
+      '';
+
       wrosUpdateBundle = import ./nixos/pkgs/update-bundle.nix {
         inherit pkgs lib version;
         src = ./.;  # a path, not the flake string: lib.fileset.toSource requires one
@@ -261,6 +338,7 @@
       checks.${system} = {
         firmware-lists-current = wrosSystem.config.system.build.wrosFirmwareListsCurrent;
         firmware-table = firmwareTable;
+        firmware-sets = firmwareSets;
         firmware-set = vmTest ./nixos/tests/firmware-set.nix;
         boot-unlock-login = vmTest ./nixos/tests/boot-unlock-login.nix;
         keyboard-preview = vmTest ./nixos/tests/keyboard-preview.nix;
