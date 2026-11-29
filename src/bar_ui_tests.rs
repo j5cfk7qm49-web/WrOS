@@ -1374,3 +1374,54 @@ fn a_super_tap_leaves_a_box_with_typing_in_it_alone() {
         }
     ));
 }
+
+#[test]
+fn progress_cells_scale_with_the_screen() {
+    use crate::app::overlays::bar::progress_cells;
+    assert_eq!(progress_cells(80), 10);
+    assert_eq!(progress_cells(120), 14);
+    assert_eq!(progress_cells(170), 20);
+    assert_eq!(progress_cells(240), 24);
+    assert_eq!(progress_cells(40), 10);
+}
+
+#[test]
+fn the_progress_bar_is_rc29s_heavy_and_light_line() {
+    let mut d = info_book("progress-rc29-line", 120);
+    let total = d.app.project.total_words();
+    assert!(total > 0);
+    d.app.project.meta.target_words = 2 * total;
+    d.draw();
+    let row = d.status();
+    let bar: Vec<_> = row.match_indices(['━', '─']).collect();
+    assert_eq!(bar.len(), 14);
+    let buf = d.term.backend().buffer();
+    for (i, (byte, symbol)) in bar.into_iter().enumerate() {
+        let x = row[..byte].chars().count() as u16;
+        let cell = &buf[(x, buf.area.height - 1)];
+        let (want, color) = if i < 7 {
+            ("━", d.app.theme.accent)
+        } else {
+            ("─", d.app.theme.dim)
+        };
+        assert_eq!((symbol, cell.fg), (want, color));
+    }
+}
+
+#[test]
+fn a_finished_project_shows_a_full_bar() {
+    let mut d = info_book("progress-finished", 120);
+    let total = d.app.project.total_words();
+    assert!(total > 0);
+    d.app.project.meta.target_words = total.saturating_sub(1).max(1);
+    d.draw();
+    let row = d.status();
+    let bar: Vec<_> = row.match_indices(['━', '─']).collect();
+    assert_eq!(bar.len(), 14);
+    let buf = d.term.backend().buffer();
+    for (byte, symbol) in bar {
+        let x = row[..byte].chars().count() as u16;
+        let cell = &buf[(x, buf.area.height - 1)];
+        assert_eq!((symbol, cell.fg), ("━", d.app.theme.accent));
+    }
+}

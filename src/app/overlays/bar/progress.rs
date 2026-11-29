@@ -15,6 +15,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{StatefulWidget, Widget};
 use std::time::Instant;
 
+pub(crate) fn progress_cells(columns: u16) -> usize {
+    ((usize::from(columns) * 12 + 50) / 100).clamp(10, 24)
+}
+
 pub(crate) struct ProgressBar<'a> {
     total: usize,
     target: usize,
@@ -141,6 +145,7 @@ impl<'a> ProgressBar<'a> {
                 return;
             }
         }
+        let cells = progress_cells(area.width);
         let counts_width = count.width() + goal.width();
         let room = width
             .saturating_sub(counts_width + daily.width() + sprint.as_ref().map_or(0, Span::width));
@@ -150,19 +155,19 @@ impl<'a> ProgressBar<'a> {
             message.width()
         } else {
             track.as_deref().map_or(0, |title| {
-                let music_room = room.saturating_sub(width / 2 + 3).max(12);
+                let music_room = room.saturating_sub(cells + 3).max(12);
                 (prefix_width + Span::raw(title).width()).min(music_room)
             })
         };
         let min_bar = if message.is_some() {
             0
         } else {
-            (width / 2).min(10).min(room)
+            cells.min(room)
         };
         let right_room = room.saturating_sub(min_bar + 3).min(right_width);
         let bar_width = room
             .saturating_sub(if right_room == 0 { 0 } else { right_room + 3 })
-            .min(width / 2);
+            .min(cells);
         let filled =
             usize::try_from(total.min(target) as u128 * bar_width as u128 / target as u128)
                 .unwrap_or(bar_width);

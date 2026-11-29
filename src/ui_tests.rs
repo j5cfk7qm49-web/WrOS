@@ -1644,7 +1644,7 @@ fn read_outline_study_info_replaces_their_header_row() {
 }
 
 #[test]
-fn progress_bar_fills_free_width() {
+fn progress_bar_scales_with_screen_width() {
     let mut d = info_book("progress-free-width", 120);
     let total = d.app.project.total_words();
     assert!(total > 0);
@@ -1652,12 +1652,12 @@ fn progress_bar_fills_free_width() {
     d.draw();
     let row = d.status();
     let bar: Vec<_> = row.match_indices(['━', '─']).collect();
-    assert_eq!(bar.len(), 60);
+    assert_eq!(bar.len(), 14);
     let buf = d.term.backend().buffer();
     for (i, (byte, symbol)) in bar.into_iter().enumerate() {
         let x = row[..byte].chars().count() as u16;
         let cell = &buf[(x, buf.area.height - 1)];
-        let (want, color) = if i < 30 {
+        let (want, color) = if i < 7 {
             ("━", d.app.theme.accent)
         } else {
             ("─", d.app.theme.dim)

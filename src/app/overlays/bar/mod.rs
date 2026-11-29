@@ -24,7 +24,7 @@ mod top;
 
 pub(super) use dropdown::draw_dropdowns;
 pub(crate) use info::{InfoBar, focus_warning};
-pub(crate) use progress::{ProgressBar, ProgressState};
+pub(crate) use progress::{ProgressBar, ProgressState, progress_cells};
 pub(crate) use top::TopBar;
 
 /// No dropdown is taller than this many rows; a short screen scrolls them.
