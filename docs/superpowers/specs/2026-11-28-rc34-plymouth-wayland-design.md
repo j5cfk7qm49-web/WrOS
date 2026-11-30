@@ -64,6 +64,11 @@ Create one small workspace crate, **`crates/wros-wayland/`**, reusing `wros_grap
 - **Ratatui backend:** implements `ratatui::backend::Backend` over `wros_graphics::Pixels`. On `flush()`, copies the 24-bit RGB pixmap into an XRGB8888 `wl_shm` buffer from a bounded pool (2 buffers per surface, never writing into an unreleased buffer), attaches, damages, requests a `wl_surface::frame` callback, and commits.
 - **Toplevel surface (`xdg_toplevel`):** used by Grimoire, `wros-greeter` and `wros-installer`. Listens to `xdg_toplevel::configure` and `wl_output::scale`, recomputes `(columns, rows)` from logical pixels divided by Unifont's `8x16` cell, and derives pointer cell hit-testing from the same scale. (Because `swaylock` owns `ext-session-lock-v1`, the shared presenter does not need a session-lock role.)
 - **Input:** decodes `wl_keyboard` keymap via `xkbcommon` (keymap fd from sway, key repeat via `wl_keyboard::repeat_info`, compose via `xkb_compose_state` using `WROS_PATH_X11_COMPOSE`), `wl_pointer` (motion, buttons, wheel, compositor cursor shape), and surface focus gain/loss. Emits `ratatui::crossterm::event::Event` values so all four clients keep their existing event loops.
+- **Multi-window toplevels per process (#190):** one `WaylandPresenter` connection manages any number of `xdg_toplevel` surfaces keyed by `WindowId`. Each surface owns its own `WindowConfig` (`app_id` and `title`), pixel and cell dimensions, `wros_graphics::Pixels` raster, 2-buffer `wl_shm` pool and release ring, keyboard/pointer focus state, and close event. `wros-wayland` contains no Grimoire-specific code.
+- **Stable `app_id` scheme:** every WrOS Wayland surface sets a validated reverse-domain `app_id` (ASCII alphanumeric start, characters `[A-Za-z0-9._-]`, at most 128 bytes) so sway rules and tests can match windows reliably:
+  - `wros.grimoire` for Grimoire's main writing surface (future secondary windows from the same process use `wros.grimoire.<role>`, e.g. `wros.grimoire.notes`),
+  - `wros.greeter` for the login screen,
+  - `wros.installer` for the live installer.
 - **Readiness hook:** exposes a first-frame-committed callback (for `WROS_READY_FILE` and update probation) and `drain_input()` for auth screens.
 
 ## The lock under themed `swaylock` (`ext-session-lock-v1`)
