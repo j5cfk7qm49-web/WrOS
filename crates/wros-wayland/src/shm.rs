@@ -70,7 +70,7 @@ pub fn blit_pixels_xrgb8888(pixels: &Pixels, dst_size: PixelSize, dst: &mut [u8]
     let dst_w = dst_size.width as usize;
     let dst_h = dst_size.height as usize;
 
-    for chunk in dst[..needed].chunks_exact_mut(4) {
+    for chunk in dst[..needed].as_chunks_mut::<BYTES_PER_PIXEL>().0 {
         chunk.copy_from_slice(&[0, 0, 0, 0xff]);
     }
 
