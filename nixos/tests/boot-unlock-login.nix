@@ -234,7 +234,7 @@ pkgs.testers.runNixOSTest {
         plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
         plymouth.fail("journalctl -b | grep -F 'plymouth-disk-passphrase'")
         # Bad theme palette must fall back to defaults without breaking boot.
-        plymouth.succeed("mkdir -p /boot/wros-boot && printf 'name = "Bad"\naccent = "oops"\n' > /boot/wros-boot/boot-theme.toml")
+        plymouth.succeed("mkdir -p /boot/wros-boot && printf 'name = \"Bad\"\\naccent = \"oops\"\\n' >/boot/wros-boot/boot-theme.toml")
         plymouth.succeed("sync")
         restart(plymouth)
         plymouth.wait_for_console_text("Unlock the disk", timeout=120)
