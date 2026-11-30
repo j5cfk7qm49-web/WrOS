@@ -24,6 +24,7 @@ class KeyboardSafety(unittest.TestCase):
             (self.maps / (layout + ".map")).write_text("test keymap fixture")
         self.commands = []
         self.now = 100.0
+        module.TRUSTED_UID = __import__('os').geteuid()
         self.manager = module.KeyboardManager(self.root / "etc/keyboard.json",
                                               self.root / "run/preview.json", self.maps,
                                               self.commands.append, lambda: self.now,
@@ -303,8 +304,40 @@ class KeyboardSafety(unittest.TestCase):
         self.manager.sway_config.parent.mkdir(parents=True, exist_ok=True)
         self.manager.sway_config.symlink_to(outside)
         with self.assertRaisesRegex(ValueError, "symlinked sway keyboard config"):
-            self.manager.load("colemak")
+            self.manager.write_sway_config("colemak")
         self.assertEqual(outside.read_text(), "original")
+
+    def test_sway_publish_failure_never_breaks_boot_preview_confirm_or_rollback(self):
+        import io
+        from unittest import mock
+
+        outside = self.root / "outside.conf"
+        outside.write_text("untouched")
+        self.manager.sway_config.parent.mkdir(parents=True, exist_ok=True)
+        self.manager.sway_config.symlink_to(outside)
+
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            # Boot still loads console keymap and succeeds.
+            self.assertEqual(self.manager.command("boot")["status"], "applied")
+            self.assertEqual(self.last_loaded_map(), str(self.maps / "qwerty.map"))
+
+            # Preview and confirm still succeed and commit durably.
+            token = self.preview("colemak")
+            self.assertEqual(self.last_loaded_map(), str(self.maps / "colemak.map"))
+            self.manager.command("confirm", token)
+            self.assertEqual(self.manager.saved()["layout"], "colemak")
+
+            # Timer rollback still reverts the console keymap and clears pending.
+            self.preview("colemak-dh-ansi")
+            self.now += 20
+            res = self.manager.command("rollback")
+            self.assertEqual(res["layout"], "colemak")
+            self.assertEqual(self.last_loaded_map(), str(self.maps / "colemak.map"))
+            self.assertFalse(self.manager.pending.exists())
+
+        self.assertEqual(outside.read_text(), "untouched")
+        self.assertIn("could not publish sway keyboard config", stderr.getvalue())
 
 
 @unittest.skipUnless(shutil.which("ckbcomp") and shutil.which("loadkeys"), "needs console-setup and kbd")
