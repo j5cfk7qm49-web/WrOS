@@ -2,6 +2,7 @@
 # Validate stage-1 keyboard layout, boot-screen choice, and palette.v1 for Plymouth.
 # Uses only POSIX shell and coreutils so Python stays out of the initrd.
 set -eu
+set -f
 LC_ALL=C
 export LC_ALL
 
@@ -41,41 +42,202 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-is_bounded_regular() {
+# Open a non-symlink regular file once and read at most `limit` bytes into FILE_DATA.
+# Rejects symlinks, non-regular files, and any file larger than `limit` bytes.
+read_bounded_regular() {
     _path=$1
     _limit=$2
-    [ -f "$_path" ] && [ ! -L "$_path" ] || return 1
-    _size=$(wc -c < "$_path" 2>/dev/null) || return 1
-    _size=$(printf '%s' "$_size" | tr -d ' \t\r\n')
-    case "$_size" in
+    FILE_DATA=
+    [ ! -L "$_path" ] && [ -f "$_path" ] || return 1
+    _cap=$((_limit + 1))
+    # Single open via redirection; head -c bounds the read even if the file grows.
+    _raw=$(head -c "$_cap" < "$_path" 2>/dev/null) || return 1
+    _len=$(printf '%s' "$_raw" | wc -c | tr -d ' \t\r\n')
+    case "$_len" in
         ''|*[!0-9]*) return 1 ;;
     esac
-    [ "$_size" -le "$_limit" ] || return 1
+    [ "$_len" -le "$_limit" ] || return 1
+    FILE_DATA=$_raw
     return 0
 }
 
-read_layout() {
+# Strict top-level JSON object parser for keyboard.json.
+# Rejects invalid JSON (e.g. unquoted garbage) and ignores nested "layout" keys.
+parse_keyboard_json() {
+    _s=$(printf '%s' "$1" | tr '\t\r\n' '   ')
     _layout=qwerty
-    if is_bounded_regular "$KEYBOARD_PATH" "$MAX_CONFIG_BYTES"; then
-        _compact=$(tr -d ' \t\r\n' < "$KEYBOARD_PATH" 2>/dev/null || true)
-        case "$_compact" in
-            '{'*'"layout":"'*'}')
-                _rest=${_compact#*'"layout":"'}
-                _cand=${_rest%%'"'*}
-                case "$_cand" in
-                    qwerty|colemak|colemak-dh-ansi|colemak-dh-iso)
-                        _layout=$_cand
+    _depth=0
+    _in_str=0
+    _esc=0
+    _expect=open_brace
+    _cur_key=
+    _tok=
+    _i=1
+    _n=${#_s}
+
+    # Trim leading/trailing spaces
+    while [ "${_s# }" != "$_s" ]; do _s=${_s# }; done
+    while [ "${_s% }" != "$_s" ]; do _s=${_s% }; done
+    case "$_s" in
+        '{'*'}') ;;
+        *) LAYOUT=qwerty; return 0 ;;
+    esac
+
+    # Strip outer braces
+    _inner=${_s#'{'}
+    _inner=${_inner%'}'}
+    while [ "${_inner# }" != "$_inner" ]; do _inner=${_inner# }; done
+    while [ "${_inner% }" != "$_inner" ]; do _inner=${_inner% }; done
+    if [ -z "$_inner" ]; then
+        LAYOUT=qwerty
+        return 0
+    fi
+
+    # Parse comma-separated top-level "key": value pairs.
+    _rest=$_inner
+    while [ -n "$_rest" ]; do
+        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
+        # Key must be a double-quoted string with no escapes/quotes inside.
+        case "$_rest" in
+            '"'*)
+                _rest=${_rest#'"'}
+                case "$_rest" in
+                    *'"'*) ;;
+                    *) LAYOUT=qwerty; return 0 ;;
+                esac
+                _key=${_rest%%'"'*}
+                _rest=${_rest#*'"'}
+                ;;
+            *)
+                LAYOUT=qwerty; return 0 ;;
+        esac
+        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
+        case "$_rest" in
+            ':'*) _rest=${_rest#':'} ;;
+            *) LAYOUT=qwerty; return 0 ;;
+        esac
+        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
+
+        # Value: string, number, bool/null, or balanced {...} / [...]
+        _val_is_str=0
+        _val=
+        case "$_rest" in
+            '"'*)
+                _val_is_str=1
+                _rest=${_rest#'"'}
+                case "$_rest" in
+                    *'"'*) ;;
+                    *) LAYOUT=qwerty; return 0 ;;
+                esac
+                _val=${_rest%%'"'*}
+                _rest=${_rest#*'"'}
+                ;;
+            '{'*|'['*)
+                _open=$(printf '%.1s' "$_rest")
+                if [ "$_open" = '{' ]; then _close='}'; else _close=']'; fi
+                _d=0
+                _q=0
+                _e=0
+                _pos=0
+                _buf=$_rest
+                while [ -n "$_buf" ]; do
+                    _ch=$(printf '%.1s' "$_buf")
+                    _buf=${_buf#"$_ch"}
+                    _pos=$((_pos + 1))
+                    if [ "$_q" -eq 1 ]; then
+                        if [ "$_e" -eq 1 ]; then
+                            _e=0
+                        elif [ "$_ch" = '\' ]; then
+                            _e=1
+                        elif [ "$_ch" = '"' ]; then
+                            _q=0
+                        fi
+                    else
+                        if [ "$_ch" = '"' ]; then
+                            _q=1
+                        elif [ "$_ch" = "$_open" ]; then
+                            _d=$((_d + 1))
+                        elif [ "$_ch" = "$_close" ]; then
+                            _d=$((_d - 1))
+                            if [ "$_d" -eq 0 ]; then
+                                _rest=$_buf
+                                break
+                            fi
+                        fi
+                    fi
+                done
+                if [ "$_d" -ne 0 ] || [ "$_q" -ne 0 ]; then
+                    LAYOUT=qwerty; return 0
+                fi
+                ;;
+            *)
+                # Primitive literal up to next ',' or end of object.
+                case "$_rest" in
+                    *,*)
+                        _prim=${_rest%%,*}
+                        _rest=",${_rest#*,}"
+                        ;;
+                    *)
+                        _prim=$_rest
+                        _rest=
+                        ;;
+                esac
+                while [ "${_prim% }" != "$_prim" ]; do _prim=${_prim% }; done
+                case "$_prim" in
+                    true|false|null) ;;
+                    [0-9]|-[0-9]) ;;
+                    *)
+                        # Verify numeric literal (integer/float)
+                        _num=$_prim
+                        case "$_num" in -*) _num=${_num#-} ;; esac
+                        case "$_num" in
+                            ''|*[!0-9.]*) LAYOUT=qwerty; return 0 ;;
+                        esac
                         ;;
                 esac
                 ;;
         esac
-    fi
+
+        if [ "$_key" = "layout" ] && [ "$_val_is_str" -eq 1 ]; then
+            case "$_val" in
+                qwerty|colemak|colemak-dh-ansi|colemak-dh-iso)
+                    _layout=$_val ;;
+                *)
+                    _layout=qwerty ;;
+            esac
+        fi
+
+        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
+        if [ -z "$_rest" ]; then
+            break
+        fi
+        case "$_rest" in
+            ','*)
+                _rest=${_rest#','}
+                while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
+                if [ -z "$_rest" ]; then
+                    # Trailing comma is invalid JSON
+                    LAYOUT=qwerty; return 0
+                fi
+                ;;
+            *)
+                LAYOUT=qwerty; return 0 ;;
+        esac
+    done
     LAYOUT=$_layout
+}
+
+read_layout() {
+    LAYOUT=qwerty
+    if read_bounded_regular "$KEYBOARD_PATH" "$MAX_CONFIG_BYTES"; then
+        parse_keyboard_json "$FILE_DATA"
+    fi
     case "$LAYOUT" in
         qwerty) XKB_VARIANT='' ;;
         colemak) XKB_VARIANT='colemak' ;;
         colemak-dh-ansi) XKB_VARIANT='colemak_dh' ;;
         colemak-dh-iso) XKB_VARIANT='colemak_dh_iso' ;;
+        *) LAYOUT=qwerty; XKB_VARIANT='' ;;
     esac
 }
 
@@ -96,7 +258,7 @@ set_default_palette() {
 
 read_palette() {
     set_default_palette
-    if ! is_bounded_regular "$PALETTE_PATH" "$MAX_PALETTE_BYTES"; then
+    if ! read_bounded_regular "$PALETTE_PATH" "$MAX_PALETTE_BYTES"; then
         return 0
     fi
     _fmt=
@@ -106,7 +268,21 @@ read_palette() {
     _border=
     _warning=
     _bad=0
-    while IFS= read -r _line || [ -n "$_line" ]; do
+    _pdata=$FILE_DATA
+    while [ -n "$_pdata" ]; do
+        case "$_pdata" in
+            *'
+'*)
+                _line=${_pdata%%'
+'*}
+                _pdata=${_pdata#*'
+'}
+                ;;
+            *)
+                _line=$_pdata
+                _pdata=
+                ;;
+        esac
         _line=$(printf '%s' "$_line" | tr -d '\r')
         _trimmed=$(printf '%s' "$_line" | tr -d ' \t')
         [ -z "$_trimmed" ] && continue
@@ -140,7 +316,7 @@ read_palette() {
             *)
                 _bad=1; break ;;
         esac
-    done < "$PALETTE_PATH"
+    done
     if [ "$_bad" -eq 0 ] && [ "$_fmt" = "1" ] \
         && [ -n "$_accent" ] && [ -n "$_text" ] && [ -n "$_dim" ] \
         && [ -n "$_border" ] && [ -n "$_warning" ]; then
@@ -156,8 +332,9 @@ check_use_plymouth() {
     USE_PLYMOUTH=true
     _cmdline=''
     if [ -r "$CMDLINE_PATH" ]; then
-        _cmdline=$(head -c "$MAX_CONFIG_BYTES" "$CMDLINE_PATH" 2>/dev/null || true)
+        _cmdline=$(head -c "$MAX_CONFIG_BYTES" < "$CMDLINE_PATH" 2>/dev/null || true)
     fi
+    # set -f is active, so word splitting never expands globs.
     for _word in $_cmdline; do
         case "$_word" in
             wros.unlock=text|wros.session=console)
@@ -166,8 +343,8 @@ check_use_plymouth() {
                 ;;
         esac
     done
-    if [ "$USE_PLYMOUTH" = true ] && is_bounded_regular "$BOOT_SCREEN_PATH" 64; then
-        _choice=$(tr -d ' \t\r\n' < "$BOOT_SCREEN_PATH" 2>/dev/null || true)
+    if [ "$USE_PLYMOUTH" = true ] && read_bounded_regular "$BOOT_SCREEN_PATH" 64; then
+        _choice=$(printf '%s' "$FILE_DATA" | tr -d ' \t\r\n')
         if [ -n "$_choice" ] && [ "$_choice" != "ratatui" ]; then
             USE_PLYMOUTH=false
         fi
@@ -222,35 +399,51 @@ render_template() {
     split_hex_rgb "$PAL_BORDER"; BORDER_R=$RGB_R; BORDER_G=$RGB_G; BORDER_B=$RGB_B
     split_hex_rgb "$PAL_WARNING"; WARNING_R=$RGB_R; WARNING_G=$RGB_G; WARNING_B=$RGB_B
 
+    if [ -L "$OUTPUT_SCRIPT" ]; then
+        printf 'wros-plymouth-plan: refusing symlinked output script\n' >&2
+        exit 1
+    fi
     _parent=${OUTPUT_SCRIPT%/*}
-    if [ "$_parent" != "$OUTPUT_SCRIPT" ] && [ -n "$_parent" ]; then
+    if [ "$_parent" = "$OUTPUT_SCRIPT" ] || [ -z "$_parent" ]; then
+        _parent=.
+    else
+        if [ -L "$_parent" ]; then
+            printf 'wros-plymouth-plan: refusing symlinked output directory\n' >&2
+            exit 1
+        fi
         mkdir -p "$_parent"
     fi
 
-    : > "$OUTPUT_SCRIPT"
-    while IFS= read -r _line || [ -n "$_line" ]; do
-        REPLACED=$_line
-        case "$REPLACED" in
-            *@*)
-                replace_all "$REPLACED" '@ACCENT_R@' "$ACCENT_R"
-                replace_all "$REPLACED" '@ACCENT_G@' "$ACCENT_G"
-                replace_all "$REPLACED" '@ACCENT_B@' "$ACCENT_B"
-                replace_all "$REPLACED" '@TEXT_R@' "$TEXT_R"
-                replace_all "$REPLACED" '@TEXT_G@' "$TEXT_G"
-                replace_all "$REPLACED" '@TEXT_B@' "$TEXT_B"
-                replace_all "$REPLACED" '@DIM_R@' "$DIM_R"
-                replace_all "$REPLACED" '@DIM_G@' "$DIM_G"
-                replace_all "$REPLACED" '@DIM_B@' "$DIM_B"
-                replace_all "$REPLACED" '@BORDER_R@' "$BORDER_R"
-                replace_all "$REPLACED" '@BORDER_G@' "$BORDER_G"
-                replace_all "$REPLACED" '@BORDER_B@' "$BORDER_B"
-                replace_all "$REPLACED" '@WARNING_R@' "$WARNING_R"
-                replace_all "$REPLACED" '@WARNING_G@' "$WARNING_G"
-                replace_all "$REPLACED" '@WARNING_B@' "$WARNING_B"
-                ;;
-        esac
-        printf '%s\n' "$REPLACED" >> "$OUTPUT_SCRIPT"
-    done < "$TEMPLATE_PATH"
+    _tmp="${_parent}/.wros-plymouth-script.$$"
+    rm -f "$_tmp"
+    (
+        umask 022
+        : > "$_tmp"
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            REPLACED=$_line
+            case "$REPLACED" in
+                *@*)
+                    replace_all "$REPLACED" '@ACCENT_R@' "$ACCENT_R"
+                    replace_all "$REPLACED" '@ACCENT_G@' "$ACCENT_G"
+                    replace_all "$REPLACED" '@ACCENT_B@' "$ACCENT_B"
+                    replace_all "$REPLACED" '@TEXT_R@' "$TEXT_R"
+                    replace_all "$REPLACED" '@TEXT_G@' "$TEXT_G"
+                    replace_all "$REPLACED" '@TEXT_B@' "$TEXT_B"
+                    replace_all "$REPLACED" '@DIM_R@' "$DIM_R"
+                    replace_all "$REPLACED" '@DIM_G@' "$DIM_G"
+                    replace_all "$REPLACED" '@DIM_B@' "$DIM_B"
+                    replace_all "$REPLACED" '@BORDER_R@' "$BORDER_R"
+                    replace_all "$REPLACED" '@BORDER_G@' "$BORDER_G"
+                    replace_all "$REPLACED" '@BORDER_B@' "$BORDER_B"
+                    replace_all "$REPLACED" '@WARNING_R@' "$WARNING_R"
+                    replace_all "$REPLACED" '@WARNING_G@' "$WARNING_G"
+                    replace_all "$REPLACED" '@WARNING_B@' "$WARNING_B"
+                    ;;
+            esac
+            printf '%s\n' "$REPLACED" >> "$_tmp"
+        done < "$TEMPLATE_PATH"
+    )
+    mv -f "$_tmp" "$OUTPUT_SCRIPT"
 }
 
 read_layout

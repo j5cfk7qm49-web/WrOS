@@ -219,62 +219,118 @@ pkgs.testers.runNixOSTest {
     #    (wrong-then-right passphrase), renders WrOS's wording on screen, falls back to the
     #    default palette on a malformed palette, and leaves no credentials in logs or /run.
     with subtest("Plymouth stage-1 unlock works behind its flag with no credential leaks"):
-        def wait_for_plymouth_prompt(machine, timeout=60):
-            machine.wait_for_console_text("Started Forward Password Requests to Plymouth", timeout=120)
+        import queue, stat as stat_mod
+
+        def drain_console(machine):
+            lines = []
+            while True:
+                try:
+                    lines.append(machine.last_lines.get_nowait())
+                except queue.Empty:
+                    break
+            return lines
+
+        def wait_for_plymouth_prompt(machine, serial_log, timeout=120):
             deadline = time.monotonic() + timeout
+            seen_forward = False
             last_text = ""
             while time.monotonic() < deadline:
-                last_text = machine.get_screen_text()
-                if "unlock" in last_text.lower():
-                    return last_text
-                time.sleep(1)
-            return last_text
+                try:
+                    line = machine.last_lines.get(timeout=0.5)
+                    serial_log.append(line)
+                    if ("Started Forward Password Requests to Plymouth" in line
+                            or "Please enter passphrase for disk" in line):
+                        seen_forward = True
+                except queue.Empty:
+                    pass
+                if seen_forward:
+                    last_text = machine.get_screen_text()
+                    if "unlock" in last_text.lower():
+                        return last_text
+                    time.sleep(0.5)
+            raise AssertionError(
+                f"Plymouth unlock prompt did not appear (seen_forward={seen_forward}, ocr={last_text!r})"
+            )
 
+        ply_pass = "plymouth-disk-passphrase"
+        wrong_pass = "wrong-disk-passphrase"
         ply_disk = build_encrypted_disk(
             plymouthInstaller,
             keyboard_layout="qwerty",
-            luks_passphrase="plymouth-disk-passphrase",
+            luks_passphrase=ply_pass,
             username="writer",
             user_password="writer-secret-password",
             hostname="wros-plymouth",
         )
         prepare_installed_disk(plymouth, ply_disk)
+        serial_log = []
+        drain_console(plymouth)
         plymouth.start(allow_reboot=True)
-        screen_text = wait_for_plymouth_prompt(plymouth)
+        screen_text = wait_for_plymouth_prompt(plymouth, serial_log)
         plymouth.screenshot("plymouth-unlock")
         print(f"plymouth unlock screen text: {screen_text!r}")
         assert "unlock" in screen_text.lower(), f"WrOS unlock wording missing on Plymouth screen: {screen_text!r}"
 
         # Wrong passphrase first: must not echo and must re-prompt cleanly.
-        plymouth.send_chars("wrong-disk-passphrase")
+        plymouth.send_chars(wrong_pass)
         plymouth.send_key("ret")
         time.sleep(5)
         after_wrong = plymouth.get_screen_text()
-        assert "wrong-disk-passphrase" not in after_wrong.lower(), f"passphrase echoed on screen: {after_wrong!r}"
+        assert wrong_pass not in after_wrong.lower(), "wrong passphrase echoed on screen"
 
         # Now send the right passphrase and confirm boot reaches greetd.
-        plymouth.send_chars("plymouth-disk-passphrase")
+        plymouth.send_chars(ply_pass)
         plymouth.send_key("ret")
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
+        serial_log.extend(drain_console(plymouth))
         plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
         plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
         plymouth.fail("grep -q '@ACCENT_R@' /run/plymouth/wros.script")
-        plymouth.fail("journalctl -b | grep -F 'plymouth-disk-passphrase'")
-        plymouth.fail("journalctl -b | grep -F 'wrong-disk-passphrase'")
-        plymouth.fail("grep -rnF 'plymouth-disk-passphrase' /run 2>/dev/null")
+        for secret in (ply_pass, wrong_pass):
+            plymouth.fail(f"journalctl -b | grep -Fq '{secret}'")
+            plymouth.fail(f"grep -rnFq '{secret}' /run 2>/dev/null")
+            assert not any(secret in line for line in serial_log), "passphrase appeared in serial log"
 
-        # Bad theme palette must fall back to defaults without breaking boot.
-        plymouth.succeed("mkdir -p /boot/wros-boot && printf 'name = \"Bad\"\\naccent = \"oops\"\\n' >/boot/wros-boot/boot-theme.toml")
+        # Inject a malformed /wros-plymouth/palette.v1 directly into the appended initrd
+        # archive in /boot/kernels/*-secrets; stage 1 must fall back to defaults and still unlock.
+        plymouth.succeed("""python3 - <<'PYEOF'
+import stat
+from pathlib import Path
+
+def cpio_entry(name, mode, payload, ino):
+    nb = name.encode("ascii") + b"\x00"
+    nlink = 2 if stat.S_ISDIR(mode) else 1
+    fields = (ino, mode, 0, 0, nlink, 0, len(payload), 0, 0, 0, 0, len(nb), 0)
+    hdr = b"070701" + "".join(f"{f:08x}" for f in fields).encode("ascii") + nb
+    hdr += b"\x00" * (-len(hdr) % 4)
+    body = payload + b"\x00" * (-len(payload) % 4)
+    return hdr + body
+
+bad_archive = (
+    cpio_entry("wros-plymouth", 0o040755, b"", 1)
+    + cpio_entry("wros-plymouth/palette.v1", 0o100644, b"format=1\naccent=oops\n", 2)
+    + cpio_entry("TRAILER!!!", 0, b"", 3)
+)
+secrets = sorted(Path("/boot/kernels").glob("*-secrets"))
+assert secrets, "no /boot/kernels/*-secrets archive found"
+for path in secrets:
+    with path.open("ab") as f:
+        f.write(bad_archive)
+PYEOF""")
         plymouth.succeed("sync")
+        serial_log2 = []
+        drain_console(plymouth)
         restart(plymouth)
-        screen_text2 = wait_for_plymouth_prompt(plymouth)
+        screen_text2 = wait_for_plymouth_prompt(plymouth, serial_log2)
         assert "unlock" in screen_text2.lower(), f"WrOS unlock wording missing after bad palette: {screen_text2!r}"
-        plymouth.send_chars("plymouth-disk-passphrase")
+        plymouth.send_chars(ply_pass)
         plymouth.send_key("ret")
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
+        serial_log2.extend(drain_console(plymouth))
         plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
-        plymouth.fail("journalctl -b | grep -F 'plymouth-disk-passphrase'")
+        plymouth.fail(f"journalctl -b | grep -Fq '{ply_pass}'")
+        assert not any(ply_pass in line for line in serial_log2), "passphrase appeared in serial log"
   '';
 }

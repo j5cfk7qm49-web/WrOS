@@ -279,6 +279,26 @@ class PlymouthPlanTests(unittest.TestCase):
                 self.assertEqual(plan['xkb_variant'], xkb_variant)
                 self.assertEqual(plan['palette']['accent'], '#d4a373')
 
+            # Top-level multi-field JSON is accepted; nested layout and invalid JSON fall back to qwerty.
+            kb.write_text('{"version": 1, "layout": "colemak-dh-ansi", "generation": "initial"}\n', encoding='utf-8')
+            plan_multi = run_plymouth_plan(
+                cmdline_path=cmdline, keyboard_path=kb,
+                boot_screen_path=root / 'boot-screen', palette_path=pal,
+            )
+            self.assertEqual(plan_multi['layout'], 'colemak-dh-ansi')
+
+            for bad_json in (
+                '{"nested":{"layout":"colemak"},"layout":"qwerty"}\n',
+                '{"layout":"colemak",garbage}\n',
+                '{"layout":"colemak",}\n',
+            ):
+                kb.write_text(bad_json, encoding='utf-8')
+                plan_bad = run_plymouth_plan(
+                    cmdline_path=cmdline, keyboard_path=kb,
+                    boot_screen_path=root / 'boot-screen', palette_path=pal,
+                )
+                self.assertEqual(plan_bad['layout'], 'qwerty', bad_json)
+
             # Unknown layout and malformed palette fall back to safe defaults.
             kb.write_text('{"layout": "evil;rm -rf /"}\n', encoding='utf-8')
             pal.write_text('format=1\naccent=javascript:alert(1)\n', encoding='utf-8')
