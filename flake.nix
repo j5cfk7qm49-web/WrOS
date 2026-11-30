@@ -341,6 +341,7 @@
         firmware-sets = firmwareSets;
         firmware-set = vmTest ./nixos/tests/firmware-set.nix;
         boot-unlock-login = vmTest ./nixos/tests/boot-unlock-login.nix;
+        wayland-greeter = vmTest ./nixos/tests/wayland-greeter.nix;
         keyboard-preview = vmTest ./nixos/tests/keyboard-preview.nix;
         console-lock = vmTest ./nixos/tests/console-lock.nix;
         update-goback = vmTest ./nixos/tests/update-goback.nix;
