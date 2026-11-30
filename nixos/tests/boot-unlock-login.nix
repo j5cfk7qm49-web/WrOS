@@ -6,6 +6,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "wros-boot-unlock-login";
+  enableOCR = true;
 
   nodes = {
     installer = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.installed.system.build.toplevel) ]; };
@@ -214,9 +215,21 @@ pkgs.testers.runNixOSTest {
     installed.succeed("grep -q 'wros.unlock=text' /proc/cmdline")
     installed.shutdown()
 
-    # 7. Behind wros.boot.plymouth.enable = true: Plymouth stage-1 prompt unlocks cleanly,
-    #    handles a bad palette without breaking boot, and leaves no credentials in logs.
+    # 7. Behind wros.boot.plymouth.enable = true: Plymouth stage-1 prompt unlocks cleanly
+    #    (wrong-then-right passphrase), renders WrOS's wording on screen, falls back to the
+    #    default palette on a malformed palette, and leaves no credentials in logs or /run.
     with subtest("Plymouth stage-1 unlock works behind its flag with no credential leaks"):
+        def wait_for_plymouth_prompt(machine, timeout=60):
+            machine.wait_for_console_text("Started Forward Password Requests to Plymouth", timeout=120)
+            deadline = time.monotonic() + timeout
+            last_text = ""
+            while time.monotonic() < deadline:
+                last_text = machine.get_screen_text()
+                if "unlock" in last_text.lower():
+                    return last_text
+                time.sleep(1)
+            return last_text
+
         ply_disk = build_encrypted_disk(
             plymouthInstaller,
             keyboard_layout="qwerty",
@@ -227,19 +240,41 @@ pkgs.testers.runNixOSTest {
         )
         prepare_installed_disk(plymouth, ply_disk)
         plymouth.start(allow_reboot=True)
-        plymouth.wait_for_console_text("Unlock the disk", timeout=120)
-        plymouth.send_chars("plymouth-disk-passphrase\n")
+        screen_text = wait_for_plymouth_prompt(plymouth)
+        plymouth.screenshot("plymouth-unlock")
+        print(f"plymouth unlock screen text: {screen_text!r}")
+        assert "unlock" in screen_text.lower(), f"WrOS unlock wording missing on Plymouth screen: {screen_text!r}"
+
+        # Wrong passphrase first: must not echo and must re-prompt cleanly.
+        plymouth.send_chars("wrong-disk-passphrase")
+        plymouth.send_key("ret")
+        time.sleep(5)
+        after_wrong = plymouth.get_screen_text()
+        assert "wrong-disk-passphrase" not in after_wrong.lower(), f"passphrase echoed on screen: {after_wrong!r}"
+
+        # Now send the right passphrase and confirm boot reaches greetd.
+        plymouth.send_chars("plymouth-disk-passphrase")
+        plymouth.send_key("ret")
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
         plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
+        plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
+        plymouth.fail("grep -q '@ACCENT_R@' /run/plymouth/wros.script")
         plymouth.fail("journalctl -b | grep -F 'plymouth-disk-passphrase'")
+        plymouth.fail("journalctl -b | grep -F 'wrong-disk-passphrase'")
+        plymouth.fail("grep -rnF 'plymouth-disk-passphrase' /run 2>/dev/null")
+
         # Bad theme palette must fall back to defaults without breaking boot.
         plymouth.succeed("mkdir -p /boot/wros-boot && printf 'name = \"Bad\"\\naccent = \"oops\"\\n' >/boot/wros-boot/boot-theme.toml")
         plymouth.succeed("sync")
         restart(plymouth)
-        plymouth.wait_for_console_text("Unlock the disk", timeout=120)
-        plymouth.send_chars("plymouth-disk-passphrase\n")
+        screen_text2 = wait_for_plymouth_prompt(plymouth)
+        assert "unlock" in screen_text2.lower(), f"WrOS unlock wording missing after bad palette: {screen_text2!r}"
+        plymouth.send_chars("plymouth-disk-passphrase")
+        plymouth.send_key("ret")
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
+        plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
+        plymouth.fail("journalctl -b | grep -F 'plymouth-disk-passphrase'")
   '';
 }

@@ -54,9 +54,10 @@ rec {
     boot.initrd.luks.devices = lib.mkOverride 9 {
       wros_crypt = {
         device = "/dev/disk/by-label/WROS-LUKS";
+        allowDiscards = true;
+      } // lib.optionalAttrs (!config.wros.boot.plymouth.enable) {
         keyFile = "/crypt-ramfs/passphrase";
         keyFileTimeout = 1;
-        allowDiscards = true;
       };
     };
   };
