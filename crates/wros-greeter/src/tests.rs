@@ -523,3 +523,28 @@ fn the_lock_screen_is_the_login_screen_with_the_writer_fixed_and_no_login_contro
         }
     }
 }
+
+#[test]
+fn sway_keyboard_variant_parser_accepts_only_allowlisted_variants() {
+    use crate::keyboard::parse_sway_variant;
+    assert_eq!(
+        parse_sway_variant("input type:keyboard {\n    xkb_layout us\n    xkb_variant \"\"\n}\n"),
+        Some("")
+    );
+    assert_eq!(
+        parse_sway_variant("input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak\"\n}\n"),
+        Some("colemak")
+    );
+    assert_eq!(
+        parse_sway_variant("input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak_dh\"\n}\n"),
+        Some("colemak_dh")
+    );
+    assert_eq!(
+        parse_sway_variant("input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak_dh_iso\"\n}\n"),
+        Some("colemak_dh_iso")
+    );
+    assert_eq!(
+        parse_sway_variant("input type:keyboard {\n    xkb_variant \"dvorak; rm -rf /\"\n}\n"),
+        None
+    );
+}

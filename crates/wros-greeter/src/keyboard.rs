@@ -211,6 +211,73 @@ impl Keyboard {
     }
 }
 
+/// Parse the validated XKB variant from `/run/wros/sway-keyboard.conf`.
+pub fn parse_sway_variant(conf: &str) -> Option<&'static str> {
+    for line in conf.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("xkb_variant") else {
+            continue;
+        };
+        let value = rest.trim().trim_matches('"');
+        return match value {
+            "" => Some(""),
+            "colemak" => Some("colemak"),
+            "colemak_dh" => Some("colemak_dh"),
+            "colemak_dh_iso" => Some("colemak_dh_iso"),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Apply the root-published `/run/wros/sway-keyboard.conf` inside the greeter's
+/// own unprivileged sway session via `swaymsg` argv when `$SWAYSOCK` is set.
+#[cfg(target_os = "linux")]
+pub fn sync_sway_layout(last_mtime: &mut Option<std::time::SystemTime>) {
+    use std::{
+        io::Read,
+        path::Path,
+        process::{Command as Process, Stdio},
+    };
+    if std::env::var_os("SWAYSOCK").is_none() {
+        return;
+    }
+    let path = Path::new("/run/wros/sway-keyboard.conf");
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 512 {
+        return;
+    }
+    let mtime = meta.modified().ok();
+    if mtime.is_some() && *last_mtime == mtime {
+        return;
+    }
+    let mut text = String::new();
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    if file.take(513).read_to_string(&mut text).is_err() || text.len() > 512 {
+        return;
+    }
+    let Some(variant) = parse_sway_variant(&text) else {
+        return;
+    };
+    let _ = Process::new(wros_shell::paths::SWAYMSG)
+        .args(["input", "type:keyboard", "xkb_layout", "us"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Process::new(wros_shell::paths::SWAYMSG)
+        .args(["input", "type:keyboard", "xkb_variant", variant])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    *last_mtime = mtime;
+}
+
 #[cfg(target_os = "linux")]
 pub fn execute(command: &Command) -> Result<Vec<u8>, &'static str> {
     use std::{

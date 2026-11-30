@@ -9713,6 +9713,7 @@ dependencies = [
  "signal-hook",
  "wros-graphics",
  "wros-shell",
+ "wros-wayland",
  "zeroize",
 ]
 

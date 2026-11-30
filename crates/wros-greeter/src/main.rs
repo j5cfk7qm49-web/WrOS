@@ -43,9 +43,15 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use ratatui::{
+        backend::{Backend, ClearType, WindowSize},
+        buffer::Cell,
+        crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+        layout::{Position, Size},
+    };
     use std::{
-        io::Read,
+        collections::VecDeque,
+        io::{self, Read},
         net::Shutdown,
         path::Path,
         sync::{
@@ -75,7 +81,177 @@ mod linux {
         }
     }
 
-    struct TerminalGuard;
+    struct TerminalGuard {
+        restore_console: bool,
+    }
+
+    enum GreeterBackend {
+        Wayland {
+            presenter: Box<wros_wayland::Presenter>,
+            queued: VecDeque<Event>,
+        },
+        Console(wros_graphics::Screen<io::Stdout>),
+    }
+
+    impl GreeterBackend {
+        fn init() -> Result<(Self, bool), &'static str> {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && let Ok(presenter) = wros_wayland::Presenter::connect_toplevel(
+                    wros_wayland::WindowConfig::new("wros.greeter", "WrOS Sign in"),
+                )
+            {
+                return Ok((
+                    Self::Wayland {
+                        presenter: Box::new(presenter),
+                        queued: VecDeque::new(),
+                    },
+                    false,
+                ));
+            }
+            use ratatui::crossterm::{
+                execute,
+                terminal::{EnterAlternateScreen, enable_raw_mode},
+            };
+            let tty = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/tty")
+                .map_err(|_| "terminal initialization failed")?;
+            enable_raw_mode().map_err(|_| "terminal initialization failed")?;
+            let screen = wros_graphics::Screen::new(
+                io::stdout(),
+                !wros_graphics::text_start(),
+                &tty,
+            );
+            if !screen.graphical() {
+                execute!(io::stdout(), EnterAlternateScreen)
+                    .map_err(|_| "terminal initialization failed")?;
+            }
+            Ok((Self::Console(screen), true))
+        }
+
+        fn graphical(&self) -> bool {
+            match self {
+                Self::Wayland { .. } => true,
+                Self::Console(screen) => screen.graphical(),
+            }
+        }
+
+        fn drain_input(&mut self) -> Result<(), &'static str> {
+            match self {
+                Self::Wayland { presenter, queued } => {
+                    queued.clear();
+                    presenter
+                        .drain_input()
+                        .map_err(|_| "wayland input drain failed")
+                }
+                Self::Console(_) => drain_console_input(),
+            }
+        }
+
+        fn poll_event(&mut self, timeout: Duration) -> Result<Option<Event>, &'static str> {
+            match self {
+                Self::Wayland { presenter, queued } => {
+                    if let Some(ev) = queued.pop_front() {
+                        return Ok(Some(ev));
+                    }
+                    let raw = presenter
+                        .poll_events(timeout)
+                        .map_err(|_| "wayland poll failed")?;
+                    for ev in &raw {
+                        if let Some(ct) = wros_wayland::to_crossterm_event(ev) {
+                            queued.push_back(ct);
+                        }
+                    }
+                    Ok(queued.pop_front())
+                }
+                Self::Console(_) => {
+                    if !event::poll(timeout).map_err(|_| "terminal poll failed")? {
+                        return Ok(None);
+                    }
+                    event::read().map(Some).map_err(|_| "terminal read failed")
+                }
+            }
+        }
+    }
+
+    impl Backend for GreeterBackend {
+        type Error = io::Error;
+
+        fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+        where
+            I: Iterator<Item = (u16, u16, &'a Cell)>,
+        {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.draw(content),
+                Self::Console(screen) => screen.draw(content),
+            }
+        }
+
+        fn hide_cursor(&mut self) -> io::Result<()> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.hide_cursor(),
+                Self::Console(screen) => screen.hide_cursor(),
+            }
+        }
+
+        fn show_cursor(&mut self) -> io::Result<()> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.show_cursor(),
+                Self::Console(screen) => screen.show_cursor(),
+            }
+        }
+
+        fn get_cursor_position(&mut self) -> io::Result<Position> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.get_cursor_position(),
+                Self::Console(screen) => screen.get_cursor_position(),
+            }
+        }
+
+        fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.set_cursor_position(position),
+                Self::Console(screen) => screen.set_cursor_position(position),
+            }
+        }
+
+        fn clear(&mut self) -> io::Result<()> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.clear(),
+                Self::Console(screen) => screen.clear(),
+            }
+        }
+
+        fn clear_region(&mut self, kind: ClearType) -> io::Result<()> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.clear_region(kind),
+                Self::Console(screen) => screen.clear_region(kind),
+            }
+        }
+
+        fn size(&self) -> io::Result<Size> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.size(),
+                Self::Console(screen) => screen.size(),
+            }
+        }
+
+        fn window_size(&mut self) -> io::Result<WindowSize> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.window_size(),
+                Self::Console(screen) => screen.window_size(),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            match self {
+                Self::Wayland { presenter, .. } => presenter.flush(),
+                Self::Console(screen) => screen.flush(),
+            }
+        }
+    }
+
     fn repaint<B: ratatui::backend::Backend>(terminal: &mut ratatui::Terminal<B>) {
         // After draw, the current buffer is empty. Swapping also resets the
         // previous frame, forcing the next diff to repaint without blanking
@@ -97,14 +273,16 @@ mod linux {
     }
     impl Drop for TerminalGuard {
         fn drop(&mut self) {
-            // Discard typeahead before restoring canonical/echo mode.
-            unsafe {
-                libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+            if self.restore_console {
+                // Discard typeahead before restoring canonical/echo mode.
+                unsafe {
+                    libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+                }
+                ratatui::restore();
             }
-            ratatui::restore();
         }
     }
-    fn drain_input() -> Result<(), &'static str> {
+    fn drain_console_input() -> Result<(), &'static str> {
         // crossterm may already have parsed events beyond the kernel queue.
         for _ in 0..256 {
             if !event::poll(Duration::ZERO).map_err(|_| "input drain poll failed")? {
@@ -138,10 +316,13 @@ mod linux {
         let path = std::env::var_os("GREETD_SOCK").ok_or("login socket missing")?;
         let mut client = Client::connect(Path::new(&path))?;
         let interrupt = client.interrupter()?;
+        let (backend, restore_console) = GreeterBackend::init()?;
+        let _terminal_guard = TerminalGuard { restore_console };
         let mut terminal =
-            wros_graphics::init(true).map_err(|_| "terminal initialization failed")?;
-        let _terminal_guard = TerminalGuard;
-        drain_input()?;
+            ratatui::Terminal::new(backend).map_err(|_| "terminal initialization failed")?;
+        terminal.backend_mut().drain_input()?;
+        let mut last_sway_kb_mtime = None;
+        keyboard::sync_sway_layout(&mut last_sway_kb_mtime);
         let mut passwd = String::new();
         let accounts = if std::fs::File::open("/etc/passwd")
             .and_then(|file| file.take(1024 * 1024).read_to_string(&mut passwd))
@@ -206,7 +387,7 @@ mod linux {
             loop {
                 match power_completed.try_recv() {
                     Ok((action, reply)) => {
-                        drain_input()?;
+                        terminal.backend_mut().drain_input()?;
                         power.receive(action, reply);
                         repaint(&mut terminal);
                     }
@@ -227,12 +408,13 @@ mod linux {
                 }
                 match keyboard_completed.try_recv() {
                     Ok((command, reply)) => {
-                        drain_input()?;
+                        terminal.backend_mut().drain_input()?;
                         keyboard.receive(
                             &command,
                             reply.as_deref().map_err(|reason| *reason),
                             Instant::now(),
                         );
+                        keyboard::sync_sway_layout(&mut last_sway_kb_mtime);
                         conversation.clear();
                         repaint(&mut terminal);
                     }
@@ -242,14 +424,14 @@ mod linux {
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
                 if let Some(command) = keyboard.tick(Instant::now()) {
-                    drain_input()?;
+                    terminal.backend_mut().drain_input()?;
                     keyboard_requests
                         .try_send(command)
                         .map_err(|_| "keyboard queue unavailable")?;
                 }
                 match completed.try_recv() {
                     Ok(response) => {
-                        drain_input()?;
+                        terminal.backend_mut().drain_input()?;
                         let followup = conversation.receive(response?)?;
                         if conversation.phase == Phase::Username {
                             if std::mem::take(&mut conversation.rejected) {
@@ -271,11 +453,14 @@ mod linux {
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
                 if conversation.phase == Phase::Done {
-                    drain_input()?;
+                    terminal.backend_mut().drain_input()?;
                     return Ok(());
                 }
                 if conversation.phase == Phase::Restart {
                     return Err("login reset after rejected cancellation");
+                }
+                if Instant::now().duration_since(last_refresh) >= Duration::from_secs(1) {
+                    keyboard::sync_sway_layout(&mut last_sway_kb_mtime);
                 }
                 refresh(&mut terminal, &mut last_refresh, Instant::now());
                 terminal
@@ -295,10 +480,13 @@ mod linux {
                         }
                     })
                     .map_err(|_| "terminal draw failed")?;
-                if !event::poll(Duration::from_millis(50)).map_err(|_| "terminal poll failed")? {
+                let Some(ev) = terminal
+                    .backend_mut()
+                    .poll_event(Duration::from_millis(50))?
+                else {
                     continue;
-                }
-                let Event::Key(key) = event::read().map_err(|_| "terminal read failed")? else {
+                };
+                let Event::Key(key) = ev else {
                     continue;
                 };
                 if key.kind == KeyEventKind::Release {
@@ -314,7 +502,7 @@ mod linux {
                                 // Logged before the request: systemd may stop
                                 // the login before systemctl's reply arrives.
                                 info(action.logged());
-                                drain_input()?;
+                                terminal.backend_mut().drain_input()?;
                                 power_requests
                                     .try_send(action)
                                     .map_err(|_| "power queue unavailable")?;
@@ -323,7 +511,7 @@ mod linux {
                         _ => {}
                     }
                     if !power.open {
-                        drain_input()?;
+                        terminal.backend_mut().drain_input()?;
                         repaint(&mut terminal);
                     }
                     continue;
@@ -348,13 +536,13 @@ mod linux {
                         _ => None,
                     };
                     if let Some(command) = command {
-                        drain_input()?;
+                        terminal.backend_mut().drain_input()?;
                         keyboard_requests
                             .try_send(command)
                             .map_err(|_| "keyboard queue unavailable")?;
                     }
                     if !keyboard.open {
-                        drain_input()?;
+                        terminal.backend_mut().drain_input()?;
                         conversation.clear();
                         form.reset();
                         conversation.notice = keyboard.notice;
@@ -367,13 +555,13 @@ mod linux {
                     conversation.clear();
                     form.reset();
                     power.open();
-                    drain_input()?;
+                    terminal.backend_mut().drain_input()?;
                     repaint(&mut terminal);
                     continue;
                 }
                 if key.code == KeyCode::F(2) && conversation.open_keyboard(&mut keyboard) {
                     form.reset();
-                    drain_input()?;
+                    terminal.backend_mut().drain_input()?;
                     repaint(&mut terminal);
                     continue;
                 }
@@ -386,7 +574,7 @@ mod linux {
                         // instead of exiting for greetd to restart the screen.
                         conversation.clear();
                         form.reset();
-                        drain_input()?;
+                        terminal.backend_mut().drain_input()?;
                         repaint(&mut terminal);
                         continue;
                     }

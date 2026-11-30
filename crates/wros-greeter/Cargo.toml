@@ -19,3 +19,4 @@ zeroize = { workspace = true }
 libc = { workspace = true }
 signal-hook = { workspace = true }
 wros-graphics = { workspace = true }
+wros-wayland = { path = "../wros-wayland" }
