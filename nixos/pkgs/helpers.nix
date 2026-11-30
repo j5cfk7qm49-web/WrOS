@@ -240,6 +240,10 @@ pkgs.stdenv.mkDerivation {
       --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
       --replace-fail "/run/current-system/sw/bin/wros-firmware" "$out/bin/wros-firmware"
 
+    install -m 755 nixos/scripts/wros-plymouth-plan "$out/bin/wros-plymouth-plan"
+    substituteInPlace "$out/bin/wros-plymouth-plan" \
+      --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I"
+
     for nixScript in wros-install-core wros-installer-backend wros-install-session wros-live-session; do
       install -m 755 "nixos/scripts/$nixScript" "$out/libexec/$nixScript"
       substituteInPlace "$out/libexec/$nixScript" \

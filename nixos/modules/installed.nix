@@ -13,6 +13,7 @@ in
     ./guards.nix
     ./polkit.nix
     ./boot.nix
+    ./plymouth.nix
     ./recovery.nix
     ./updates.nix
   ];

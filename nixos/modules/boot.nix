@@ -56,7 +56,7 @@ in
     contents."/etc/initrd-release".source = lib.mkForce initrdRelease;
     contents."/etc/os-release".source = lib.mkForce initrdRelease;
 
-    services.wros-initrd-unlock = {
+    services.wros-initrd-unlock = lib.mkIf (!config.wros.boot.plymouth.enable) {
       description = "WrOS graphical disk unlock before systemd-cryptsetup";
       wantedBy = [ "systemd-cryptsetup@wros_crypt.service" ];
       before = [
@@ -169,7 +169,7 @@ in
   # initrd-switch-root.target's isolate; argv[0] starting with "@" spares it the initrd's last kill,
   # as Plymouth does) until wros-boot-splash.service's first frame replaces it in place, and ends
   # by itself 8 seconds after systemd stops answering it if nothing does.
-  boot.initrd.systemd.services.wros-initrd-splash = {
+  boot.initrd.systemd.services.wros-initrd-splash = lib.mkIf (!config.wros.boot.plymouth.enable) {
     description = "WrOS start screen: boot progress after the unlock";
     wantedBy = [ "initrd.target" ];
     after = [
@@ -200,8 +200,8 @@ in
 
   boot.initrd.luks.devices."wros_crypt" = {
     device = "/dev/disk/by-label/WROS-LUKS";
-    keyFile = "/crypt-ramfs/passphrase";
-    keyFileTimeout = 1;
+    keyFile = lib.mkIf (!config.wros.boot.plymouth.enable) "/crypt-ramfs/passphrase";
+    keyFileTimeout = lib.mkIf (!config.wros.boot.plymouth.enable) 1;
     allowDiscards = true;
   };
 
@@ -301,7 +301,7 @@ in
   };
 
   # Start screen splash until greetd takes tty1 (os/systemd/wros-boot-splash.service)
-  systemd.services.wros-boot-splash = {
+  systemd.services.wros-boot-splash = lib.mkIf (!config.wros.boot.plymouth.enable) {
     description = "WrOS start screen: the logo and boot progress until the login screen";
     unitConfig = {
       DefaultDependencies = false;

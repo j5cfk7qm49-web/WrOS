@@ -9,6 +9,10 @@ pkgs.testers.runNixOSTest {
 
   nodes = {
     installer = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.installed.system.build.toplevel) ]; };
+    plymouthInstaller = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.plymouth.system.build.toplevel) ]; };
+    plymouth = encryptedDisk.mkInstalledNode {
+      wros.boot.plymouth.enable = true;
+    };
     installed = encryptedDisk.mkInstalledNode {
       # Test only: from the moment the start screen starts, record systemd's boot progress the
       # way the start screen reads it (systemctl), and the way it used to (busctl), so the test
@@ -208,5 +212,34 @@ pkgs.testers.runNixOSTest {
     installed.wait_for_unit("multi-user.target")
     installed.wait_for_unit("greetd.service")
     installed.succeed("grep -q 'wros.unlock=text' /proc/cmdline")
+    installed.shutdown()
+
+    # 7. Behind wros.boot.plymouth.enable = true: Plymouth stage-1 prompt unlocks cleanly,
+    #    handles a bad palette without breaking boot, and leaves no credentials in logs.
+    with subtest("Plymouth stage-1 unlock works behind its flag with no credential leaks"):
+        ply_disk = build_encrypted_disk(
+            plymouthInstaller,
+            keyboard_layout="qwerty",
+            luks_passphrase="plymouth-disk-passphrase",
+            username="writer",
+            user_password="writer-secret-password",
+            hostname="wros-plymouth",
+        )
+        prepare_installed_disk(plymouth, ply_disk)
+        plymouth.start(allow_reboot=True)
+        plymouth.wait_for_console_text("Unlock the disk", timeout=120)
+        plymouth.send_chars("plymouth-disk-passphrase\n")
+        plymouth.wait_for_unit("multi-user.target", timeout=180)
+        plymouth.wait_for_unit("greetd.service", timeout=180)
+        plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
+        plymouth.fail("journalctl -b | grep -F 'plymouth-disk-passphrase'")
+        # Bad theme palette must fall back to defaults without breaking boot.
+        plymouth.succeed("mkdir -p /boot/wros-boot && printf 'name = "Bad"\naccent = "oops"\n' > /boot/wros-boot/boot-theme.toml")
+        plymouth.succeed("sync")
+        restart(plymouth)
+        plymouth.wait_for_console_text("Unlock the disk", timeout=120)
+        plymouth.send_chars("plymouth-disk-passphrase\n")
+        plymouth.wait_for_unit("multi-user.target", timeout=180)
+        plymouth.wait_for_unit("greetd.service", timeout=180)
   '';
 }
