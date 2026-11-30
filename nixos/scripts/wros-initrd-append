@@ -1,0 +1,332 @@
+#!/usr/bin/python3 -I
+"""Build and refresh WrOS per-generation supplemental initrd archives (firmware + palette.v1).
+
+The supplemental file at /boot/kernels/<generation>-secrets holds:
+1. The rc33 early-boot firmware newc cpio archive from `wros-firmware initrd`.
+2. An optional, separately complete, 4-byte-aligned newc cpio archive containing only
+   `wros-plymouth/` and `wros-plymouth/palette.v1` (<= 512 bytes, 6-digit RGB hex).
+
+A bad or missing theme never fails bootloader publication (firmware alone is kept).
+A failed firmware build never publishes a theme-only archive.
+"""
+
+import argparse
+from contextlib import ExitStack, contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+TRUSTED_UID = 0  # unit tests point this at the invoking user; production never does
+FIRMWARE_TOOL = '/run/current-system/sw/bin/wros-firmware'
+STORE_DIR = Path('/nix/store')
+KERNELS_DIR = Path('/boot/kernels')
+THEME_PATH = Path('/etc/wros/boot-theme.toml')
+RECEIPTS_DIR = Path('/var/lib/wros/initrd-receipts')
+GRUB_LOCK = Path('/var/lib/wros/grub-writer.lock')
+UPDATE_LOCK = Path('/var/lib/wros-update/state.lock')
+MIN_BOOT_FREE = 64 * 1024 * 1024
+MAX_THEME_BYTES = 4096
+MAX_PALETTE_BYTES = 512
+MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
+STORE_NAME_RE = re.compile(r'^[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+?=-]+$')
+HEX_COLOUR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
+PALETTE_KEYS = ('accent', 'text', 'dim', 'border', 'warning')
+DEFAULT_PALETTE = {
+    'accent': '#d6ad60',
+    'text': '#dedcd4',
+    'dim': '#6c6c7a',
+    'border': '#4a4a55',
+    'warning': '#d96b6b',
+}
+
+
+class AppendError(Exception):
+    pass
+
+
+def _trusted(info, kind):
+    return kind(info.st_mode) and info.st_uid == TRUSTED_UID and not (info.st_mode & 0o022)
+
+
+def _read_trusted_file(path, limit):
+    path = Path(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise AppendError(f'could not open {path}: {exc}') from exc
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not _trusted(info, stat.S_ISREG):
+            raise AppendError(f'expected a trusted regular file: {path}')
+        if info.st_size > limit:
+            raise AppendError(f'file exceeds size limit: {path}')
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise AppendError(f'file exceeds size limit: {path}')
+    return data
+
+
+def _fsync_dir(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path, data, mode=0o600):
+    path = Path(path)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise AppendError(f'refusing to overwrite non-regular file: {path}')
+    fd, tmp_name = tempfile.mkstemp(prefix='.wros-append-', dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _ensure_trusted_dir(directory, mode=0o700):
+    directory = Path(directory)
+    directory.mkdir(parents=True, mode=mode, exist_ok=True)
+    info = directory.lstat()
+    if not _trusted(info, stat.S_ISDIR):
+        raise AppendError(f'expected a trusted directory: {directory}')
+    return directory
+
+
+def _cpio_entry(name, mode, payload, ino):
+    name_bytes = name.encode('ascii') + b'\x00'
+    nlink = 2 if stat.S_ISDIR(mode) else 1
+    fields = (ino, mode, 0, 0, nlink, 0, len(payload), 0, 0, 0, 0, len(name_bytes), 0)
+    header = b'070701' + ''.join(f'{field:08x}' for field in fields).encode('ascii') + name_bytes
+    header += b'\x00' * (-len(header) % 4)
+    body = payload + b'\x00' * (-len(payload) % 4)
+    return header + body
+
+
+def palette_archive_from_theme(theme_path=THEME_PATH):
+    """Build a complete, 4-byte-aligned newc cpio archive for wros-plymouth/palette.v1.
+
+    Returns None when the theme file is absent or invalid (so firmware-only is kept).
+    """
+    theme_path = Path(theme_path)
+    try:
+        raw = _read_trusted_file(theme_path, MAX_THEME_BYTES)
+    except AppendError:
+        return None
+    try:
+        parsed = tomllib.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    palette = dict(DEFAULT_PALETTE)
+    for key in PALETTE_KEYS:
+        if key not in parsed:
+            continue
+        value = parsed[key]
+        if not isinstance(value, str) or HEX_COLOUR_RE.fullmatch(value) is None:
+            return None
+        palette[key] = value.lower()
+    lines = ['format=1'] + [f'{key}={palette[key]}' for key in PALETTE_KEYS]
+    payload = ('\n'.join(lines) + '\n').encode('ascii')
+    if len(payload) > MAX_PALETTE_BYTES:
+        return None
+    return (
+        _cpio_entry('wros-plymouth', 0o040755, b'', 1)
+        + _cpio_entry('wros-plymouth/palette.v1', 0o100644, payload, 2)
+        + _cpio_entry('TRAILER!!!', 0, b'', 3)
+    )
+
+
+def _check_esp_reserve(directory, extra_bytes):
+    space = os.statvfs(directory)
+    needed = (extra_bytes + space.f_frsize - 1) // space.f_frsize * space.f_frsize
+    return space.f_bavail * space.f_frsize - needed >= MIN_BOOT_FREE
+
+
+def _write_receipt(receipts_dir, generation, fw_size, fw_sha256):
+    _ensure_trusted_dir(receipts_dir, mode=0o700)
+    record = {
+        'format': 1,
+        'generation': generation,
+        'firmware_size': fw_size,
+        'firmware_sha256': fw_sha256,
+    }
+    _atomic_write(
+        Path(receipts_dir) / f'{generation}.json',
+        (json.dumps(record, sort_keys=True) + '\n').encode('utf-8'),
+        mode=0o600,
+    )
+
+
+def verified_firmware_prefix(archive_path, receipt_path):
+    """Read and verify the exact firmware prefix authorized by a root-only receipt."""
+    raw_receipt = _read_trusted_file(receipt_path, 4096)
+    try:
+        receipt = json.loads(raw_receipt.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise AppendError(f'invalid firmware receipt {receipt_path}') from exc
+    if (not isinstance(receipt, dict) or receipt.get('format') != 1
+            or not isinstance(receipt.get('generation'), str)
+            or STORE_NAME_RE.fullmatch(receipt['generation']) is None
+            or type(receipt.get('firmware_size')) is not int
+            or not (6 <= receipt['firmware_size'] <= MAX_ARCHIVE_BYTES)
+            or not isinstance(receipt.get('firmware_sha256'), str)
+            or re.fullmatch(r'^[0-9a-f]{64}$', receipt['firmware_sha256']) is None):
+        raise AppendError(f'malformed firmware receipt {receipt_path}')
+    fw_size = receipt['firmware_size']
+    fw_sha = receipt['firmware_sha256']
+    archive_path = Path(archive_path)
+    try:
+        fd = os.open(archive_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise AppendError(f'could not open published archive {archive_path}: {exc}') from exc
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size < fw_size or info.st_size > MAX_ARCHIVE_BYTES:
+            raise AppendError(f'published archive size mismatch: {archive_path}')
+        prefix = stream.read(fw_size)
+    if len(prefix) != fw_size or not prefix.startswith(b'070701'):
+        raise AppendError(f'published archive prefix is not a valid newc archive: {archive_path}')
+    if hashlib.sha256(prefix).hexdigest() != fw_sha:
+        raise AppendError(f'published archive firmware prefix failed SHA-256 verification: {archive_path}')
+    return prefix
+
+
+def build_archive(system, output, *, theme_path=THEME_PATH, receipts_dir=RECEIPTS_DIR,
+                  firmware_tool=FIRMWARE_TOOL, store_dir=STORE_DIR, run=subprocess.run):
+    """Build <output> with wros-firmware initrd followed by an optional palette.v1 tail."""
+    system = Path(system)
+    output = Path(output)
+    store_dir = Path(store_dir)
+    if system.parent != store_dir or STORE_NAME_RE.fullmatch(system.name) is None:
+        raise AppendError(f'expected a valid store path for system: {system}')
+    if output.is_symlink() or (output.exists() and not output.is_file()):
+        raise AppendError(f'expected a regular output file path: {output}')
+    parent = output.parent
+    if not parent.is_dir() or parent.is_symlink():
+        raise AppendError(f'expected a real output directory: {parent}')
+
+    fw_fd, fw_tmp_name = tempfile.mkstemp(prefix='.wros-fw-', dir=parent)
+    os.close(fw_fd)
+    fw_tmp = Path(fw_tmp_name)
+    cand_fd, cand_tmp_name = tempfile.mkstemp(prefix='.wros-cand-', dir=parent)
+    os.close(cand_fd)
+    cand_tmp = Path(cand_tmp_name)
+    try:
+        result = run(
+            [str(firmware_tool), 'initrd', str(system), str(fw_tmp)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or '').strip()[-300:]
+            raise AppendError(f'wros-firmware initrd failed for {system.name}: {detail or result.returncode}')
+        fw_bytes = _read_trusted_file(fw_tmp, MAX_ARCHIVE_BYTES)
+        if not fw_bytes.startswith(b'070701'):
+            raise AppendError(f'wros-firmware produced an invalid newc archive for {system.name}')
+        fw_sha = hashlib.sha256(fw_bytes).hexdigest()
+        fw_size = len(fw_bytes)
+
+        tail = palette_archive_from_theme(theme_path)
+        if tail is not None and not _check_esp_reserve(parent, fw_size + len(tail)):
+            tail = None  # keep firmware alone rather than dropping below the 64 MiB reserve
+
+        with os.fdopen(os.open(cand_tmp, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'wb') as out_s:
+            out_s.write(fw_bytes)
+            if tail is not None:
+                out_s.write(tail)
+            out_s.flush()
+            os.fsync(out_s.fileno())
+        os.replace(cand_tmp, output)
+        _fsync_dir(parent)
+        _write_receipt(receipts_dir, system.name, fw_size, fw_sha)
+    finally:
+        fw_tmp.unlink(missing_ok=True)
+        cand_tmp.unlink(missing_ok=True)
+    return {'generation': system.name, 'firmware_size': fw_size, 'has_palette': tail is not None}
+
+
+@contextmanager
+def _exclusive_lock(path):
+    path = Path(path)
+    _ensure_trusted_dir(path.parent, mode=0o700)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def refresh_themes(*, kernels_dir=KERNELS_DIR, theme_path=THEME_PATH,
+                   receipts_dir=RECEIPTS_DIR, grub_lock=GRUB_LOCK, update_lock=UPDATE_LOCK):
+    """Rewrite only the palette.v1 tail on every retained generation with a verified receipt."""
+    kernels_dir = Path(kernels_dir)
+    receipts_dir = Path(receipts_dir)
+    if not kernels_dir.is_dir() or kernels_dir.is_symlink():
+        return []
+    if not receipts_dir.is_dir() or receipts_dir.is_symlink():
+        return []
+    tail = palette_archive_from_theme(theme_path)
+    refreshed = []
+    with ExitStack() as stack:
+        # Lock order: update transaction lock (if state dir exists), then GRUB writer lock.
+        if Path(update_lock).parent.is_dir() and not Path(update_lock).parent.is_symlink():
+            stack.enter_context(_exclusive_lock(update_lock))
+        stack.enter_context(_exclusive_lock(grub_lock))
+        for entry in sorted(kernels_dir.iterdir()):
+            if not entry.name.endswith('-secrets') or entry.is_symlink() or not entry.is_file():
+                continue
+            generation = entry.name.removesuffix('-secrets')
+            if STORE_NAME_RE.fullmatch(generation) is None:
+                continue
+            receipt = receipts_dir / f'{generation}.json'
+            if not receipt.is_file() or receipt.is_symlink():
+                continue
+            fw_prefix = verified_firmware_prefix(entry, receipt)
+            new_bytes = fw_prefix + (tail or b'')
+            if not _check_esp_reserve(kernels_dir, len(new_bytes)):
+                raise AppendError('Refreshing boot palette would leave less than 64 MiB free on /boot.')
+            _atomic_write(entry, new_bytes, mode=0o600)
+            refreshed.append(generation)
+    return refreshed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    build = sub.add_parser('build')
+    build.add_argument('system', type=Path)
+    build.add_argument('output', type=Path)
+    sub.add_parser('refresh-themes')
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'build':
+            result = build_archive(args.system, args.output)
+        else:
+            result = {'refreshed': refresh_themes()}
+    except (AppendError, OSError) as exc:
+        print(f'wros-initrd-append: {exc}', file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

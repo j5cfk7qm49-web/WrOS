@@ -149,5 +149,193 @@ class BootSettings(unittest.TestCase):
             self.assertEqual(self.calls, [])
 
 
+
+def load_appender():
+    loader = importlib.machinery.SourceFileLoader('wros_initrd_append', str(ROOT / 'nixos/scripts/wros-initrd-append'))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def parse_concatenated_newc(data):
+    """Parse one or more concatenated 4-byte-aligned newc cpio archives."""
+    archives = []
+    offset = 0
+    while offset < len(data):
+        entries = {}
+        while True:
+            if data[offset:offset + 6] != b'070701':
+                raise ValueError(f'bad newc magic at {offset}')
+            mode = int(data[offset + 14:offset + 22], 16)
+            size = int(data[offset + 54:offset + 62], 16)
+            namesize = int(data[offset + 94:offset + 102], 16)
+            name = data[offset + 110:offset + 109 + namesize].decode('ascii')
+            offset = (offset + 110 + namesize + 3) & ~3
+            payload = data[offset:offset + size]
+            offset = (offset + size + 3) & ~3
+            if name == 'TRAILER!!!':
+                archives.append(entries)
+                break
+            entries[name] = (mode, payload)
+        while offset < len(data) and data[offset:offset + 1] == b'\x00':
+            offset += 1
+    return archives
+
+
+def make_fake_fw_archive(payload=b'fake-early-firmware-bytes'):
+    def header(name, mode, size, ino):
+        name_b = name.encode('ascii') + b'\x00'
+        fields = (ino, mode, 0, 0, 2 if (mode & 0o170000) == 0o040000 else 1, 0, size,
+                  0, 0, 0, 0, len(name_b), 0)
+        head = b'070701' + ''.join(f'{f:08x}' for f in fields).encode('ascii') + name_b
+        head += b'\x00' * (-len(head) % 4)
+        return head
+    out = bytearray()
+    out += header('wros-firmware', 0o040755, 0, 1)
+    out += header('wros-firmware/test.bin', 0o100644, len(payload), 2)
+    out += payload + b'\x00' * (-len(payload) % 4)
+    out += header('TRAILER!!!', 0, 0, 3)
+    return bytes(out)
+
+
+class InitrdAppenderTests(unittest.TestCase):
+    def setUp(self):
+        self.app = load_appender()
+        self.app.TRUSTED_UID = __import__('os').geteuid()
+        self.tmp = tempfile.TemporaryDirectory(prefix='wros-initrd-append-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.system = self.root / 'nix/store' / ('a' * 32 + '-nixos-system-wros-test')
+        self.system.mkdir(parents=True)
+        self.boot_kernels = self.root / 'boot/kernels'
+        self.boot_kernels.mkdir(parents=True)
+        self.receipts = self.root / 'var/lib/wros/initrd-receipts'
+        self.theme_file = self.root / 'etc/wros/boot-theme.toml'
+        self.theme_file.parent.mkdir(parents=True)
+        self.locks = self.root / 'var/lib/wros'
+
+    def test_appender_packs_two_complete_disjoint_archives(self):
+        self.theme_file.write_text('name = "Candlelight"\naccent = "#d4a373"\ntext = "#f4efe6"\n', encoding='utf-8')
+        fw_bytes = make_fake_fw_archive(b'gpu-firmware-v1')
+        out = self.boot_kernels / (self.system.name + '-secrets')
+
+        def fake_fw(argv, **kwargs):
+            Path(argv[-1]).write_bytes(fw_bytes)
+            return subprocess.CompletedProcess(argv, 0, '{}', '')
+
+        self.app.build_archive(
+            self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+            run=fake_fw, store_dir=self.root / 'nix/store',
+        )
+        archives = parse_concatenated_newc(out.read_bytes())
+        self.assertEqual(len(archives), 2)
+        self.assertEqual(set(archives[0].keys()), {'wros-firmware', 'wros-firmware/test.bin'})
+        self.assertEqual(archives[0]['wros-firmware/test.bin'][1], b'gpu-firmware-v1')
+        self.assertEqual(set(archives[1].keys()), {'wros-plymouth', 'wros-plymouth/palette.v1'})
+        palette = archives[1]['wros-plymouth/palette.v1'][1].decode('ascii')
+        self.assertIn('accent=#d4a373', palette)
+        self.assertIn('text=#f4efe6', palette)
+        self.assertTrue(set(archives[0].keys()).isdisjoint(set(archives[1].keys())))
+        self.assertTrue((self.receipts / f'{self.system.name}.json').is_file())
+
+    def test_invalid_theme_keeps_firmware(self):
+        fw_bytes = make_fake_fw_archive(b'gpu-firmware-keep')
+        out = self.boot_kernels / (self.system.name + '-secrets')
+
+        def fake_fw(argv, **kwargs):
+            Path(argv[-1]).write_bytes(fw_bytes)
+            return subprocess.CompletedProcess(argv, 0, '{}', '')
+
+        # Bad TOML colour and symlinked theme both fall back to firmware-only cleanly.
+        self.theme_file.write_text('name = "Broken"\naccent = "not-a-colour"\n', encoding='utf-8')
+        self.app.build_archive(
+            self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+            run=fake_fw, store_dir=self.root / 'nix/store',
+        )
+        self.assertEqual(out.read_bytes(), fw_bytes)
+
+        other = self.root / 'other.toml'
+        other.write_text('name = "Other"\naccent = "#112233"\n', encoding='utf-8')
+        self.theme_file.unlink()
+        self.theme_file.symlink_to(other)
+        self.app.build_archive(
+            self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+            run=fake_fw, store_dir=self.root / 'nix/store',
+        )
+        self.assertEqual(out.read_bytes(), fw_bytes)
+
+    def test_failed_firmware_reuses_only_a_verified_prefix(self):
+        fw_bytes = make_fake_fw_archive(b'verified-fw-prefix')
+        out = self.boot_kernels / (self.system.name + '-secrets')
+        self.theme_file.write_text('name = "First"\naccent = "#112233"\n', encoding='utf-8')
+
+        def ok_fw(argv, **kwargs):
+            Path(argv[-1]).write_bytes(fw_bytes)
+            return subprocess.CompletedProcess(argv, 0, '{}', '')
+
+        self.app.build_archive(
+            self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+            run=ok_fw, store_dir=self.root / 'nix/store',
+        )
+        # Valid receipt authorizes extracting the exact firmware prefix.
+        prefix = self.app.verified_firmware_prefix(out, self.receipts / f'{self.system.name}.json')
+        self.assertEqual(prefix, fw_bytes)
+
+        # A failing firmware build never publishes a theme-only archive.
+        def failing_fw(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 1, '', 'firmware missing')
+
+        fresh_out = self.boot_kernels / ('b' * 32 + '-nixos-system-wros-fresh-secrets')
+        fresh_sys = self.root / 'nix/store' / ('b' * 32 + '-nixos-system-wros-fresh')
+        fresh_sys.mkdir(parents=True)
+        with self.assertRaises(self.app.AppendError):
+            self.app.build_archive(
+                fresh_sys, fresh_out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                run=failing_fw, store_dir=self.root / 'nix/store',
+            )
+        self.assertFalse(fresh_out.exists())
+
+        # Corrupting the published archive makes verified_firmware_prefix refuse reuse.
+        tampered = bytearray(out.read_bytes())
+        tampered[20] ^= 0xFF
+        out.write_bytes(bytes(tampered))
+        with self.assertRaises(self.app.AppendError):
+            self.app.verified_firmware_prefix(out, self.receipts / f'{self.system.name}.json')
+
+    def test_refresh_replaces_only_the_palette_tail(self):
+        fw_bytes = make_fake_fw_archive(b'stable-fw-bytes')
+        out = self.boot_kernels / (self.system.name + '-secrets')
+        self.theme_file.write_text('name = "One"\naccent = "#111111"\n', encoding='utf-8')
+
+        def ok_fw(argv, **kwargs):
+            Path(argv[-1]).write_bytes(fw_bytes)
+            return subprocess.CompletedProcess(argv, 0, '{}', '')
+
+        self.app.build_archive(
+            self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+            run=ok_fw, store_dir=self.root / 'nix/store',
+        )
+        # Unreceipted legacy rc33 file is left untouched.
+        legacy = self.boot_kernels / ('c' * 32 + '-nixos-system-wros-rc33-secrets')
+        legacy_bytes = make_fake_fw_archive(b'legacy-rc33')
+        legacy.write_bytes(legacy_bytes)
+
+        # Change theme and run refresh_themes.
+        self.theme_file.write_text('name = "Two"\naccent = "#abcdef"\n', encoding='utf-8')
+        refreshed = self.app.refresh_themes(
+            kernels_dir=self.boot_kernels, theme_path=self.theme_file,
+            receipts_dir=self.receipts, grub_lock=self.locks / 'grub-writer.lock',
+            update_lock=self.locks / 'update.lock',
+        )
+        self.assertEqual(refreshed, [self.system.name])
+        new_data = out.read_bytes()
+        self.assertTrue(new_data.startswith(fw_bytes))
+        archives = parse_concatenated_newc(new_data)
+        self.assertEqual(len(archives), 2)
+        self.assertEqual(archives[0]['wros-firmware/test.bin'][1], b'stable-fw-bytes')
+        self.assertIn('accent=#abcdef', archives[1]['wros-plymouth/palette.v1'][1].decode('ascii'))
+        self.assertEqual(legacy.read_bytes(), legacy_bytes)
+
 if __name__ == '__main__':
     unittest.main()
