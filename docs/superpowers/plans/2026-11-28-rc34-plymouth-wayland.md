@@ -1,6 +1,6 @@
 # WrOS rc34 Plymouth and Wayland Implementation Plan
 
-> Approved decisions plan for rc34, revised for sway everywhere (updated 2026-11-29).
+> Approved decisions plan for rc34, revised for sway everywhere and themed swaylock (updated 2026-11-29).
 > Work through the tasks in order. Every task stays behind a build flag or test
 > configuration until Task 13 flips all defaults together and removes Cage. Each task
 > names failing tests to write before implementing it.
@@ -15,13 +15,13 @@ Cage in Task 13, keep the permanent kernel-console TUI fallback at every stage, 
 **Architecture:** Installed boot uses Plymouth in systemd stage 1 with a supplemental
 per-generation archive (`wros-firmware` + `wros-plymouth/palette.v1`). One workspace
 crate (`crates/wros-wayland/`) renders `wros_graphics::Pixels` (Ratatui + Unifont) to
-`wl_shm` and translates Wayland keyboard/pointer events for Grimoire, `wros-greeter`,
-`wros-lock-screen` (via `ext-session-lock-v1`) and `wros-installer`. Stock nixpkgs `sway`
+`wl_shm` and translates Wayland keyboard/pointer events for Grimoire, `wros-greeter` and
+`wros-installer`, while themed `swaylock` from nixpkgs handles `ext-session-lock-v1`. Stock nixpkgs `sway`
 runs as a locked-down kiosk on tty1 (greeter, then writer/live) and as an isolated
 `_wros-installer` instance on tty7. Nothing switches on for writers until Task 13.
 
-**Tech stack:** NixOS, systemd, GRUB, Plymouth, nixpkgs `sway` (`programs.sway`) and
-`swayidle`, Rust (Ratatui, `soft_ratatui`, Unifont, locked `wayland-client` /
+**Tech stack:** NixOS, systemd, GRUB, Plymouth, nixpkgs `sway` (`programs.sway` with
+`extraPackages = [ pkgs.swaylock pkgs.swayidle ]`), Rust (Ratatui, `soft_ratatui`, Unifont, locked `wayland-client` /
 `wayland-protocols 0.32.13` / `wayland-cursor` / `xkbcommon` / `calloop`), Python stdlib
 for machine helpers and archive tooling, QEMU VM tests.
 
@@ -38,9 +38,10 @@ Decision numbers below refer to its *Decisions* section.
 - **Permanent console fallback outranks everything.** `wros.unlock=text`,
   `wros.session=console`, the greeter's Console switcher, and automatic fallback on any
   sway failure must always reach a usable console TUI with unsaved work intact.
-- **Preserve security invariants.** Keep `ext-session-lock-v1` fail-closed locking (no
-  credentials reaching Grimoire, PAM `vlock` via `unix_chkpwd`, confirmed lock before
-  suspend, tty8 `wros-lock` kept intact for console fallback), strict kiosk lock-down in
+- **Preserve security invariants.** Keep `ext-session-lock-v1` fail-closed locking via
+  `swaylock` (no credentials reaching Grimoire, PAM `swaylock` matching `vlock.pam` via
+  `unix_chkpwd`, `swaylock -f` confirmed before suspend, tty8 `wros-lock` kept intact for
+  console fallback), strict kiosk lock-down in
   sway, live installer contracts (fresh-target guards, locked `_wros-installer` UID,
   target-only cleanup, nonce-bound proof), and rc33 per-generation firmware + Go back.
 - **Minimal diff in shared files.** Put new code in WrOS-owned crates, modules and
@@ -153,8 +154,7 @@ unit tests in `crates/wros-wayland/src/tests.rs` and `os/tests/test_keyboard.py`
 
 **Interfaces:** `wros_wayland::Presenter` implements `ratatui::backend::Backend` over
 `wros_graphics::Pixels`, manages a bounded 2-buffer `wl_shm` XRGB8888 pool per surface,
-supports both `xdg_toplevel` and `ext_session_lock_v1` surface roles (including
-multi-output lock surfaces and `locked` confirmation callback), handles `wl_output::scale`,
+supports the `xdg_toplevel` surface role, handles `wl_output::scale`,
 `wl_surface::frame` readiness hook, `wl_keyboard` (XKB + repeat + compose via
 `WROS_PATH_X11_COMPOSE`), `wl_pointer` (scaled cell hit-testing + cursor shape), and
 `drain_input()`. `wros-keyboard` writes `/run/wros/sway-keyboard.conf` (root-owned 0644)
@@ -170,7 +170,7 @@ package options (e.g. `sway-unwrapped` without unwanted wrapper extras).
 - [ ] Add failing Rust unit tests `wayland_shm_matches_unifont_pixels_and_cell_hits`,
   `wayland_buffers_wait_for_release`, `wayland_drops_input_on_focus_loss`,
   `wayland_compose_and_colemak_decode_events`,
-  `wayland_session_lock_creates_surface_per_output_and_waits_for_locked`, and Python tests
+  and Python tests
   in `test_keyboard.py` asserting `/run/wros/sway-keyboard.conf` updates on preview,
   confirm, cancel and rollback. Run `check.sh rust` and `check.sh py` (expected red).
 - [ ] Implement `crates/wros-wayland/` and update `os/scripts/wros-keyboard`.
@@ -244,30 +244,35 @@ recovery file before exiting.
 
 ---
 
-### Task 6: Lock screen (`wros-lock-screen`) via `ext-session-lock-v1` (behind flag)
+### Task 6: Lock screen with themed `swaylock` (`ext-session-lock-v1`, behind flag)
 
-**Files:** `crates/wros-greeter/src/bin/wros-lock-screen/main.rs`, new
-`nixos/scripts/wros-session-lock`, `src/console_lock.rs`, `os/scripts/wros-lock` (keep
-tty8 console locker intact), `nixos/pkgs/helpers.nix`, `nixos/pkgs/paths.nix`; add
-`nixos/tests/wayland-lock.nix` in `flake.nix`. (Decision 1.)
+**Files:** `crates/wros-shell/src/swaylock_theme.rs` (new config + per-theme PNG
+generator), `nixos/modules/sway.nix` (`programs.sway.extraPackages = [ pkgs.swaylock pkgs.swayidle ]`),
+`nixos/modules/guards.nix` (`environment.etc."pam.d/swaylock"` matching `os/config/vlock.pam`),
+new `nixos/scripts/wros-session-lock`, `src/console_lock.rs`, `os/scripts/wros-lock`
+(keep tty8 console locker intact), `nixos/pkgs/helpers.nix`, `nixos/pkgs/paths.nix`; add
+unit tests in `crates/wros-shell/` and `nixos/tests/wayland-lock.nix` in `flake.nix`.
+(Decision 1.)
 
-**Interfaces:** Under sway, `wros-lock-screen --session-lock [--ready-fd N]` runs as the
-writer (`PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`), acquires `ext-session-lock-v1` via
-`wros_wayland::Presenter`, paints a lock surface on every `wl_output` (including hotplugged
-outputs), writes the ready byte on `--ready-fd` only after `locked` + first frame commit,
-verifies the password through PAM's `vlock` stack (`unix_chkpwd`), and calls
-`unlock_and_destroy()` + roundtrip before exiting 0. `wros-session-lock` supervises
-`wros-lock-screen`: on crash/kill, sway holds all outputs locked and blank while the
-supervisor restarts `wros-lock-screen` up to 3 times; after 3 consecutive failures it
-exits sway cleanly (never unlocking). No tty8 compositor is started.
+**Interfaces:** `crates/wros-shell` generates `~/.local/state/wros/swaylock/config` and
+`bg.png` from the active WrOS theme (Unifont, layout indicator, mapped ring/inside/line/
+text/highlight/wrong/verifying/caps-lock colours, ready for future rc37 day themes and
+future local swaylock patches). `wros-session-lock` supervises `swaylock --config ...`:
+on crash or kill, sway holds every output locked and blank while the supervisor restarts
+`swaylock` up to 3 times; after 3 consecutive failures it exits sway cleanly to `greetd`
+(never unlocking). PAM `swaylock` verifies the writer's password through `unix_chkpwd`.
 
-- [ ] Add failing VM test `wayland-lock` asserting lock surface shown on all outputs,
+- [ ] Add failing Rust unit tests in `crates/wros-shell/` asserting the colour mapping,
+  Unifont/layout options, and valid PNG generation for dark and light palettes, plus
+  failing VM test `wayland-lock` asserting themed `swaylock` surface on all outputs,
   keyboard/pointer input cannot reach Grimoire while locked, wrong then right password,
-  killed `wros-lock-screen` keeps session locked and restarts cleanly, 3 consecutive
-  crashes exit sway cleanly to `greetd` without unlocking, and a second monitor is locked.
-  Run `vm.sh wayland-lock` (expected red).
-- [ ] Implement `wros-lock-screen --session-lock`, `wros-session-lock` supervisor, and
-  Grimoire's Wayland lock invocation in `src/console_lock.rs`.
+  killed `swaylock` keeps session locked and restarts cleanly, 3 consecutive crashes exit
+  sway cleanly without unlocking, and a second monitor is locked. Run `check.sh rust` and
+  `vm.sh wayland-lock` (expected red).
+- [ ] Implement the `swaylock` theme/PNG generator in `crates/wros-shell/`, add
+  `/etc/pam.d/swaylock`, wire `programs.sway.extraPackages = [ pkgs.swaylock pkgs.swayidle ]`,
+  implement `wros-session-lock`, and wire Grimoire's Wayland lock call in
+  `src/console_lock.rs`.
 - [ ] Run `check.sh rust`, `check.sh py`, `vm.sh wayland-lock`, `vm.sh console-lock`,
   `vm.sh console-lock-text`, `vm.sh console-lock-vlock`, `vm.sh helpers-no-fhs`. Expected
   green.
@@ -277,26 +282,27 @@ exits sway cleanly (never unlocking). No tty8 compositor is started.
 ### Task 7: Sleep, idle (`swayidle`), resume, restart and shut down with sway
 
 **Files:** `nixos/scripts/wros-session-lock`, `os/scripts/wros-lock` (`assert-suspend`
-accepting confirmed sway session-lock alongside tty8 console lock),
-`crates/wros-greeter/src/bin/wros-lock-screen/main.rs` (`PrepareForSleep` input gating),
-`nixos/modules/sway.nix` (`swayidle` wiring), `nixos/modules/guards.nix`; extend
-`nixos/tests/wayland-lock.nix`, `nixos/tests/boot-seams.nix`. (Decision 1.)
+accepting confirmed `swaylock` inside active sway alongside tty8 console lock),
+`nixos/modules/sway.nix` (`swayidle` wiring with `before-sleep 'swaylock -f ...'`),
+`nixos/modules/guards.nix`; extend `nixos/tests/wayland-lock.nix`,
+`nixos/tests/boot-seams.nix`. (Decision 1.)
 
 **Interfaces:** Logind keeps `os/config/60-wros-power-guard.conf` (lid/power/idle ignored
 by logind). Before sleep, Grimoire saves and invokes `wros-session-lock --suspend`, which
-waits for `wros-lock-screen --ready-fd` (`locked` + first frame), gates lock input during
-`PreparingForSleep`, and calls `systemctl suspend`. `wros-lock assert-suspend` accepts
-either the console tty8 lock proof or a verified active sway + `wros-lock-screen` lock
-state. `swayidle` runs inside the writing sway session for idle dim / screen-off
-(`output * power off`/`on`) and idle lock without altering existing sleep thresholds.
+runs `swaylock -f --config ...` (returning only once `ext-session-lock-v1` is locked on
+every output) before calling `systemctl suspend`. `wros-lock assert-suspend` accepts
+either the console tty8 lock proof or a verified active `swaylock` in the packaged sway
+session on tty1. `swayidle` runs inside the writing sway session for `before-sleep`, idle
+dim / screen-off (`output * power off`/`on`), and idle lock without altering existing
+sleep thresholds.
 
-- [ ] Add failing tests in `wayland-lock` asserting lock is confirmed before suspend
-  (`assert-suspend` passes, unconfirmed lock refuses suspend), keys pressed during
-  `PreparingForSleep` are discarded, session stays locked after wake, and `swayidle`
-  screen-off/lock fires cleanly. Extend `boot-seams` for clean restart/shutdown without
-  Plymouth. Run `vm.sh wayland-lock` and `vm.sh boot-seams` (expected red).
-- [ ] Implement `--ready-fd` handshake, `PrepareForSleep` input gating, `assert-suspend`
-  sway branch, and `swayidle` config.
+- [ ] Add failing tests in `wayland-lock` asserting `swaylock -f` confirms lock before
+  suspend (`assert-suspend` passes, missing `swaylock` refuses suspend), session stays
+  locked after wake, and `swayidle` screen-off/lock fires cleanly. Extend `boot-seams` for
+  clean restart/shutdown without Plymouth. Run `vm.sh wayland-lock` and `vm.sh boot-seams`
+  (expected red).
+- [ ] Implement `swaylock -f` suspend flow in `wros-session-lock`, `assert-suspend`
+  `swaylock` branch in `os/scripts/wros-lock`, and `swayidle` config.
 - [ ] Run `check.sh py`, `vm.sh wayland-lock`, `vm.sh console-lock`, `vm.sh boot-seams`.
   Expected green.
 
@@ -453,7 +459,7 @@ WrOS welcome surface; extend `nixos/tests/boot-seams.nix` and `start-frames.nix`
 
 ---
 
-### Task 13: Switch every default together, remove Cage, update help/docs, and qualify rc34
+### Task 13: Switch every default together, remove Cage and graphical wros-lock-screen, update help/docs, and qualify rc34
 
 **Files:** `nixos/modules/{installed,live,boot,plymouth,sway,session}.nix`,
 `os/scripts/wros-session`, remove `os/vendor/cage/` and `nixos/pkgs/cage.nix` (and
@@ -466,8 +472,8 @@ and `os/scripts/wros-lock`), `assets/help/{01-getting-started,23-settings,28-wro
 **Interfaces:** Flip `wros.boot.plymouth.enable = true` and `wros.wayland.enable = true`
 as the installed and live defaults. Map absent and legacy stock `"backend": "drm"` in
 `~/.config/wros/session.json` to Wayland while keeping explicit `"console"` and developer
-diagnostics `"drm-native"`, `"foot"`, `"wgpu"` intact. Remove Cage completely once nothing
-references it.
+diagnostics `"drm-native"`, `"foot"`, `"wgpu"` intact. Remove Cage completely and retire `wros-lock-screen` + the graphical tty8 lock path
+once nothing uses them (keeping the console-TUI fallback's tty8 lock intact).
 
 - [ ] Add failing default-selection tests in `test_session_launcher.py` (fresh install ->
   Wayland, upgraded legacy `drm` -> Wayland, explicit `console` -> console, explicit
