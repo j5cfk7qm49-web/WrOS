@@ -14,6 +14,7 @@ in
     ./polkit.nix
     ./boot.nix
     ./plymouth.nix
+    ./sway.nix
     ./recovery.nix
     ./updates.nix
   ];

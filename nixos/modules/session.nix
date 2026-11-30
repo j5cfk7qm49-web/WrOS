@@ -4,6 +4,10 @@ let
   greetd = pkgs.greetd.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ../pkgs/greetd-handover.patch ];
   });
+  greeterCommand =
+    if config.wros.wayland.enable
+    then "${wrosPkgs.paths.helperPaths.greeterSession}"
+    else "${wrosPkgs.wros-greeter}/bin/wros-greeter";
   defaultGreetdConfig = ''
     [terminal]
     vt = 1
@@ -13,7 +17,7 @@ let
     source_profile = false
 
     [default_session]
-    command = "${wrosPkgs.wros-greeter}/bin/wros-greeter"
+    command = "${greeterCommand}"
     user = "_greetd"
   '';
 in
@@ -41,14 +45,14 @@ in
         source_profile = false;
       };
       default_session = {
-        command = "${wrosPkgs.wros-greeter}/bin/wros-greeter";
+        command = greeterCommand;
         user = "_greetd";
       };
     };
   };
 
   systemd.services.greetd = {
-    after = [ "systemd-user-sessions.service" "wros-keyboard.service" ];
+    after = [ "systemd-user-sessions.service" "wros-keyboard.service" ] ++ lib.optionals config.wros.boot.plymouth.enable [ "plymouth-quit-wait.service" ];
     wants = [ "wros-keyboard.service" ];
     conflicts = [ "getty@tty1.service" ];
     environment.WROS_GREETD_CONFIG = "/etc/greetd/config.toml";

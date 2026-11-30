@@ -45,6 +45,7 @@ let
     clock = "${wros-helpers}/libexec/wros-clock";
     display = "${wros-helpers}/libexec/wros-display";
     displayHw = "${wros-display-hw}/libexec/wros-display-hw";
+    greeterSession = "${wros-helpers}/libexec/wros-greeter-session";
     importMedia = "${wros-helpers}/libexec/wros-import-media";
     installSession = "${wros-helpers}/libexec/wros-install-session";
     installCore = "${wros-helpers}/libexec/wros-install-core";
@@ -103,6 +104,7 @@ let
     loadkeys = "${pkgs.kbd}/bin/loadkeys";
     vlockMain = "${pkgs.vlock}/sbin/vlock-main";
     cage = "${wros-cage}/bin/cage";
+    swaymsg = "${pkgs.sway}/bin/swaymsg";
     foot = "${pkgs.foot}/bin/foot";
     grimoire = "/run/current-system/sw/bin/grimoire";
     wrosGreeter = "/run/current-system/sw/bin/wros-greeter";
@@ -149,6 +151,7 @@ let
     WROS_PATH_BUSCTL = toolPaths.busctl;
     WROS_PATH_HELPER_KEYBOARD = helperPaths.keyboard;
     WROS_PATH_HELPER_SESSION = helperPaths.session;
+    WROS_PATH_SWAYMSG = toolPaths.swaymsg;
     WROS_PATH_XKB_DIR = toolPaths.xkbDir;
     WROS_PATH_X11_COMPOSE = toolPaths.x11Compose;
   };
@@ -176,6 +179,7 @@ let
     WROS_PATH_UNSHARE = toolPaths.unshare;
     WROS_PATH_VLOCK_MAIN = toolPaths.vlockMain;
     WROS_PATH_CAGE = toolPaths.cage;
+    WROS_PATH_SWAYMSG = toolPaths.swaymsg;
     WROS_PATH_FOOT = toolPaths.foot;
     WROS_PATH_GRIMOIRE = toolPaths.grimoire;
     WROS_PATH_WROS_INSTALLER = toolPaths.wrosInstaller;

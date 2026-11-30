@@ -1,0 +1,16 @@
+#!/bin/sh
+# Minimal unprivileged Wayland greeter launcher run by greetd as _greetd on tty1.
+set -eu
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=sway
+export WLR_NO_HARDWARE_CURSORS=1
+
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    XDG_RUNTIME_DIR="/tmp/wros-greeter-runtime-$$"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 0700 "$XDG_RUNTIME_DIR"
+    export XDG_RUNTIME_DIR
+fi
+
+exec /usr/bin/sway --unsupported-gpu --config /etc/wros/sway-greeter.conf
