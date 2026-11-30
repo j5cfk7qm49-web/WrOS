@@ -5,6 +5,7 @@ let
   };
 
   nextVersion = "${version}+next";
+  nextVersion2 = "${version}+next2";
   testKeysDir = ./keys;
   secretKeyFile = ./keys/test-signer.sec.asc;
 
@@ -19,27 +20,30 @@ let
     ln -s ${failingSwitch} "$out/bin/switch-to-configuration"
   '';
 
-  unsigned = import ../pkgs/update-bundle.nix {
-    inherit pkgs lib;
-    version = nextVersion;
-    src = ../..;
-    systemToplevel = failingToplevel;
-  };
-
-  failingBundle = pkgs.runCommand "wros-signed-bundle-apply-fails" {
-    nativeBuildInputs = [ pkgs.gnupg pkgs.python3 ];
-  } ''
-    mkdir -p "$out"
-    cp -r "${unsigned}/." "$out/"
-    chmod -R u+w "$out"
-    python3 - "$out" <<'EOF'
+  mkSignedBundle = { bundleName, bundleVersion, systemToplevel, offsetMinutes ? 0 }:
+    let
+      unsigned = import ../pkgs/update-bundle.nix {
+        inherit pkgs lib;
+        version = bundleVersion;
+        src = ../..;
+        inherit systemToplevel;
+      };
+    in
+    pkgs.runCommand "wros-signed-bundle-${bundleName}" {
+      nativeBuildInputs = [ pkgs.gnupg pkgs.python3 ];
+    } ''
+      mkdir -p "$out"
+      cp -r "${unsigned}/." "$out/"
+      chmod -R u+w "$out"
+      python3 - "$out" "${toString offsetMinutes}" <<'EOF'
 import hashlib, sys
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
 out = Path(sys.argv[1])
+offset = int(sys.argv[2])
 manifest = (out / "closure-manifest.json").read_bytes()
-now = datetime.now(timezone.utc).replace(microsecond=0)
+now = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=offset)
 stamp = lambda moment: format_datetime(moment, usegmt=True).replace("GMT", "UTC")
 (out / "Release").write_text(
     "Origin: WrOS\nLabel: WrOS NixOS updates\nSuite: wros-nixos-updates\nCodename: nixos-26.05\n"
@@ -47,12 +51,18 @@ stamp = lambda moment: format_datetime(moment, usegmt=True).replace("GMT", "UTC"
     f"SHA256:\n {hashlib.sha256(manifest).hexdigest()} {len(manifest)} closure-manifest.json\n",
     encoding="utf-8")
 EOF
-    export GNUPGHOME="$TMPDIR/gnupg"
-    mkdir -p -m 0700 "$GNUPGHOME"
-    gpg --batch --import "${secretKeyFile}"
-    fpr=$(gpg --batch --with-colons --fingerprint --list-secret-keys | awk -F: '/^fpr:/ { print $10; exit }')
-    gpg --batch --yes --local-user "$fpr" --clearsign --output "$out/InRelease" "$out/Release"
-  '';
+      export GNUPGHOME="$TMPDIR/gnupg"
+      mkdir -p -m 0700 "$GNUPGHOME"
+      gpg --batch --import "${secretKeyFile}"
+      fpr=$(gpg --batch --with-colons --fingerprint --list-secret-keys | awk -F: '/^fpr:/ { print $10; exit }')
+      gpg --batch --yes --local-user "$fpr" --clearsign --output "$out/InRelease" "$out/Release"
+    '';
+
+  failingBundle = mkSignedBundle {
+    bundleName = "apply-fails";
+    bundleVersion = nextVersion;
+    systemToplevel = failingToplevel;
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "wros-update-apply-fails";
@@ -62,9 +72,21 @@ pkgs.testers.runNixOSTest {
     installed = encryptedDisk.mkInstalledNode ({ ... }: {
       wros.updates.trustDir = testKeysDir;
     });
+    updated = encryptedDisk.mkInstalledNode ({ ... }: {
+      wros.updates.trustDir = testKeysDir;
+      environment.etc."wros/version".text = lib.mkForce "${nextVersion2}\n";
+    });
   };
 
-  testScript = ''
+  testScript = { nodes, ... }:
+    let
+      goodBundle = mkSignedBundle {
+        bundleName = "apply-recovers";
+        bundleVersion = nextVersion2;
+        systemToplevel = nodes.updated.system.build.toplevel;
+        offsetMinutes = 5;
+      };
+    in ''
     ${encryptedDisk.pythonPreamble}
 
     disk_img = build_encrypted_disk(
@@ -82,9 +104,11 @@ pkgs.testers.runNixOSTest {
     installed.send_key("ret")
     installed.wait_for_unit("multi-user.target")
     installed.wait_for_unit("greetd.service")
+    installed.wait_for_unit("wros-boot-ok.service")
 
     assert installed.succeed("cat /etc/wros/version").strip() == "${version}"
     orig_system = installed.succeed("readlink -f /run/current-system").strip()
+    orig_gens = installed.succeed("nix-env -p /nix/var/nix/profiles/system --list-generations").splitlines()
 
     installed.succeed("mkdir -p /media/wros-update/failing && mount --bind ${failingBundle} /media/wros-update/failing")
 
@@ -101,7 +125,8 @@ pkgs.testers.runNixOSTest {
     installed.succeed("sync")
 
     # Restart into system-update.target. switch-to-configuration boot fails; with no key
-    # pressed, the machine must carry on into graphical.target and greetd on the old generation.
+    # pressed, the machine must carry on into graphical.target and greetd on the old generation,
+    # and the failed generation must be removed so later updates are not blocked (#191).
     restart(installed)
     wait_for_disk_prompt(installed)
     installed.send_chars("update-disk-passphrase")
@@ -114,6 +139,9 @@ pkgs.testers.runNixOSTest {
     assert installed.succeed("readlink -f /run/current-system").strip() == orig_system
     installed.succeed("test ! -e /system-update && test ! -L /system-update")
 
+    after_fail_gens = installed.succeed("nix-env -p /nix/var/nix/profiles/system --list-generations").splitlines()
+    assert len(after_fail_gens) == len(orig_gens), (orig_gens, after_fail_gens)
+
     recovery = json.loads(installed.succeed(f"{UPDATE} recovery-status"))
     assert recovery["update_state"] == "failed", recovery
     assert recovery["staged_update"] is False, recovery
@@ -121,5 +149,26 @@ pkgs.testers.runNixOSTest {
     status = json.loads(installed.succeed("cat /var/lib/wros-update/public/status.json"))
     assert status["update_state"] == "failed", status
     assert "switch-to-configuration boot failed" in status.get("error", ""), status
+    assert status.get("cleaned_generations"), status
+
+    # Now stage and apply a second, good update; it must install and boot cleanly (#191).
+    installed.succeed("mkdir -p /media/wros-update/good && mount --bind ${goodBundle} /media/wros-update/good")
+    review2 = json.loads(installed.succeed(f"{UPDATE} review /media/wros-update/good"))
+    assert review2["packages"][0]["action"] == "upgrade", review2
+    stage_res2 = json.loads(
+        installed.succeed(f"{STAGE} /media/wros-update/good {review2['review_id']}")
+    )
+    assert stage_res2["status"] == "staged", stage_res2
+    installed.succeed("sync")
+
+    restart(installed)
+    wait_for_disk_prompt(installed)
+    installed.send_chars("update-disk-passphrase")
+    installed.send_key("ret")
+
+    installed.wait_for_unit("multi-user.target", timeout=180)
+    installed.wait_for_unit("greetd.service", timeout=180)
+    assert installed.succeed("cat /etc/wros/version").strip() == "${nextVersion2}"
+    assert installed.succeed("readlink -f /run/current-system").strip() != orig_system
   '';
 }

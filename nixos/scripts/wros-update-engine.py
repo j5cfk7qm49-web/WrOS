@@ -94,6 +94,8 @@ UNAVAILABLE = _base.UNAVAILABLE
 
 DEFAULT_PROFILE = Path('/nix/var/nix/profiles/system')
 DEFAULT_CURRENT_SYSTEM = Path('/run/current-system')
+DEFAULT_BOOTED_SYSTEM = Path('/run/booted-system')
+DEFAULT_BOOTED_GENERATIONS = Path('/var/lib/wros/booted-generations')
 DEFAULT_GCROOTS_DIR = Path('/nix/var/nix/gcroots/wros')
 DEFAULT_VERSION_FILE = Path('/etc/wros/version')
 FIRMWARE_TOOL = DEFAULT_CURRENT_SYSTEM / 'sw/bin/wros-firmware'
@@ -168,6 +170,10 @@ class Store(_base.Store):
                 fields['firmware_missing'] = sorted(firmware_names(latest, 'firmware_missing'))
             except ValueError:
                 pass
+        if (status['update_state'] == 'failed' and latest.get('transaction_id') == status['transaction_id']
+                and isinstance(latest.get('cleaned_generations'), list)
+                and all(isinstance(n, int) for n in latest['cleaned_generations'])):
+            fields['cleaned_generations'] = latest['cleaned_generations']
         return fields
 summarize = _base.summarize
 read_public_status = _base.read_public_status
@@ -947,6 +953,8 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
                  state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER, now=None,
                  allowed_prefixes=ALLOWED_MEDIA_PREFIXES, suites=PINNED_SUITES,
                  version_file=DEFAULT_VERSION_FILE, current_system=DEFAULT_CURRENT_SYSTEM,
+                 profile=DEFAULT_PROFILE, booted_system=DEFAULT_BOOTED_SYSTEM,
+                 booted_file=DEFAULT_BOOTED_GENERATIONS,
                  store_dir=Path('/nix/store'), gcroots_dir=DEFAULT_GCROOTS_DIR, runner=None,
                  download_cache=ONLINE_CACHE, base_url=ONLINE_URL, opener=None, **_unused):
     if not isinstance(review_id, str) or HEX64_RE.fullmatch(review_id) is None:
@@ -967,6 +975,9 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
         last_applied = store.last_applied()
         tx_id = secrets.token_hex(16)
         partial = store.dir / f'staged.{tx_id}.partial'
+        before_gens, before_current = system_generations(profile)
+        staged_toplevel = None
+        firmware_touched = False
         late_cache = store.dir / 'late-firmware' / review_id
         if os.path.lexists(late_cache.parent):
             require_private_entry(late_cache.parent, 'dir')
@@ -979,6 +990,7 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
                 fail('update bundle changed since it was reviewed; review it again')
             manifest, live = write_nixos_tree(
                 bundle_dir, raw, partial, tx_id, when, current_system=current_system, store_dir=store_dir)
+            staged_toplevel = manifest['toplevel']
             if raw['closure']['firmware']:
                 source = Path(bundle_dir)
                 inrelease = raw['meta'].get('InRelease')
@@ -987,6 +999,7 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
                 if online:
                     require_private_entry(source.parent, 'dir')
                     require_private_entry(source, 'dir')
+                firmware_touched = True
                 firmware_missing = prepare_update_firmware(
                     source, partial, raw['closure'], store_dir=store_dir, run=run,
                     base_url=base_url if online else None, opener=opener, late_cache=late_cache)
@@ -998,6 +1011,15 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
             fsync_dir(store.dir)
         except BaseException:
             shutil.rmtree(partial, ignore_errors=True)
+            try:
+                cleanup_failed_generation(
+                    profile=profile, before_gens=before_gens, before_current=before_current,
+                    failed_toplevel=staged_toplevel, current_system=current_system,
+                    booted_system=booted_system, booted_file=booted_file,
+                    gcroots_dir=gcroots_dir, prune_firmware=firmware_touched, run=run,
+                )
+            except Exception:
+                pass
             raise
         labels = [f'wros {manifest["wros_version"]}']
         try:
@@ -1009,8 +1031,19 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
             fsync_dir(trigger_path.parent)
         except BaseException:
             remove_staged(store)
+            cleaned = []
             try:
-                store.append('cancelled', tx_id, when, note='staging did not complete')
+                cleaned = cleanup_failed_generation(
+                    profile=profile, before_gens=before_gens, before_current=before_current,
+                    failed_toplevel=staged_toplevel, current_system=current_system,
+                    booted_system=booted_system, booted_file=booted_file,
+                    gcroots_dir=gcroots_dir, prune_firmware=firmware_touched, run=run,
+                )
+            except Exception:
+                pass
+            try:
+                extra = {'cleaned_generations': cleaned} if cleaned else {}
+                store.append('cancelled', tx_id, when, note='staging did not complete', **extra)
             except OSError:
                 pass
             store.publish(trigger_path)
@@ -1318,10 +1351,80 @@ def _tail(res, limit=400):
     return text[-limit:] if text else f'exit status {res.returncode}'
 
 
+def is_booted_generation(toplevel, *, current_system=DEFAULT_CURRENT_SYSTEM,
+                         booted_system=DEFAULT_BOOTED_SYSTEM,
+                         booted_file=DEFAULT_BOOTED_GENERATIONS):
+    """True when `toplevel` is the running/booted system or recorded in booted-generations."""
+    if not toplevel:
+        return False
+    target_name = Path(toplevel).name
+    for live in (current_system, booted_system):
+        live_top = current_toplevel(live)
+        if live_top and (live_top == toplevel or Path(live_top).name == target_name):
+            return True
+    bf = Path(booted_file)
+    try:
+        info = bf.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_uid == TRUSTED_UID and not (info.st_mode & 0o022):
+            raw = read_regular_bytes(bf, 65536)
+            for line in raw.decode('utf-8', errors='replace').splitlines():
+                if line.strip() == target_name:
+                    return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def cleanup_failed_generation(*, profile, before_gens, before_current, failed_toplevel,
+                              current_system=DEFAULT_CURRENT_SYSTEM,
+                              booted_system=DEFAULT_BOOTED_SYSTEM,
+                              booted_file=DEFAULT_BOOTED_GENERATIONS,
+                              gcroots_dir=DEFAULT_GCROOTS_DIR,
+                              prune_firmware=False, run=None):
+    """Remove profile generation(s) added by a failed update transaction, prune firmware sets,
+    and drop the staged GC root. Never removes the running generation or any generation that
+    has ever booted."""
+    run = run or _base.default_runner
+    after_gens, after_current = system_generations(profile)
+    added = [
+        num for num, top in sorted(after_gens.items())
+        if num not in before_gens and (failed_toplevel is None or top == failed_toplevel)
+    ]
+    removable = [
+        num for num in added
+        if num != before_current
+        and not is_booted_generation(
+            after_gens[num], current_system=current_system,
+            booted_system=booted_system, booted_file=booted_file,
+        )
+    ]
+    if removable:
+        if after_current in removable and before_current is not None and before_current in after_gens:
+            run(['nix-env', '-p', str(profile), '--switch-generation', str(before_current)])
+        run(['nix-env', '-p', str(profile), '--delete-generations', *(str(n) for n in removable)])
+    if removable or prune_firmware:
+        run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)])
+    staged_root = Path(gcroots_dir) / 'staged'
+    try:
+        if staged_root.is_symlink() or staged_root.exists():
+            staged_root.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if removable:
+        print(
+            f'wros-update: removed failed generation(s) {removable} and pruned firmware sets',
+            file=sys.stderr, flush=True,
+        )
+    return removable
+
+
 def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
                              keyring=DEFAULT_KEYRING, signers=DEFAULT_SIGNERS,
                              store_dir=Path('/nix/store'), profile=DEFAULT_PROFILE,
-                             current_system=DEFAULT_CURRENT_SYSTEM, gcroots_dir=DEFAULT_GCROOTS_DIR,
+                             current_system=DEFAULT_CURRENT_SYSTEM,
+                             booted_system=DEFAULT_BOOTED_SYSTEM,
+                             booted_file=DEFAULT_BOOTED_GENERATIONS,
+                             gcroots_dir=DEFAULT_GCROOTS_DIR,
                              runner=None, now=None, live=False, **_unused):
     store = Store(state_dir)
     trigger_path = Path(trigger_path)
@@ -1352,6 +1455,7 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
         store.append('applying', tx_id, when, packages=labels, toplevel=manifest['toplevel'],
                      rollback=bool(manifest.get('rollback')), automatic=bool(manifest.get('automatic')))
         unlink_trigger(trigger_path)
+        before_gens, before_current = system_generations(profile)
         try:
             if not details['rollback']:
                 # A firmware-aware stage already imported the closure and prepared its set.
@@ -1360,7 +1464,19 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
             switch_system_generation(manifest['toplevel'], profile=profile, live=live, run=run,
                                      generation=manifest.get('generation'))
         except ValueError as exc:
-            store.append('failed', tx_id, when, packages=labels, error=str(exc))
+            cleaned = []
+            if not details['rollback']:
+                try:
+                    cleaned = cleanup_failed_generation(
+                        profile=profile, before_gens=before_gens, before_current=before_current,
+                        failed_toplevel=manifest['toplevel'], current_system=current_system,
+                        booted_system=booted_system, booted_file=booted_file,
+                        gcroots_dir=gcroots_dir, prune_firmware=True, run=run,
+                    )
+                except Exception:
+                    pass
+            extra = {'cleaned_generations': cleaned} if cleaned else {}
+            store.append('failed', tx_id, when, packages=labels, error=str(exc), **extra)
             store.publish(trigger_path)
             raise
         # Once the closure is in /nix/store, remove staged/cache/ so installed/ and previous/
