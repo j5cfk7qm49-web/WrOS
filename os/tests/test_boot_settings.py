@@ -337,7 +337,50 @@ class InitrdAppenderTests(unittest.TestCase):
         self.assertIn('accent=#abcdef', archives[1]['wros-plymouth/palette.v1'][1].decode('ascii'))
         self.assertEqual(legacy.read_bytes(), legacy_bytes)
 
-    def test_never_booted_older_generation_skips_secrets_with_warning(self):
+    def test_wros_boot_ok_clears_grubenv_and_records_booted_generation_safely(self):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('wros_boot_ok', str(ROOT / 'nixos/scripts/wros-boot-ok'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        boot_ok = importlib.util.module_from_spec(spec)
+        loader.exec_module(boot_ok)
+        boot_ok.TRUSTED_UID = __import__('os').geteuid()
+
+        grub_dir = self.root / 'boot/grub'
+        state_dir = self.root / 'var/lib/wros'
+        booted_link = self.root / 'run/booted-system'
+        booted_link.parent.mkdir(parents=True)
+        booted_link.symlink_to(self.system)
+
+        calls = []
+        def fake_grub(argv, **kwargs):
+            calls.append(argv)
+            if argv[-1] == 'create':
+                Path(argv[1]).write_bytes(b'# GRUB Environment Block\n')
+            return subprocess.CompletedProcess(argv, 0, '', '')
+
+        boot_ok.clear_boot_pending(grub_dir=grub_dir, grub_editenv='/bin/grub-editenv', run=fake_grub)
+        self.assertEqual([c[-1] for c in calls], ['create', 'wros_boot_pending'])
+
+        recorded = boot_ok.record_booted_generation(
+            state_dir=state_dir, booted_system=booted_link, current_system=booted_link,
+        )
+        self.assertEqual(recorded, self.system.name)
+        history = state_dir / 'booted-generations'
+        self.assertEqual(history.read_text(encoding='utf-8').splitlines(), [self.system.name])
+
+        # Symlinked history file is refused safely.
+        outside = self.root / 'outside'
+        outside.write_text('untouched', encoding='utf-8')
+        history.unlink()
+        history.symlink_to(outside)
+        with self.assertRaises(OSError):
+            boot_ok.record_booted_generation(
+                state_dir=state_dir, booted_system=booted_link, current_system=booted_link,
+            )
+        self.assertEqual(outside.read_text(encoding='utf-8'), 'untouched')
+
+    def test_never_booted_older_generation_skips_only_when_explicitly_failed_and_no_published_archive(self):
         import io
         from unittest import mock
 
@@ -351,32 +394,64 @@ class InitrdAppenderTests(unittest.TestCase):
         booted_file = self.root / 'var/lib/wros/booted-generations'
         booted_file.parent.mkdir(parents=True, exist_ok=True)
         booted_file.write_text(f'{default_sys.name}\n', encoding='utf-8')
-        out = self.boot_kernels / (older_sys.name + '-secrets')
+        failed_file = self.root / 'var/lib/wros-update/failed-generations'
+        failed_file.parent.mkdir(parents=True, exist_ok=True)
+        failed_file.write_text(f'{older_sys.name}\n', encoding='utf-8')
+
+        # GRUB passes a temporary output path; when a published archive exists, failure MUST still block
+        # so GRUB's fallback preserves the existing verified archive.
+        published = self.boot_kernels / (older_sys.name + '-secrets')
+        published.write_bytes(make_fake_fw_archive(b'keep-me'))
+        grub_tmp_out = self.boot_kernels / 'grub-tmp-1234'
 
         def failing_fw(argv, **kwargs):
             return subprocess.CompletedProcess(argv, 1, '', 'firmware set missing')
 
+        with self.assertRaises(self.app.AppendError):
+            self.app.build_archive(
+                older_sys, grub_tmp_out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                run=failing_fw, store_dir=self.root / 'nix/store',
+                profile=profile, kernels_dir=self.boot_kernels,
+                current_system=default_sys, booted_system=default_sys,
+                booted_file=booted_file, failed_file=failed_file,
+            )
+
+        # Missing or invalid boot history is treated conservatively (never skip).
+        published.unlink()
+        missing_history = self.root / 'var/lib/wros/no-history'
+        with self.assertRaises(self.app.AppendError):
+            self.app.build_archive(
+                older_sys, grub_tmp_out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                run=failing_fw, store_dir=self.root / 'nix/store',
+                profile=profile, kernels_dir=self.boot_kernels,
+                current_system=default_sys, booted_system=default_sys,
+                booted_file=missing_history, failed_file=failed_file,
+            )
+
+        # Only an explicitly failed, never-booted older generation with valid history and no archive skips.
         stderr = io.StringIO()
         with mock.patch('sys.stderr', stderr):
             result = self.app.build_archive(
-                older_sys, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                older_sys, grub_tmp_out, theme_path=self.theme_file, receipts_dir=self.receipts,
                 run=failing_fw, store_dir=self.root / 'nix/store',
-                profile=profile, current_system=default_sys,
-                booted_system=default_sys, booted_file=booted_file,
+                profile=profile, kernels_dir=self.boot_kernels,
+                current_system=default_sys, booted_system=default_sys,
+                booted_file=booted_file, failed_file=failed_file,
             )
         self.assertTrue(result['skipped'])
         self.assertEqual(result['reason'], 'never-booted')
-        self.assertFalse(out.exists())
+        self.assertFalse(grub_tmp_out.exists())
         self.assertIn('skipping secrets for never-booted older generation', stderr.getvalue())
 
-        # Once a generation has booted (recorded in booted-generations), failure still blocks.
+        # Once a generation has booted, failure still blocks even if listed in failed_file.
         booted_file.write_text(f'{default_sys.name}\n{older_sys.name}\n', encoding='utf-8')
         with self.assertRaises(self.app.AppendError):
             self.app.build_archive(
-                older_sys, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                older_sys, grub_tmp_out, theme_path=self.theme_file, receipts_dir=self.receipts,
                 run=failing_fw, store_dir=self.root / 'nix/store',
-                profile=profile, current_system=default_sys,
-                booted_system=default_sys, booted_file=booted_file,
+                profile=profile, kernels_dir=self.boot_kernels,
+                current_system=default_sys, booted_system=default_sys,
+                booted_file=booted_file, failed_file=failed_file,
             )
 
         # The default/installed generation always fails when firmware build fails.
@@ -385,8 +460,9 @@ class InitrdAppenderTests(unittest.TestCase):
             self.app.build_archive(
                 default_sys, default_out, theme_path=self.theme_file, receipts_dir=self.receipts,
                 run=failing_fw, store_dir=self.root / 'nix/store',
-                profile=profile, current_system=default_sys,
-                booted_system=default_sys, booted_file=booted_file,
+                profile=profile, kernels_dir=self.boot_kernels,
+                current_system=default_sys, booted_system=default_sys,
+                booted_file=booted_file, failed_file=failed_file,
             )
 
 

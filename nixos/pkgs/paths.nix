@@ -40,6 +40,7 @@ let
   helperPaths = {
     libexecDir = "${wros-helpers}/libexec";
     backup = "${wros-helpers}/libexec/wros-backup";
+    bootOk = "${wros-helpers}/libexec/wros-boot-ok";
     bootSettings = "${wros-helpers}/libexec/wros-boot-settings";
     clock = "${wros-helpers}/libexec/wros-clock";
     display = "${wros-helpers}/libexec/wros-display";

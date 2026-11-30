@@ -34,6 +34,7 @@ PROFILE_PATH = Path('/nix/var/nix/profiles/system')
 CURRENT_SYSTEM = Path('/run/current-system')
 BOOTED_SYSTEM = Path('/run/booted-system')
 BOOTED_GENERATIONS_FILE = Path('/var/lib/wros/booted-generations')
+FAILED_GENERATIONS_FILE = Path('/var/lib/wros-update/failed-generations')
 GRUB_LOCK = Path('/var/lib/wros/grub-writer.lock')
 UPDATE_LOCK = Path('/var/lib/wros-update/state.lock')
 MIN_BOOT_FREE = 64 * 1024 * 1024
@@ -223,42 +224,57 @@ def _resolve_target(path):
     return None
 
 
-def _generation_has_booted(system, *, current_system=CURRENT_SYSTEM,
-                           booted_system=BOOTED_SYSTEM, booted_file=BOOTED_GENERATIONS_FILE):
-    system = Path(system)
-    for live in (current_system, booted_system):
-        target = _resolve_target(live)
-        if target is not None and (target == system or target.name == system.name):
-            return True
+def _read_generation_list(path):
+    """Return a set of valid store-path names from a trusted history file, or None if unavailable."""
     try:
-        raw = _read_trusted_file(booted_file, 65536)
+        raw = _read_trusted_file(path, 65536)
     except AppendError:
-        return False
+        return None
+    names = set()
     for line in raw.decode('utf-8', errors='replace').splitlines():
-        if line.strip() == system.name:
-            return True
-    return False
+        entry = line.strip()
+        if not entry:
+            continue
+        if STORE_NAME_RE.fullmatch(entry) is None:
+            return None
+        names.add(entry)
+    return names
 
 
 def _is_never_booted_older_generation(system, output, *, profile=PROFILE_PATH,
+                                      kernels_dir=KERNELS_DIR,
                                       current_system=CURRENT_SYSTEM,
                                       booted_system=BOOTED_SYSTEM,
-                                      booted_file=BOOTED_GENERATIONS_FILE):
+                                      booted_file=BOOTED_GENERATIONS_FILE,
+                                      failed_file=FAILED_GENERATIONS_FILE):
+    """Return True only with positive evidence that `system` is an explicitly failed
+    older generation that has never booted and has no published archive."""
     profile_target = _resolve_target(profile)
     if profile_target is None or profile_target == system or profile_target.name == system.name:
         return False
-    if output.exists() or output.is_symlink():
+    for live in (current_system, booted_system):
+        target = _resolve_target(live)
+        if target is not None and (target == system or target.name == system.name):
+            return False
+    # GRUB passes a temporary path as `output`; check both `output` and the published archive.
+    published = Path(kernels_dir) / f'{system.name}-secrets'
+    if output.exists() or output.is_symlink() or published.exists() or published.is_symlink():
         return False
-    return not _generation_has_booted(
-        system, current_system=current_system,
-        booted_system=booted_system, booted_file=booted_file,
-    )
+    # Missing, unsafe, or malformed boot history is unknown: treat conservatively (never skip).
+    booted = _read_generation_list(booted_file)
+    if booted is None or system.name in booted:
+        return False
+    # Only skip generations explicitly identified as failed by the update engine.
+    failed = _read_generation_list(failed_file)
+    return failed is not None and system.name in failed
 
 
 def build_archive(system, output, *, theme_path=THEME_PATH, receipts_dir=RECEIPTS_DIR,
                   firmware_tool=FIRMWARE_TOOL, store_dir=STORE_DIR, run=subprocess.run,
-                  profile=PROFILE_PATH, current_system=CURRENT_SYSTEM,
-                  booted_system=BOOTED_SYSTEM, booted_file=BOOTED_GENERATIONS_FILE):
+                  profile=PROFILE_PATH, kernels_dir=KERNELS_DIR,
+                  current_system=CURRENT_SYSTEM, booted_system=BOOTED_SYSTEM,
+                  booted_file=BOOTED_GENERATIONS_FILE,
+                  failed_file=FAILED_GENERATIONS_FILE):
     """Build <output> with wros-firmware initrd followed by an optional palette.v1 tail."""
     system = Path(system)
     output = Path(output)
@@ -285,9 +301,9 @@ def build_archive(system, output, *, theme_path=THEME_PATH, receipts_dir=RECEIPT
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or '').strip()[-300:]
             if _is_never_booted_older_generation(
-                system, output, profile=profile,
+                system, output, profile=profile, kernels_dir=kernels_dir,
                 current_system=current_system, booted_system=booted_system,
-                booted_file=booted_file,
+                booted_file=booted_file, failed_file=failed_file,
             ):
                 print(
                     f'wros-initrd-append: warning: skipping secrets for never-booted older '
