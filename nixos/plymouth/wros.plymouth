@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=WrOS
+Description=WrOS start screen and encrypted disk unlock
+ModuleName=script
+
+[script]
+ImageDir=/etc/plymouth/wros
+ScriptFile=/run/plymouth/wros.script

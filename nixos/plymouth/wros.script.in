@@ -1,0 +1,72 @@
+# WrOS Plymouth theme template. Stage 1 substitutes validated numeric RGB values
+# from /wros-plymouth/palette.v1 (or shipped defaults) before starting plymouthd.
+
+Window.SetBackgroundTopColor(0.0706, 0.0706, 0.0863);
+Window.SetBackgroundBottomColor(0.0706, 0.0706, 0.0863);
+
+accent.r = @ACCENT_R@;
+accent.g = @ACCENT_G@;
+accent.b = @ACCENT_B@;
+
+text.r = @TEXT_R@;
+text.g = @TEXT_G@;
+text.b = @TEXT_B@;
+
+dim.r = @DIM_R@;
+dim.g = @DIM_G@;
+dim.b = @DIM_B@;
+
+warning.r = @WARNING_R@;
+warning.g = @WARNING_G@;
+warning.b = @WARNING_B@;
+
+title_image = Image.Text("W r O S", accent.r, accent.g, accent.b, 1, "Unifont 18");
+title_sprite = Sprite(title_image);
+title_sprite.SetX(Window.GetWidth() / 2 - title_image.GetWidth() / 2);
+title_sprite.SetY(Window.GetHeight() / 2 - 80);
+
+status_sprite = Sprite();
+prompt_sprite = Sprite();
+bullets_sprite = Sprite();
+
+fun set_status(msg) {
+    img = Image.Text(msg, dim.r, dim.g, dim.b, 1, "Unifont 14");
+    status_sprite.SetImage(img);
+    status_sprite.SetX(Window.GetWidth() / 2 - img.GetWidth() / 2);
+    status_sprite.SetY(Window.GetHeight() / 2 + 40);
+}
+
+set_status("Starting WrOS");
+
+fun display_normal_callback() {
+    prompt_sprite.SetOpacity(0);
+    bullets_sprite.SetOpacity(0);
+    set_status("Starting WrOS");
+}
+
+fun display_password_callback(prompt, bullets) {
+    p_img = Image.Text("Unlock the disk", text.r, text.g, text.b, 1, "Unifont 14");
+    prompt_sprite.SetImage(p_img);
+    prompt_sprite.SetX(Window.GetWidth() / 2 - p_img.GetWidth() / 2);
+    prompt_sprite.SetY(Window.GetHeight() / 2 - 20);
+    prompt_sprite.SetOpacity(1);
+
+    dots = "";
+    for (i = 0; i < bullets; i++) {
+        dots = dots + "*";
+    }
+    b_img = Image.Text(dots, accent.r, accent.g, accent.b, 1, "Unifont 14");
+    bullets_sprite.SetImage(b_img);
+    bullets_sprite.SetX(Window.GetWidth() / 2 - b_img.GetWidth() / 2);
+    bullets_sprite.SetY(Window.GetHeight() / 2 + 8);
+    bullets_sprite.SetOpacity(1);
+    set_status("");
+}
+
+fun display_message_callback(msg) {
+    set_status(msg);
+}
+
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+Plymouth.SetMessageFunction(display_message_callback);
