@@ -134,7 +134,7 @@ path = "tests/colour_process.rs"
 required-features = ["compositor-warmth"]
 
 [workspace]
-members = ["crates/grimoire-core", "crates/grimoire-app", "crates/grimoire-brain", "crates/wros-sys", "crates/wros-shell", "crates/wros-greeter", "crates/wros-boot", "crates/wros-input", "crates/wros-installer", "crates/wros-graphics", "crates/wros-media-key"]
+members = ["crates/grimoire-core", "crates/grimoire-app", "crates/grimoire-brain", "crates/wros-sys", "crates/wros-shell", "crates/wros-greeter", "crates/wros-boot", "crates/wros-input", "crates/wros-installer", "crates/wros-graphics", "crates/wros-media-key", "crates/wros-wayland"]
 exclude = ["crates/crossterm-upstream"]
 
 [patch.crates-io]
