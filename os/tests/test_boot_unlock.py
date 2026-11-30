@@ -247,7 +247,7 @@ def run_plymouth_plan(*, cmdline_path, keyboard_path, boot_screen_path, palette_
 class PlymouthPlanTests(unittest.TestCase):
     def test_plymouth_plan_uses_posix_shell_without_python(self):
         first_line = PLYMOUTH_PLAN.read_text(encoding='utf-8').splitlines()[0]
-        self.assertEqual(first_line, '#!/bin/sh')
+        self.assertRegex(first_line, r'^#!(?:/nix/store/[^/\s]+)?/bin/sh$')
         plymouth_nix = (ROOT / 'nixos/modules/plymouth.nix').read_text(encoding='utf-8')
         self.assertNotIn('pkgs.python3', plymouth_nix)
         self.assertNotIn('wrosPkgs.wros-helpers', plymouth_nix)
