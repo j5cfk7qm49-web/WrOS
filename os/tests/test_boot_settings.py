@@ -337,5 +337,58 @@ class InitrdAppenderTests(unittest.TestCase):
         self.assertIn('accent=#abcdef', archives[1]['wros-plymouth/palette.v1'][1].decode('ascii'))
         self.assertEqual(legacy.read_bytes(), legacy_bytes)
 
+    def test_never_booted_older_generation_skips_secrets_with_warning(self):
+        import io
+        from unittest import mock
+
+        default_sys = self.root / 'nix/store' / ('d' * 32 + '-nixos-system-wros-default')
+        default_sys.mkdir(parents=True)
+        older_sys = self.root / 'nix/store' / ('f' * 32 + '-nixos-system-wros-older')
+        older_sys.mkdir(parents=True)
+        profile = self.root / 'profiles/system'
+        profile.parent.mkdir(parents=True)
+        profile.symlink_to(default_sys)
+        booted_file = self.root / 'var/lib/wros/booted-generations'
+        booted_file.parent.mkdir(parents=True, exist_ok=True)
+        booted_file.write_text(f'{default_sys.name}\n', encoding='utf-8')
+        out = self.boot_kernels / (older_sys.name + '-secrets')
+
+        def failing_fw(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 1, '', 'firmware set missing')
+
+        stderr = io.StringIO()
+        with mock.patch('sys.stderr', stderr):
+            result = self.app.build_archive(
+                older_sys, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                run=failing_fw, store_dir=self.root / 'nix/store',
+                profile=profile, current_system=default_sys,
+                booted_system=default_sys, booted_file=booted_file,
+            )
+        self.assertTrue(result['skipped'])
+        self.assertEqual(result['reason'], 'never-booted')
+        self.assertFalse(out.exists())
+        self.assertIn('skipping secrets for never-booted older generation', stderr.getvalue())
+
+        # Once a generation has booted (recorded in booted-generations), failure still blocks.
+        booted_file.write_text(f'{default_sys.name}\n{older_sys.name}\n', encoding='utf-8')
+        with self.assertRaises(self.app.AppendError):
+            self.app.build_archive(
+                older_sys, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                run=failing_fw, store_dir=self.root / 'nix/store',
+                profile=profile, current_system=default_sys,
+                booted_system=default_sys, booted_file=booted_file,
+            )
+
+        # The default/installed generation always fails when firmware build fails.
+        default_out = self.boot_kernels / (default_sys.name + '-secrets')
+        with self.assertRaises(self.app.AppendError):
+            self.app.build_archive(
+                default_sys, default_out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                run=failing_fw, store_dir=self.root / 'nix/store',
+                profile=profile, current_system=default_sys,
+                booted_system=default_sys, booted_file=booted_file,
+            )
+
+
 if __name__ == '__main__':
     unittest.main()

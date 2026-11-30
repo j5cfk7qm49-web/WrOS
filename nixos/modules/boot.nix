@@ -291,10 +291,10 @@ in
       Type = "oneshot";
       # Stays active after it runs, so "this boot reached login" can be queried later.
       RemainAfterExit = true;
-      ExecStart = "${pkgs.bash}/bin/sh -ec 'mkdir -p /boot/grub; if [ ! -s /boot/grub/grubenv ]; then ${pkgs.grub2}/bin/grub-editenv /boot/grub/grubenv create; fi; ${pkgs.grub2}/bin/grub-editenv /boot/grub/grubenv unset wros_boot_pending'";
+      ExecStart = "${pkgs.bash}/bin/sh -ec 'mkdir -p /boot/grub /var/lib/wros; if [ ! -s /boot/grub/grubenv ]; then ${pkgs.grub2}/bin/grub-editenv /boot/grub/grubenv create; fi; ${pkgs.grub2}/bin/grub-editenv /boot/grub/grubenv unset wros_boot_pending; gen=$(${pkgs.coreutils}/bin/readlink -f /run/booted-system 2>/dev/null || ${pkgs.coreutils}/bin/readlink -f /run/current-system 2>/dev/null || true); gen=\${gen##*/}; if [ -n \"$gen\" ] && ! ${pkgs.gnugrep}/bin/grep -Fxq \"$gen\" /var/lib/wros/booted-generations 2>/dev/null; then printf \"%s\\n\" \"$gen\" >> /var/lib/wros/booted-generations; fi'";
       ProtectHome = true;
       ProtectSystem = "strict";
-      ReadWritePaths = [ "/boot" ];
+      ReadWritePaths = [ "/boot" "/var/lib/wros" ];
       NoNewPrivileges = true;
       PrivateNetwork = true;
     };

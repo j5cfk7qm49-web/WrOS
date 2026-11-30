@@ -30,6 +30,10 @@ STORE_DIR = Path('/nix/store')
 KERNELS_DIR = Path('/boot/kernels')
 THEME_PATH = Path('/etc/wros/boot-theme.toml')
 RECEIPTS_DIR = Path('/var/lib/wros/initrd-receipts')
+PROFILE_PATH = Path('/nix/var/nix/profiles/system')
+CURRENT_SYSTEM = Path('/run/current-system')
+BOOTED_SYSTEM = Path('/run/booted-system')
+BOOTED_GENERATIONS_FILE = Path('/var/lib/wros/booted-generations')
 GRUB_LOCK = Path('/var/lib/wros/grub-writer.lock')
 UPDATE_LOCK = Path('/var/lib/wros-update/state.lock')
 MIN_BOOT_FREE = 64 * 1024 * 1024
@@ -209,8 +213,52 @@ def verified_firmware_prefix(archive_path, receipt_path):
     return prefix
 
 
+def _resolve_target(path):
+    try:
+        p = Path(path)
+        if p.exists():
+            return p.resolve(strict=True)
+    except OSError:
+        pass
+    return None
+
+
+def _generation_has_booted(system, *, current_system=CURRENT_SYSTEM,
+                           booted_system=BOOTED_SYSTEM, booted_file=BOOTED_GENERATIONS_FILE):
+    system = Path(system)
+    for live in (current_system, booted_system):
+        target = _resolve_target(live)
+        if target is not None and (target == system or target.name == system.name):
+            return True
+    try:
+        raw = _read_trusted_file(booted_file, 65536)
+    except AppendError:
+        return False
+    for line in raw.decode('utf-8', errors='replace').splitlines():
+        if line.strip() == system.name:
+            return True
+    return False
+
+
+def _is_never_booted_older_generation(system, output, *, profile=PROFILE_PATH,
+                                      current_system=CURRENT_SYSTEM,
+                                      booted_system=BOOTED_SYSTEM,
+                                      booted_file=BOOTED_GENERATIONS_FILE):
+    profile_target = _resolve_target(profile)
+    if profile_target is None or profile_target == system or profile_target.name == system.name:
+        return False
+    if output.exists() or output.is_symlink():
+        return False
+    return not _generation_has_booted(
+        system, current_system=current_system,
+        booted_system=booted_system, booted_file=booted_file,
+    )
+
+
 def build_archive(system, output, *, theme_path=THEME_PATH, receipts_dir=RECEIPTS_DIR,
-                  firmware_tool=FIRMWARE_TOOL, store_dir=STORE_DIR, run=subprocess.run):
+                  firmware_tool=FIRMWARE_TOOL, store_dir=STORE_DIR, run=subprocess.run,
+                  profile=PROFILE_PATH, current_system=CURRENT_SYSTEM,
+                  booted_system=BOOTED_SYSTEM, booted_file=BOOTED_GENERATIONS_FILE):
     """Build <output> with wros-firmware initrd followed by an optional palette.v1 tail."""
     system = Path(system)
     output = Path(output)
@@ -236,6 +284,17 @@ def build_archive(system, output, *, theme_path=THEME_PATH, receipts_dir=RECEIPT
         )
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or '').strip()[-300:]
+            if _is_never_booted_older_generation(
+                system, output, profile=profile,
+                current_system=current_system, booted_system=booted_system,
+                booted_file=booted_file,
+            ):
+                print(
+                    f'wros-initrd-append: warning: skipping secrets for never-booted older '
+                    f'generation {system.name}: {detail or result.returncode}',
+                    file=sys.stderr,
+                )
+                return {'generation': system.name, 'skipped': True, 'reason': 'never-booted'}
             raise AppendError(f'wros-firmware initrd failed for {system.name}: {detail or result.returncode}')
         fw_bytes = _read_trusted_file(fw_tmp, MAX_ARCHIVE_BYTES)
         if not fw_bytes.startswith(b'070701'):
