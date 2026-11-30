@@ -1,6 +1,8 @@
 use crate::{
     CellPos, CellSize, Modifiers, PixelSize, PointerButton, WindowConfig, WindowEvent,
-    shm::{BufferRing, SlotState, blit_pixels_xrgb8888, buffer_bytes, cells_for_pixels, pixel_to_cell},
+    shm::{
+        BufferRing, SlotState, blit_pixels_xrgb8888, buffer_bytes, cells_for_pixels, pixel_to_cell,
+    },
     surface::SurfaceTable,
 };
 use ratatui::{backend::Backend, buffer::Cell, style::Color};
@@ -47,11 +49,7 @@ fn wayland_shm_matches_unifont_pixels_and_cell_hits() {
     assert_eq!(shm_buf[di + 3], 0xff);
 
     assert_eq!(
-        pixel_to_cell(
-            (2 * CELL_WIDTH + 3) as f64,
-            (CELL_HEIGHT + 5) as f64,
-            cells
-        ),
+        pixel_to_cell((2 * CELL_WIDTH + 3) as f64, (CELL_HEIGHT + 5) as f64, cells),
         CellPos { column: 2, row: 1 }
     );
     assert_eq!(

@@ -31,12 +31,13 @@ pub fn pixel_to_cell(x: f64, y: f64, cells: CellSize) -> CellPos {
     }
     let px = x.max(0.0) as usize;
     let py = y.max(0.0) as usize;
-    let col = u16::try_from(px / CELL_WIDTH).unwrap_or(max_col).min(max_col);
-    let row = u16::try_from(py / CELL_HEIGHT).unwrap_or(max_row).min(max_row);
-    CellPos {
-        column: col,
-        row,
-    }
+    let col = u16::try_from(px / CELL_WIDTH)
+        .unwrap_or(max_col)
+        .min(max_col);
+    let row = u16::try_from(py / CELL_HEIGHT)
+        .unwrap_or(max_row)
+        .min(max_row);
+    CellPos { column: col, row }
 }
 
 /// Stride in bytes for one row of `XRGB8888` pixels.
