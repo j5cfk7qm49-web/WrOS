@@ -1826,50 +1826,138 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, '', '')
 
             with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
-                removed = self.engine.cleanup_failed_generation(
+                result = self.engine.cleanup_failed_generation(
                     profile=profile, before_gens={1: old_top}, before_current=1,
                     failed_toplevel=booted_top, current_system=root / 'none',
                     booted_system=root / 'none', booted_file=booted_file,
                     gcroots_dir=root / 'gcroots', prune_firmware=False, run=fake_run,
                 )
-            self.assertEqual(removed, [])
+            self.assertEqual(result['cleaned_generations'], [])
             self.assertEqual(calls, [])
 
-    def test_failed_stage_after_adding_generation_cleans_up(self):
-        with tempfile.TemporaryDirectory(prefix='wros-cleanup-stage-') as tmp:
+    def test_cleanup_verifies_failures_and_preserves_unrelated_generations_and_staged_root(self):
+        with tempfile.TemporaryDirectory(prefix='wros-cleanup-strict-') as tmp:
             root = Path(tmp)
             profiles = root / 'profiles'
             profiles.mkdir()
             profile = profiles / 'system'
             old_top = '/nix/store/' + '1' * 32 + '-nixos-system-wros-old'
-            new_top = '/nix/store/' + '4' * 32 + '-nixos-system-wros-stage'
+            failed_top = '/nix/store/' + '4' * 32 + '-nixos-system-wros-fail'
+            unrelated_top = '/nix/store/' + '5' * 32 + '-nixos-system-wros-other'
             (profiles / 'system-1-link').symlink_to(old_top)
-            profile.symlink_to('system-1-link')
+            (profiles / 'system-2-link').symlink_to(failed_top)
+            (profiles / 'system-3-link').symlink_to(unrelated_top)
+            profile.symlink_to('system-2-link')
             gcroots = root / 'gcroots'
             gcroots.mkdir()
-            (gcroots / 'staged').symlink_to(new_top)
+            (gcroots / 'staged').symlink_to(unrelated_top)
+            failed_file = root / 'failed-generations'
 
-            calls = []
-            def fake_run(cmd, **kwargs):
-                calls.append(cmd)
-                if cmd[:4] == ['nix-env', '-p', str(profile), '--delete-generations']:
+            # 1. Switch failure: must not delete generation 2 or unlink unrelated staged root, and must record error.
+            def failing_switch(cmd, **kwargs):
+                return subprocess.CompletedProcess(cmd, 1, '', 'switch refused')
+
+            with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
+                res1 = self.engine.cleanup_failed_generation(
+                    profile=profile, before_gens={1: old_top}, before_current=1,
+                    failed_toplevel=failed_top, current_system=root / 'none',
+                    booted_system=root / 'none', booted_file=root / 'missing-booted',
+                    failed_file=failed_file, gcroots_dir=gcroots, prune_firmware=True,
+                    run=failing_switch,
+                )
+            self.assertEqual(res1['cleaned_generations'], [])
+            self.assertFalse(res1['profile_restored'])
+            self.assertTrue(any('could not restore profile' in e for e in res1['errors']))
+            self.assertTrue((profiles / 'system-2-link').is_symlink())
+            self.assertTrue((profiles / 'system-3-link').is_symlink())
+            self.assertEqual(os.readlink(gcroots / 'staged'), unrelated_top)
+            self.assertIn(Path(failed_top).name, failed_file.read_text(encoding='utf-8'))
+
+            # 2. Delete and prune failure: must report errors truthfully and keep unrelated gen 3 untouched.
+            def failing_delete(cmd, **kwargs):
+                if '--switch-generation' in cmd:
+                    profile.unlink()
+                    profile.symlink_to('system-1-link')
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                return subprocess.CompletedProcess(cmd, 1, '', 'delete/prune failed')
+
+            with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
+                res2 = self.engine.cleanup_failed_generation(
+                    profile=profile, before_gens={1: old_top}, before_current=1,
+                    failed_toplevel=failed_top, current_system=root / 'none',
+                    booted_system=root / 'none', booted_file=root / 'missing-booted',
+                    failed_file=failed_file, gcroots_dir=gcroots, prune_firmware=True,
+                    run=failing_delete,
+                )
+            self.assertEqual(res2['cleaned_generations'], [])
+            self.assertTrue(res2['profile_restored'])
+            self.assertFalse(res2['firmware_pruned'])
+            self.assertGreaterEqual(len(res2['errors']), 2)
+            self.assertTrue((profiles / 'system-3-link').is_symlink())
+            self.assertEqual(os.readlink(gcroots / 'staged'), unrelated_top)
+
+            # 3. Clean delete with unrelated generation 3 present: removes ONLY gen 2, preserves gen 3 & unrelated staged root.
+            def clean_delete(cmd, **kwargs):
+                if '--delete-generations' in cmd:
                     for num in cmd[4:]:
                         (profiles / f'system-{num}-link').unlink(missing_ok=True)
                 return subprocess.CompletedProcess(cmd, 0, '', '')
 
-            # Simulate a failure after staging created generation 2 and prepared firmware.
-            (profiles / 'system-2-link').symlink_to(new_top)
             with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
-                removed = self.engine.cleanup_failed_generation(
+                res3 = self.engine.cleanup_failed_generation(
                     profile=profile, before_gens={1: old_top}, before_current=1,
-                    failed_toplevel=new_top, current_system=root / 'none',
+                    failed_toplevel=failed_top, current_system=root / 'none',
                     booted_system=root / 'none', booted_file=root / 'missing-booted',
-                    gcroots_dir=gcroots, prune_firmware=True, run=fake_run,
+                    failed_file=failed_file, gcroots_dir=gcroots, prune_firmware=True,
+                    run=clean_delete,
                 )
-            self.assertEqual(removed, [2])
-            self.assertIn(['nix-env', '-p', str(profile), '--delete-generations', '2'], calls)
+            self.assertEqual(res3['cleaned_generations'], [2])
+            self.assertEqual(res3['errors'], [])
+            self.assertFalse((profiles / 'system-2-link').exists())
+            self.assertTrue((profiles / 'system-3-link').is_symlink())
+            self.assertEqual(os.readlink(gcroots / 'staged'), unrelated_top)
+
+    def test_stage_update_cleans_up_firmware_on_failure(self):
+        with tempfile.TemporaryDirectory(prefix='wros-stage-fail-') as tmp:
+            root = Path(tmp)
+            bundle = root / 'bundle'
+            bundle.mkdir()
+            state_dir = root / 'state'
+            trigger = root / 'system-update'
+            profiles = root / 'profiles'
+            profiles.mkdir()
+            profile = profiles / 'system'
+            old_top = '/nix/store/' + '1' * 32 + '-nixos-system-wros-old'
+            new_top = '/nix/store/' + '6' * 32 + '-nixos-system-wros-new'
+            (profiles / 'system-1-link').symlink_to(old_top)
+            profile.symlink_to('system-1-link')
+
+            calls = []
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+
+            fake_raw = {
+                'review_id': 'b' * 64,
+                'meta': {'InRelease': b'sig'},
+                'closure': {'toplevel': new_top, 'firmware': {'rtw88': {'store_path': new_top, 'files': []}}},
+                'release': {'suite': 'wros-nixos-updates', 'date': self.engine.clock()},
+                'fingerprint': 'F' * 40,
+            }
+            fake_manifest = {'toplevel': new_top, 'wros_version': '0.1.0~rc35'}
+            with (
+                mock.patch.object(self.engine, 'verify_open_nixos_bundle', return_value=fake_raw),
+                mock.patch.object(self.engine, 'write_nixos_tree', return_value=(fake_manifest, False)),
+                mock.patch.object(self.engine, 'prepare_update_firmware', side_effect=ValueError('firmware missing')),
+                mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()),
+            ):
+                with self.assertRaisesRegex(ValueError, 'firmware missing'):
+                    self.engine.stage_update(
+                        bundle, 'b' * 64, state_dir=state_dir, trigger_path=trigger,
+                        allowed_prefixes=(str(root),), profile=profile,
+                        gcroots_dir=root / 'gcroots', runner=fake_run,
+                    )
             self.assertIn([str(self.engine.FIRMWARE_TOOL), 'prune', '--profile', str(profile)], calls)
-            self.assertFalse((gcroots / 'staged').exists() or (gcroots / 'staged').is_symlink())
 
 
 if __name__ == '__main__':

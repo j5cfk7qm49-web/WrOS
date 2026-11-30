@@ -88,6 +88,25 @@ pkgs.testers.runNixOSTest {
       };
     in ''
     ${encryptedDisk.pythonPreamble}
+    import queue, re
+
+    def wait_offline_update(machine):
+        """Follow wros-offline-update in the update boot until it finishes and reboots."""
+        ended = re.compile(r"Stopped Apply verified WrOS offline generation updates|wros-offline-update\.service: Deactivated successfully")
+        buf = ""
+        finished = False
+        deadline = time.monotonic() + 2400
+        while not finished and time.monotonic() < deadline:
+            try:
+                buf += machine.last_lines.get(timeout=1) + "\n"
+            except queue.Empty:
+                continue
+            finished = ended.search(buf) is not None
+        assert finished, "wros-offline-update did not finish"
+        if "offline update failed" in buf:
+            machine.wait_for_unit("multi-user.target")
+            print(machine.succeed("journalctl -b -u wros-offline-update --no-pager -o cat"))
+            raise Exception("offline update failed; the engine's report is above")
 
     disk_img = build_encrypted_disk(
         installer,
@@ -109,6 +128,7 @@ pkgs.testers.runNixOSTest {
     assert installed.succeed("cat /etc/wros/version").strip() == "${version}"
     orig_system = installed.succeed("readlink -f /run/current-system").strip()
     orig_gens = installed.succeed("nix-env -p /nix/var/nix/profiles/system --list-generations").splitlines()
+    installed.succeed(f"grep -Fxq '{Path(orig_system).name}' /var/lib/wros/booted-generations")
 
     installed.succeed("mkdir -p /media/wros-update/failing && mount --bind ${failingBundle} /media/wros-update/failing")
 
@@ -137,10 +157,12 @@ pkgs.testers.runNixOSTest {
 
     assert installed.succeed("cat /etc/wros/version").strip() == "${version}"
     assert installed.succeed("readlink -f /run/current-system").strip() == orig_system
+    assert installed.succeed("readlink -f /nix/var/nix/profiles/system").strip() == orig_system
     installed.succeed("test ! -e /system-update && test ! -L /system-update")
 
     after_fail_gens = installed.succeed("nix-env -p /nix/var/nix/profiles/system --list-generations").splitlines()
     assert len(after_fail_gens) == len(orig_gens), (orig_gens, after_fail_gens)
+    installed.succeed(f"grep -qF '{orig_system}' /boot/grub/grub.cfg")
 
     recovery = json.loads(installed.succeed(f"{UPDATE} recovery-status"))
     assert recovery["update_state"] == "failed", recovery
@@ -150,8 +172,10 @@ pkgs.testers.runNixOSTest {
     assert status["update_state"] == "failed", status
     assert "switch-to-configuration boot failed" in status.get("error", ""), status
     assert status.get("cleaned_generations"), status
+    assert not status.get("cleanup_errors"), status
 
-    # Now stage and apply a second, good update; it must install and boot cleanly (#191).
+    # Now stage and apply a second, good update; follow both LUKS prompts (apply boot, then
+    # the new generation after the engine reboots) and confirm the new version boots (#191).
     installed.succeed("mkdir -p /media/wros-update/good && mount --bind ${goodBundle} /media/wros-update/good")
     review2 = json.loads(installed.succeed(f"{UPDATE} review /media/wros-update/good"))
     assert review2["packages"][0]["action"] == "upgrade", review2
@@ -162,6 +186,11 @@ pkgs.testers.runNixOSTest {
     installed.succeed("sync")
 
     restart(installed)
+    wait_for_disk_prompt(installed)
+    installed.send_chars("update-disk-passphrase")
+    installed.send_key("ret")
+    wait_offline_update(installed)
+
     wait_for_disk_prompt(installed)
     installed.send_chars("update-disk-passphrase")
     installed.send_key("ret")

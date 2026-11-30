@@ -96,6 +96,7 @@ DEFAULT_PROFILE = Path('/nix/var/nix/profiles/system')
 DEFAULT_CURRENT_SYSTEM = Path('/run/current-system')
 DEFAULT_BOOTED_SYSTEM = Path('/run/booted-system')
 DEFAULT_BOOTED_GENERATIONS = Path('/var/lib/wros/booted-generations')
+DEFAULT_FAILED_GENERATIONS = Path('/var/lib/wros-update/failed-generations')
 DEFAULT_GCROOTS_DIR = Path('/nix/var/nix/gcroots/wros')
 DEFAULT_VERSION_FILE = Path('/etc/wros/version')
 FIRMWARE_TOOL = DEFAULT_CURRENT_SYSTEM / 'sw/bin/wros-firmware'
@@ -170,10 +171,13 @@ class Store(_base.Store):
                 fields['firmware_missing'] = sorted(firmware_names(latest, 'firmware_missing'))
             except ValueError:
                 pass
-        if (status['update_state'] == 'failed' and latest.get('transaction_id') == status['transaction_id']
-                and isinstance(latest.get('cleaned_generations'), list)
-                and all(isinstance(n, int) for n in latest['cleaned_generations'])):
-            fields['cleaned_generations'] = latest['cleaned_generations']
+        if status['update_state'] == 'failed' and latest.get('transaction_id') == status['transaction_id']:
+            if (isinstance(latest.get('cleaned_generations'), list)
+                    and all(isinstance(n, int) for n in latest['cleaned_generations'])):
+                fields['cleaned_generations'] = latest['cleaned_generations']
+            if (isinstance(latest.get('cleanup_errors'), list)
+                    and all(isinstance(e, str) for e in latest['cleanup_errors'])):
+                fields['cleanup_errors'] = latest['cleanup_errors']
         return fields
 summarize = _base.summarize
 read_public_status = _base.read_public_status
@@ -1031,18 +1035,22 @@ def stage_update(bundle_dir, review_id, *, keyring=DEFAULT_KEYRING, signers=DEFA
             fsync_dir(trigger_path.parent)
         except BaseException:
             remove_staged(store)
-            cleaned = []
+            cleanup = {'cleaned_generations': [], 'errors': []}
             try:
-                cleaned = cleanup_failed_generation(
+                cleanup = cleanup_failed_generation(
                     profile=profile, before_gens=before_gens, before_current=before_current,
                     failed_toplevel=staged_toplevel, current_system=current_system,
                     booted_system=booted_system, booted_file=booted_file,
                     gcroots_dir=gcroots_dir, prune_firmware=firmware_touched, run=run,
                 )
-            except Exception:
-                pass
+            except Exception as cleanup_exc:
+                cleanup['errors'].append(str(cleanup_exc))
             try:
-                extra = {'cleaned_generations': cleaned} if cleaned else {}
+                extra = {}
+                if cleanup.get('cleaned_generations'):
+                    extra['cleaned_generations'] = cleanup['cleaned_generations']
+                if cleanup.get('errors'):
+                    extra['cleanup_errors'] = cleanup['errors']
                 store.append('cancelled', tx_id, when, note='staging did not complete', **extra)
             except OSError:
                 pass
@@ -1351,12 +1359,53 @@ def _tail(res, limit=400):
     return text[-limit:] if text else f'exit status {res.returncode}'
 
 
+def _record_failed_generation(toplevel, failed_file=DEFAULT_FAILED_GENERATIONS):
+    """Record a failed generation basename in a root-owned list for wros-initrd-append."""
+    if not toplevel or STORE_PATH_RE.fullmatch(toplevel) is None:
+        return
+    name = Path(toplevel).name
+    target = Path(failed_file)
+    try:
+        target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        dir_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return
+    try:
+        dinfo = os.fstat(dir_fd)
+        if not stat.S_ISDIR(dinfo.st_mode) or dinfo.st_uid != TRUSTED_UID or (dinfo.st_mode & 0o022):
+            return
+        existing = []
+        try:
+            fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != TRUSTED_UID or (info.st_mode & 0o022) or info.st_size > 65536:
+                    return
+                for line in stream.read(65536).decode('utf-8', errors='replace').splitlines():
+                    entry = line.strip()
+                    if entry and entry not in existing:
+                        existing.append(entry)
+        if name not in existing:
+            existing.append(name)
+            payload = ('\n'.join(existing[-128:]) + '\n').encode('utf-8')
+            atomic_write(target, payload, mode=0o644)
+    except (OSError, ValueError):
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def is_booted_generation(toplevel, *, current_system=DEFAULT_CURRENT_SYSTEM,
                          booted_system=DEFAULT_BOOTED_SYSTEM,
-                         booted_file=DEFAULT_BOOTED_GENERATIONS):
-    """True when `toplevel` is the running/booted system or recorded in booted-generations."""
+                         booted_file=DEFAULT_BOOTED_GENERATIONS,
+                         require_history=False):
+    """True when `toplevel` is the running/booted system or recorded in booted-generations.
+    When `require_history=True`, missing or untrusted boot history is treated conservatively as booted."""
     if not toplevel:
-        return False
+        return True
     target_name = Path(toplevel).name
     for live in (current_system, booted_system):
         live_top = current_toplevel(live)
@@ -1364,14 +1413,20 @@ def is_booted_generation(toplevel, *, current_system=DEFAULT_CURRENT_SYSTEM,
             return True
     bf = Path(booted_file)
     try:
-        info = bf.lstat()
-        if stat.S_ISREG(info.st_mode) and info.st_uid == TRUSTED_UID and not (info.st_mode & 0o022):
-            raw = read_regular_bytes(bf, 65536)
-            for line in raw.decode('utf-8', errors='replace').splitlines():
-                if line.strip() == target_name:
-                    return True
-    except (OSError, ValueError):
-        pass
+        fd = os.open(bf, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return require_history
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != TRUSTED_UID
+                or (info.st_mode & 0o022) or info.st_size > 65536):
+            return True
+        raw = stream.read(65537)
+        if len(raw) > 65536:
+            return True
+        for line in raw.decode('utf-8', errors='replace').splitlines():
+            if line.strip() == target_name:
+                return True
     return False
 
 
@@ -1379,43 +1434,100 @@ def cleanup_failed_generation(*, profile, before_gens, before_current, failed_to
                               current_system=DEFAULT_CURRENT_SYSTEM,
                               booted_system=DEFAULT_BOOTED_SYSTEM,
                               booted_file=DEFAULT_BOOTED_GENERATIONS,
+                              failed_file=DEFAULT_FAILED_GENERATIONS,
                               gcroots_dir=DEFAULT_GCROOTS_DIR,
                               prune_firmware=False, run=None):
-    """Remove profile generation(s) added by a failed update transaction, prune firmware sets,
-    and drop the staged GC root. Never removes the running generation or any generation that
-    has ever booted."""
+    """Remove only the profile generation(s) matching `failed_toplevel` added by this transaction,
+    prune firmware sets, and drop the matching staged GC root. Verifies every command and profile
+    link change before reporting success. Never removes the running generation, any booted
+    generation, unrelated generations, or an unrelated staged GC root."""
     run = run or _base.default_runner
-    after_gens, after_current = system_generations(profile)
-    added = [
-        num for num, top in sorted(after_gens.items())
-        if num not in before_gens and (failed_toplevel is None or top == failed_toplevel)
-    ]
-    removable = [
-        num for num in added
-        if num != before_current
-        and not is_booted_generation(
-            after_gens[num], current_system=current_system,
-            booted_system=booted_system, booted_file=booted_file,
-        )
-    ]
-    if removable:
-        if after_current in removable and before_current is not None and before_current in after_gens:
-            run(['nix-env', '-p', str(profile), '--switch-generation', str(before_current)])
-        run(['nix-env', '-p', str(profile), '--delete-generations', *(str(n) for n in removable)])
-    if removable or prune_firmware:
-        run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)])
-    staged_root = Path(gcroots_dir) / 'staged'
-    try:
-        if staged_root.is_symlink() or staged_root.exists():
-            staged_root.unlink(missing_ok=True)
-    except OSError:
-        pass
-    if removable:
+    errors = []
+    verified_removed = []
+    profile_restored = True
+    firmware_pruned = False
+
+    if failed_toplevel and STORE_PATH_RE.fullmatch(failed_toplevel):
+        after_gens, after_current = system_generations(profile)
+        added = [
+            num for num, top in sorted(after_gens.items())
+            if num not in before_gens and top == failed_toplevel
+        ]
+        removable = [
+            num for num in added
+            if num != before_current
+            and not is_booted_generation(
+                after_gens[num], current_system=current_system,
+                booted_system=booted_system, booted_file=booted_file,
+                require_history=False,
+            )
+        ]
+        if removable:
+            if after_current in removable:
+                if before_current is not None and before_current in after_gens:
+                    sw = run(['nix-env', '-p', str(profile), '--switch-generation', str(before_current)])
+                    _, cur_after_sw = system_generations(profile)
+                    if sw.returncode != 0 or cur_after_sw != before_current:
+                        profile_restored = False
+                        errors.append(f'could not restore profile to generation {before_current}: {_tail(sw)}')
+                else:
+                    profile_restored = False
+                    errors.append('no prior profile generation available to restore')
+            if profile_restored:
+                # Re-validate protection right before deleting.
+                live_gens, live_cur = system_generations(profile)
+                to_delete = [
+                    num for num in removable
+                    if num in live_gens and num != live_cur
+                    and live_gens[num] == failed_toplevel
+                    and not is_booted_generation(
+                        live_gens[num], current_system=current_system,
+                        booted_system=booted_system, booted_file=booted_file,
+                        require_history=False,
+                    )
+                ]
+                if to_delete:
+                    dl = run(['nix-env', '-p', str(profile), '--delete-generations', *(str(n) for n in to_delete)])
+                    post_gens, _ = system_generations(profile)
+                    verified_removed = [num for num in to_delete if num not in post_gens]
+                    remaining = [num for num in to_delete if num in post_gens]
+                    if dl.returncode != 0 or remaining:
+                        errors.append(f'could not remove failed generation(s) {remaining or to_delete}: {_tail(dl)}')
+                        _record_failed_generation(failed_toplevel, failed_file=failed_file)
+            else:
+                _record_failed_generation(failed_toplevel, failed_file=failed_file)
+
+    if verified_removed or prune_firmware:
+        pr = run([str(FIRMWARE_TOOL), 'prune', '--profile', str(profile)])
+        if pr.returncode == 0:
+            firmware_pruned = True
+        else:
+            errors.append(f'could not prune firmware sets: {_tail(pr)}')
+
+    # Only drop the staged GC root if it points to this failed transaction's toplevel.
+    if failed_toplevel and not errors:
+        staged_root = Path(gcroots_dir) / 'staged'
+        try:
+            if staged_root.is_symlink() and os.readlink(staged_root) == failed_toplevel:
+                staged_root.unlink(missing_ok=True)
+        except OSError as exc:
+            errors.append(f'could not unlink staged GC root: {exc}')
+
+    if verified_removed:
         print(
-            f'wros-update: removed failed generation(s) {removable} and pruned firmware sets',
+            f'wros-update: removed failed generation(s) {verified_removed}'
+            + (' and pruned firmware sets' if firmware_pruned else ''),
             file=sys.stderr, flush=True,
         )
-    return removable
+    if errors:
+        print(f'wros-update: cleanup warnings: {"; ".join(errors)}', file=sys.stderr, flush=True)
+
+    return {
+        'cleaned_generations': verified_removed,
+        'profile_restored': profile_restored,
+        'firmware_pruned': firmware_pruned,
+        'errors': errors,
+    }
 
 
 def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAULT_TRIGGER,
@@ -1463,19 +1575,23 @@ def apply_staged_transaction(*, state_dir=DEFAULT_STATE_DIR, trigger_path=DEFAUL
                 import_verified_closure(store.staged, details['closure'], run=run, store_dir=store_dir)
             switch_system_generation(manifest['toplevel'], profile=profile, live=live, run=run,
                                      generation=manifest.get('generation'))
-        except ValueError as exc:
-            cleaned = []
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            cleanup = {'cleaned_generations': [], 'errors': []}
             if not details['rollback']:
                 try:
-                    cleaned = cleanup_failed_generation(
+                    cleanup = cleanup_failed_generation(
                         profile=profile, before_gens=before_gens, before_current=before_current,
                         failed_toplevel=manifest['toplevel'], current_system=current_system,
                         booted_system=booted_system, booted_file=booted_file,
                         gcroots_dir=gcroots_dir, prune_firmware=True, run=run,
                     )
-                except Exception:
-                    pass
-            extra = {'cleaned_generations': cleaned} if cleaned else {}
+                except Exception as cleanup_exc:
+                    cleanup['errors'].append(str(cleanup_exc))
+            extra = {}
+            if cleanup.get('cleaned_generations'):
+                extra['cleaned_generations'] = cleanup['cleaned_generations']
+            if cleanup.get('errors'):
+                extra['cleanup_errors'] = cleanup['errors']
             store.append('failed', tx_id, when, packages=labels, error=str(exc), **extra)
             store.publish(trigger_path)
             raise
