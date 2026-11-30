@@ -273,6 +273,39 @@ class KeyboardSafety(unittest.TestCase):
             self.manager.command('boot')
         self.assertEqual(self.commands, [])
 
+    def test_sway_keyboard_config_tracks_boot_preview_confirm_cancel_and_rollback(self):
+        self.manager.command("boot")
+        sway_conf = self.manager.sway_config
+        self.assertTrue(sway_conf.is_file())
+        self.assertIn('xkb_layout us', sway_conf.read_text())
+        self.assertIn('xkb_variant ""', sway_conf.read_text())
+
+        token = self.preview("colemak-dh-ansi")
+        self.assertIn('xkb_variant "colemak_dh"', sway_conf.read_text())
+
+        self.manager.command("cancel", token)
+        self.assertIn('xkb_variant ""', sway_conf.read_text())
+
+        token2 = self.preview("colemak")
+        self.assertIn('xkb_variant "colemak"', sway_conf.read_text())
+        self.manager.command("confirm", token2)
+        self.assertIn('xkb_variant "colemak"', sway_conf.read_text())
+
+        token3 = self.preview("colemak-dh-iso")
+        self.assertIn('xkb_variant "colemak_dh_iso"', sway_conf.read_text())
+        self.now += 20
+        self.manager.command("rollback")
+        self.assertIn('xkb_variant "colemak"', sway_conf.read_text())
+
+    def test_symlinked_sway_keyboard_config_is_refused(self):
+        outside = self.root / "outside.conf"
+        outside.write_text("original")
+        self.manager.sway_config.parent.mkdir(parents=True, exist_ok=True)
+        self.manager.sway_config.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "symlinked sway keyboard config"):
+            self.manager.load("colemak")
+        self.assertEqual(outside.read_text(), "original")
+
 
 @unittest.skipUnless(shutil.which("ckbcomp") and shutil.which("loadkeys"), "needs console-setup and kbd")
 class GeneratedKeymaps(unittest.TestCase):

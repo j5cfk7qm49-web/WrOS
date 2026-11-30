@@ -12,9 +12,17 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 
 LAYOUTS = ("qwerty", "colemak", "colemak-dh-ansi", "colemak-dh-iso")
+SWAY_XKB_VARIANTS = {
+    "qwerty": "",
+    "colemak": "colemak",
+    "colemak-dh-ansi": "colemak_dh",
+    "colemak-dh-iso": "colemak_dh_iso",
+}
+SWAY_CONFIG = Path("/run/wros/sway-keyboard.conf")
 INITIAL = {"version": 1, "layout": "qwerty", "generation": "initial"}
 LOADKEYS = "/usr/bin/loadkeys"
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -76,10 +84,16 @@ class KeyboardManager:
                  maps=KEYMAPS_DIR, runner=None, clock=None,
                  installer_pending=Path("/etc/wros/installer-keyboard-pending"),
                  system_keyboard=Path("/etc/default/keyboard"),
-                 boot_sync=BOOT_SYNC_DIR):
+                 boot_sync=BOOT_SYNC_DIR, sway_config=None):
         self.config, self.pending, self.maps = config, pending, maps
         self.installer_pending, self.system_keyboard = installer_pending, system_keyboard
         self.boot_sync = Path(boot_sync) if boot_sync is not None else None
+        self.sway_config = (
+            Path(sway_config)
+            if sway_config is not None
+            else (SWAY_CONFIG if Path(self.pending) == Path("/run/wros/keyboard-preview.json")
+                  else Path(self.pending).parent / "sway-keyboard.conf")
+        )
         self.run = runner or (lambda args: subprocess.run(args, check=True, timeout=8,
                                                         stdin=subprocess.DEVNULL,
                                                         stdout=subprocess.DEVNULL))
@@ -127,6 +141,37 @@ class KeyboardManager:
             raise ValueError("invalid committed keyboard configuration; use recovery shell")
         return value
 
+    def write_sway_config(self, layout):
+        if layout not in LAYOUTS:
+            raise ValueError("unregistered layout")
+        variant = SWAY_XKB_VARIANTS[layout]
+        target = self.sway_config
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.parent.is_symlink() or target.is_symlink():
+            raise ValueError(f"refusing symlinked sway keyboard config path: {target}")
+        body = (
+            "input type:keyboard {\n"
+            "    xkb_layout us\n"
+            f'    xkb_variant "{variant}"\n'
+            "}\n"
+        ).encode("utf-8")
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=".sway-kb-")
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(stream.fileno(), 0o644)
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, target)
+            dir_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
     def load(self, layout):
         if layout not in LAYOUTS:
             raise ValueError("unregistered layout")
@@ -134,6 +179,7 @@ class KeyboardManager:
         if not path.is_file() or path.is_symlink():
             raise ValueError("missing or unsafe root-owned keymap")
         self.run([LOADKEYS, "--unicode", "--console=/dev/tty1", str(path)])
+        self.write_sway_config(layout)
 
     def timer(self, verb):
         self.run([SYSTEMCTL, verb, "wros-keyboard-revert.timer"])
@@ -208,6 +254,7 @@ class KeyboardManager:
             return {"status": "cancelled"}
         committed = {"layout": p["layout"], "generation": p["token"], "version": 1}
         atomic_json(self.config, committed)
+        self.write_sway_config(p["layout"])
         self.sync_boot(committed)
         self.pending.unlink()
         # A failed cancellation cannot change the committed state.
