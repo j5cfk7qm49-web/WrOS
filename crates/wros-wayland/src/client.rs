@@ -6,24 +6,30 @@ use crate::{
     surface::{DEFAULT_PIXELS, SurfaceSlot, SurfaceTable},
 };
 use memmap2::{MmapMut, MmapOptions};
+use ratatui::{
+    backend::{Backend, ClearType, WindowSize},
+    buffer::Cell,
+    layout::{Position, Size},
+};
 use std::{
     collections::HashMap,
     fs::File,
-    io,
+    io::{self, Read},
     os::fd::{AsFd, AsRawFd, FromRawFd},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
     protocol::{
-        wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry,
+        wl_seat, wl_shm, wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-use xkbcommon::xkb;
+use xkbcommon::xkb::{self, compose};
 
 struct ShmPool {
+    pool_id: u64,
     _file: File,
     mmap: MmapMut,
     pool: wl_shm_pool::WlShmPool,
@@ -36,6 +42,7 @@ impl ShmPool {
     fn create(
         shm: &wl_shm::WlShm,
         window_id: WindowId,
+        pool_id: u64,
         size: PixelSize,
         qh: &QueueHandle<ClientState>,
     ) -> io::Result<Self> {
@@ -77,7 +84,7 @@ impl ShmPool {
             stride,
             wl_shm::Format::Xrgb8888,
             qh,
-            (window_id, 0),
+            (window_id, pool_id, 0),
         );
         let buf1 = pool.create_buffer(
             frame_i32,
@@ -86,10 +93,11 @@ impl ShmPool {
             stride,
             wl_shm::Format::Xrgb8888,
             qh,
-            (window_id, 1),
+            (window_id, pool_id, 1),
         );
 
         Ok(Self {
+            pool_id,
             _file: file,
             mmap,
             pool,
@@ -132,24 +140,53 @@ impl LiveWindow {
     }
 }
 
-struct XkbState {
+/// XKB keyboard and compose translator shared between the live Wayland client and unit tests.
+pub struct XkbState {
     context: xkb::Context,
     state: Option<xkb::State>,
+    compose: Option<compose::State>,
     modifiers: Modifiers,
 }
 
 impl Default for XkbState {
     fn default() -> Self {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let compose = load_compose_state(&context);
         Self {
-            context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+            context,
             state: None,
+            compose,
             modifiers: Modifiers::default(),
         }
     }
 }
 
+fn load_compose_state(context: &xkb::Context) -> Option<compose::State> {
+    let path = std::env::var_os("WROS_PATH_X11_COMPOSE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/usr/share/X11/locale/en_US.UTF-8/Compose"));
+    let mut file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(2 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let table = compose::Table::new_from_buffer(
+        context,
+        bytes,
+        "en_US.UTF-8",
+        compose::FORMAT_TEXT_V1,
+        compose::COMPILE_NO_FLAGS,
+    )
+    .ok()?;
+    Some(compose::State::new(&table, compose::STATE_NO_FLAGS))
+}
+
 impl XkbState {
-    fn load_keymap(&mut self, text: &str) {
+    pub fn load_keymap(&mut self, text: &str) {
         if let Some(keymap) = xkb::Keymap::new_from_string(
             &self.context,
             text.to_owned(),
@@ -157,11 +194,54 @@ impl XkbState {
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         ) {
             self.state = Some(xkb::State::new(&keymap));
+            if let Some(comp) = self.compose.as_mut() {
+                comp.reset();
+            }
             self.refresh_modifiers();
         }
     }
 
-    fn update_modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
+    pub fn load_named_layout(&mut self, layout: &str, variant: &str) -> bool {
+        let Some(keymap) = xkb::Keymap::new_from_names(
+            &self.context,
+            "evdev",
+            "pc105",
+            layout,
+            variant,
+            None,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        ) else {
+            return false;
+        };
+        self.state = Some(xkb::State::new(&keymap));
+        if let Some(comp) = self.compose.as_mut() {
+            comp.reset();
+        }
+        self.refresh_modifiers();
+        true
+    }
+
+    pub fn load_compose_buffer(&mut self, bytes: Vec<u8>) -> bool {
+        let Ok(table) = compose::Table::new_from_buffer(
+            &self.context,
+            bytes,
+            "en_US.UTF-8",
+            compose::FORMAT_TEXT_V1,
+            compose::COMPILE_NO_FLAGS,
+        ) else {
+            return false;
+        };
+        self.compose = Some(compose::State::new(&table, compose::STATE_NO_FLAGS));
+        true
+    }
+
+    pub fn reset_compose(&mut self) {
+        if let Some(comp) = self.compose.as_mut() {
+            comp.reset();
+        }
+    }
+
+    pub fn update_modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
         if let Some(state) = self.state.as_mut() {
             state.update_mask(depressed, latched, locked, 0, 0, group);
             self.refresh_modifiers();
@@ -181,22 +261,52 @@ impl XkbState {
         };
     }
 
-    fn translate_key(&self, evdev_key: u32, pressed: bool) -> (u32, Option<String>, Modifiers) {
-        let Some(state) = self.state.as_ref() else {
-            return (evdev_key, None, self.modifiers);
+    /// Translate an evdev keycode into `(keysym, utf8_text, modifiers)`.
+    /// Returns `None` while a dead-key compose sequence is still in progress or cancelled.
+    pub fn translate_key(
+        &mut self,
+        evdev_key: u32,
+        pressed: bool,
+    ) -> Option<(u32, Option<String>, Modifiers)> {
+        let (sym, fallback_utf8) = {
+            let Some(state) = self.state.as_ref() else {
+                return Some((evdev_key, None, self.modifiers));
+            };
+            let code_u32 = evdev_key.checked_add(8)?;
+            let code = xkb::Keycode::new(code_u32);
+            let sym = state.key_get_one_sym(code);
+            let utf8 = if pressed {
+                let s = state.key_get_utf8(code);
+                if s.is_empty() { None } else { Some(s) }
+            } else {
+                None
+            };
+            (sym, utf8)
         };
-        let Some(code_u32) = evdev_key.checked_add(8) else {
-            return (0, None, self.modifiers);
-        };
-        let code = xkb::Keycode::new(code_u32);
-        let sym = state.key_get_one_sym(code).raw();
-        let text = if pressed {
-            let utf8 = state.key_get_utf8(code);
-            if utf8.is_empty() { None } else { Some(utf8) }
-        } else {
-            None
-        };
-        (sym, text, self.modifiers)
+        let mut composed_text = None;
+
+        if pressed {
+            if self.modifiers.ctrl || self.modifiers.logo {
+                self.reset_compose();
+            } else if let Some(comp) = self.compose.as_mut() {
+                comp.feed(sym);
+                match comp.status() {
+                    compose::Status::Composing => return None,
+                    compose::Status::Composed => {
+                        composed_text = comp.utf8();
+                        comp.reset();
+                    }
+                    compose::Status::Cancelled => {
+                        comp.reset();
+                        return None;
+                    }
+                    compose::Status::Nothing => {}
+                }
+            }
+        }
+
+        let text = composed_text.or(fallback_utf8);
+        Some((sym.raw(), text, self.modifiers))
     }
 }
 
@@ -205,12 +315,16 @@ struct ClientState {
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
+    outputs: Vec<wl_output::WlOutput>,
+    output_scale: i32,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    repeat_info: Option<(i32, i32)>,
     xkb: XkbState,
     table: SurfaceTable,
     live: HashMap<WindowId, LiveWindow>,
     surface_to_window: HashMap<u32, WindowId>,
+    next_pool_id: u64,
 }
 
 impl Default for ClientState {
@@ -220,12 +334,16 @@ impl Default for ClientState {
             shm: None,
             wm_base: None,
             seat: None,
+            outputs: Vec::new(),
+            output_scale: 1,
             keyboard: None,
             pointer: None,
+            repeat_info: None,
             xkb: XkbState::default(),
             table: SurfaceTable::new(),
             live: HashMap::new(),
             surface_to_window: HashMap::new(),
+            next_pool_id: 0,
         }
     }
 }
@@ -235,6 +353,7 @@ pub struct WaylandPresenter {
     connection: Connection,
     queue: EventQueue<ClientState>,
     state: ClientState,
+    primary_window: Option<WindowId>,
 }
 
 impl WaylandPresenter {
@@ -259,7 +378,25 @@ impl WaylandPresenter {
             connection,
             queue,
             state,
+            primary_window: None,
         })
+    }
+
+    /// Connect to Wayland, open one primary toplevel surface, and wait until the
+    /// compositor acknowledges its first `xdg_surface.configure`.
+    pub fn connect_toplevel(config: WindowConfig) -> io::Result<Self> {
+        let mut presenter = Self::connect()?;
+        let id = presenter.open_window(config, DEFAULT_PIXELS)?;
+        presenter.primary_window = Some(id);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !presenter.is_configured(id) && Instant::now() < deadline {
+            let _ = presenter.poll_events(Duration::from_millis(50))?;
+        }
+        Ok(presenter)
+    }
+
+    pub fn primary_window(&self) -> Option<WindowId> {
+        self.primary_window
     }
 
     /// Open a new `xdg_toplevel` window with its own `app_id`, `Pixels`, and SHM pool.
@@ -268,10 +405,7 @@ impl WaylandPresenter {
         config: WindowConfig,
         initial_pixels: PixelSize,
     ) -> io::Result<WindowId> {
-        let id = self
-            .state
-            .table
-            .open_window(config.clone(), initial_pixels)?;
+        let id = self.state.table.open_window(config.clone(), initial_pixels)?;
         let Some(compositor) = self.state.compositor.clone() else {
             self.state.table.close_window(id);
             return Err(io::Error::other("wl_compositor unavailable"));
@@ -282,6 +416,11 @@ impl WaylandPresenter {
         };
         let qh = self.queue.handle();
         let surface = compositor.create_surface(&qh, ());
+        let scale = self.state.output_scale.max(1);
+        surface.set_buffer_scale(scale);
+        if let Some(slot) = self.state.table.window_mut(id) {
+            slot.set_scale(u32::try_from(scale).unwrap_or(1));
+        }
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, id);
         let xdg_toplevel = xdg_surface.get_toplevel(&qh, id);
         xdg_toplevel.set_app_id(config.app_id);
@@ -300,6 +439,9 @@ impl WaylandPresenter {
                 configured: false,
             },
         );
+        if self.primary_window.is_none() {
+            self.primary_window = Some(id);
+        }
         self.connection
             .flush()
             .map_err(|err| io::Error::other(format!("Wayland flush failed: {err}")))?;
@@ -314,6 +456,9 @@ impl WaylandPresenter {
             live.destroy();
         }
         self.state.table.close_window(id);
+        if self.primary_window == Some(id) {
+            self.primary_window = self.state.live.keys().next().copied();
+        }
         let _ = self.connection.flush();
     }
 
@@ -326,14 +471,42 @@ impl WaylandPresenter {
     }
 
     pub fn is_configured(&self, id: WindowId) -> bool {
-        self.state.live.get(&id).is_some_and(|live| live.configured)
+        self.state
+            .live
+            .get(&id)
+            .is_some_and(|live| live.configured)
+    }
+
+    pub fn first_frame_committed(&self, id: WindowId) -> bool {
+        self.state
+            .table
+            .window(id)
+            .is_some_and(|slot| slot.completed_frames > 0)
+    }
+
+    pub fn repeat_info(&self) -> Option<(i32, i32)> {
+        self.state.repeat_info
+    }
+
+    /// Dispatch pending Wayland traffic and drop any queued keyboard/pointer input.
+    pub fn drain_input(&mut self) -> io::Result<()> {
+        let _ = self.poll_events(Duration::ZERO)?;
+        self.state.table.drain_input();
+        Ok(())
     }
 
     /// Blit and commit the window's current `Pixels` into a free SHM buffer slot.
-    /// Returns `Ok(false)` when both buffers are still held by the compositor.
+    /// Returns `Ok(false)` before the first acknowledged `xdg_surface.configure` or
+    /// when both buffers are still held by the compositor.
     pub fn present(&mut self, id: WindowId) -> io::Result<bool> {
+        if !self.is_configured(id) {
+            return Ok(false);
+        }
         let Some(pixels_size) = self.state.table.window(id).map(|slot| slot.pixels_size) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown window id"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "unknown window id",
+            ));
         };
         let Some(shm) = self.state.shm.clone() else {
             return Err(io::Error::other("wl_shm unavailable"));
@@ -347,7 +520,9 @@ impl WaylandPresenter {
             .map(|live| live.pool.as_ref().is_none_or(|p| p.size != pixels_size))
             .unwrap_or(false);
         if needs_pool {
-            let new_pool = ShmPool::create(&shm, id, pixels_size, &qh)?;
+            self.state.next_pool_id = self.state.next_pool_id.saturating_add(1);
+            let pool_id = self.state.next_pool_id;
+            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, &qh)?;
             if let Some(live) = self.state.live.get_mut(&id)
                 && let Some(old) = live.pool.replace(new_pool)
             {
@@ -383,7 +558,10 @@ impl WaylandPresenter {
             return Err(io::Error::other("SHM slot out of range"));
         };
         let Some(slot) = self.state.table.window_mut(id) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown window id"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "unknown window id",
+            ));
         };
         if !crate::shm::blit_pixels_xrgb8888(&slot.raster, pixels_size, dst) {
             slot.ring.release(buf_index);
@@ -393,6 +571,7 @@ impl WaylandPresenter {
 
         let width_i32 = i32::try_from(pixels_size.width).unwrap_or(i32::MAX);
         let height_i32 = i32::try_from(pixels_size.height).unwrap_or(i32::MAX);
+        let _frame_cb = live.surface.frame(&qh, id);
         live.surface.attach(Some(&pool.buffers[buf_index]), 0, 0);
         live.surface.damage_buffer(0, 0, width_i32, height_i32);
         live.surface.commit();
@@ -434,6 +613,125 @@ impl WaylandPresenter {
     }
 }
 
+impl Backend for WaylandPresenter {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let Some(id) = self.primary_window else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no primary window"));
+        };
+        let Some(slot) = self.state.table.window_mut(id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "primary window closed",
+            ));
+        };
+        slot.raster.draw(content).map_err(io::Error::other)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        let Some(id) = self.primary_window else {
+            return Ok(());
+        };
+        if let Some(slot) = self.state.table.window_mut(id) {
+            slot.raster.hide_cursor().map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        let Some(id) = self.primary_window else {
+            return Ok(());
+        };
+        if let Some(slot) = self.state.table.window_mut(id) {
+            slot.raster.show_cursor().map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        let Some(id) = self.primary_window else {
+            return Ok(Position::ORIGIN);
+        };
+        let Some(slot) = self.state.table.window_mut(id) else {
+            return Ok(Position::ORIGIN);
+        };
+        slot.raster.get_cursor_position().map_err(io::Error::other)
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        let Some(id) = self.primary_window else {
+            return Ok(());
+        };
+        if let Some(slot) = self.state.table.window_mut(id) {
+            slot.raster
+                .set_cursor_position(position)
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.clear_region(ClearType::All)
+    }
+
+    fn clear_region(&mut self, kind: ClearType) -> io::Result<()> {
+        let Some(id) = self.primary_window else {
+            return Ok(());
+        };
+        if let Some(slot) = self.state.table.window_mut(id) {
+            slot.raster.clear_region(kind).map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        let Some(id) = self.primary_window else {
+            return Ok(Size::new(80, 25));
+        };
+        let Some(slot) = self.state.table.window(id) else {
+            return Ok(Size::new(80, 25));
+        };
+        Ok(Size::new(slot.cell_size.columns, slot.cell_size.rows))
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        let Some(id) = self.primary_window else {
+            return Ok(WindowSize {
+                columns_rows: Size::new(80, 25),
+                pixels: Size::new(640, 400),
+            });
+        };
+        let Some(slot) = self.state.table.window(id) else {
+            return Ok(WindowSize {
+                columns_rows: Size::new(80, 25),
+                pixels: Size::new(640, 400),
+            });
+        };
+        Ok(WindowSize {
+            columns_rows: Size::new(slot.cell_size.columns, slot.cell_size.rows),
+            pixels: Size::new(
+                u16::try_from(slot.pixels_size.width).unwrap_or(u16::MAX),
+                u16::try_from(slot.pixels_size.height).unwrap_or(u16::MAX),
+            ),
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let Some(id) = self.primary_window else {
+            return Ok(());
+        };
+        if let Some(slot) = self.state.table.window_mut(id) {
+            slot.raster.flush().map_err(io::Error::other)?;
+        }
+        let _ = self.present(id)?;
+        Ok(())
+    }
+}
+
 delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
@@ -469,7 +767,50 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_seat" => {
                 state.seat = Some(registry.bind(name, version.min(7), qh, ()));
             }
+            "wl_output" => {
+                state
+                    .outputs
+                    .push(registry.bind(name, version.min(3), qh, ()));
+            }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Scale { factor } = event {
+            let scale = factor.max(1);
+            state.output_scale = scale;
+            let scale_u32 = u32::try_from(scale).unwrap_or(1);
+            for (id, live) in &state.live {
+                live.surface.set_buffer_scale(scale);
+                if let Some(slot) = state.table.window_mut(*id) {
+                    slot.set_scale(scale_u32);
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, WindowId> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        window_id: &WindowId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wl_callback::Event::Done { .. }) {
+            state.table.handle_frame_done(*window_id);
         }
     }
 }
@@ -538,16 +879,22 @@ impl Dispatch<xdg_toplevel::XdgToplevel, WindowId> for ClientState {
     }
 }
 
-impl Dispatch<wl_buffer::WlBuffer, (WindowId, usize)> for ClientState {
+impl Dispatch<wl_buffer::WlBuffer, (WindowId, u64, usize)> for ClientState {
     fn event(
         state: &mut Self,
         _: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
-        &(window_id, slot_index): &(WindowId, usize),
+        &(window_id, pool_id, slot_index): &(WindowId, u64, usize),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, wl_buffer::Event::Release) {
+        if matches!(event, wl_buffer::Event::Release)
+            && state
+                .live
+                .get(&window_id)
+                .and_then(|live| live.pool.as_ref())
+                .is_some_and(|pool| pool.pool_id == pool_id)
+        {
             state.table.release_buffer(window_id, slot_index);
         }
     }
@@ -603,13 +950,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
                     }
                 }
             }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state.repeat_info = Some((rate, delay));
+            }
             wl_keyboard::Event::Enter { surface, .. } => {
                 if let Some(&window_id) = state.surface_to_window.get(&surface.id().protocol_id()) {
+                    state.xkb.reset_compose();
                     state.table.handle_keyboard_enter(window_id);
                 }
             }
             wl_keyboard::Event::Leave { surface, .. } => {
                 if let Some(&window_id) = state.surface_to_window.get(&surface.id().protocol_id()) {
+                    state.xkb.reset_compose();
                     state.table.handle_keyboard_leave(window_id);
                 }
             }
@@ -630,8 +982,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
                 ..
             } => {
                 let pressed = matches!(key_state, wl_keyboard::KeyState::Pressed);
-                let (sym, text, modifiers) = state.xkb.translate_key(key, pressed);
-                state.table.handle_key(sym, text, modifiers, pressed);
+                if let Some((sym, text, modifiers)) = state.xkb.translate_key(key, pressed) {
+                    state.table.handle_key(sym, text, modifiers, pressed);
+                }
             }
             _ => {}
         }

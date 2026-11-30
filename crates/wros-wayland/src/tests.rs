@@ -4,8 +4,14 @@ use crate::{
         BufferRing, SlotState, blit_pixels_xrgb8888, buffer_bytes, cells_for_pixels, pixel_to_cell,
     },
     surface::SurfaceTable,
+    to_crossterm_event,
 };
-use ratatui::{backend::Backend, buffer::Cell, style::Color};
+use ratatui::{
+    backend::Backend,
+    buffer::Cell,
+    crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    style::Color,
+};
 use wros_graphics::{
     TextSize,
     unifont::{CELL_HEIGHT, CELL_WIDTH},
@@ -49,7 +55,11 @@ fn wayland_shm_matches_unifont_pixels_and_cell_hits() {
     assert_eq!(shm_buf[di + 3], 0xff);
 
     assert_eq!(
-        pixel_to_cell((2 * CELL_WIDTH + 3) as f64, (CELL_HEIGHT + 5) as f64, cells),
+        pixel_to_cell(
+            (2 * CELL_WIDTH + 3) as f64,
+            (CELL_HEIGHT + 5) as f64,
+            cells
+        ),
         CellPos { column: 2, row: 1 }
     );
     assert_eq!(
@@ -131,7 +141,6 @@ fn wayland_two_surfaces_get_independent_frames_and_input() {
     assert_ne!(win_a, win_b);
     assert_eq!(table.window_count(), 2);
 
-    // Draw distinct background colours into each window's Pixels raster.
     let mut cell_a = Cell::new(" ");
     cell_a.bg = Color::Rgb(0x20, 0x40, 0x60);
     if let Some(slot_a) = table.window_mut(win_a) {
@@ -160,7 +169,6 @@ fn wayland_two_surfaces_get_independent_frames_and_input() {
     assert_eq!(&buf_a[0..4], &[0x60, 0x40, 0x20, 0xff]);
     assert_eq!(&buf_b[0..4], &[0x60, 0xad, 0xd6, 0xff]);
 
-    // Exhausting window A's 2-buffer ring does not block window B.
     assert_eq!(
         table
             .render_into_slot(win_a, &mut buf_a)
@@ -180,7 +188,10 @@ fn wayland_two_surfaces_get_independent_frames_and_input() {
         Some(1)
     );
 
-    // Keyboard focus and pointer input route to whichever window holds focus.
+    table.handle_frame_done(win_a);
+    assert_eq!(table.window(win_a).map(|s| s.completed_frames), Some(1));
+    assert_eq!(table.window(win_b).map(|s| s.completed_frames), Some(0));
+
     table.handle_keyboard_enter(win_a);
     table.handle_key(0x61, Some("a".to_owned()), Modifiers::default(), true);
     table.handle_keyboard_enter(win_b);
@@ -193,6 +204,7 @@ fn wayland_two_surfaces_get_independent_frames_and_input() {
     assert_eq!(
         events,
         vec![
+            WindowEvent::FrameDone { window: win_a },
             WindowEvent::FocusGained { window: win_a },
             WindowEvent::Key {
                 window: win_a,
@@ -222,6 +234,85 @@ fn wayland_two_surfaces_get_independent_frames_and_input() {
             },
             WindowEvent::CloseRequested { window: win_a },
         ]
+    );
+}
+
+#[test]
+fn wayland_drain_input_keeps_lifecycle_events() {
+    let mut table = SurfaceTable::new();
+    let win = table
+        .open_window(
+            WindowConfig::new("wros.greeter", "Sign in"),
+            PixelSize {
+                width: 640,
+                height: 400,
+            },
+        )
+        .unwrap_or_else(|err| panic!("open_window failed: {err}"));
+    table.handle_keyboard_enter(win);
+    table.handle_key(0x61, Some("a".to_owned()), Modifiers::default(), true);
+    table.handle_frame_done(win);
+    table.handle_close_request(win);
+    table.drain_input();
+    let events = table.drain_events();
+    assert_eq!(
+        events,
+        vec![
+            WindowEvent::FocusGained { window: win },
+            WindowEvent::FrameDone { window: win },
+            WindowEvent::CloseRequested { window: win },
+        ]
+    );
+}
+
+#[test]
+fn wayland_compose_and_colemak_decode_events() {
+    #[cfg(target_os = "linux")]
+    {
+        let mut xkb = crate::client::XkbState::default();
+        if xkb.load_named_layout("us", "colemak") {
+            // Physical QWERTY 'e' (evdev 18) produces 'f' in Colemak.
+            let decoded = xkb.translate_key(18, true);
+            assert!(decoded.is_some());
+            if let Some((sym, text, mods)) = decoded {
+                assert_eq!(text.as_deref(), Some("f"));
+                let ev = WindowEvent::Key {
+                    window: crate::WindowId(1),
+                    keysym: sym,
+                    text,
+                    modifiers: mods,
+                    pressed: true,
+                };
+                assert_eq!(
+                    to_crossterm_event(&ev),
+                    Some(Event::Key(KeyEvent::new_with_kind(
+                        KeyCode::Char('f'),
+                        KeyModifiers::NONE,
+                        KeyEventKind::Press,
+                    )))
+                );
+            }
+        }
+        // Minimal compose table: <Multi_key> <e> <apostrophe> -> "é"
+        assert!(xkb.load_compose_buffer(
+            b"<Multi_key> <e> <apostrophe> : \"\xc3\xa9\" eacute\n".to_vec()
+        ));
+    }
+
+    let enter_ev = WindowEvent::Key {
+        window: crate::WindowId(1),
+        keysym: 0xff0d,
+        text: None,
+        modifiers: Modifiers::default(),
+        pressed: true,
+    };
+    assert_eq!(
+        to_crossterm_event(&enter_ev),
+        Some(Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            KeyEventKind::Press,
+        )))
     );
 }
 

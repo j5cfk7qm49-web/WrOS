@@ -19,12 +19,14 @@ pub struct SurfaceSlot {
     pub config: WindowConfig,
     pub pixels_size: PixelSize,
     pub cell_size: CellSize,
+    pub scale: u32,
     pub raster: Pixels,
     pub ring: BufferRing,
     pub focused: bool,
     pub pointer_cell: CellPos,
     pub close_requested: bool,
     pub presented_frames: u64,
+    pub completed_frames: u64,
 }
 
 impl SurfaceSlot {
@@ -36,12 +38,14 @@ impl SurfaceSlot {
             config,
             pixels_size,
             cell_size,
+            scale: 1,
             raster,
             ring: BufferRing::new(),
             focused: false,
             pointer_cell: CellPos { column: 0, row: 0 },
             close_requested: false,
             presented_frames: 0,
+            completed_frames: 0,
         }
     }
 
@@ -54,6 +58,16 @@ impl SurfaceSlot {
         self.cell_size = cells_for_pixels(pixels_size);
         self.raster = TextSize::Writing.raster(self.cell_size.columns, self.cell_size.rows);
         true
+    }
+
+    /// Update the output integer scale factor (`>= 1`).
+    pub fn set_scale(&mut self, scale: u32) {
+        self.scale = scale.max(1);
+    }
+
+    /// Record a completed compositor `wl_surface.frame` callback.
+    pub fn mark_frame_done(&mut self) {
+        self.completed_frames = self.completed_frames.saturating_add(1);
     }
 }
 
@@ -129,9 +143,16 @@ impl SurfaceTable {
 
     /// Acquire a free SHM slot for `id` and pack its current `Pixels` into `dst`.
     /// Returns `Ok(None)` when both buffers for `id` are still in flight.
-    pub fn render_into_slot(&mut self, id: WindowId, dst: &mut [u8]) -> io::Result<Option<usize>> {
+    pub fn render_into_slot(
+        &mut self,
+        id: WindowId,
+        dst: &mut [u8],
+    ) -> io::Result<Option<usize>> {
         let Some(slot) = self.windows.get_mut(&id.0) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown window id"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "unknown window id",
+            ));
         };
         let Some(buf_index) = slot.ring.acquire() else {
             return Ok(None);
@@ -170,6 +191,14 @@ impl SurfaceTable {
             slot.close_requested = true;
             self.pending_events
                 .push(WindowEvent::CloseRequested { window: id });
+        }
+    }
+
+    pub fn handle_frame_done(&mut self, id: WindowId) {
+        if let Some(slot) = self.windows.get_mut(&id.0) {
+            slot.mark_frame_done();
+            self.pending_events
+                .push(WindowEvent::FrameDone { window: id });
         }
     }
 
@@ -280,6 +309,19 @@ impl SurfaceTable {
                 cell: slot.pointer_cell,
             });
         }
+    }
+
+    /// Discard queued keyboard and pointer events while retaining lifecycle events.
+    pub fn drain_input(&mut self) {
+        self.pending_events.retain(|ev| {
+            !matches!(
+                ev,
+                WindowEvent::Key { .. }
+                    | WindowEvent::PointerMove { .. }
+                    | WindowEvent::PointerButton { .. }
+                    | WindowEvent::PointerScroll { .. }
+            )
+        });
     }
 
     pub fn drain_events(&mut self) -> Vec<WindowEvent> {

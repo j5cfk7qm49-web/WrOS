@@ -14,6 +14,9 @@ pub mod surface;
 #[cfg(test)]
 mod tests;
 
+#[cfg(target_os = "linux")]
+pub use client::WaylandPresenter as Presenter;
+
 /// Stable identifier for a toplevel surface managed by a presenter instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowId(pub(crate) u64);
@@ -123,6 +126,9 @@ pub enum WindowEvent {
     CloseRequested {
         window: WindowId,
     },
+    FrameDone {
+        window: WindowId,
+    },
     Key {
         window: WindowId,
         keysym: u32,
@@ -146,4 +152,126 @@ pub enum WindowEvent {
         horizontal: i32,
         cell: CellPos,
     },
+}
+
+/// Translate a presenter `WindowEvent` into a Ratatui crossterm `Event` so existing
+/// Ratatui clients keep their event loops unchanged.
+pub fn to_crossterm_event(event: &WindowEvent) -> Option<ratatui::crossterm::event::Event> {
+    use ratatui::crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
+    };
+
+    match event {
+        WindowEvent::Resized { size, .. } => Some(Event::Resize(size.columns, size.rows)),
+        WindowEvent::FocusGained { .. } => Some(Event::FocusGained),
+        WindowEvent::FocusLost { .. } => Some(Event::FocusLost),
+        WindowEvent::Key {
+            keysym,
+            text,
+            modifiers,
+            pressed,
+            ..
+        } => {
+            let mut mods = KeyModifiers::NONE;
+            if modifiers.shift {
+                mods |= KeyModifiers::SHIFT;
+            }
+            if modifiers.ctrl {
+                mods |= KeyModifiers::CONTROL;
+            }
+            if modifiers.alt {
+                mods |= KeyModifiers::ALT;
+            }
+            if modifiers.logo {
+                mods |= KeyModifiers::SUPER;
+            }
+            let code = match *keysym {
+                0xff0d | 0xff8d => KeyCode::Enter,
+                0xff1b => KeyCode::Esc,
+                0xff08 => KeyCode::Backspace,
+                0xff09 => KeyCode::Tab,
+                0xfe20 => KeyCode::BackTab,
+                0xff50 => KeyCode::Home,
+                0xff51 => KeyCode::Left,
+                0xff52 => KeyCode::Up,
+                0xff53 => KeyCode::Right,
+                0xff54 => KeyCode::Down,
+                0xff55 => KeyCode::PageUp,
+                0xff56 => KeyCode::PageDown,
+                0xff57 => KeyCode::End,
+                0xffff => KeyCode::Delete,
+                0xff63 => KeyCode::Insert,
+                0xffbe..=0xffc9 => {
+                    let n = u8::try_from(*keysym - 0xffbe + 1).unwrap_or(1);
+                    KeyCode::F(n)
+                }
+                _ => {
+                    let ch = text
+                        .as_deref()
+                        .and_then(|s| s.chars().find(|c| !c.is_control()))
+                        .or_else(|| {
+                            if (0x20..=0x7e).contains(keysym) {
+                                char::from_u32(*keysym)
+                            } else {
+                                None
+                            }
+                        })?;
+                    KeyCode::Char(ch)
+                }
+            };
+            let kind = if *pressed {
+                KeyEventKind::Press
+            } else {
+                KeyEventKind::Release
+            };
+            Some(Event::Key(KeyEvent::new_with_kind(code, mods, kind)))
+        }
+        WindowEvent::PointerMove { cell, .. } => Some(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: cell.column,
+            row: cell.row,
+            modifiers: KeyModifiers::NONE,
+        })),
+        WindowEvent::PointerButton {
+            button,
+            pressed,
+            cell,
+            ..
+        } => {
+            let mb = match button {
+                PointerButton::Left => MouseButton::Left,
+                PointerButton::Right => MouseButton::Right,
+                PointerButton::Middle => MouseButton::Middle,
+                PointerButton::Other(_) => return None,
+            };
+            let kind = if *pressed {
+                MouseEventKind::Down(mb)
+            } else {
+                MouseEventKind::Up(mb)
+            };
+            Some(Event::Mouse(MouseEvent {
+                kind,
+                column: cell.column,
+                row: cell.row,
+                modifiers: KeyModifiers::NONE,
+            }))
+        }
+        WindowEvent::PointerScroll { vertical, cell, .. } => {
+            let kind = if *vertical > 0 {
+                MouseEventKind::ScrollDown
+            } else if *vertical < 0 {
+                MouseEventKind::ScrollUp
+            } else {
+                return None;
+            };
+            Some(Event::Mouse(MouseEvent {
+                kind,
+                column: cell.column,
+                row: cell.row,
+                modifiers: KeyModifiers::NONE,
+            }))
+        }
+        WindowEvent::CloseRequested { .. } | WindowEvent::FrameDone { .. } => None,
+    }
 }
