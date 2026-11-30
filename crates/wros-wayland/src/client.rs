@@ -281,7 +281,7 @@ impl WaylandPresenter {
             return Err(io::Error::other("xdg_wm_base unavailable"));
         };
         let qh = self.queue.handle();
-        let surface = compositor.create_surface(&qh, id);
+        let surface = compositor.create_surface(&qh, ());
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, id);
         let xdg_toplevel = xdg_surface.get_toplevel(&qh, id);
         xdg_toplevel.set_app_id(config.app_id);
