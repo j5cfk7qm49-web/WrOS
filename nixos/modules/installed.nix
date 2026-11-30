@@ -1,6 +1,7 @@
 { config, lib, pkgs, wrosPkgs, version, nixpkgsRev, wrosRoot, ... }:
 let
   firmware = "${wrosPkgs.wros-helpers}/bin/wros-firmware";
+  initrdAppend = "${wrosPkgs.wros-helpers}/bin/wros-initrd-append";
 in
 {
   imports = [
@@ -37,7 +38,7 @@ in
   # GRUB enables initrd secrets support and invokes this through the generation's path.
   system.build.initialRamdiskSecretAppender = lib.mkForce (pkgs.writeShellScriptBin "append-initrd-secrets" ''
     system=$(${pkgs.coreutils}/bin/readlink -f -- "''${0%/*}") || exit 1
-    exec ${firmware} initrd "$system" "$1"
+    exec ${initrdAppend} build "$system" "$1"
   '');
 
   # Keep the Stream's seed on the kernel firmware path if the per-machine set cannot be linked.

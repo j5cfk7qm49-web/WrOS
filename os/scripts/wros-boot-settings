@@ -18,6 +18,7 @@ ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
 SYSTEMCTL = '/usr/bin/systemctl'
 UPDATE_INITRAMFS = '/usr/sbin/update-initramfs'
 BOOT_SYNC_DIR = None
+INITRD_APPEND = None
 
 
 def theme_data(text):
@@ -135,6 +136,11 @@ class Settings:
                 done = self.run([UPDATE_INITRAMFS, '-u', '-k', 'all'], env=ENV,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=900)
+                succeeded = done.returncode == 0
+            elif INITRD_APPEND is not None:
+                done = self.run([INITRD_APPEND, 'refresh-themes'], env=ENV,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=60)
                 succeeded = done.returncode == 0
             else:
                 succeeded = self.boot_sync is not None

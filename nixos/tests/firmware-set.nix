@@ -231,6 +231,27 @@ pkgs.testers.runNixOSTest {
         boot_and_unlock()
         check_firmware(first, "first")
 
+    with subtest("GRUB initrd load order and palette refresh keep firmware bytes intact"):
+        first_name = Path(first).name
+        archive = f"/boot/kernels/{first_name}-secrets"
+        receipt_path = f"/var/lib/wros/initrd-receipts/{first_name}.json"
+        initrd_line = installed.succeed(f"grep -m1 -F '{first_name}-secrets' /boot/grub/grub.cfg").strip()
+        parts = initrd_line.split()
+        assert parts[0] == "initrd" and len(parts) >= 3 and parts[-1].endswith(f"{first_name}-secrets"), initrd_line
+        receipt = json.loads(installed.succeed(f"cat {receipt_path}"))
+        orig_fw_sha = receipt["firmware_sha256"]
+        orig_fw_size = receipt["firmware_size"]
+        theme_toml = 'name = "Candlelight"\naccent = "#d4a373"\ntext = "#f4efe6"\n'
+        installed.succeed(f"/run/current-system/sw/libexec/wros-boot-settings theme '{theme_toml}'")
+        installed.wait_until_succeeds(
+            f"python3 -c 'from pathlib import Path; assert b\"accent=#d4a373\" in Path(\"{archive}\").read_bytes()'",
+            timeout=60,
+        )
+        prefix_sha = installed.succeed(
+            f"python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path(\"{archive}\").read_bytes()[:{orig_fw_size}]).hexdigest())'"
+        ).strip()
+        assert prefix_sha == orig_fw_sha, (prefix_sha, orig_fw_sha)
+
     with subtest("Activation logs a refused link and still boots with regdb"):
         installed.succeed("mv /lib/firmware /lib/firmware.saved && mkdir /lib/firmware")
         installed.shutdown()

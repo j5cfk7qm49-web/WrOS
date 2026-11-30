@@ -93,6 +93,7 @@ pkgs.stdenv.mkDerivation {
       --replace-fail "/usr/sbin:/usr/bin:/sbin:/bin" "${safePath}" \
       --replace-fail "/usr/bin/systemctl" "${pkgs.systemd}/bin/systemctl" \
       --replace-fail "BOOT_SYNC_DIR = None" "BOOT_SYNC_DIR = Path('/boot/wros-boot')" \
+      --replace-fail "INITRD_APPEND = None" "INITRD_APPEND = '$out/bin/wros-initrd-append'" \
       --replace-fail "UPDATE_INITRAMFS = '/usr/sbin/update-initramfs'" "UPDATE_INITRAMFS = None"
 
     substituteInPlace "$out/libexec/wros-clock" \
@@ -233,6 +234,11 @@ pkgs.stdenv.mkDerivation {
     substituteInPlace "$out/bin/wros-firmware" \
       --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
       --replace-fail "/usr/sbin/modprobe" "${pkgs.kmod}/bin/modprobe"
+
+    install -m 755 nixos/scripts/wros-initrd-append "$out/bin/wros-initrd-append"
+    substituteInPlace "$out/bin/wros-initrd-append" \
+      --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
+      --replace-fail "/run/current-system/sw/bin/wros-firmware" "$out/bin/wros-firmware"
 
     for nixScript in wros-install-core wros-installer-backend wros-install-session wros-live-session; do
       install -m 755 "nixos/scripts/$nixScript" "$out/libexec/$nixScript"
