@@ -218,27 +218,49 @@ class ProgressScreen(unittest.TestCase):
 
 
 
-def load_plymouth_plan():
-    import importlib.machinery
-    import importlib.util
-    loader = importlib.machinery.SourceFileLoader('wros_plymouth_plan', str(ROOT / 'nixos/scripts/wros-plymouth-plan'))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+PLYMOUTH_PLAN = ROOT / 'nixos/scripts/wros-plymouth-plan'
+DEFAULT_PLYMOUTH_PALETTE = {
+    'accent': '#d6ad60',
+    'text': '#dedcd4',
+    'dim': '#6c6c7a',
+    'border': '#4a4a55',
+    'warning': '#d96b6b',
+}
+
+
+def run_plymouth_plan(*, cmdline_path, keyboard_path, boot_screen_path, palette_path,
+                      template_path=None, output_script=None):
+    import json
+    cmd = [
+        '/bin/sh', str(PLYMOUTH_PLAN),
+        '--cmdline', str(cmdline_path),
+        '--keyboard', str(keyboard_path),
+        '--boot-screen', str(boot_screen_path),
+        '--palette', str(palette_path),
+    ]
+    if template_path is not None and output_script is not None:
+        cmd.extend(['--template', str(template_path), '--output-script', str(output_script)])
+    done = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
 
 
 class PlymouthPlanTests(unittest.TestCase):
-    def setUp(self):
-        self.planner = load_plymouth_plan()
+    def test_plymouth_plan_uses_posix_shell_without_python(self):
+        first_line = PLYMOUTH_PLAN.read_text(encoding='utf-8').splitlines()[0]
+        self.assertEqual(first_line, '#!/bin/sh')
+        plymouth_nix = (ROOT / 'nixos/modules/plymouth.nix').read_text(encoding='utf-8')
+        self.assertNotIn('pkgs.python3', plymouth_nix)
+        self.assertNotIn('wrosPkgs.wros-helpers', plymouth_nix)
 
     def test_plymouth_plan_accepts_only_fixed_layouts_and_palette(self):
         with tempfile.TemporaryDirectory(prefix='wros-plymouth-plan-') as tmp:
             root = Path(tmp)
+            cmdline = root / 'cmdline'
+            cmdline.write_text('quiet loglevel=3\n', encoding='utf-8')
             kb = root / 'keyboard.json'
             pal = root / 'palette.v1'
             pal.write_text(
-                'format=1\naccent=#d4a373\ntext=#f4efe6\ndim=#8a8680\nborder=#55524d\nwarning=#e06c75\n',
+                'format=1\naccent=#D4A373\ntext=#f4efe6\ndim=#8a8680\nborder=#55524d\nwarning=#e06c75\n',
                 encoding='utf-8',
             )
             for layout, xkb_variant in (
@@ -248,8 +270,8 @@ class PlymouthPlanTests(unittest.TestCase):
                 ('colemak-dh-iso', 'colemak_dh_iso'),
             ):
                 kb.write_text(f'{{"layout": "{layout}"}}\n', encoding='utf-8')
-                plan = self.planner.build_plan(
-                    cmdline='quiet loglevel=3', keyboard_path=kb,
+                plan = run_plymouth_plan(
+                    cmdline_path=cmdline, keyboard_path=kb,
                     boot_screen_path=root / 'boot-screen', palette_path=pal,
                 )
                 self.assertTrue(plan['use_plymouth'])
@@ -260,22 +282,37 @@ class PlymouthPlanTests(unittest.TestCase):
             # Unknown layout and malformed palette fall back to safe defaults.
             kb.write_text('{"layout": "evil;rm -rf /"}\n', encoding='utf-8')
             pal.write_text('format=1\naccent=javascript:alert(1)\n', encoding='utf-8')
-            plan = self.planner.build_plan(
-                cmdline='quiet', keyboard_path=kb,
+            tpl = root / 'wros.script.in'
+            tpl.write_text('Window.SetBackgroundTopColor(@ACCENT_R@, @ACCENT_G@, @ACCENT_B@);\n', encoding='utf-8')
+            out = root / 'out' / 'wros.script'
+            plan = run_plymouth_plan(
+                cmdline_path=cmdline, keyboard_path=kb,
                 boot_screen_path=root / 'boot-screen', palette_path=pal,
+                template_path=tpl, output_script=out,
             )
             self.assertTrue(plan['use_plymouth'])
             self.assertEqual(plan['layout'], 'qwerty')
             self.assertEqual(plan['xkb_variant'], '')
-            self.assertEqual(plan['palette'], self.planner.DEFAULT_PALETTE)
+            self.assertEqual(plan['palette'], DEFAULT_PLYMOUTH_PALETTE)
 
             # Materialized script has no unreplaced placeholders and uses numeric floats.
-            script = self.planner.render_script(
-                'Window.SetBackgroundTopColor(@ACCENT_R@, @ACCENT_G@, @ACCENT_B@);\n',
-                plan['palette'],
-            )
+            script = out.read_text(encoding='utf-8')
             self.assertNotIn('@ACCENT_', script)
-            self.assertIn('Window.SetBackgroundTopColor(', script)
+            self.assertIn('Window.SetBackgroundTopColor(0.8392, 0.6784, 0.3765);', script)
+
+            # Symlinked palette is rejected and falls back to defaults.
+            real_pal = root / 'real.palette'
+            real_pal.write_text(
+                'format=1\naccent=#112233\ntext=#f4efe6\ndim=#8a8680\nborder=#55524d\nwarning=#e06c75\n',
+                encoding='utf-8',
+            )
+            link_pal = root / 'link.palette'
+            link_pal.symlink_to(real_pal)
+            plan_link = run_plymouth_plan(
+                cmdline_path=cmdline, keyboard_path=kb,
+                boot_screen_path=root / 'boot-screen', palette_path=link_pal,
+            )
+            self.assertEqual(plan_link['palette'], DEFAULT_PLYMOUTH_PALETTE)
 
     def test_text_choice_bypasses_plymouth_even_with_a_palette(self):
         with tempfile.TemporaryDirectory(prefix='wros-plymouth-text-') as tmp:
@@ -287,19 +324,22 @@ class PlymouthPlanTests(unittest.TestCase):
                 'format=1\naccent=#d4a373\ntext=#f4efe6\ndim=#8a8680\nborder=#55524d\nwarning=#e06c75\n',
                 encoding='utf-8',
             )
-            # Kernel parameter wros.unlock=text bypasses Plymouth.
-            plan = self.planner.build_plan(
-                cmdline='quiet wros.unlock=text loglevel=3', keyboard_path=kb,
+            cmdline_text = root / 'cmdline-text'
+            cmdline_text.write_text('quiet wros.unlock=text loglevel=3\n', encoding='utf-8')
+            plan = run_plymouth_plan(
+                cmdline_path=cmdline_text, keyboard_path=kb,
                 boot_screen_path=root / 'boot-screen', palette_path=pal,
             )
             self.assertFalse(plan['use_plymouth'])
             self.assertEqual(plan['layout'], 'colemak')
 
             # Saved boot-screen=text bypasses Plymouth even without kernel param.
+            cmdline_plain = root / 'cmdline-plain'
+            cmdline_plain.write_text('quiet loglevel=3\n', encoding='utf-8')
             bs = root / 'boot-screen'
             bs.write_text('text\n', encoding='utf-8')
-            plan2 = self.planner.build_plan(
-                cmdline='quiet loglevel=3', keyboard_path=kb,
+            plan2 = run_plymouth_plan(
+                cmdline_path=cmdline_plain, keyboard_path=kb,
                 boot_screen_path=bs, palette_path=pal,
             )
             self.assertFalse(plan2['use_plymouth'])

@@ -6,6 +6,10 @@ let
     install -m 644 ${wrosRoot + "/nixos/plymouth/wros.plymouth"} "$out/share/plymouth/themes/wros/wros.plymouth"
     install -m 644 ${wrosRoot + "/nixos/plymouth/wros.script.in"} "$out/share/plymouth/themes/wros/wros.script.in"
   '';
+  wrosPlymouthPlan = pkgs.runCommand "wros-plymouth-plan" { } ''
+    mkdir -p "$out/bin"
+    install -m 755 ${wrosRoot + "/nixos/scripts/wros-plymouth-plan"} "$out/bin/wros-plymouth-plan"
+  '';
 in
 {
   options.wros.boot.plymouth.enable = lib.mkEnableOption
@@ -19,12 +23,11 @@ in
     };
 
     boot.initrd.systemd.extraBin = {
-      wros-plymouth-plan = "${wrosPkgs.wros-helpers}/bin/wros-plymouth-plan";
+      wros-plymouth-plan = "${wrosPlymouthPlan}/bin/wros-plymouth-plan";
     };
     boot.initrd.systemd.storePaths = [
       wrosPlymouthTheme
-      pkgs.python3
-      wrosPkgs.wros-helpers
+      wrosPlymouthPlan
     ];
     boot.initrd.systemd.contents."/etc/plymouth/wros/wros.script.in".source =
       "${wrosPlymouthTheme}/share/plymouth/themes/wros/wros.script.in";

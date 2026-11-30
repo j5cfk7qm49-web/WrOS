@@ -1,152 +1,266 @@
-#!/usr/bin/python3 -I
-"""Validate stage-1 keyboard layout, boot-screen choice, and palette.v1 for Plymouth."""
+#!/bin/sh
+# Validate stage-1 keyboard layout, boot-screen choice, and palette.v1 for Plymouth.
+# Uses only POSIX shell and coreutils so Python stays out of the initrd.
+set -eu
+LC_ALL=C
+export LC_ALL
 
-import argparse
-import json
-import os
-from pathlib import Path
-import re
-import stat
-import sys
+CMDLINE_PATH=/proc/cmdline
+KEYBOARD_PATH=/etc/wros/keyboard.json
+BOOT_SCREEN_PATH=/etc/wros/boot-screen
+PALETTE_PATH=/wros-plymouth/palette.v1
+TEMPLATE_PATH=
+OUTPUT_SCRIPT=
 
-LAYOUT_TO_XKB = {
-    'qwerty': '',
-    'colemak': 'colemak',
-    'colemak-dh-ansi': 'colemak_dh',
-    'colemak-dh-iso': 'colemak_dh_iso',
-}
-PALETTE_KEYS = ('accent', 'text', 'dim', 'border', 'warning')
-DEFAULT_PALETTE = {
-    'accent': '#d6ad60',
-    'text': '#dedcd4',
-    'dim': '#6c6c7a',
-    'border': '#4a4a55',
-    'warning': '#d96b6b',
-}
-HEX_COLOUR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
-MAX_CONFIG_BYTES = 8192
-MAX_PALETTE_BYTES = 512
+MAX_CONFIG_BYTES=8192
+MAX_PALETTE_BYTES=512
 
+DEFAULT_ACCENT='#d6ad60'
+DEFAULT_TEXT='#dedcd4'
+DEFAULT_DIM='#6c6c7a'
+DEFAULT_BORDER='#4a4a55'
+DEFAULT_WARNING='#d96b6b'
 
-def _read_bounded_regular(path, limit):
-    path = Path(path)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return None
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            return None
-        data = stream.read(limit + 1)
-    return data if len(data) <= limit else None
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --cmdline)
+            CMDLINE_PATH=$2; shift 2 ;;
+        --keyboard)
+            KEYBOARD_PATH=$2; shift 2 ;;
+        --boot-screen)
+            BOOT_SCREEN_PATH=$2; shift 2 ;;
+        --palette)
+            PALETTE_PATH=$2; shift 2 ;;
+        --template)
+            TEMPLATE_PATH=$2; shift 2 ;;
+        --output-script)
+            OUTPUT_SCRIPT=$2; shift 2 ;;
+        *)
+            printf 'wros-plymouth-plan: unknown argument: %s\n' "$1" >&2
+            exit 2 ;;
+    esac
+done
 
-
-def read_layout(keyboard_path):
-    raw = _read_bounded_regular(keyboard_path, MAX_CONFIG_BYTES)
-    if raw is None:
-        return 'qwerty'
-    try:
-        parsed = json.loads(raw.decode('utf-8'))
-    except (UnicodeDecodeError, ValueError):
-        return 'qwerty'
-    layout = parsed.get('layout') if isinstance(parsed, dict) else None
-    return layout if layout in LAYOUT_TO_XKB else 'qwerty'
-
-
-def read_palette(palette_path):
-    raw = _read_bounded_regular(palette_path, MAX_PALETTE_BYTES)
-    if raw is None:
-        return dict(DEFAULT_PALETTE)
-    try:
-        lines = raw.decode('ascii').splitlines()
-    except UnicodeDecodeError:
-        return dict(DEFAULT_PALETTE)
-    values = {}
-    for line in lines:
-        if not line.strip():
-            continue
-        key, sep, value = line.partition('=')
-        if not sep or key in values:
-            return dict(DEFAULT_PALETTE)
-        values[key] = value
-    if values.get('format') != '1':
-        return dict(DEFAULT_PALETTE)
-    palette = dict(DEFAULT_PALETTE)
-    for key in PALETTE_KEYS:
-        if key not in values or HEX_COLOUR_RE.fullmatch(values[key]) is None:
-            return dict(DEFAULT_PALETTE)
-        palette[key] = values[key].lower()
-    if set(values.keys()) - ({'format'} | set(PALETTE_KEYS)):
-        return dict(DEFAULT_PALETTE)
-    return palette
-
-
-def build_plan(*, cmdline='', keyboard_path=Path('/etc/wros/keyboard.json'),
-               boot_screen_path=Path('/etc/wros/boot-screen'),
-               palette_path=Path('/wros-plymouth/palette.v1')):
-    words = set(cmdline.split())
-    layout = read_layout(keyboard_path)
-    palette = read_palette(palette_path)
-    use_plymouth = 'wros.unlock=text' not in words and 'wros.session=console' not in words
-    if use_plymouth:
-        raw_screen = _read_bounded_regular(boot_screen_path, 64)
-        if raw_screen is not None:
-            choice = raw_screen.decode('ascii', errors='replace').strip()
-            if choice and choice != 'ratatui':
-                use_plymouth = False
-    return {
-        'use_plymouth': use_plymouth,
-        'layout': layout,
-        'xkb_variant': LAYOUT_TO_XKB[layout],
-        'palette': palette,
-    }
-
-
-def _hex_to_rgb_floats(hex_colour):
-    value = hex_colour.lstrip('#')
-    return tuple(f'{int(value[i:i + 2], 16) / 255.0:.4f}' for i in (0, 2, 4))
-
-
-def render_script(template_text, palette):
-    rendered = template_text
-    for key in PALETTE_KEYS:
-        r, g, b = _hex_to_rgb_floats(palette[key])
-        upper = key.upper()
-        rendered = rendered.replace(f'@{upper}_R@', r)
-        rendered = rendered.replace(f'@{upper}_G@', g)
-        rendered = rendered.replace(f'@{upper}_B@', b)
-    return rendered
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cmdline', type=Path, default=Path('/proc/cmdline'))
-    parser.add_argument('--keyboard', type=Path, default=Path('/etc/wros/keyboard.json'))
-    parser.add_argument('--boot-screen', type=Path, default=Path('/etc/wros/boot-screen'))
-    parser.add_argument('--palette', type=Path, default=Path('/wros-plymouth/palette.v1'))
-    parser.add_argument('--template', type=Path)
-    parser.add_argument('--output-script', type=Path)
-    args = parser.parse_args(argv)
-    cmdline = ''
-    try:
-        cmdline = args.cmdline.read_text(encoding='utf-8', errors='replace')[:MAX_CONFIG_BYTES]
-    except OSError:
-        pass
-    plan = build_plan(
-        cmdline=cmdline,
-        keyboard_path=args.keyboard,
-        boot_screen_path=args.boot_screen,
-        palette_path=args.palette,
-    )
-    if args.template and args.output_script:
-        template_text = args.template.read_text(encoding='utf-8')
-        rendered = render_script(template_text, plan['palette'])
-        args.output_script.parent.mkdir(parents=True, exist_ok=True)
-        args.output_script.write_text(rendered, encoding='utf-8')
-    print(json.dumps(plan, sort_keys=True))
+is_bounded_regular() {
+    _path=$1
+    _limit=$2
+    [ -f "$_path" ] && [ ! -L "$_path" ] || return 1
+    _size=$(wc -c < "$_path" 2>/dev/null) || return 1
+    _size=$(printf '%s' "$_size" | tr -d ' \t\r\n')
+    case "$_size" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$_size" -le "$_limit" ] || return 1
     return 0
+}
 
+read_layout() {
+    _layout=qwerty
+    if is_bounded_regular "$KEYBOARD_PATH" "$MAX_CONFIG_BYTES"; then
+        _compact=$(tr -d ' \t\r\n' < "$KEYBOARD_PATH" 2>/dev/null || true)
+        case "$_compact" in
+            '{'*'"layout":"'*'}')
+                _rest=${_compact#*'"layout":"'}
+                _cand=${_rest%%'"'*}
+                case "$_cand" in
+                    qwerty|colemak|colemak-dh-ansi|colemak-dh-iso)
+                        _layout=$_cand
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+    LAYOUT=$_layout
+    case "$LAYOUT" in
+        qwerty) XKB_VARIANT='' ;;
+        colemak) XKB_VARIANT='colemak' ;;
+        colemak-dh-ansi) XKB_VARIANT='colemak_dh' ;;
+        colemak-dh-iso) XKB_VARIANT='colemak_dh_iso' ;;
+    esac
+}
 
-if __name__ == '__main__':
-    sys.exit(main())
+is_hex_colour() {
+    case "$1" in
+        '#'[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+set_default_palette() {
+    PAL_ACCENT=$DEFAULT_ACCENT
+    PAL_TEXT=$DEFAULT_TEXT
+    PAL_DIM=$DEFAULT_DIM
+    PAL_BORDER=$DEFAULT_BORDER
+    PAL_WARNING=$DEFAULT_WARNING
+}
+
+read_palette() {
+    set_default_palette
+    if ! is_bounded_regular "$PALETTE_PATH" "$MAX_PALETTE_BYTES"; then
+        return 0
+    fi
+    _fmt=
+    _accent=
+    _text=
+    _dim=
+    _border=
+    _warning=
+    _bad=0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        _line=$(printf '%s' "$_line" | tr -d '\r')
+        _trimmed=$(printf '%s' "$_line" | tr -d ' \t')
+        [ -z "$_trimmed" ] && continue
+        case "$_line" in
+            *=*)
+                _key=${_line%%=*}
+                _val=${_line#*=}
+                ;;
+            *)
+                _bad=1; break ;;
+        esac
+        case "$_key" in
+            format)
+                if [ -n "$_fmt" ] || [ "$_val" != "1" ]; then _bad=1; break; fi
+                _fmt=1 ;;
+            accent)
+                if [ -n "$_accent" ] || ! is_hex_colour "$_val"; then _bad=1; break; fi
+                _accent=$(printf '%s' "$_val" | tr 'A-F' 'a-f') ;;
+            text)
+                if [ -n "$_text" ] || ! is_hex_colour "$_val"; then _bad=1; break; fi
+                _text=$(printf '%s' "$_val" | tr 'A-F' 'a-f') ;;
+            dim)
+                if [ -n "$_dim" ] || ! is_hex_colour "$_val"; then _bad=1; break; fi
+                _dim=$(printf '%s' "$_val" | tr 'A-F' 'a-f') ;;
+            border)
+                if [ -n "$_border" ] || ! is_hex_colour "$_val"; then _bad=1; break; fi
+                _border=$(printf '%s' "$_val" | tr 'A-F' 'a-f') ;;
+            warning)
+                if [ -n "$_warning" ] || ! is_hex_colour "$_val"; then _bad=1; break; fi
+                _warning=$(printf '%s' "$_val" | tr 'A-F' 'a-f') ;;
+            *)
+                _bad=1; break ;;
+        esac
+    done < "$PALETTE_PATH"
+    if [ "$_bad" -eq 0 ] && [ "$_fmt" = "1" ] \
+        && [ -n "$_accent" ] && [ -n "$_text" ] && [ -n "$_dim" ] \
+        && [ -n "$_border" ] && [ -n "$_warning" ]; then
+        PAL_ACCENT=$_accent
+        PAL_TEXT=$_text
+        PAL_DIM=$_dim
+        PAL_BORDER=$_border
+        PAL_WARNING=$_warning
+    fi
+}
+
+check_use_plymouth() {
+    USE_PLYMOUTH=true
+    _cmdline=''
+    if [ -r "$CMDLINE_PATH" ]; then
+        _cmdline=$(head -c "$MAX_CONFIG_BYTES" "$CMDLINE_PATH" 2>/dev/null || true)
+    fi
+    for _word in $_cmdline; do
+        case "$_word" in
+            wros.unlock=text|wros.session=console)
+                USE_PLYMOUTH=false
+                break
+                ;;
+        esac
+    done
+    if [ "$USE_PLYMOUTH" = true ] && is_bounded_regular "$BOOT_SCREEN_PATH" 64; then
+        _choice=$(tr -d ' \t\r\n' < "$BOOT_SCREEN_PATH" 2>/dev/null || true)
+        if [ -n "$_choice" ] && [ "$_choice" != "ratatui" ]; then
+            USE_PLYMOUTH=false
+        fi
+    fi
+}
+
+hex_byte_to_float() {
+    _v=$(( 0x$1 ))
+    _scaled=$(( (_v * 10000 + 127) / 255 ))
+    if [ "$_scaled" -ge 10000 ]; then
+        FLOAT_OUT='1.0000'
+    else
+        FLOAT_OUT=$(printf '0.%04d' "$_scaled")
+    fi
+}
+
+split_hex_rgb() {
+    _hex=${1#'#'}
+    _r_hex=$(printf '%.2s' "$_hex")
+    _rest=${_hex#"$_r_hex"}
+    _g_hex=$(printf '%.2s' "$_rest")
+    _b_hex=${_rest#"$_g_hex"}
+    hex_byte_to_float "$_r_hex"; RGB_R=$FLOAT_OUT
+    hex_byte_to_float "$_g_hex"; RGB_G=$FLOAT_OUT
+    hex_byte_to_float "$_b_hex"; RGB_B=$FLOAT_OUT
+}
+
+replace_all() {
+    _str=$1
+    _pat=$2
+    _rep=$3
+    _out=
+    while :; do
+        case "$_str" in
+            *"$_pat"*)
+                _out="${_out}${_str%%"$_pat"*}${_rep}"
+                _str=${_str#*"$_pat"}
+                ;;
+            *)
+                _out="${_out}${_str}"
+                break
+                ;;
+        esac
+    done
+    REPLACED=$_out
+}
+
+render_template() {
+    split_hex_rgb "$PAL_ACCENT"; ACCENT_R=$RGB_R; ACCENT_G=$RGB_G; ACCENT_B=$RGB_B
+    split_hex_rgb "$PAL_TEXT"; TEXT_R=$RGB_R; TEXT_G=$RGB_G; TEXT_B=$RGB_B
+    split_hex_rgb "$PAL_DIM"; DIM_R=$RGB_R; DIM_G=$RGB_G; DIM_B=$RGB_B
+    split_hex_rgb "$PAL_BORDER"; BORDER_R=$RGB_R; BORDER_G=$RGB_G; BORDER_B=$RGB_B
+    split_hex_rgb "$PAL_WARNING"; WARNING_R=$RGB_R; WARNING_G=$RGB_G; WARNING_B=$RGB_B
+
+    _parent=${OUTPUT_SCRIPT%/*}
+    if [ "$_parent" != "$OUTPUT_SCRIPT" ] && [ -n "$_parent" ]; then
+        mkdir -p "$_parent"
+    fi
+
+    : > "$OUTPUT_SCRIPT"
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        REPLACED=$_line
+        case "$REPLACED" in
+            *@*)
+                replace_all "$REPLACED" '@ACCENT_R@' "$ACCENT_R"
+                replace_all "$REPLACED" '@ACCENT_G@' "$ACCENT_G"
+                replace_all "$REPLACED" '@ACCENT_B@' "$ACCENT_B"
+                replace_all "$REPLACED" '@TEXT_R@' "$TEXT_R"
+                replace_all "$REPLACED" '@TEXT_G@' "$TEXT_G"
+                replace_all "$REPLACED" '@TEXT_B@' "$TEXT_B"
+                replace_all "$REPLACED" '@DIM_R@' "$DIM_R"
+                replace_all "$REPLACED" '@DIM_G@' "$DIM_G"
+                replace_all "$REPLACED" '@DIM_B@' "$DIM_B"
+                replace_all "$REPLACED" '@BORDER_R@' "$BORDER_R"
+                replace_all "$REPLACED" '@BORDER_G@' "$BORDER_G"
+                replace_all "$REPLACED" '@BORDER_B@' "$BORDER_B"
+                replace_all "$REPLACED" '@WARNING_R@' "$WARNING_R"
+                replace_all "$REPLACED" '@WARNING_G@' "$WARNING_G"
+                replace_all "$REPLACED" '@WARNING_B@' "$WARNING_B"
+                ;;
+        esac
+        printf '%s\n' "$REPLACED" >> "$OUTPUT_SCRIPT"
+    done < "$TEMPLATE_PATH"
+}
+
+read_layout
+read_palette
+check_use_plymouth
+
+if [ -n "$TEMPLATE_PATH" ] && [ -n "$OUTPUT_SCRIPT" ]; then
+    render_template
+fi
+
+printf '{"layout": "%s", "palette": {"accent": "%s", "border": "%s", "dim": "%s", "text": "%s", "warning": "%s"}, "use_plymouth": %s, "xkb_variant": "%s"}\n' \
+    "$LAYOUT" "$PAL_ACCENT" "$PAL_BORDER" "$PAL_DIM" "$PAL_TEXT" "$PAL_WARNING" \
+    "$USE_PLYMOUTH" "$XKB_VARIANT"
