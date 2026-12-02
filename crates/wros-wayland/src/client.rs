@@ -28,6 +28,30 @@ use wayland_client::{
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use xkbcommon::xkb::{self, compose};
 
+fn map_wayland_err(context: &str, err: wayland_client::backend::WaylandError) -> io::Error {
+    match err {
+        wayland_client::backend::WaylandError::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::NotConnected
+            ) =>
+        {
+            io::Error::new(io::ErrorKind::BrokenPipe, format!("{context}: {io_err}"))
+        }
+        other => io::Error::other(format!("{context}: {other}")),
+    }
+}
+
+fn map_dispatch_err(context: &str, err: wayland_client::DispatchError) -> io::Error {
+    match err {
+        wayland_client::DispatchError::Backend(wl_err) => map_wayland_err(context, wl_err),
+        other => io::Error::other(format!("{context}: {other}")),
+    }
+}
+
 struct ShmPool {
     pool_id: u64,
     _file: File,
@@ -447,7 +471,7 @@ impl WaylandPresenter {
         }
         self.connection
             .flush()
-            .map_err(|err| io::Error::other(format!("Wayland flush failed: {err}")))?;
+            .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
         Ok(id)
     }
 
@@ -493,10 +517,10 @@ impl WaylandPresenter {
     pub fn drain_input(&mut self) -> io::Result<()> {
         self.queue
             .dispatch_pending(&mut self.state)
-            .map_err(|err| io::Error::other(format!("Wayland dispatch failed: {err}")))?;
+            .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
         self.connection
             .flush()
-            .map_err(|err| io::Error::other(format!("Wayland flush failed: {err}")))?;
+            .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
         self.state.table.drain_input();
         Ok(())
     }
@@ -577,7 +601,7 @@ impl WaylandPresenter {
         live.surface.commit();
         self.connection
             .flush()
-            .map_err(|err| io::Error::other(format!("Wayland flush failed: {err}")))?;
+            .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
         Ok(true)
     }
 
@@ -585,10 +609,10 @@ impl WaylandPresenter {
     pub fn poll_events(&mut self, timeout: Duration) -> io::Result<Vec<WindowEvent>> {
         self.queue
             .dispatch_pending(&mut self.state)
-            .map_err(|err| io::Error::other(format!("Wayland dispatch failed: {err}")))?;
+            .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
         self.connection
             .flush()
-            .map_err(|err| io::Error::other(format!("Wayland flush failed: {err}")))?;
+            .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
 
         if let Some(guard) = self.connection.prepare_read() {
             let mut pfd = libc::pollfd {
@@ -614,7 +638,7 @@ impl WaylandPresenter {
                 })?;
                 self.queue
                     .dispatch_pending(&mut self.state)
-                    .map_err(|err| io::Error::other(format!("Wayland dispatch failed: {err}")))?;
+                    .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
             } else {
                 drop(guard);
             }
@@ -1071,5 +1095,36 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wayland_client::{DispatchError, backend::WaylandError};
+
+    #[test]
+    fn disconnect_io_errors_map_to_broken_pipe() {
+        for kind in [
+            io::ErrorKind::BrokenPipe,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::NotConnected,
+        ] {
+            let err = map_wayland_err("flush", WaylandError::Io(io::Error::new(kind, "gone")));
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "kind={kind:?}");
+
+            let derr = map_dispatch_err(
+                "dispatch",
+                DispatchError::Backend(WaylandError::Io(io::Error::new(kind, "gone"))),
+            );
+            assert_eq!(derr.kind(), io::ErrorKind::BrokenPipe, "kind={kind:?}");
+        }
+
+        let other = map_wayland_err(
+            "flush",
+            WaylandError::Io(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+        );
+        assert_eq!(other.kind(), io::ErrorKind::Other);
     }
 }

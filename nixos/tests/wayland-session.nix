@@ -75,16 +75,31 @@ pkgs.testers.runNixOSTest {
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
 
     with subtest("Mid-session sway crash flushes recovery and returns to greetd without a second editor"):
-        # Type unsaved words into the open scene, then kill sway abruptly before autosave.
-        wayland.send_chars("CRASH_RECOVERY_MARKER_R11")
+        # First launch opens on the read-only Project Format guide with focus in
+        # the tree. Jump to Scene One via Ctrl-K so focus lands in the editor.
+        wayland.send_key("ctrl-k")
+        time.sleep(0.5)
+        wayland.send_chars("Scene One")
+        time.sleep(0.5)
+        wayland.send_key("ret")
         time.sleep(1)
+        # Type unsaved words into Scene One, confirm they reached the screen,
+        # then kill sway abruptly before autosave.
+        wayland.send_chars("CRASHRECOVERYMARKER")
+        time.sleep(1)
+        wayland.screenshot("wayland-session-before-crash")
+        before_text = wayland.get_screen_text()
+        print(f"before-crash OCR: {before_text!r}")
+        assert "CRASHRECOVERYMARKER" in before_text.replace(" ", ""), (
+            f"marker did not appear in open editor before crash: {before_text!r}"
+        )
         wayland.succeed("pkill -KILL -u writer -x sway")
         wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
         wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
         # Never start a second editor after a mid-session crash.
         wayland.fail("pgrep -u writer -x grimoire")
         # The unsaved marker must be flushed to the project or recovery file on disk.
-        wayland.succeed("grep -rn 'CRASH_RECOVERY_MARKER_R11' /home/writer")
+        wayland.succeed("grep -rn 'CRASHRECOVERYMARKER' /home/writer")
 
     with subtest("Forced writing-sway startup failure falls back to console and latches after two failures"):
         # greetd does not pass its service environment into sessions, so the

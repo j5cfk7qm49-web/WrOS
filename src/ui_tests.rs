@@ -13230,3 +13230,55 @@ fn every_command_is_explained_in_the_help() {
         "no help topic mentions these commands: {missing:?}"
     );
 }
+
+#[test]
+fn first_boot_ctrl_k_opens_scene_one_and_disconnect_flushes_unsaved_text() {
+    let root = book("wayland-disconnect-save", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 150, 40);
+
+    // Fresh project starts on Project Format with focus in the tree.
+    assert!(
+        !d.app.focus.is_editor(),
+        "fresh project should start in tree focus"
+    );
+
+    // Ctrl-K -> "Scene One" -> Enter opens the first editable scene in the editor.
+    d.ctrl('k');
+    for ch in "Scene One".chars() {
+        d.key(KeyCode::Char(ch));
+    }
+    d.key(KeyCode::Enter);
+    assert!(
+        d.app.focus.is_editor(),
+        "Ctrl-K selecting Scene One must focus editor"
+    );
+    assert_eq!(
+        d.app.open.map(|i| d.app.project.nodes[i].path.clone()),
+        Some(scene.clone()),
+        "Scene One should be open"
+    );
+
+    let marker = "CRASH_RECOVERY_MARKER_R12";
+    for ch in marker.chars() {
+        d.key(KeyCode::Char(ch));
+    }
+    assert!(
+        !fs::read_to_string(&scene)
+            .unwrap_or_default()
+            .contains(marker),
+        "marker should still be unsaved before autosave or disconnect"
+    );
+
+    // Simulate display disconnect (save_or_rescue).
+    if !d.app.try_quit() {
+        d.app.rescue();
+    }
+    assert!(
+        fs::read_to_string(&scene)
+            .unwrap_or_default()
+            .contains(marker),
+        "disconnect flush must persist unsaved scene text to disk"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
