@@ -24,10 +24,21 @@ use std::{
     time::Duration,
 };
 
+const WAYLAND_LOCKER: &str = "/run/current-system/sw/libexec/wros-session-lock";
+
 pub fn available() -> bool {
     #[cfg(all(debug_assertions, feature = "pty-qa"))]
     if fixture_locker().is_some() {
         return true;
+    }
+    if crate::session::wayland() {
+        return crate::installed_session()
+            && unsafe { libc::geteuid() } != 0
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && !Path::new("/etc/wros/VM-DEMO-ONLY").exists()
+            && !Path::new(wros_sys::paths::LIVE_SESSION_JSON).exists()
+            && !Path::new(wros_sys::paths::LIVE_MEDIUM_SQUASHFS).is_file()
+            && Path::new(WAYLAND_LOCKER).is_file();
     }
     crate::installed_session()
         && display_available()
@@ -45,7 +56,7 @@ pub fn available() -> bool {
 }
 
 pub fn suspend_available() -> bool {
-    display_available()
+    (crate::session::wayland() || display_available())
         && available()
         && Path::new(wros_sys::paths::SUSPEND_LOCK_DROPIN).is_file()
         && fs::read_to_string("/sys/power/state")
@@ -184,6 +195,47 @@ fn display_available() -> bool {
     )
 }
 
+fn wayland_lock_handoff(
+    terminal: &mut crate::display::Terminal,
+    suspend: bool,
+    transition_theme: Option<&crate::theme::Theme>,
+) -> Result<()> {
+    let default_theme = wros_shell::grimoire_theme::default_theme();
+    let theme = transition_theme.unwrap_or(&default_theme);
+    let config_path = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .and_then(|home| {
+            let dir = home.join(".local/state/wros/swaylock");
+            wros_shell::swaylock_theme::write_theme_files(theme, &dir).ok()
+        });
+
+    crate::display::suspend(terminal)?;
+    let mut cmd = Command::new(WAYLAND_LOCKER);
+    if let Some(ref cfg) = config_path {
+        cmd.arg("--config").arg(cfg);
+    }
+    if suspend {
+        cmd.arg("--suspend");
+    }
+    let mut child = cmd.spawn().context("starting swaylock session locker")?;
+    let status = crate::display::wait_for(terminal, &mut child)?;
+    if !status.success() {
+        bail!("Wayland session lock failed");
+    }
+    if suspend {
+        let susp_status = Command::new(wros_sys::paths::SYSTEMCTL)
+            .arg("suspend")
+            .status()
+            .context("requesting system suspend")?;
+        if !susp_status.success() {
+            bail!("System suspend was refused");
+        }
+    }
+    crate::display::resume(terminal).context("restoring writing display after unlock")?;
+    Ok(())
+}
+
 pub fn handoff(
     terminal: &mut crate::display::Terminal,
     input: &mut Option<wros_input::Input>,
@@ -192,6 +244,9 @@ pub fn handoff(
 ) -> Result<()> {
     if !available() || (suspend && !suspend_available()) {
         bail!("Console locking is unavailable in this session");
+    }
+    if crate::session::wayland() {
+        return wayland_lock_handoff(terminal, suspend, transition_theme);
     }
     if input.is_none() && !crate::display::windowed(terminal) {
         bail!("Writing input could not be retired");

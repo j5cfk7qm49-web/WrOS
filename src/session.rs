@@ -20,6 +20,10 @@ pub fn native() -> bool {
     std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "drm")
 }
 
+pub fn wayland() -> bool {
+    std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "wayland")
+}
+
 pub fn composited() -> bool {
     std::env::var_os("WROS_SESSION").is_some_and(|kind| matches!(kind.to_str(), Some("graphical" | "wgpu" | "wayland")))
 }
