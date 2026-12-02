@@ -283,9 +283,10 @@ pkgs.testers.runNixOSTest {
                     f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')}"
                     " | grep -q '\"dpms\": true'"
                 )
-                for i in range(15):
-                    # Alternate a modifier and a plain key, in case a modifier alone is not activity.
-                    wayland.send_key("shift_l" if i % 2 == 0 else "esc")
+                for _ in range(15):
+                    # A plain key: in sway 1.12 a modifier pressed alone (Shift) is not idle
+                    # activity, and Esc only clears what was typed into swaylock.
+                    wayland.send_key("esc")
                     time.sleep(0.5)
                     if wayland.execute(check)[0] == 0:
                         return
