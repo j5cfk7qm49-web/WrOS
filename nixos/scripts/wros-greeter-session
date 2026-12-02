@@ -1,48 +1,189 @@
-#!/bin/sh
-# Minimal unprivileged Wayland greeter launcher run by greetd as _greetd on tty1.
-set -eu
+#!/usr/bin/python3 -I
+"""Minimal unprivileged Wayland greeter launcher run by greetd as _greetd on tty1.
 
-# Respect explicit console / text-start kernel parameters.
-if [ -r /proc/cmdline ]; then
-    set -f
-    for _word in $(head -c 8192 /proc/cmdline 2>/dev/null || true); do
-        case "$_word" in
-            wros.session=console|wros.unlock=text)
-                exec /usr/bin/wros-greeter
-                ;;
-        esac
-    done
-    set +f
-fi
+Starts kiosk sway with a bounded first-frame startup timeout (WROS_GREETER_READY_FILE).
+If sway fails to start or fails to draw a frame before the deadline, resets tty1
+back to KD_TEXT / K_UNICODE and execs the console wros-greeter directly.
+"""
+import fcntl
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import syslog
+import tempfile
+import time
+from pathlib import Path
 
-CREATED_RT=
-cleanup_rt() {
-    if [ -n "$CREATED_RT" ]; then
-        rm -rf "$CREATED_RT" 2>/dev/null || true
-    fi
-}
-trap cleanup_rt EXIT
+SWAY = '/usr/bin/sway'
+SWAYMSG = '/usr/bin/swaymsg'
+GREETER = '/usr/bin/wros-greeter'
+SWAY_GREETER_CONFIG = '/etc/wros/sway-greeter.conf'
+CMDLINE = Path('/proc/cmdline')
+STARTUP_TIMEOUT_SEC = 15.0
+POLL_INTERVAL_SEC = 0.1
+TERM_GRACE_SEC = 3.0
+LIMIT = 8192
 
-# Use logind's private runtime dir when present and valid; otherwise create a
-# securely randomized private directory with mktemp -d.
-if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ] || [ -L "$XDG_RUNTIME_DIR" ] || [ ! -O "$XDG_RUNTIME_DIR" ]; then
-    CREATED_RT=$(mktemp -d /tmp/wros-greeter-rt.XXXXXX)
-    chmod 0700 "$CREATED_RT"
-    XDG_RUNTIME_DIR=$CREATED_RT
-    export XDG_RUNTIME_DIR
-fi
+KDSETMODE, KD_TEXT = 0x4B3A, 0x00
+KDSKBMODE, K_UNICODE = 0x4B45, 0x03
 
-export XDG_SESSION_TYPE=wayland
-export XDG_CURRENT_DESKTOP=sway
-export WLR_NO_HARDWARE_CURSORS=1
-export WROS_SWAYMSG_BIN=/usr/bin/swaymsg
+WAYLAND_VARS = (
+    'WAYLAND_DISPLAY',
+    'SWAYSOCK',
+    'XDG_SESSION_TYPE',
+    'XDG_CURRENT_DESKTOP',
+    'WROS_SWAYMSG_BIN',
+    'WROS_GREETER_READY_FILE',
+)
 
-if /usr/bin/sway --unsupported-gpu --config /etc/wros/sway-greeter.conf; then
-    exit 0
-fi
 
-# Early compositor failure: clean up and fall back to the console greeter on tty1.
-unset WAYLAND_DISPLAY SWAYSOCK XDG_SESSION_TYPE XDG_CURRENT_DESKTOP WROS_SWAYMSG_BIN
-cleanup_rt
-CREATED_RT=
-exec /usr/bin/wros-greeter
+def _log(msg):
+    print(msg, file=sys.stderr, flush=True)
+    try:
+        syslog.syslog(syslog.LOG_INFO, msg)
+    except OSError:
+        pass
+
+
+def console_cmdline_requested(cmdline=CMDLINE):
+    try:
+        words = cmdline.read_text(encoding='utf-8', errors='replace')[:LIMIT].split()
+    except OSError:
+        return False
+    return 'wros.session=console' in words or 'wros.unlock=text' in words
+
+
+def restore_console(tty=0):
+    """Reset tty1 back to text + unicode keyboard mode after a failed compositor."""
+    if tty is None:
+        return
+    for request, value in ((KDSETMODE, KD_TEXT), (KDSKBMODE, K_UNICODE)):
+        try:
+            fcntl.ioctl(tty, request, value)
+        except OSError:
+            pass
+
+
+def _valid_runtime_dir(path_str, uid):
+    if not path_str or not os.path.isabs(path_str):
+        return False
+    try:
+        st = os.lstat(path_str)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == uid
+
+
+def _stop_process(proc, grace=TERM_GRACE_SEC):
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def launch(
+    *,
+    environ=None,
+    cmdline=CMDLINE,
+    tty=0,
+    popen=subprocess.Popen,
+    execve=os.execve,
+    startup_timeout=STARTUP_TIMEOUT_SEC,
+    poll_interval=POLL_INTERVAL_SEC,
+    monotonic=time.monotonic,
+    sleep=time.sleep,
+):
+    env = dict(os.environ if environ is None else environ)
+    if console_cmdline_requested(cmdline):
+        for key in WAYLAND_VARS:
+            env.pop(key, None)
+        execve(GREETER, [GREETER], env)
+        return 1
+
+    created_rt = None
+    uid = os.geteuid()
+    rt = env.get('XDG_RUNTIME_DIR', '')
+    if not _valid_runtime_dir(rt, uid):
+        created_rt = tempfile.mkdtemp(prefix='wros-greeter-rt.', dir='/tmp')
+        os.chmod(created_rt, 0o700)
+        rt = created_rt
+        env['XDG_RUNTIME_DIR'] = rt
+
+    ready = Path(rt) / 'wros-greeter-ready'
+    try:
+        ready.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+    sway_env = dict(env)
+    sway_env.update({
+        'XDG_SESSION_TYPE': 'wayland',
+        'XDG_CURRENT_DESKTOP': 'sway',
+        'WLR_NO_HARDWARE_CURSORS': '1',
+        'WROS_SWAYMSG_BIN': SWAYMSG,
+        'WROS_GREETER_READY_FILE': str(ready),
+    })
+
+    def cleanup_rt():
+        if created_rt:
+            shutil.rmtree(created_rt, ignore_errors=True)
+
+    sway_argv = [SWAY, '--unsupported-gpu', '--config', SWAY_GREETER_CONFIG]
+    try:
+        proc = popen(sway_argv, env=sway_env, stdin=subprocess.DEVNULL)
+    except OSError as err:
+        _log(f'wros-greeter-session: failed to start sway: {err}; falling back to console greeter')
+        cleanup_rt()
+        restore_console(tty)
+        for key in WAYLAND_VARS:
+            env.pop(key, None)
+        execve(GREETER, [GREETER], env)
+        return 1
+
+    deadline = monotonic() + startup_timeout
+    drawn = False
+    while True:
+        if ready.exists() and not ready.is_symlink():
+            drawn = True
+            break
+        rc = proc.poll()
+        if rc is not None:
+            drawn = ready.exists() and not ready.is_symlink()
+            break
+        if monotonic() >= deadline:
+            _log(f'wros-greeter-session: sway did not draw a greeter frame within {startup_timeout:.0f}s; terminating')
+            _stop_process(proc)
+            break
+        sleep(poll_interval)
+
+    if drawn:
+        rc = proc.wait()
+        cleanup_rt()
+        return rc
+
+    _log('wros-greeter-session: sway exited before first greeter frame; resetting console and falling back')
+    cleanup_rt()
+    restore_console(tty)
+    for key in WAYLAND_VARS:
+        env.pop(key, None)
+    execve(GREETER, [GREETER], env)
+    return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(launch())

@@ -95,6 +95,24 @@ pkgs.testers.runNixOSTest {
             timeout=15,
         )
 
+    with subtest("Forced sway failure falls back cleanly to console wros-greeter"):
+        wayland.succeed("mkdir -p /run/systemd/system/greetd.service.d")
+        wayland.succeed(
+            "printf '[Service]\nEnvironment=WLR_BACKENDS=invalid_test_backend\n' "
+            "> /run/systemd/system/greetd.service.d/99-fail-sway.conf"
+        )
+        wayland.succeed("systemctl daemon-reload")
+        wayland.succeed("systemctl restart greetd.service")
+        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+        time.sleep(2)
+        wayland.fail("pgrep -u _greetd -x sway")
+        fallback_pid = wayland.succeed("pgrep -u _greetd -x wros-greeter | head -1").strip()
+        fallback_env = wayland.succeed(f"tr '\0' '\n' < /proc/{fallback_pid}/environ")
+        assert not any(line.startswith("WAYLAND_DISPLAY=") for line in fallback_env.splitlines()), fallback_env
+        # Restore greetd cleanly.
+        wayland.succeed("rm -f /run/systemd/system/greetd.service.d/99-fail-sway.conf")
+        wayland.succeed("systemctl daemon-reload")
+
     with subtest("Flag-off configuration keeps greetd on wros-greeter without sway"):
         flagoff_greetd = "${nodes.flagoff.environment.etc."greetd/config.toml".source}"
         assert "wros-greeter-session" not in open(flagoff_greetd).read()

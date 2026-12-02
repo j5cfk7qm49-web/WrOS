@@ -85,10 +85,31 @@ mod linux {
         restore_console: bool,
     }
 
+    fn mark_ready_at(path: &Path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if !path.is_absolute() {
+            return;
+        }
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path);
+    }
+
+    fn mark_greeter_ready() {
+        if let Some(path) = std::env::var_os("WROS_GREETER_READY_FILE") {
+            mark_ready_at(Path::new(&path));
+        }
+    }
+
     enum GreeterBackend {
         Wayland {
             presenter: Box<wros_wayland::Presenter>,
             queued: VecDeque<Event>,
+            ready_marked: bool,
         },
         Console(Box<wros_graphics::Screen<io::Stdout>>),
     }
@@ -104,6 +125,7 @@ mod linux {
                     Self::Wayland {
                         presenter: Box::new(presenter),
                         queued: VecDeque::new(),
+                        ready_marked: false,
                     },
                     false,
                 ));
@@ -136,7 +158,9 @@ mod linux {
 
         fn drain_input(&mut self) -> Result<(), &'static str> {
             match self {
-                Self::Wayland { presenter, queued } => {
+                Self::Wayland {
+                    presenter, queued, ..
+                } => {
                     queued.clear();
                     presenter
                         .drain_input()
@@ -148,7 +172,11 @@ mod linux {
 
         fn poll_event(&mut self, timeout: Duration) -> Result<Option<Event>, &'static str> {
             match self {
-                Self::Wayland { presenter, queued } => {
+                Self::Wayland {
+                    presenter,
+                    queued,
+                    ready_marked,
+                } => {
                     if let Some(ev) = queued.pop_front() {
                         return Ok(Some(ev));
                     }
@@ -156,6 +184,15 @@ mod linux {
                         .poll_events(timeout)
                         .map_err(|_| "wayland poll failed")?;
                     for ev in &raw {
+                        if matches!(ev, wros_wayland::WindowEvent::FrameDone { .. })
+                            && !*ready_marked
+                            && presenter
+                                .primary_window()
+                                .is_some_and(|id| presenter.first_frame_committed(id))
+                        {
+                            mark_greeter_ready();
+                            *ready_marked = true;
+                        }
                         if let Some(ct) = wros_wayland::to_crossterm_event(ev) {
                             queued.push_back(ct);
                         }
@@ -243,7 +280,22 @@ mod linux {
 
         fn flush(&mut self) -> io::Result<()> {
             match self {
-                Self::Wayland { presenter, .. } => presenter.flush(),
+                Self::Wayland {
+                    presenter,
+                    ready_marked,
+                    ..
+                } => {
+                    let res = presenter.flush();
+                    if !*ready_marked
+                        && presenter
+                            .primary_window()
+                            .is_some_and(|id| presenter.first_frame_committed(id))
+                    {
+                        mark_greeter_ready();
+                        *ready_marked = true;
+                    }
+                    res
+                }
                 Self::Console(screen) => screen.flush(),
             }
         }
@@ -641,6 +693,29 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn mark_ready_at_writes_regular_file_and_refuses_symlinks_and_relative_paths() {
+            let dir = std::env::temp_dir()
+                .join(format!("wros-greeter-ready-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let regular = dir.join("ready");
+            super::mark_ready_at(&regular);
+            assert!(regular.is_file());
+
+            let target = dir.join("target");
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            super::mark_ready_at(&link);
+            assert!(!target.exists(), "must not follow symlinks");
+
+            super::mark_ready_at(std::path::Path::new("relative-ready-file"));
+            assert!(!std::path::Path::new("relative-ready-file").exists());
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         use super::*;
         use ratatui::{
             Terminal,
