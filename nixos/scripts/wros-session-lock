@@ -20,6 +20,8 @@ import syslog
 import time
 
 SWAYLOCK = '/usr/bin/swaylock'
+# nixpkgs wraps swaylock, so a running locker's exe is the binary the wrapper execs.
+SWAYLOCK_UNWRAPPED = '/usr/lib/wros/swaylock-unwrapped'
 SWAYMSG = '/usr/bin/swaymsg'
 FALLBACK_ARGS = ('--color', '121216', '--font', 'Unifont', '--indicator-caps-lock', '--show-keyboard-layout')
 
@@ -44,14 +46,16 @@ def _read_proc_nofollow(path, limit=65536):
         os.close(fd)
 
 
-def swaylock_running(proc_root=Path('/proc'), swaylock_bin=SWAYLOCK, uid=None, wayland_display=None):
+def swaylock_running(proc_root=Path('/proc'), swaylock_bins=None, uid=None, wayland_display=None):
     """True when a live packaged swaylock is already running for this user and Wayland display."""
     if uid is None:
         uid = os.geteuid()
     if wayland_display is None:
         wayland_display = os.environ.get('WAYLAND_DISPLAY', '')
-    lock_path = Path(swaylock_bin)
-    if not lock_path.exists():
+    if swaylock_bins is None:
+        swaylock_bins = (SWAYLOCK_UNWRAPPED, SWAYLOCK)
+    lock_paths = [Path(b) for b in swaylock_bins if Path(b).exists()]
+    if not lock_paths:
         return False
     try:
         entries = list(proc_root.iterdir())
@@ -65,7 +69,7 @@ def swaylock_running(proc_root=Path('/proc'), swaylock_bin=SWAYLOCK, uid=None, w
             if not stat.S_ISDIR(st.st_mode):
                 continue
             exe = entry / 'exe'
-            if not exe.is_symlink() or not os.path.samefile(exe, lock_path):
+            if not exe.is_symlink() or not any(os.path.samefile(exe, b) for b in lock_paths):
                 continue
             raw_stat = _read_proc_nofollow(entry / 'stat', 4096)
             raw_status = _read_proc_nofollow(entry / 'status', 16384)

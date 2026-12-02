@@ -24,6 +24,7 @@ let
     substituteInPlace "$out/libexec/wros-session-lock" \
       --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
       --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
+      --replace-fail "/usr/lib/wros/swaylock-unwrapped" "${pkgs.swaylock}/bin/.swaylock-wrapped" \
       --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg"
   '';
   idleScreenOffSec = 300;
@@ -70,9 +71,11 @@ in
   config = lib.mkIf cfg.enable {
     programs.sway = {
       enable = true;
-      wrapperFeatures.gtk = false;
+      # The module rebuilds any package it is given (isNixOS = true), which would put a
+      # second sway on the system next to the pkgs.sway the greeter launcher and wros-lock
+      # trust. Install pkgs.sway ourselves so every launcher and check sees one sway.
+      package = null;
       extraPackages = [ pkgs.swaylock pkgs.swayidle ];
-      extraSessionCommands = "";
     };
 
     environment.etc."wros/sway-base.conf" = {
@@ -95,6 +98,6 @@ in
       text = swayidleWritingConf;
     };
 
-    environment.systemPackages = [ wrosSessionLock ];
+    environment.systemPackages = [ pkgs.sway wrosSessionLock ];
   };
 }

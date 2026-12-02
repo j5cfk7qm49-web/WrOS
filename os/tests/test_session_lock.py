@@ -91,29 +91,45 @@ class SessionLockTests(unittest.TestCase):
 
             proc_live = self._make_proc(root / 'live', swaylock_bin=real_bin)
             self.assertTrue(mod.swaylock_running(
-                proc_root=proc_live, swaylock_bin=real_bin, uid=os.geteuid(),
+                proc_root=proc_live, swaylock_bins=(real_bin,), uid=os.geteuid(),
                 wayland_display='wayland-1',
             ))
 
             # Zombie swaylock does not count as active
             proc_zombie = self._make_proc(root / 'zombie', swaylock_bin=real_bin, state=b'Z')
             self.assertFalse(mod.swaylock_running(
-                proc_root=proc_zombie, swaylock_bin=real_bin, uid=os.geteuid(),
+                proc_root=proc_zombie, swaylock_bins=(real_bin,), uid=os.geteuid(),
                 wayland_display='wayland-1',
             ))
 
             # Different binary path does not count
             proc_fake = self._make_proc(root / 'fake', swaylock_bin=fake_bin)
             self.assertFalse(mod.swaylock_running(
-                proc_root=proc_fake, swaylock_bin=real_bin, uid=os.geteuid(),
+                proc_root=proc_fake, swaylock_bins=(real_bin,), uid=os.geteuid(),
                 wayland_display='wayland-1',
             ))
 
             # Different WAYLAND_DISPLAY does not count
             self.assertFalse(mod.swaylock_running(
-                proc_root=proc_live, swaylock_bin=real_bin, uid=os.geteuid(),
+                proc_root=proc_live, swaylock_bins=(real_bin,), uid=os.geteuid(),
                 wayland_display='wayland-2',
             ))
+
+    def test_swaylock_running_sees_the_binary_behind_the_nixpkgs_wrapper(self):
+        # bin/swaylock is a wrapper that execs bin/.swaylock-wrapped, so a running
+        # locker's exe is the unwrapped binary.
+        mod = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper = root / 'swaylock'
+            unwrapped = root / '.swaylock-wrapped'
+            wrapper.touch()
+            unwrapped.touch()
+            proc = self._make_proc(root / 'live', swaylock_bin=unwrapped)
+            with mock.patch.object(mod, 'SWAYLOCK', str(wrapper)),                  mock.patch.object(mod, 'SWAYLOCK_UNWRAPPED', str(unwrapped)):
+                self.assertTrue(mod.swaylock_running(
+                    proc_root=proc, uid=os.geteuid(), wayland_display='wayland-1',
+                ))
 
     def test_interactive_restarts_three_times_then_exits_sway(self):
         mod = load_module()

@@ -168,6 +168,7 @@ pkgs.stdenv.mkDerivation {
       --replace-fail "/usr/lib/wros/cage" "${wros-cage}/bin/cage" \
       --replace-fail "/usr/bin/cage" "${wros-cage}/bin/cage" \
       --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
+      --replace-fail "/usr/lib/wros/swaylock-unwrapped" "${pkgs.swaylock}/bin/.swaylock-wrapped" \
       --replace-fail "/usr/lib/wros/sway-unwrapped" "${pkgs.sway-unwrapped}/bin/sway" \
       --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway" \
       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \

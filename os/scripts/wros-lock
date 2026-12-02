@@ -23,6 +23,7 @@ ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.
 LOCKERS = {'wros': '/usr/lib/wros/wros-lock-screen', 'vlock': '/usr/sbin/vlock-main'}
 SWAY = '/usr/bin/sway'
 SWAY_UNWRAPPED = '/usr/lib/wros/sway-unwrapped'
+SWAYLOCK_UNWRAPPED = '/usr/lib/wros/swaylock-unwrapped'
 SWAYLOCK = '/usr/bin/swaylock'
 # openvt -w reports every child's ending as a success (NixOS's kbd: exit 3, SIGKILL and SIGSEGV
 # all give 0), so its status proves nothing. An unlock is proven by this root-only file instead,
@@ -352,16 +353,23 @@ def _session_fields(sid):
 def wayland_swaylock_active(
     proc_root=Path('/proc'),
     sway_paths=None,
-    swaylock_path=None,
+    swaylock_paths=None,
     session_lookup=caller_session,
     session_info=_session_fields,
 ):
     """True when a live packaged swaylock and sway share the writer's active tty1 Wayland session."""
     try:
-        lock_bin = Path(swaylock_path) if swaylock_path is not None else Path(SWAYLOCK)
-        if not lock_bin.exists():
+        raw_lock = (swaylock_paths if swaylock_paths is not None
+                    else (Path(SWAYLOCK_UNWRAPPED), Path(SWAYLOCK)))
+        lock_bins = []
+        for candidate in raw_lock:
+            candidate = Path(candidate)
+            if not candidate.exists():
+                continue
+            trusted_file(candidate, True)
+            lock_bins.append(candidate)
+        if not lock_bins:
             return False
-        trusted_file(lock_bin, True)
 
         raw_sway = sway_paths if sway_paths is not None else (Path(SWAY_UNWRAPPED), Path(SWAY))
         sway_bins = []
@@ -391,7 +399,7 @@ def wayland_swaylock_active(
         try:
             if not exe.is_symlink():
                 continue
-            is_lock = os.path.samefile(exe, lock_bin)
+            is_lock = any(os.path.samefile(exe, b) for b in lock_bins)
             is_sway = False if is_lock else any(os.path.samefile(exe, s) for s in sway_bins)
         except OSError:
             continue

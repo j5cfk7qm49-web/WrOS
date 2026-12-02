@@ -445,7 +445,26 @@ class ConsoleLockBoundary(unittest.TestCase):
                 self.assertTrue(module.wayland_swaylock_active(
                     proc_root=proc,
                     sway_paths=(sway_bin,),
-                    swaylock_path=lock_bin,
+                    swaylock_paths=(lock_bin,),
+                    session_lookup=lambda pid: '5',
+                    session_info=lambda sid: good_session,
+                ))
+
+    def test_wayland_assert_suspend_accepts_the_binary_behind_the_swaylock_wrapper(self):
+        # nixpkgs wraps swaylock: bin/swaylock execs bin/.swaylock-wrapped, so the running
+        # locker's exe is the unwrapped binary, as with sway.
+        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
+                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sway_bin, wrapper, unwrapped = root / 'sway-pkg', root / 'swaylock', root / '.swaylock-wrapped'
+            for path in (sway_bin, wrapper, unwrapped):
+                path.touch()
+            proc = self._make_wayland_proc(root, sway_exe=sway_bin, swaylock_exe=unwrapped)
+            with mock.patch.object(module, 'trusted_file'),                  mock.patch.object(module, 'SWAYLOCK', str(wrapper)),                  mock.patch.object(module, 'SWAYLOCK_UNWRAPPED', str(unwrapped)):
+                self.assertTrue(module.wayland_swaylock_active(
+                    proc_root=proc,
+                    sway_paths=(sway_bin,),
                     session_lookup=lambda pid: '5',
                     session_info=lambda sid: good_session,
                 ))
@@ -476,7 +495,7 @@ class ConsoleLockBoundary(unittest.TestCase):
                         self.assertFalse(module.wayland_swaylock_active(
                             proc_root=proc,
                             sway_paths=(sway_bin,),
-                            swaylock_path=lock_bin,
+                            swaylock_paths=(lock_bin,),
                             session_lookup=lambda pid: '5',
                             session_info=lambda sid: good_session,
                         ))
@@ -503,7 +522,7 @@ class ConsoleLockBoundary(unittest.TestCase):
                         self.assertFalse(module.wayland_swaylock_active(
                             proc_root=proc,
                             sway_paths=(sway_bin,),
-                            swaylock_path=lock_bin,
+                            swaylock_paths=(lock_bin,),
                             session_lookup=lambda pid: '5',
                             session_info=lambda sid: good_session,
                         ))
@@ -533,7 +552,7 @@ class ConsoleLockBoundary(unittest.TestCase):
                         self.assertFalse(module.wayland_swaylock_active(
                             proc_root=proc,
                             sway_paths=(sway_bin,),
-                            swaylock_path=lock_bin,
+                            swaylock_paths=(lock_bin,),
                             session_lookup=s_lookup,
                             session_info=s_info,
                         ))
@@ -555,7 +574,7 @@ class ConsoleLockBoundary(unittest.TestCase):
                 (proc1 / '201').rename(real_dir)
                 (proc1 / '201').symlink_to(real_dir)
                 self.assertFalse(module.wayland_swaylock_active(
-                    proc_root=proc1, sway_paths=(sway_bin,), swaylock_path=lock_bin,
+                    proc_root=proc1, sway_paths=(sway_bin,), swaylock_paths=(lock_bin,),
                     session_lookup=lambda pid: '5', session_info=lambda sid: good_session,
                 ))
 
@@ -567,6 +586,6 @@ class ConsoleLockBoundary(unittest.TestCase):
                 (proc2 / '201/status').rename(real_status)
                 (proc2 / '201/status').symlink_to(real_status)
                 self.assertFalse(module.wayland_swaylock_active(
-                    proc_root=proc2, sway_paths=(sway_bin,), swaylock_path=lock_bin,
+                    proc_root=proc2, sway_paths=(sway_bin,), swaylock_paths=(lock_bin,),
                     session_lookup=lambda pid: '5', session_info=lambda sid: good_session,
                 ))
