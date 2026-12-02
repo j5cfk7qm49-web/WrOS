@@ -83,7 +83,7 @@ pkgs.testers.runNixOSTest {
         wayland.screenshot("wayland-greeter")
         screen_text = wayland.get_screen_text()
         print(f"wayland greeter OCR: {screen_text!r}")
-        assert len(screen_text.strip()) > 0, "greeter screen is blank"
+        assert any(w in screen_text.lower() for w in ("wros", "sign", "user", "login")), f"unexpected greeter OCR: {screen_text!r}"
 
     with subtest("Kiosk sway config blocks default bindings"):
         base_conf = wayland.succeed("cat /etc/wros/sway-base.conf")
@@ -109,24 +109,24 @@ pkgs.testers.runNixOSTest {
         wayland.succeed('grep -q \'xkb_variant "colemak"\' /run/wros/sway-keyboard.conf')
         # Greeter picks up the published config and applies it to its own sway via swaymsg.
         swaysock = wayland.succeed("find /run/user /tmp -name 'sway-ipc.*.sock' 2>/dev/null | head -1").strip()
-        if swaysock:
-            wayland.wait_until_succeeds(
-                f"su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs' | grep -qi colemak",
-                timeout=15,
-            )
-        # Wait past the 15-second safety timer and confirm revert to QWERTY.
+        assert swaysock, "greeter sway IPC socket not found"
+        wayland.wait_until_succeeds(
+            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && printf '%s' \"$inputs\" | grep -qi colemak",
+            timeout=15,
+        )
+        # Wait past the 15-second safety timer and confirm revert to QWERTY via successful IPC.
         wayland.wait_until_succeeds(
             'grep -q \'xkb_variant ""\' /run/wros/sway-keyboard.conf',
             timeout=30,
         )
-        if swaysock:
-            wayland.wait_until_succeeds(
-                f"! su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs' | grep -qi colemak",
-                timeout=15,
-            )
+        wayland.wait_until_succeeds(
+            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && ! printf '%s' \"$inputs\" | grep -qi colemak",
+            timeout=15,
+        )
 
     with subtest("Flag-off configuration keeps greetd on wros-greeter without sway"):
         flagoff_greetd = "${nodes.flagoff.environment.etc."greetd/config.toml".source}"
         assert "wros-greeter-session" not in open(flagoff_greetd).read()
+        assert "sway" not in open(flagoff_greetd).read()
   '';
 }

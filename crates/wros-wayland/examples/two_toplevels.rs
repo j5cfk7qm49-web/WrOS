@@ -66,6 +66,12 @@ fn main() {
     {
         let _ = presenter.poll_events(Duration::from_millis(25));
     }
+    if !presenter.first_frame_committed(win_a) || !presenter.first_frame_committed(win_b) {
+        eprintln!("two_toplevels: missing committed frame (a={}, b={})",
+            presenter.first_frame_committed(win_a),
+            presenter.first_frame_committed(win_b));
+        std::process::exit(1);
+    }
     println!(
         "{{\"event\":\"ready\",\"a_frame\":{},\"b_frame\":{}}}",
         presenter.first_frame_committed(win_a),
@@ -119,6 +125,10 @@ fn main() {
                 _ => {}
             }
         }
+    }
+    if open_a || open_b {
+        eprintln!("two_toplevels: timed out waiting for both windows to close (open_a={open_a}, open_b={open_b})");
+        std::process::exit(1);
     }
 }
 

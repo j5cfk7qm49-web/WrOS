@@ -2,15 +2,47 @@
 # Minimal unprivileged Wayland greeter launcher run by greetd as _greetd on tty1.
 set -eu
 
-export XDG_SESSION_TYPE=wayland
-export XDG_CURRENT_DESKTOP=sway
-export WLR_NO_HARDWARE_CURSORS=1
+# Respect explicit console / text-start kernel parameters.
+if [ -r /proc/cmdline ]; then
+    set -f
+    for _word in $(head -c 8192 /proc/cmdline 2>/dev/null || true); do
+        case "$_word" in
+            wros.session=console|wros.unlock=text)
+                exec /usr/bin/wros-greeter
+                ;;
+        esac
+    done
+    set +f
+fi
 
-if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-    XDG_RUNTIME_DIR="/tmp/wros-greeter-runtime-$$"
-    mkdir -p "$XDG_RUNTIME_DIR"
-    chmod 0700 "$XDG_RUNTIME_DIR"
+CREATED_RT=
+cleanup_rt() {
+    if [ -n "$CREATED_RT" ]; then
+        rm -rf "$CREATED_RT" 2>/dev/null || true
+    fi
+}
+trap cleanup_rt EXIT
+
+# Use logind's private runtime dir when present and valid; otherwise create a
+# securely randomized private directory with mktemp -d.
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ] || [ -L "$XDG_RUNTIME_DIR" ] || [ ! -O "$XDG_RUNTIME_DIR" ]; then
+    CREATED_RT=$(mktemp -d /tmp/wros-greeter-rt.XXXXXX)
+    chmod 0700 "$CREATED_RT"
+    XDG_RUNTIME_DIR=$CREATED_RT
     export XDG_RUNTIME_DIR
 fi
 
-exec /usr/bin/sway --unsupported-gpu --config /etc/wros/sway-greeter.conf
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=sway
+export WLR_NO_HARDWARE_CURSORS=1
+export WROS_SWAYMSG_BIN=/usr/bin/swaymsg
+
+if /usr/bin/sway --unsupported-gpu --config /etc/wros/sway-greeter.conf; then
+    exit 0
+fi
+
+# Early compositor failure: clean up and fall back to the console greeter on tty1.
+unset WAYLAND_DISPLAY SWAYSOCK XDG_SESSION_TYPE XDG_CURRENT_DESKTOP WROS_SWAYMSG_BIN
+cleanup_rt
+CREATED_RT=
+exec /usr/bin/wros-greeter

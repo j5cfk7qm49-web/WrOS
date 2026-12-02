@@ -488,9 +488,15 @@ impl WaylandPresenter {
         self.state.repeat_info
     }
 
-    /// Dispatch pending Wayland traffic and drop any queued keyboard/pointer input.
+    /// Dispatch pending Wayland traffic and drop only queued keyboard/pointer input,
+    /// preserving lifecycle events (Resized, Focus, CloseRequested, FrameDone).
     pub fn drain_input(&mut self) -> io::Result<()> {
-        let _ = self.poll_events(Duration::ZERO)?;
+        self.queue
+            .dispatch_pending(&mut self.state)
+            .map_err(|err| io::Error::other(format!("Wayland dispatch failed: {err}")))?;
+        self.connection
+            .flush()
+            .map_err(|err| io::Error::other(format!("Wayland flush failed: {err}")))?;
         self.state.table.drain_input();
         Ok(())
     }
@@ -598,10 +604,17 @@ impl WaylandPresenter {
             };
             let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
             let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                drop(guard);
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "Wayland compositor disconnected",
+                ));
+            }
             if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
                 guard
                     .read()
-                    .map_err(|err| io::Error::other(format!("Wayland read failed: {err}")))?;
+                    .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, format!("Wayland read failed: {err}")))?;
                 self.queue
                     .dispatch_pending(&mut self.state)
                     .map_err(|err| io::Error::other(format!("Wayland dispatch failed: {err}")))?;
