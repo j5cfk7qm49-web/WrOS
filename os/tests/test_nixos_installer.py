@@ -194,6 +194,48 @@ class Session(unittest.TestCase):
             with self.assertRaises(ValueError):
                 session.bind_frontend_socket(sock_path, uid, gid, chown=lambda *a: None)
 
+    def test_frontend_dir_stays_root_owned_until_the_socket_is_set_up(self):
+        # Root binds, chowns and chmods the socket by path. If _wros-installer already owned the
+        # directory, one of its processes could swap the socket for a symlink in between and
+        # root would chown the link's target. So the directory belongs to root until then.
+        uid, gid = os.geteuid(), os.getegid()
+        account = type('Acct', (), {
+            'pw_uid': uid, 'pw_gid': gid, 'pw_dir': '/var/empty', 'pw_name': '_wros-installer',
+        })()
+        calls = []
+
+        class FakeSway:
+            pid = 42425
+            def poll(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = Path(tmp) / 'frontend'
+            sock = fdir / 'debconf.sock'
+            session.start_wayland_frontend(
+                account,
+                frontend_dir=fdir,
+                sock_path=sock,
+                ready_path=fdir / 'ready',
+                exit_code_path=fdir / 'exit-code',
+                startup_timeout=0.0,
+                popen=lambda *a, **kw: FakeSway(),
+                chown=lambda path, u, g: calls.append((Path(path), u, g)),
+                chvt=lambda: None,
+                tty_open=None,
+                restore_console=lambda: None,
+                stop_pg=lambda proc: None,
+                accept_peer=lambda *a, **kw: None,
+                clock=lambda: 0.0,
+                sleep=lambda dt: None,
+            )
+        dir_calls = [c for c in calls if c[0] == fdir]
+        sock_calls = [c for c in calls if c[0] == sock]
+        self.assertEqual(dir_calls[0], (fdir, 0, 0), calls)
+        self.assertEqual(sock_calls, [(sock, uid, gid)], calls)
+        handover = calls.index((fdir, uid, gid))
+        self.assertGreater(handover, calls.index((sock, uid, gid)), calls)
+
     def test_wayland_installer_falls_back_to_console_on_sway_timeout(self):
         uid, gid = os.geteuid(), os.getegid()
         account = type('Acct', (), {

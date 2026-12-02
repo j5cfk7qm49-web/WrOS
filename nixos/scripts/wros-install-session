@@ -721,7 +721,12 @@ def restore_tty_console(tty_path='/dev/tty7'):
 
 
 def prepare_frontend_dir(path, uid, gid, chown=os.chown):
-    """Create or reuse a private 0700 directory owned by _wros-installer; refuse symlinks."""
+    """Create or reuse a private 0700 directory, owned by root for now; refuse symlinks.
+
+    It stays root's until the socket inside it is bound, chowned and chmodded (see
+    hand_over_frontend_dir): those calls go by path, and a directory _wros-installer could
+    write to would let one of its processes swap the socket for a symlink in between.
+    """
     path = Path(path)
     try:
         info = path.lstat()
@@ -730,7 +735,7 @@ def prepare_frontend_dir(path, uid, gid, chown=os.chown):
         info = path.lstat()
     require(not stat.S_ISLNK(info.st_mode) and stat.S_ISDIR(info.st_mode),
             f'refusing symlink or non-directory frontend path: {path}')
-    chown(path, uid, gid)
+    chown(path, 0, 0)
     os.chmod(path, 0o700)
     for name in ('debconf.sock', 'ready', 'exit-code'):
         stale = path / name
@@ -771,6 +776,17 @@ def bind_frontend_socket(sock_path, uid, gid, chown=os.chown):
         listener.close()
         raise
     return listener
+
+
+def hand_over_frontend_dir(path, uid, gid, chown=os.chown):
+    """Give the prepared frontend directory to _wros-installer, once root is done inside it."""
+    path = Path(path)
+    info = path.lstat()
+    require(not stat.S_ISLNK(info.st_mode) and stat.S_ISDIR(info.st_mode),
+            f'refusing symlink or non-directory frontend path: {path}')
+    chown(path, uid, gid)
+    os.chmod(path, 0o700)
+    return path
 
 
 def peer_credentials(conn):
@@ -939,6 +955,8 @@ def start_wayland_frontend(
     """
     prepare_frontend_dir(frontend_dir, account.pw_uid, account.pw_gid, chown=chown)
     listener = bind_frontend_socket(sock_path, account.pw_uid, account.pw_gid, chown=chown)
+    # Only now may _wros-installer write in the directory (sway's runtime dir, the ready file).
+    hand_over_frontend_dir(frontend_dir, account.pw_uid, account.pw_gid, chown=chown)
     peer = None
     sway = None
     tty = None
