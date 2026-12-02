@@ -64,7 +64,7 @@ def _trusted(info, kind):
 def _read_trusted_file(path, limit):
     path = Path(path)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
         raise AppendError(f'could not open {path}: {exc}') from exc
     with os.fdopen(fd, 'rb') as stream:
@@ -235,9 +235,13 @@ def _read_generation_list(path):
         entry = line.strip()
         if not entry:
             continue
-        if STORE_NAME_RE.fullmatch(entry) is None:
+        # Accept either `<store-name>` or `<store-name> <tx-id>`.
+        parts = entry.split()
+        if len(parts) not in (1, 2) or STORE_NAME_RE.fullmatch(parts[0]) is None:
             return None
-        names.add(entry)
+        if len(parts) == 2 and re.fullmatch(r'^[0-9a-f]{32}$', parts[1]) is None:
+            return None
+        names.add(parts[0])
     return names
 
 

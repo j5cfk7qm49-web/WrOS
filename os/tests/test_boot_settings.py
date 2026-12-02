@@ -380,6 +380,17 @@ class InitrdAppenderTests(unittest.TestCase):
             )
         self.assertEqual(outside.read_text(encoding='utf-8'), 'untouched')
 
+        # Full history refuses to evict earlier entries.
+        history.unlink()
+        lines = [f'{"1" * 32}-nixos-system-wros-{i:05d}' for i in range(1149)]
+        history.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        before = history.read_bytes()
+        with self.assertRaisesRegex(OSError, 'history file full'):
+            boot_ok.record_booted_generation(
+                state_dir=state_dir, booted_system=booted_link, current_system=booted_link,
+            )
+        self.assertEqual(history.read_bytes(), before)
+
     def test_never_booted_older_generation_skips_only_when_explicitly_failed_and_no_published_archive(self):
         import io
         from unittest import mock

@@ -9,16 +9,17 @@ A history write error logs a warning and never blocks clearing wros_boot_pending
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import sys
-import tempfile
 
 TRUSTED_UID = 0  # unit tests point this at the invoking user; production never does
 GRUB_EDITENV = '/usr/bin/grub-editenv'
 GRUB_DIR = Path('/boot/grub')
 BOOTED_SYSTEM = Path('/run/booted-system')
 CURRENT_SYSTEM = Path('/run/current-system')
+SYSTEM_UPDATE_TRIGGER = Path('/system-update')
 STATE_DIR = Path('/var/lib/wros')
 BOOTED_FILE = STATE_DIR / 'booted-generations'
 STORE_NAME_RE = re.compile(r'^[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+?=-]+$')
@@ -29,31 +30,44 @@ def _trusted(info, kind):
     return kind(info.st_mode) and info.st_uid == TRUSTED_UID and not (info.st_mode & 0o022)
 
 
-def _fsync_dir(directory):
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def clear_boot_pending(*, grub_dir=GRUB_DIR, grub_editenv=GRUB_EDITENV, run=subprocess.run):
     grub_dir = Path(grub_dir)
     grub_dir.mkdir(parents=True, exist_ok=True)
-    grubenv = grub_dir / 'grubenv'
-    if not grubenv.is_file() or grubenv.stat().st_size == 0:
-        res = run([str(grub_editenv), str(grubenv), 'create'],
+    # Pin and validate the GRUB directory and grubenv entry before invoking grub-editenv.
+    dir_fd = os.open(grub_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        grubenv = grub_dir / 'grubenv'
+        needs_create = False
+        try:
+            info = os.lstat('grubenv', dir_fd=dir_fd)
+        except FileNotFoundError:
+            needs_create = True
+        else:
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                raise RuntimeError(f'refusing non-regular grubenv: {grubenv}')
+            if info.st_size == 0:
+                needs_create = True
+        if needs_create:
+            res = run([str(grub_editenv), str(grubenv), 'create'],
+                      stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                raise RuntimeError(f'grub-editenv create failed: {(res.stderr or res.stdout).strip()}')
+        res = run([str(grub_editenv), str(grubenv), 'unset', 'wros_boot_pending'],
                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
         if res.returncode != 0:
-            raise RuntimeError(f'grub-editenv create failed: {(res.stderr or res.stdout).strip()}')
-    res = run([str(grub_editenv), str(grubenv), 'unset', 'wros_boot_pending'],
-              stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        raise RuntimeError(f'grub-editenv unset failed: {(res.stderr or res.stdout).strip()}')
+            raise RuntimeError(f'grub-editenv unset failed: {(res.stderr or res.stdout).strip()}')
+    finally:
+        os.close(dir_fd)
 
 
-def _booted_generation_name(*, booted_system=BOOTED_SYSTEM, current_system=CURRENT_SYSTEM):
-    for candidate in (Path(booted_system), Path(current_system)):
+def _booted_generation_name(*, booted_system=BOOTED_SYSTEM, current_system=CURRENT_SYSTEM,
+                            system_update_trigger=SYSTEM_UPDATE_TRIGGER):
+    # Prefer /run/booted-system. Only fall back to /run/current-system when not in
+    # an active offline-update boot (where /system-update is still present).
+    candidates = [Path(booted_system)]
+    if not os.path.lexists(system_update_trigger):
+        candidates.append(Path(current_system))
+    for candidate in candidates:
         try:
             if candidate.exists():
                 name = candidate.resolve(strict=True).name
@@ -65,8 +79,13 @@ def _booted_generation_name(*, booted_system=BOOTED_SYSTEM, current_system=CURRE
 
 
 def record_booted_generation(*, state_dir=STATE_DIR, booted_file=None,
-                             booted_system=BOOTED_SYSTEM, current_system=CURRENT_SYSTEM):
-    gen = _booted_generation_name(booted_system=booted_system, current_system=current_system)
+                             booted_system=BOOTED_SYSTEM, current_system=CURRENT_SYSTEM,
+                             system_update_trigger=SYSTEM_UPDATE_TRIGGER):
+    gen = _booted_generation_name(
+        booted_system=booted_system,
+        current_system=current_system,
+        system_update_trigger=system_update_trigger,
+    )
     if gen is None:
         return None
     state_dir = Path(state_dir)
@@ -79,7 +98,11 @@ def record_booted_generation(*, state_dir=STATE_DIR, booted_file=None,
             raise OSError(f'untrusted state directory: {target.parent}')
         existing = []
         try:
-            fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+            fd = os.open(
+                target.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                dir_fd=dir_fd,
+            )
         except FileNotFoundError:
             pass
         else:
@@ -96,25 +119,32 @@ def record_booted_generation(*, state_dir=STATE_DIR, booted_file=None,
                         existing.append(entry)
         if gen in existing:
             return gen
-        existing.append(gen)
-        payload = ('\n'.join(existing) + '\n').encode('utf-8')
+        candidate = existing + [gen]
+        payload = ('\n'.join(candidate) + '\n').encode('utf-8')
         if len(payload) > MAX_HISTORY_BYTES:
-            # Keep the most recent entries within the bound.
-            while len(payload) > MAX_HISTORY_BYTES and len(existing) > 1:
-                existing.pop(0)
-                payload = ('\n'.join(existing) + '\n').encode('utf-8')
-        tmp_fd, tmp_name = tempfile.mkstemp(prefix='.booted-gen-', dir=target.parent)
-        tmp_path = Path(tmp_name)
+            # Never silently evict earlier boot evidence; fail the history update with a warning.
+            raise OSError(f'history file full ({MAX_HISTORY_BYTES} bytes); preserving earlier entries')
+        tmp_name = f'.booted-gen-{secrets.token_hex(8)}'
+        tmp_fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o644,
+            dir_fd=dir_fd,
+        )
         try:
             with os.fdopen(tmp_fd, 'wb') as out:
                 os.fchmod(out.fileno(), 0o644)
                 out.write(payload)
                 out.flush()
                 os.fsync(out.fileno())
-            os.replace(tmp_path, target)
+            os.replace(tmp_name, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             os.fsync(dir_fd)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
     finally:
         os.close(dir_fd)
     return gen
