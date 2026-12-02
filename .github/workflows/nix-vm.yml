@@ -25,10 +25,10 @@ on:
 permissions:
   contents: read
 
-# A newer run replaces an older one of the same kind on the same branch; a push never cancels a
-# run started by hand (GitHub can deliver the push event minutes after the push).
+# A newer push replaces an older push's run on the same branch. A run started by hand gets a group
+# of its own, so nothing cancels it (GitHub can deliver a push event minutes after the push).
 concurrency:
-  group: nix-vm-${{ github.ref }}-${{ github.event_name }}
+  group: nix-vm-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'push' }}
   cancel-in-progress: true
 
 env:
