@@ -304,6 +304,6 @@ pkgs.testers.runNixOSTest {
 
         # Clean shut down from the sway session completes without Plymouth.
         wayland.execute("systemctl poweroff --no-block")
-        wayland.wait_for_shutdown(timeout=120)
+        wayland.wait_for_shutdown()
   '';
 }
