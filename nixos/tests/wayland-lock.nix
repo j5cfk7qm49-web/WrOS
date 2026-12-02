@@ -21,6 +21,9 @@ pkgs.testers.runNixOSTest {
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
     import shlex
+    import time
+
+    ASSERT_SUSPEND = "systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend"
 
     def wait_or_dump(machine, label, action):
         try:
@@ -39,7 +42,31 @@ pkgs.testers.runNixOSTest {
                 print(f"diagnostics failed for {label}: {diag_err}")
             raise
 
-    with subtest("Boot into kiosk sway writing session and verify lock plumbing"):
+    def writer_sway_env(machine):
+        sway_pid = machine.succeed("pgrep -u writer -x sway | head -1").strip()
+        env_raw = machine.succeed(f"tr '\\0' '\\n' < /proc/{sway_pid}/environ")
+        wayland_display = ""
+        swaysock = ""
+        for line in env_raw.splitlines():
+            if line.startswith("WAYLAND_DISPLAY="):
+                wayland_display = line.split("=", 1)[1]
+            elif line.startswith("SWAYSOCK="):
+                swaysock = line.split("=", 1)[1]
+        assert wayland_display, "WAYLAND_DISPLAY missing from sway environment"
+        assert swaysock, "SWAYSOCK missing from sway environment"
+        return wayland_display, swaysock
+
+    def run_in_sway(machine, command):
+        wayland_display, swaysock = writer_sway_env(machine)
+        inner = (
+            f"XDG_RUNTIME_DIR=/run/user/1000 "
+            f"WAYLAND_DISPLAY={shlex.quote(wayland_display)} "
+            f"SWAYSOCK={shlex.quote(swaysock)} "
+            f"{command}"
+        )
+        return machine.succeed(f"su -s /bin/sh writer -c {shlex.quote(inner)}")
+
+    with subtest("Boot into kiosk sway writing session and verify lock and idle plumbing"):
         disk_img = build_encrypted_disk(
             installer,
             keyboard_layout="qwerty",
@@ -96,8 +123,15 @@ pkgs.testers.runNixOSTest {
         pam = wayland.succeed("cat /etc/pam.d/swaylock")
         assert "pam_succeed_if.so" in pam and "common-auth" in pam, pam
         writing_conf = wayland.succeed("cat /etc/wros/sway-writing.conf")
-        assert "swayidle -w before-sleep" in writing_conf, writing_conf
-        wayland.fail("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
+        assert "swayidle -w -C /etc/wros/swayidle-writing.conf" in writing_conf, writing_conf
+        idle_conf = wayland.succeed("cat /etc/wros/swayidle-writing.conf")
+        for expected in ("output * power off", "output * power on", "before-sleep", "after-resume", "wros-session-lock --suspend"):
+            assert expected in idle_conf, (expected, idle_conf)
+        wayland.succeed("grep -q 'IdleAction=ignore' /etc/systemd/logind.conf /etc/systemd/logind.conf.d/*.conf 2>/dev/null")
+
+        # Missing swaylock must refuse both assert-suspend and systemd-suspend.service.
+        wayland.fail(ASSERT_SUSPEND)
+        wayland.fail("systemctl start systemd-suspend.service")
 
     with subtest("Grimoire locks with themed swaylock, blocks input, rejects wrong password, unlocks on right password"):
         grimoire_pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
@@ -110,7 +144,7 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=30))
         wayland.succeed("test -f /home/writer/.local/state/wros/swaylock/config")
         wayland.succeed("test -s /home/writer/.local/state/wros/swaylock/bg.png")
-        wayland.succeed("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.succeed(ASSERT_SUSPEND)
 
         locker_pid = wayland.succeed("pgrep -u writer -x swaylock | head -1").strip()
         time.sleep(1)
@@ -126,7 +160,7 @@ pkgs.testers.runNixOSTest {
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
-        wayland.fail("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.fail(ASSERT_SUSPEND)
 
     with subtest("Killing swaylock restarts it under supervision without unlocking"):
         time.sleep(2)
@@ -149,31 +183,83 @@ pkgs.testers.runNixOSTest {
                 timeout=30,
             ),
         )
-        wayland.succeed("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.succeed(ASSERT_SUSPEND)
 
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-restart-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))
 
-    with subtest("wros-session-lock --suspend confirms swaylock -f lock before returning"):
-        sway_pid = wayland.succeed("pgrep -u writer -x sway | head -1").strip()
-        env_raw = wayland.succeed(f"tr '\\0' '\\n' < /proc/{sway_pid}/environ")
-        wayland_display = ""
-        swaysock = ""
-        for line in env_raw.splitlines():
-            if line.startswith("WAYLAND_DISPLAY="):
-                wayland_display = line.split("=", 1)[1]
-            elif line.startswith("SWAYSOCK="):
-                swaysock = line.split("=", 1)[1]
-        assert wayland_display, "WAYLAND_DISPLAY missing from sway environment"
-        cmd = (
-            f"su -s /bin/sh writer -c "
-            f"{shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} /run/current-system/sw/libexec/wros-session-lock --suspend')}"
-        )
-        wayland.succeed(cmd)
+    with subtest("wros-session-lock --suspend is idempotent and session stays locked after wake"):
+        run_in_sway(wayland, "/run/current-system/sw/libexec/wros-session-lock --suspend")
         wait_or_dump(wayland, "swaylock-suspend", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=15))
-        wayland.succeed("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
+        lock_pid = wayland.succeed("pgrep -u writer -x swaylock | head -1").strip()
+        wayland.succeed(ASSERT_SUSPEND)
+
+        # Second --suspend call (as swayidle before-sleep fires) must be a harmless no-op.
+        run_in_sway(wayland, "/run/current-system/sw/libexec/wros-session-lock --suspend")
+        pids = wayland.succeed("pgrep -u writer -x swaylock").splitlines()
+        assert pids == [lock_pid], f"expected single unchanged swaylock {lock_pid}, got {pids}"
+        wayland.succeed(ASSERT_SUSPEND)
+
+        # Power outputs off and back on (after-resume): session stays locked by the same swaylock.
+        run_in_sway(wayland, "swaymsg 'output * power off'")
+        time.sleep(1)
+        run_in_sway(wayland, "swaymsg 'output * power on'")
+        time.sleep(1)
+        outputs = json.loads(run_in_sway(wayland, "swaymsg -t get_outputs"))
+        assert outputs and all(o.get("dpms", True) for o in outputs), outputs
+        assert wayland.succeed("pgrep -u writer -x swaylock | head -1").strip() == lock_pid
+        wayland.succeed(ASSERT_SUSPEND)
 
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-suspend-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))
+        wayland.fail(ASSERT_SUSPEND)
+
+    with subtest("swayidle screen-off and idle lock fire cleanly inside writing sway"):
+        wayland_display, swaysock = writer_sway_env(wayland)
+        test_idle_cmd = (
+            f"XDG_RUNTIME_DIR=/run/user/1000 "
+            f"WAYLAND_DISPLAY={shlex.quote(wayland_display)} "
+            f"SWAYSOCK={shlex.quote(swaysock)} "
+            f"swayidle -w "
+            f"timeout 2 'swaymsg \"output * power off\"' "
+            f"resume 'swaymsg \"output * power on\"' "
+            f"timeout 4 '/run/current-system/sw/libexec/wros-session-lock --suspend' "
+            f">/tmp/test-swayidle.log 2>&1 & echo $!"
+        )
+        test_idle_pid = wayland.succeed(f"su -s /bin/sh writer -c {shlex.quote(test_idle_cmd)}").strip()
+        try:
+            def outputs_off():
+                outs = json.loads(run_in_sway(wayland, "swaymsg -t get_outputs"))
+                return bool(outs) and all(not o.get("dpms", True) for o in outs)
+
+            wait_or_dump(
+                wayland,
+                "swayidle-dpms-off",
+                lambda: wayland.wait_until_succeeds(
+                    f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')} | grep -q '\"dpms\": false'",
+                    timeout=15,
+                ),
+            )
+            assert outputs_off()
+            wait_or_dump(wayland, "swayidle-lock", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=15))
+            wayland.succeed(ASSERT_SUSPEND)
+
+            # Input wakes the output while swaylock keeps the session locked.
+            wayland.send_key("shift_l")
+            wait_or_dump(
+                wayland,
+                "swayidle-dpms-on",
+                lambda: wayland.wait_until_succeeds(
+                    f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')} | grep -q '\"dpms\": true'",
+                    timeout=15,
+                ),
+            )
+            wayland.succeed("pgrep -u writer -x swaylock")
+        finally:
+            wayland.execute(f"kill {test_idle_pid} 2>/dev/null || true")
+
+        wayland.send_chars("writer-secret-password\n")
+        wait_or_dump(wayland, "swayidle-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))
+        wayland.fail(ASSERT_SUSPEND)
   '';
 }
