@@ -54,7 +54,7 @@ pkgs.testers.runNixOSTest {
         wayland.screenshot("wayland-greeter")
         screen_text = wayland.get_screen_text()
         print(f"wayland greeter OCR: {screen_text!r}")
-        assert any(w in screen_text.lower() for w in ("wros", "sign", "user", "login")), f"unexpected greeter OCR: {screen_text!r}"
+        assert any(w in screen_text.lower() for w in ("usual session", "console session")), f"unexpected greeter OCR: {screen_text!r}"
 
     with subtest("Kiosk sway config blocks default bindings"):
         base_conf = wayland.succeed("cat /etc/wros/sway-base.conf")
