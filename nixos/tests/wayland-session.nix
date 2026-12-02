@@ -87,12 +87,13 @@ pkgs.testers.runNixOSTest {
         wayland.succeed("grep -rn 'CRASH_RECOVERY_MARKER_R11' /home/writer")
 
     with subtest("Forced writing-sway startup failure falls back to console and latches after two failures"):
-        wayland.succeed("mkdir -p /run/systemd/system/greetd.service.d")
+        # greetd does not pass its service environment into sessions, so the
+        # failure is forced through sway's config: an empty writing config
+        # starts sway without Grimoire, which never writes the ready file.
         wayland.succeed(
-            "printf '[Service]\nEnvironment=WLR_BACKENDS=invalid_test_backend\n' "
-            "> /run/systemd/system/greetd.service.d/99-fail-sway.conf"
+            "true > /run/wros-empty-sway.conf"
+            " && mount --bind /run/wros-empty-sway.conf /etc/wros/sway-writing.conf"
         )
-        wayland.succeed("systemctl daemon-reload")
         wayland.succeed("systemctl restart greetd.service")
 
         for expected_count in (1, 2):
@@ -115,7 +116,6 @@ pkgs.testers.runNixOSTest {
                 wayland.succeed("pkill -TERM -u writer -x grimoire")
                 wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
 
-        wayland.succeed("rm -f /run/systemd/system/greetd.service.d/99-fail-sway.conf")
-        wayland.succeed("systemctl daemon-reload")
+        wayland.succeed("umount /etc/wros/sway-writing.conf")
   '';
 }

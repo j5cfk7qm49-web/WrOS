@@ -56,7 +56,10 @@ pkgs.testers.runNixOSTest {
 
         # Clean restart from the sway session returns to the Plymouth unlock prompt without a Plymouth shutdown splash.
         drain_console(wayland)
-        wayland.execute("systemctl reboot --no-block")
+        # Schedule the reboot so this command returns before the shell goes away,
+        # then let the driver reconnect after it (what Machine.reboot() does).
+        wayland.succeed("systemd-run --on-active=1 systemctl reboot")
+        wayland.connected = False
         wait_for_plymouth_prompt(wayland, timeout=180)
         wayland.send_chars("seams-wayland-passphrase")
         wayland.send_key("ret")
@@ -72,7 +75,7 @@ pkgs.testers.runNixOSTest {
         wayland.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=60)
 
         # Clean shut down from the sway session completes without Plymouth.
-        wayland.execute("systemctl poweroff --no-block")
+        wayland.succeed("systemd-run --on-active=1 systemctl poweroff")
         wayland.wait_for_shutdown()
   '';
 }
