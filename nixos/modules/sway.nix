@@ -18,6 +18,11 @@ let
     for_window [app_id="wros.greeter"] fullscreen enable
     exec "${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
   '';
+  swayInstallerConf = ''
+    include /etc/wros/sway-base.conf
+    for_window [app_id="wros.installer"] fullscreen enable
+    exec "${wrosPkgs.wros-installer}/bin/wros-installer --frontend-socket /run/wros-installer/frontend/debconf.sock; printf '%d\n' $? > /run/wros-installer/frontend/exit-code; ${pkgs.sway}/bin/swaymsg exit"
+  '';
   wrosSessionLock = pkgs.runCommand "wros-session-lock" { } ''
     mkdir -p "$out/libexec"
     install -m 755 ${wrosRoot + "/nixos/scripts/wros-session-lock"} "$out/libexec/wros-session-lock"
@@ -99,6 +104,11 @@ in
     environment.etc."wros/sway-writing.conf" = {
       mode = "0444";
       text = swayWritingConf;
+    };
+
+    environment.etc."wros/sway-installer.conf" = {
+      mode = "0444";
+      text = swayInstallerConf;
     };
 
     environment.etc."wros/swayidle-writing.conf" = {

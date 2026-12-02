@@ -177,6 +177,13 @@ in
   };
   users.groups._wros-installer = {};
 
+  # Dedicated seatd for the tty7 installer sway under _wros-installer only,
+  # keeping tty1's logind session untouched and never exposing seatd to wros-live.
+  services.seatd = lib.mkIf config.wros.wayland.enable {
+    enable = true;
+    group = "_wros-installer";
+  };
+
   # Reserve tty7 for the supervised live installer frontend.
   systemd.services."getty@tty7".enable = false;
   systemd.services."autovt@tty7".enable = false;
