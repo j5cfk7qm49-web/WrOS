@@ -4,18 +4,30 @@
 On sway's DRM backend (sway 1.12; seen on QEMU std VGA and virtio-gpu) `swaymsg 'output * power
 on'` alone leaves connectors off, and after `output * power off` a named `power on` alone does too.
 The wildcard setting is reset to on first, then each output is woken by name. Used by swayidle's
-`resume` and `after-resume` hooks.
+`resume` and `after-resume` hooks. Every run says in the journal what it did, so a dark screen
+after idle or sleep can be traced.
 """
 import json
 import re
 import subprocess
 import sys
+import syslog
 
 SWAYMSG = '/usr/bin/swaymsg'
 SAFE_OUTPUT_NAME = re.compile(r'^[A-Za-z0-9_.:-]+$')
 
 
-def wake_outputs(run=subprocess.run, swaymsg=SWAYMSG):
+def _log(msg):
+    """Write a line to both stderr and syslog (journald)."""
+    print(msg, file=sys.stderr, flush=True)
+    try:
+        syslog.openlog('wros-outputs-on')
+        syslog.syslog(syslog.LOG_INFO, msg)
+    except OSError:
+        pass
+
+
+def wake_outputs(run=subprocess.run, swaymsg=SWAYMSG, log=_log):
     """Query sway outputs and power on each valid output by name."""
     # sway keeps `output * power off` as a stored setting that wins over a named `power on`, so
     # set the wildcard back to on first. On the DRM backend that alone does not light the output;
@@ -33,7 +45,7 @@ def wake_outputs(run=subprocess.run, swaymsg=SWAYMSG):
     except OSError:
         cleared = False
     if not cleared:
-        print('wros-outputs-on: could not reset the wildcard power setting', file=sys.stderr)
+        log('wros-outputs-on: could not reset the wildcard power setting')
     try:
         reply = run(
             [swaymsg, '-t', 'get_outputs'],
@@ -43,21 +55,22 @@ def wake_outputs(run=subprocess.run, swaymsg=SWAYMSG):
             check=False,
         )
     except OSError as err:
-        print(f'wros-outputs-on: failed to query sway outputs: {err}', file=sys.stderr)
+        log(f'wros-outputs-on: failed to query sway outputs: {err}')
         return 1
     if reply.returncode != 0:
-        print(f'wros-outputs-on: swaymsg get_outputs exited {reply.returncode}', file=sys.stderr)
+        log(f'wros-outputs-on: swaymsg get_outputs exited {reply.returncode}')
         return 1
     try:
         outputs = json.loads(reply.stdout)
     except ValueError as err:
-        print(f'wros-outputs-on: invalid get_outputs JSON: {err}', file=sys.stderr)
+        log(f'wros-outputs-on: invalid get_outputs JSON: {err}')
         return 1
     if not isinstance(outputs, list):
+        log('wros-outputs-on: get_outputs did not return a list')
         return 1
 
     rc = 0
-    woke = 0
+    woke = []
     for item in outputs:
         if not isinstance(item, dict):
             continue
@@ -78,8 +91,11 @@ def wake_outputs(run=subprocess.run, swaymsg=SWAYMSG):
         if res.returncode != 0:
             rc = 1
         else:
-            woke += 1
-    return 0 if (cleared and rc == 0 and woke > 0) else 1
+            woke.append(name)
+    ok = cleared and rc == 0 and bool(woke)
+    log(f'wros-outputs-on: woke {", ".join(woke) or "no outputs"}'
+        f'{"" if ok else " (with errors)"}')
+    return 0 if ok else 1
 
 
 if __name__ == '__main__':
