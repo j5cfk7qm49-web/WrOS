@@ -88,7 +88,7 @@ pkgs.testers.runNixOSTest {
       };
     in ''
     ${encryptedDisk.pythonPreamble}
-    import queue, re
+    import queue
 
     def wait_offline_update(machine):
         """Follow wros-offline-update in the update boot until it finishes and reboots."""
