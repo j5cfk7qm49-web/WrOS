@@ -20,6 +20,23 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
+
+    def wait_screen(machine, needles, shot_name, timeout=45):
+        deadline = time.monotonic() + timeout
+        last_text = ""
+        while time.monotonic() < deadline:
+            last_text = machine.get_screen_text()
+            low = last_text.lower()
+            if any(needle in low for needle in needles):
+                machine.screenshot(shot_name)
+                print(f"{shot_name} OCR: {last_text!r}")
+                return last_text
+            time.sleep(0.5)
+        machine.screenshot(f"{shot_name}-timeout")
+        raise AssertionError(
+            f"Timed out waiting for {shot_name} ({needles!r}); last OCR: {last_text!r}"
+        )
+
     with subtest("Live ISO with wros.wayland.enable boots into sway writing session"):
         live.start()
         live.wait_for_unit("multi-user.target", timeout=180)
@@ -44,11 +61,22 @@ pkgs.testers.runNixOSTest {
         assert "WROS_SESSION=wayland" in environ.splitlines(), environ
         assert "WROS_LIVE_SESSION=1" in environ.splitlines(), environ
 
-        time.sleep(2)
-        live.screenshot("wayland-live-session")
-        screen_text = live.get_screen_text()
-        print(f"wayland live OCR: {screen_text!r}")
-        assert len(screen_text.strip()) > 0, "wayland live session screen is blank"
+        # Live session keeps screen-off and resume wake-up, but must never idle-lock wros-live out.
+        idle_conf = live.succeed("cat /etc/wros/swayidle-writing.conf")
+        assert "output * power off" in idle_conf, idle_conf
+        assert "wros-outputs-on" in idle_conf, idle_conf
+        assert "wros-session-lock" not in idle_conf, idle_conf
+        live.fail("su -s /bin/sh wros-live -c '/run/current-system/sw/libexec/wros-session-lock'")
+        live.fail("su -s /bin/sh wros-live -c '/run/current-system/sw/libexec/wros-session-lock --suspend'")
+        live.fail("pgrep -u wros-live -x swaylock")
+        live.succeed("pgrep -u wros-live -x sway")
+
+        wait_screen(
+            live,
+            ("try it first", "install wros to disk"),
+            "wayland-live-session",
+            timeout=30,
+        )
 
     with subtest("Installer runs on tty7 under its own sway as _wros-installer and completes encrypted install"):
         # Live prompt starts on "Try it first"; Up selects "Install WrOS to disk", Enter launches it.
@@ -60,11 +88,22 @@ pkgs.testers.runNixOSTest {
         live.wait_until_succeeds("pgrep -u _wros-installer -x wros-installer", timeout=60)
         live.wait_until_succeeds("test -f /run/wros-installer/frontend/ready", timeout=30)
 
-        # Verify frontend socket isolation and Wayland backend.
+        # Verify frontend socket isolation, DRM groups, and Wayland backend.
         fdir_stat = live.succeed("stat -c '%a %U' /run/wros-installer/frontend").strip()
         assert fdir_stat == "700 _wros-installer", fdir_stat
         sock_stat = live.succeed("stat -c '%a %U' /run/wros-installer/frontend/debconf.sock").strip()
         assert sock_stat == "600 _wros-installer", sock_stat
+
+        inst_groups = live.succeed("id -Gn _wros-installer").split()
+        assert "video" in inst_groups and "render" in inst_groups, inst_groups
+        sway_pid = live.succeed("pgrep -u _wros-installer -x sway -o").strip()
+        sway_status = live.succeed(f"grep '^Groups:' /proc/{sway_pid}/status")
+        video_gid = live.succeed("getent group video | cut -d: -f3").strip()
+        render_gid = live.succeed("getent group render | cut -d: -f3").strip()
+        sway_gids = sway_status.split(":", 1)[1].split()
+        assert video_gid in sway_gids and render_gid in sway_gids, (sway_gids, video_gid, render_gid)
+        drm_denied = live.succeed("journalctl -b --no-pager | grep 'Failed to open DRM node' || true")
+        assert "Permission denied" not in drm_denied, drm_denied
 
         ipid = live.succeed("pgrep -u _wros-installer -x wros-installer -o").strip()
         ienv = live.succeed(f"tr '\\0' '\\n' < /proc/{ipid}/environ")
@@ -72,37 +111,50 @@ pkgs.testers.runNixOSTest {
         icmd = live.succeed(f"tr '\\0' ' ' < /proc/{ipid}/cmdline")
         assert "--frontend-socket" in icmd, icmd
 
-        time.sleep(2)
-        live.screenshot("wayland-live-installer")
-        inst_text = live.get_screen_text()
-        print(f"wayland installer OCR: {inst_text!r}")
-        assert any(word in inst_text.lower() for word in ("install", "keyboard", "wros")), inst_text
-
-        # Step through the 7 installer screens:
+        # Drive each of the 7 installer screens deliberately, waiting via OCR for every screen
+        # title before sending its keys (wros-installer drains input on each new screen, and
+        # step 1 runs loadkeys before advancing to step 2).
         # 1. Keyboard layout (qwerty default)
+        wait_screen(live, ("keyboard layout", "colemak"), "wayland-installer-01-layout", timeout=45)
         live.send_key("ret")
-        time.sleep(0.8)
-        # 2. Hostname (wros default)
+
+        # 2. Appliance hostname (wros default)
+        wait_screen(live, ("appliance hostname", "network name"), "wayland-installer-02-hostname", timeout=60)
         live.send_key("ret")
-        time.sleep(0.8)
-        # 3. Full name (Writer default)
+
+        # 3. Writer display name (Writer default)
+        wait_screen(live, ("display name", "full name"), "wayland-installer-03-display-name", timeout=45)
         live.send_key("ret")
-        time.sleep(0.8)
-        # 4. Username (writer default)
+
+        # 4. Writer account username (writer default)
+        wait_screen(live, ("account username", "login name"), "wayland-installer-04-username", timeout=45)
         live.send_key("ret")
-        time.sleep(0.8)
-        # 5. User password
+
+        # 5. Writer account password
+        wait_screen(live, ("account password", "signing in"), "wayland-installer-05-password", timeout=45)
         live.send_chars("writer-secret-password")
-        live.send_key("ret")
-        time.sleep(0.8)
-        # 6. LUKS disk passphrase
-        live.send_chars("disk-secret-passphrase")
-        live.send_key("ret")
-        time.sleep(0.8)
-        # 7. Confirm erase (default No -> Down selects Yes)
-        live.send_key("down")
         time.sleep(0.3)
         live.send_key("ret")
+
+        # 6. Disk encryption passphrase
+        wait_screen(live, ("encryption passphrase", "luks2"), "wayland-installer-06-passphrase", timeout=45)
+        live.send_chars("disk-secret-passphrase")
+        time.sleep(0.3)
+        live.send_key("ret")
+
+        # 7. Erase confirmation (default No -> Down selects Yes)
+        wait_screen(live, ("erase", "permanently replaced"), "wayland-installer-07-confirm", timeout=45)
+        live.send_key("down")
+        time.sleep(0.4)
+        live.send_key("ret")
+
+        # Confirm the installer entered the progress screen before waiting for install completion.
+        wait_screen(
+            live,
+            ("installing wros", "encrypting the disk", "partitioning", "copying"),
+            "wayland-installer-08-progress",
+            timeout=60,
+        )
 
         live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=900)
         live.wait_until_fails("pgrep -u _wros-installer -x sway", timeout=60)
@@ -129,15 +181,21 @@ pkgs.testers.runNixOSTest {
             "true > /run/wros-empty-inst-sway.conf"
             " && mount --bind /run/wros-empty-inst-sway.conf /etc/wros/sway-installer.conf"
         )
-        # Open Find anything -> Install WrOS to disk -> confirm (Down + Enter).
+        time.sleep(1)
+        # Open Find anything -> Install WrOS to disk -> wait for confirmation -> Down + Enter.
         live.send_key("ctrl-k")
         time.sleep(0.5)
         live.send_chars("Install WrOS to disk")
         time.sleep(0.5)
         live.send_key("ret")
-        time.sleep(2.0)
+        wait_screen(
+            live,
+            ("cancel and remain", "start encrypted"),
+            "wayland-live-fallback-confirm",
+            timeout=30,
+        )
         live.send_key("down")
-        time.sleep(0.3)
+        time.sleep(0.4)
         live.send_key("ret")
 
         # Wayland tty7 sway times out (~15s) and falls back to console wros-installer on tty7.
