@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 
 pub mod clock;
 pub mod grimoire_theme;
+pub mod swaylock_theme;
 pub mod logo;
 pub mod look;
 pub mod paths;
