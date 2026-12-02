@@ -322,6 +322,84 @@ class Launcher(unittest.TestCase):
         self.assertEqual(m.start(), 'exec')
         self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'drm')
 
+    def _wayland_machine(self, *, draws=False):
+        m = self.machine(choice=None, draws=draws)
+        orig_exists = m.exists
+        m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or orig_exists(path)
+        return m
+
+    def test_wayland_first_and_second_startup_failures_latch_to_console(self):
+        m = self._wayland_machine(draws=False)
+        # First failure: FAILED_ONCE and count=1
+        self.assertEqual(m.start(), 'exec')
+        self.assertEqual(m.failures(), 1)
+        self.assertEqual(m.notice(), session.FAILED_ONCE)
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'console')
+        # Second failure: FAILED_TWICE and count=2 (latched)
+        self.assertEqual(m.start(), 'exec')
+        self.assertEqual(m.failures(), 2)
+        self.assertEqual(m.notice(), session.FAILED_TWICE)
+        # Third login: skips sway entirely and opens console with FAILED_TWICE
+        runs_before = len(m.runs)
+        self.assertEqual(m.start(), 'exec')
+        self.assertEqual(len(m.runs), runs_before)
+        self.assertEqual(m.notice(), session.FAILED_TWICE)
+
+    def test_wayland_hung_sway_startup_times_out_terminates_and_falls_back(self):
+        m = self._wayland_machine(draws=False)
+        clock = [0.0]
+
+        class HungProc:
+            terminated = False
+            killed = False
+            def poll(self):
+                return None
+            def terminate(self):
+                self.terminated = True
+            def kill(self):
+                self.killed = True
+            def wait(self, timeout=None):
+                return -15
+
+        proc = HungProc()
+        launcher = session.Launcher(
+            {'HOME': str(m.home), 'PATH': '/usr/bin'}, m.home, 1000, m.runtime,
+            exists=m.exists, run=m.run, execve=m.execve, cmdline=m.cmdline,
+            console_flag=m.flag, keyboard=m.etc / 'wros/keyboard.json',
+            debian_keyboard=m.etc / 'default/keyboard',
+            popen=lambda argv, env, stdin: proc,
+            startup_timeout=0.5, poll_interval=0.2,
+            monotonic=lambda: clock[0],
+            sleep=lambda dt: clock.__setitem__(0, clock[0] + dt),
+        )
+        with self.assertRaises(Exec):
+            launcher.start()
+        self.assertTrue(proc.terminated)
+        self.assertEqual(m.failures(), 1)
+        self.assertEqual(m.notice(), session.FAILED_ONCE)
+
+    def test_wayland_mid_session_crash_after_ready_returns_to_greetd_without_second_editor(self):
+        m = self._wayland_machine(draws=True)
+
+        class CrashedAfterReadyProc:
+            def __init__(self, ready_path):
+                Path(ready_path).touch()
+            def poll(self):
+                return None
+            def wait(self, timeout=None):
+                return -9
+
+        launcher = session.Launcher(
+            {'HOME': str(m.home), 'PATH': '/usr/bin'}, m.home, 1000, m.runtime,
+            exists=m.exists, run=m.run, execve=m.execve, cmdline=m.cmdline,
+            console_flag=m.flag, keyboard=m.etc / 'wros/keyboard.json',
+            debian_keyboard=m.etc / 'default/keyboard',
+            popen=lambda argv, env, stdin: CrashedAfterReadyProc(env['WROS_READY_FILE']),
+        )
+        self.assertEqual(launcher.start(), 0)
+        self.assertEqual(m.execs, [])
+        self.assertEqual(m.failures(), 0)
+
 
 class Keyboard(unittest.TestCase):
     def xkb(self, keyboard=None, debian=None):

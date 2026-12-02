@@ -73,5 +73,49 @@ pkgs.testers.runNixOSTest {
         time.sleep(1)
         assert wayland.succeed("pgrep -u writer -x sway | head -1").strip() == sway_pid
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
+
+    with subtest("Mid-session sway crash flushes recovery and returns to greetd without a second editor"):
+        # Type unsaved words into the open scene, then kill sway abruptly before autosave.
+        wayland.send_chars("CRASH_RECOVERY_MARKER_R11")
+        time.sleep(1)
+        wayland.succeed("pkill -KILL -u writer -x sway")
+        wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
+        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+        # Never start a second editor after a mid-session crash.
+        wayland.fail("pgrep -u writer -x grimoire")
+        # The unsaved marker must be flushed to the project or recovery file on disk.
+        wayland.succeed("grep -rn 'CRASH_RECOVERY_MARKER_R11' /home/writer")
+
+    with subtest("Forced writing-sway startup failure falls back to console and latches after two failures"):
+        wayland.succeed("mkdir -p /run/systemd/system/greetd.service.d")
+        wayland.succeed(
+            "printf '[Service]\nEnvironment=WLR_BACKENDS=invalid_test_backend\n' "
+            "> /run/systemd/system/greetd.service.d/99-fail-sway.conf"
+        )
+        wayland.succeed("systemctl daemon-reload")
+        wayland.succeed("systemctl restart greetd.service")
+
+        for expected_count in (1, 2):
+            wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+            time.sleep(2)
+            wayland.send_chars("writer")
+            wayland.send_key("ret")
+            time.sleep(1)
+            wayland.send_chars("writer-secret-password")
+            wayland.send_key("ret")
+            wayland.wait_until_succeeds("pgrep -u writer -x grimoire", timeout=60)
+            wayland.fail("pgrep -u writer -x sway")
+            gpid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
+            genv = wayland.succeed(f"tr '\0' '\n' < /proc/{gpid}/environ")
+            assert "WROS_SESSION=console" in genv.splitlines(), genv
+            state = json.loads(wayland.succeed("cat /home/writer/.local/state/wros/session.json"))
+            assert state.get("backend") == "wayland" and state.get("failures") == expected_count, state
+            if expected_count == 1:
+                # End the first fallback console session cleanly so greetd returns for attempt 2.
+                wayland.succeed("pkill -TERM -u writer -x grimoire")
+                wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
+
+        wayland.succeed("rm -f /run/systemd/system/greetd.service.d/99-fail-sway.conf")
+        wayland.succeed("systemctl daemon-reload")
   '';
 }

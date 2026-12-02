@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import syslog
+import time
 
 GRIMOIRE = '/usr/bin/grimoire'
 CAGE = '/usr/bin/cage'
@@ -34,6 +36,9 @@ CONSOLE_THIS_BOOT = Path('/run/wros-session/console')
 CMDLINE = Path('/proc/cmdline')
 LIVE_MARKERS = (Path('/run/wros-live/session.json'), Path('/run/live/medium/live/filesystem.squashfs'), Path('/iso/nix-store.squashfs'))
 MAX_FAILURES = 2
+STARTUP_TIMEOUT_SEC = 20.0
+POLL_INTERVAL_SEC = 0.1
+TERM_GRACE_SEC = 3.0
 LIMIT = 65536
 
 # WrOS layout name -> XKB variant of the us layout, as wros-keyboard's installer mapping.
@@ -120,7 +125,9 @@ class Launcher:
 
     def __init__(self, environ, home, uid, runtime_dir, exists=os.path.exists, run=subprocess.run,
                  execve=os.execve, cmdline=CMDLINE, console_flag=CONSOLE_THIS_BOOT,
-                 keyboard=KEYBOARD, debian_keyboard=DEBIAN_KEYBOARD, tty=None, login_console=False):
+                 keyboard=KEYBOARD, debian_keyboard=DEBIAN_KEYBOARD, tty=None, login_console=False,
+                 popen=None, startup_timeout=STARTUP_TIMEOUT_SEC, poll_interval=POLL_INTERVAL_SEC,
+                 monotonic=time.monotonic, sleep=time.sleep):
         self.environ, self.home, self.uid = environ, Path(home), uid
         self.runtime_dir = Path(runtime_dir) if runtime_dir else None
         self.exists, self.run, self.execve = exists, run, execve
@@ -128,6 +135,11 @@ class Launcher:
         self.keyboard, self.debian_keyboard, self.tty = keyboard, debian_keyboard, tty
         # The login screen's session switcher asked for the console, for this login only.
         self.login_console = login_console
+        self.popen = popen
+        self.startup_timeout = startup_timeout
+        self.poll_interval = poll_interval
+        self.monotonic = monotonic
+        self.sleep = sleep
 
     @property
     def settings_path(self):
@@ -240,12 +252,50 @@ class Launcher:
             cage = PACKAGED_CAGE if self.exists(PACKAGED_CAGE) else CAGE
             command = [cage, '-s', '--', *client]
         try:
+            if kind == 'wayland' and (self.popen is not None or self.run is subprocess.run):
+                return self._run_bounded_compositor(command, env, ready)
             self.run(command, env=env, stdin=subprocess.DEVNULL, check=False)
         except OSError:
             return False
         finally:
             self.display_handoff('finish-compositor')
-        return ready.exists()
+        return ready.exists() and not ready.is_symlink()
+
+    def _run_bounded_compositor(self, command, env, ready):
+        popen = self.popen or subprocess.Popen
+        proc = popen(command, env=env, stdin=subprocess.DEVNULL)
+        deadline = self.monotonic() + self.startup_timeout
+        drawn = False
+        while True:
+            if ready.exists() and not ready.is_symlink():
+                drawn = True
+                break
+            if proc.poll() is not None:
+                drawn = ready.exists() and not ready.is_symlink()
+                break
+            if self.monotonic() >= deadline:
+                log(f'WROS_SESSION sway did not draw a first frame within {self.startup_timeout:.0f}s; terminating')
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=TERM_GRACE_SEC)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=TERM_GRACE_SEC)
+                    except subprocess.TimeoutExpired:
+                        pass
+                return False
+            self.sleep(self.poll_interval)
+        if drawn:
+            proc.wait()
+            return True
+        return False
 
     def stock_cage_without_gamma(self):
         if self.exists(PACKAGED_CAGE):
@@ -305,6 +355,10 @@ class Launcher:
 
 
 def log(message):
+    try:
+        syslog.syslog(syslog.LOG_INFO, f'wros-session: {message}')
+    except OSError:
+        pass
     try:
         subprocess.run([LOGGER, '-t', 'wros-session', message], check=False,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
