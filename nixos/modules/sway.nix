@@ -27,8 +27,8 @@ let
     mkdir -p "$out/libexec"
     install -m 755 ${wrosRoot + "/nixos/scripts/wros-greeter-session"} "$out/libexec/wros-greeter-session"
     substituteInPlace "$out/libexec/wros-greeter-session" \
-      --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway" \
       --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg" \
+      --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway" \
       --replace-fail "/usr/bin/wros-greeter" "${wrosPkgs.wros-greeter}/bin/wros-greeter"
   '';
 in
