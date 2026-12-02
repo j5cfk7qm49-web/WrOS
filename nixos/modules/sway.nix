@@ -18,9 +18,17 @@ let
     for_window [app_id="wros.greeter"] fullscreen enable
     exec "${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
   '';
+  wrosSessionLock = pkgs.runCommand "wros-session-lock" { } ''
+    mkdir -p "$out/libexec"
+    install -m 755 ${wrosRoot + "/nixos/scripts/wros-session-lock"} "$out/libexec/wros-session-lock"
+    substituteInPlace "$out/libexec/wros-session-lock" \
+      --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
+      --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg"
+  '';
   swayWritingConf = ''
     include /etc/wros/sway-base.conf
     for_window [app_id="wros.grimoire"] fullscreen enable
+    exec "${pkgs.swayidle}/bin/swayidle -w before-sleep '${wrosSessionLock}/libexec/wros-session-lock --suspend'"
     exec "/run/current-system/sw/bin/grimoire; ${pkgs.sway}/bin/swaymsg exit"
   '';
   wrosGreeterSession = pkgs.runCommand "wros-greeter-session" { } ''
@@ -49,7 +57,7 @@ in
     programs.sway = {
       enable = true;
       wrapperFeatures.gtk = false;
-      extraPackages = [ ];
+      extraPackages = [ pkgs.swaylock pkgs.swayidle ];
       extraSessionCommands = "";
     };
 
@@ -67,5 +75,7 @@ in
       mode = "0444";
       text = swayWritingConf;
     };
+
+    environment.systemPackages = [ wrosSessionLock ];
   };
 }

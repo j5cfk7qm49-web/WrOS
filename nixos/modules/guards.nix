@@ -48,6 +48,7 @@ in
   # used with the upstream spelling. nixos/pkgs/helpers.nix applies the same rewrite to the
   # copy of this text that wros-lock compares /etc/pam.d/vlock against.
   environment.etc."pam.d/vlock".text = lib.mkForce (nixPam (wrosRoot + "/os/config/vlock.pam"));
+  environment.etc."pam.d/swaylock".text = lib.mkForce (nixPam (wrosRoot + "/os/config/vlock.pam"));
   environment.etc."pam.d/wros-recovery".text = lib.mkForce (nixPam (wrosRoot + "/os/config/wros-recovery.pam"));
   environment.etc."pam.d/common-auth".text = ''
     auth required ${pkgs.linux-pam}/lib/security/pam_unix.so nullok
