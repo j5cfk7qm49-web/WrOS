@@ -13,6 +13,7 @@ of the Debian-Installer launcher script). Preserves all supervisor security inva
 """
 import ctypes
 import fcntl
+import grp
 import hashlib
 import json
 import os
@@ -37,6 +38,7 @@ KDSETMODE, KD_TEXT = 0x4B3A, 0x00
 KDSKBMODE, K_UNICODE = 0x4B45, 0x03
 USER, UID, GID, HOME = 'wros-live', 1000, 1000, '/home/wros-live'
 FRONTEND_USER = '_wros-installer'
+WAYLAND_DRM_GROUPS = ('video', 'render')
 UNIT = 'wros-installer-session'
 RUN_DIR = Path('/run/wros-installer')
 FRONTEND_DIR = RUN_DIR / 'frontend'
@@ -928,6 +930,19 @@ def start_console_frontend(account):
     return frontend, fd
 
 
+def wayland_frontend_groups(account, *, getgrnam=grp.getgrnam):
+    """Supplementary GIDs for tty7 installer sway: strictly video/render when account belongs."""
+    gids = []
+    for name in WAYLAND_DRM_GROUPS:
+        try:
+            entry = getgrnam(name)
+        except KeyError:
+            continue
+        if account.pw_name in entry.gr_mem and entry.gr_gid != account.pw_gid:
+            gids.append(entry.gr_gid)
+    return gids
+
+
 def start_wayland_frontend(
     account,
     *,
@@ -966,11 +981,13 @@ def start_wayland_frontend(
             os.chmod('/dev/tty7', 0o600)
             tty = tty_open()
 
+        drm_groups = wayland_frontend_groups(account)
+
         def sway_setup():
             os.setsid()
             if tty is not None:
                 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-            os.setgroups([])
+            os.setgroups(drm_groups)
             os.setgid(account.pw_gid)
             os.setuid(account.pw_uid)
 

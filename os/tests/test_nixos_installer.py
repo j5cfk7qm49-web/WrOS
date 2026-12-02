@@ -290,6 +290,30 @@ class Session(unittest.TestCase):
             self.assertEqual(chosen, ('console-proc', 77))
             self.assertEqual(console_started, ['_wros-installer'])
 
+    def test_wayland_frontend_groups_keeps_only_video_and_render(self):
+        account = type('Acct', (), {
+            'pw_uid': 998, 'pw_gid': 998, 'pw_dir': '/var/empty', 'pw_name': '_wros-installer',
+        })()
+        groups = {
+            'video': type('Grp', (), {'gr_gid': 26, 'gr_mem': ['wros-live', '_wros-installer']})(),
+            'render': type('Grp', (), {'gr_gid': 303, 'gr_mem': ['_wros-installer']})(),
+            'wheel': type('Grp', (), {'gr_gid': 1, 'gr_mem': ['_wros-installer']})(),
+            'input': type('Grp', (), {'gr_gid': 104, 'gr_mem': ['_wros-installer']})(),
+        }
+        gids = session.wayland_frontend_groups(account, getgrnam=lambda n: groups[n])
+        self.assertEqual(gids, [26, 303])
+
+        # Missing render group or non-member is skipped cleanly without failing.
+        partial = {'video': type('Grp', (), {'gr_gid': 26, 'gr_mem': ['wros-live']})()}
+        self.assertEqual(session.wayland_frontend_groups(account, getgrnam=lambda n: partial[n]), [])
+
+        # Console frontend keeps os.setgroups([]), while live.nix gates extraGroups behind wros.wayland.enable.
+        source = (ROOT / 'nixos/scripts/wros-install-session').read_text()
+        console_block = source.split('def start_console_frontend(', 1)[1].split('def wayland_frontend_groups(', 1)[0]
+        self.assertIn('os.setgroups([])', console_block)
+        live_nix = (ROOT / 'nixos/modules/live.nix').read_text()
+        self.assertIn('extraGroups = lib.mkIf config.wros.wayland.enable [ "video" "render" ];', live_nix)
+
     def test_the_backend_log_goes_to_the_journal(self):
         source = (ROOT / 'nixos/scripts/wros-install-session').read_text()
         block = source.split('backend = subprocess.Popen(', 1)[1].split('start_new_session', 1)[0]

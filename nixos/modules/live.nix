@@ -171,6 +171,9 @@ in
   users.users._wros-installer = {
     isSystemUser = true;
     group = "_wros-installer";
+    # Behind wros.wayland.enable, grant _wros-installer only video/render so tty7 sway's
+    # EGL/GBM renderer can open /dev/dri/card0 and /dev/dri/renderD128 directly.
+    extraGroups = lib.mkIf config.wros.wayland.enable [ "video" "render" ];
     home = "/var/empty";
     shell = "${pkgs.shadow}/bin/nologin";
     hashedPassword = "!";
