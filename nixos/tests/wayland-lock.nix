@@ -97,7 +97,7 @@ pkgs.testers.runNixOSTest {
         assert "pam_succeed_if.so" in pam and "common-auth" in pam, pam
         writing_conf = wayland.succeed("cat /etc/wros/sway-writing.conf")
         assert "swayidle -w before-sleep" in writing_conf, writing_conf
-        wayland.fail("/run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.fail("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
 
     with subtest("Grimoire locks with themed swaylock, blocks input, rejects wrong password, unlocks on right password"):
         grimoire_pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
@@ -110,7 +110,7 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=30))
         wayland.succeed("test -f /home/writer/.local/state/wros/swaylock/config")
         wayland.succeed("test -s /home/writer/.local/state/wros/swaylock/bg.png")
-        wayland.succeed("/run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.succeed("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
 
         locker_pid = wayland.succeed("pgrep -u writer -x swaylock | head -1").strip()
         time.sleep(1)
@@ -126,7 +126,7 @@ pkgs.testers.runNixOSTest {
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
-        wayland.fail("/run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.fail("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
 
     with subtest("Killing swaylock restarts it under supervision without unlocking"):
         time.sleep(2)
@@ -149,7 +149,7 @@ pkgs.testers.runNixOSTest {
                 timeout=30,
             ),
         )
-        wayland.succeed("/run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.succeed("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
 
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-restart-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))
@@ -171,7 +171,7 @@ pkgs.testers.runNixOSTest {
         )
         wayland.succeed(cmd)
         wait_or_dump(wayland, "swaylock-suspend", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=15))
-        wayland.succeed("/run/current-system/sw/libexec/wros-lock assert-suspend")
+        wayland.succeed("systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend")
 
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-suspend-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))

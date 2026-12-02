@@ -401,3 +401,14 @@ class ConsoleLockBoundary(unittest.TestCase):
             self.assertEqual(module.worker('1000', '42', '1234', sleep=True), 1)
         self.assertEqual(journal.getvalue(),
                          'WrOS console lock: checking the logind session: command exited with status 2\n')
+
+    def test_refused_assert_suspend_does_not_print_client_close_message(self):
+        script = str(ROOT / 'os/scripts/wros-lock')
+        result = module.subprocess.run(
+            [module.sys.executable, script, 'assert-suspend'],
+            stdin=module.subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('the writing session will close safely', result.stderr)

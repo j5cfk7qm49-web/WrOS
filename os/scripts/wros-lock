@@ -592,6 +592,7 @@ def main():
 
 
 if __name__ == '__main__':
+    service_role = len(sys.argv) > 1 and sys.argv[1] in ('worker', 'cleanup', 'assert-suspend')
     try:
         result = main()
     except LockRefused as error:
@@ -599,6 +600,6 @@ if __name__ == '__main__':
         result = 1
     except Exception:
         result = 1
-    if result:
+    if result and not service_role:
         print('WrOS console lock unavailable; the writing session will close safely.', file=sys.stderr)
     raise SystemExit(result)
