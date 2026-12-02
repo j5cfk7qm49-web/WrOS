@@ -129,6 +129,9 @@ pkgs.testers.runNixOSTest {
             assert expected in idle_conf, (expected, idle_conf)
         timeout_600_lines = [line for line in idle_conf.splitlines() if line.strip().startswith("timeout 600")]
         assert timeout_600_lines and "--suspend" not in timeout_600_lines[0], idle_conf
+        # swayidle -w blocks on every command: the idle lock must go through sway, or swayidle
+        # cannot run resume while the screen is locked.
+        assert "swaymsg exec" in timeout_600_lines[0], idle_conf
         wayland.succeed("grep -q 'IdleAction=ignore' /etc/systemd/logind.conf /etc/systemd/logind.conf.d/*.conf 2>/dev/null")
 
         # Missing swaylock must refuse both assert-suspend and systemd-suspend.service.
@@ -244,7 +247,7 @@ pkgs.testers.runNixOSTest {
             "exec ${pkgs.swayidle}/bin/swayidle -w "
             "timeout 2 '${pkgs.sway}/bin/swaymsg \"output * power off\"' "
             "resume '/run/current-system/sw/libexec/wros-outputs-on' "
-            "timeout 4 /run/current-system/sw/libexec/wros-session-lock "
+            "timeout 4 '${pkgs.sway}/bin/swaymsg exec /run/current-system/sw/libexec/wros-session-lock' "
             "</dev/null >/dev/null 2>&1\n"
         )
         wayland.succeed(

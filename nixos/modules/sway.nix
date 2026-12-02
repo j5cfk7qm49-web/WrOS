@@ -39,8 +39,11 @@ let
     # supervised lock after ${toString idleLockSec}s, confirm swaylock before sleep,
     # and power outputs back on after resume.
     # Logind keeps os/config/60-wros-power-guard.conf (IdleAction=ignore; no auto-suspend).
+    # swayidle -w waits for every command, and the idle lock's supervisor runs until unlock, so
+    # it is started through sway (still in the writer's session) and swayidle stays free to run
+    # resume: a key press must light the screen while it is locked.
     timeout ${toString idleScreenOffSec} '${pkgs.sway}/bin/swaymsg "output * power off"' resume '${wrosOutputsOn}/libexec/wros-outputs-on'
-    timeout ${toString idleLockSec} '${wrosSessionLock}/libexec/wros-session-lock'
+    timeout ${toString idleLockSec} '${pkgs.sway}/bin/swaymsg exec ${wrosSessionLock}/libexec/wros-session-lock'
     before-sleep '${wrosSessionLock}/libexec/wros-session-lock --suspend'
     after-resume '${wrosOutputsOn}/libexec/wros-outputs-on'
   '';
