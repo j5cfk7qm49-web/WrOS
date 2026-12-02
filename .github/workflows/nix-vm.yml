@@ -1,0 +1,113 @@
+name: nix-vm
+
+# The KVM VM tests (nixos/tests/*.nix, each one flake check), one runner per test so they run side
+# by side. A first job builds the WrOS packages and the installed system once and pushes them to
+# the public `wros` Cachix cache, so the test runners download them instead of each rebuilding.
+# The cache only speeds CI up: releases build in local qualification and are signed with the WrOS
+# release key, and nothing that ships trusts it.
+#
+# Run it from the Actions tab (workflow_dispatch) with a space-separated list of checks, or push a
+# branch named ci/vm-* to run the default list. `nix build .#checks.x86_64-linux.<name>` runs the
+# same test locally.
+
+on:
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: VM checks to run, separated by spaces
+        required: true
+        default: wayland-greeter
+  push:
+    branches: ['ci/vm-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEFAULT_CHECKS: wayland-greeter
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Turn the requested checks into a matrix
+        id: plan
+        env:
+          REQUESTED: ${{ inputs.checks }}
+        run: |
+          set -eu
+          list=${REQUESTED:-$DEFAULT_CHECKS}
+          json='['
+          for c in $list; do
+            # Check names are flake attributes: refuse anything else before it reaches a command.
+            case $c in *[!A-Za-z0-9_-]*|'') echo "bad check name: $c" >&2; exit 1 ;; esac
+            json="$json\"$c\","
+          done
+          echo "checks=${json%,}]" >> "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: cachix/cachix-action@v17
+        with:
+          name: wros
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build the WrOS packages and the installed system once, for every test runner
+        run: |
+          nix build -L .#grimoire .#wros-greeter .#wros-boot .#wros-installer .#wros-branding
+          nix build -L .#nixosConfigurations.wros.config.system.build.toplevel
+
+  vm:
+    needs: warm
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.warm.outputs.checks) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Free disk space (the runner keeps about 14 GB free; a test needs more)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Let the Nix build users open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@v17
+        with:
+          name: wros
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: nix build .#checks.x86_64-linux.${{ matrix.check }}
+        shell: bash
+        run: |
+          set -o pipefail
+          nix build -L .#checks.x86_64-linux.${{ matrix.check }} 2>&1 | tee vm-${{ matrix.check }}.log
+      - name: Keep the test log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vm-${{ matrix.check }}-log
+          path: vm-${{ matrix.check }}.log
+          retention-days: 14
