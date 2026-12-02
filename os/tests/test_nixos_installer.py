@@ -137,6 +137,117 @@ class Session(unittest.TestCase):
                 200, 1000, proc_root=proc, compositors=(sway_bin,),
                 session_lookup=lambda pid: 'c1', trust_check=noop_trust))
 
+    def test_frontend_socket_accepts_expected_peer_and_refuses_wrong_uid(self):
+        import socket as pysock
+        uid, gid = os.geteuid(), os.getegid()
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = Path(tmp) / 'frontend'
+            session.prepare_frontend_dir(fdir, uid, gid, chown=lambda *a: None)
+            sock_path = fdir / 'debconf.sock'
+            listener = session.bind_frontend_socket(sock_path, uid, gid, chown=lambda *a: None)
+            try:
+                client1 = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+                client1.connect(str(sock_path))
+                try:
+                    conn = session.accept_frontend_peer(listener, uid, gid, timeout=1.0)
+                    self.assertIsNotNone(conn)
+                    conn.close()
+                finally:
+                    client1.close()
+
+                client2 = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+                client2.connect(str(sock_path))
+                try:
+                    with self.assertRaises(ValueError):
+                        session.accept_frontend_peer(listener, uid + 1, gid, timeout=1.0)
+                finally:
+                    client2.close()
+            finally:
+                listener.close()
+
+    def test_frontend_dir_and_socket_permissions_and_refuses_symlinks(self):
+        uid, gid = os.geteuid(), os.getegid()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fdir = root / 'frontend'
+            session.prepare_frontend_dir(fdir, uid, gid, chown=lambda *a: None)
+            self.assertEqual(stat.S_IMODE(fdir.lstat().st_mode), 0o700)
+
+            sock_path = fdir / 'debconf.sock'
+            listener = session.bind_frontend_socket(sock_path, uid, gid, chown=lambda *a: None)
+            try:
+                self.assertEqual(stat.S_IMODE(sock_path.lstat().st_mode), 0o600)
+            finally:
+                listener.close()
+
+            # Pre-existing symlink at frontend dir must be refused.
+            real_target = root / 'real'
+            real_target.mkdir()
+            sym_dir = root / 'sym-frontend'
+            sym_dir.symlink_to(real_target)
+            with self.assertRaises(ValueError):
+                session.prepare_frontend_dir(sym_dir, uid, gid, chown=lambda *a: None)
+
+            # Pre-existing symlink at socket path must be refused.
+            sock_path.unlink()
+            sock_path.symlink_to(root / 'elsewhere')
+            with self.assertRaises(ValueError):
+                session.bind_frontend_socket(sock_path, uid, gid, chown=lambda *a: None)
+
+    def test_wayland_installer_falls_back_to_console_on_sway_timeout(self):
+        uid, gid = os.geteuid(), os.getegid()
+        account = type('Acct', (), {
+            'pw_uid': uid, 'pw_gid': gid, 'pw_dir': '/var/empty', 'pw_name': '_wros-installer',
+        })()
+        stopped = []
+        restored = []
+        console_started = []
+
+        class FakeSway:
+            pid = 42424
+            def poll(self):
+                return None
+
+        now = [0.0]
+        def fake_clock():
+            return now[0]
+        def fake_accept(listener, expected_uid, expected_gid, timeout=0.05):
+            now[0] += timeout
+            return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = Path(tmp) / 'frontend'
+            res = session.start_wayland_frontend(
+                account,
+                frontend_dir=fdir,
+                sock_path=fdir / 'debconf.sock',
+                ready_path=fdir / 'ready',
+                exit_code_path=fdir / 'exit-code',
+                startup_timeout=0.2,
+                popen=lambda *a, **kw: FakeSway(),
+                chown=lambda *a: None,
+                chvt=lambda: None,
+                tty_open=None,
+                restore_console=lambda: restored.append(True),
+                stop_pg=lambda proc: stopped.append(proc.pid),
+                accept_peer=fake_accept,
+                clock=fake_clock,
+                sleep=lambda dt: now.__setitem__(0, now[0] + dt),
+            )
+            self.assertIsNone(res)
+            self.assertEqual(stopped, [42424])
+            self.assertEqual(restored, [True])
+
+            # start_frontend must fall back to console installer when Wayland returns None.
+            chosen = session.start_frontend(
+                account,
+                wayland_available=lambda: True,
+                start_wayland=lambda acct: None,
+                start_console=lambda acct: console_started.append(acct.pw_name) or ('console-proc', 77),
+            )
+            self.assertEqual(chosen, ('console-proc', 77))
+            self.assertEqual(console_started, ['_wros-installer'])
+
     def test_the_backend_log_goes_to_the_journal(self):
         source = (ROOT / 'nixos/scripts/wros-install-session').read_text()
         block = source.split('backend = subprocess.Popen(', 1)[1].split('start_new_session', 1)[0]

@@ -33,10 +33,19 @@ import termios
 import time
 
 VT_GETMODE, VT_GETSTATE = 0x5601, 0x5603
+KDSETMODE, KD_TEXT = 0x4B3A, 0x00
+KDSKBMODE, K_UNICODE = 0x4B45, 0x03
 USER, UID, GID, HOME = 'wros-live', 1000, 1000, '/home/wros-live'
 FRONTEND_USER = '_wros-installer'
 UNIT = 'wros-installer-session'
 RUN_DIR = Path('/run/wros-installer')
+FRONTEND_DIR = RUN_DIR / 'frontend'
+FRONTEND_SOCKET = FRONTEND_DIR / 'debconf.sock'
+FRONTEND_READY = FRONTEND_DIR / 'ready'
+FRONTEND_EXIT_CODE = FRONTEND_DIR / 'exit-code'
+SWAY_INSTALLER_CONFIG = Path('/etc/wros/sway-installer.conf')
+SEATD_SOCKET = Path('/run/seatd.sock')
+FRONTEND_STARTUP_TIMEOUT = 15.0
 LIVE_DIR = Path('/run/wros-live')
 NIX_LIVE_SQUASHFS = Path('/iso/nix-store.squashfs')
 TARGET_ROOT = RUN_DIR / 'target'
@@ -694,6 +703,333 @@ def caller_still_owned(baseline):
         return False
 
 
+
+def restore_tty_console(tty_path='/dev/tty7'):
+    """Reset tty7 back to text + unicode keyboard mode after a failed compositor."""
+    try:
+        fd = os.open(str(tty_path), os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+    except OSError:
+        return
+    try:
+        for request, value in ((KDSETMODE, KD_TEXT), (KDSKBMODE, K_UNICODE)):
+            try:
+                fcntl.ioctl(fd, request, value)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
+
+
+def prepare_frontend_dir(path, uid, gid, chown=os.chown):
+    """Create or reuse a private 0700 directory owned by _wros-installer; refuse symlinks."""
+    path = Path(path)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        path.mkdir(mode=0o700)
+        info = path.lstat()
+    require(not stat.S_ISLNK(info.st_mode) and stat.S_ISDIR(info.st_mode),
+            f'refusing symlink or non-directory frontend path: {path}')
+    chown(path, uid, gid)
+    os.chmod(path, 0o700)
+    for name in ('debconf.sock', 'ready', 'exit-code'):
+        stale = path / name
+        try:
+            st = stale.lstat()
+        except FileNotFoundError:
+            continue
+        require(not stat.S_ISDIR(st.st_mode), f'unexpected directory in frontend dir: {stale}')
+        stale.unlink(missing_ok=True)
+    return path
+
+
+def bind_frontend_socket(sock_path, uid, gid, chown=os.chown):
+    """Bind a private 0600 AF_UNIX debconf socket inside a 0700 dir; refuse symlinks."""
+    sock_path = Path(sock_path)
+    parent_info = sock_path.parent.lstat()
+    require(
+        not stat.S_ISLNK(parent_info.st_mode)
+        and stat.S_ISDIR(parent_info.st_mode)
+        and (parent_info.st_mode & 0o077) == 0,
+        f'untrusted frontend socket directory: {sock_path.parent}',
+    )
+    try:
+        existing = sock_path.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        require(not stat.S_ISLNK(existing.st_mode) and not stat.S_ISDIR(existing.st_mode),
+                f'refusing symlink or directory at frontend socket: {sock_path}')
+        sock_path.unlink()
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(str(sock_path))
+        chown(sock_path, uid, gid)
+        os.chmod(sock_path, 0o600)
+        listener.listen(1)
+    except Exception:
+        listener.close()
+        raise
+    return listener
+
+
+def peer_credentials(conn):
+    raw = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    return struct.unpack('3i', raw)
+
+
+def accept_frontend_peer(listener, expected_uid, expected_gid, timeout=0.05):
+    """Accept one frontend connection and verify its UID/GID via SO_PEERCRED."""
+    ready, _, _ = select.select([listener], [], [], timeout)
+    if not ready:
+        return None
+    conn, _ = listener.accept()
+    try:
+        _, peer_uid, peer_gid = peer_credentials(conn)
+        if peer_uid != expected_uid or peer_gid != expected_gid:
+            raise ValueError(f'untrusted installer frontend peer uid={peer_uid} gid={peer_gid}')
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
+def _ready_file_present(path, expected_uid):
+    try:
+        info = Path(path).lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == expected_uid
+
+
+def _read_frontend_exit_code(path, expected_uid):
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid or info.st_size > 16:
+            return None
+        text = os.read(fd, 16).decode('ascii', errors='strict').strip()
+        if text.isdigit():
+            code = int(text)
+            if 0 <= code <= 255:
+                return code
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    return None
+
+
+class _WaylandFrontendProc:
+    """Wrap sway Popen so poll() reports wros-installer's saved exit code (preserving cancel=2)."""
+
+    def __init__(self, proc, exit_code_path, expected_uid):
+        self._proc = proc
+        self._exit_code_path = Path(exit_code_path)
+        self._expected_uid = expected_uid
+        self.pid = proc.pid
+
+    def poll(self):
+        code = self._proc.poll()
+        if code is None:
+            return None
+        saved = _read_frontend_exit_code(self._exit_code_path, self._expected_uid)
+        return code if saved is None else saved
+
+    def terminate(self):
+        return self._proc.terminate()
+
+    def kill(self):
+        return self._proc.kill()
+
+    def wait(self, timeout=None):
+        return self._proc.wait(timeout=timeout)
+
+
+def wayland_installer_available():
+    return (
+        SWAY_BIN.is_file()
+        and SWAY_INSTALLER_CONFIG.is_file()
+        and SEATD_SOCKET.is_socket()
+    )
+
+
+def _cleanup_frontend_files(frontend_dir=FRONTEND_DIR):
+    frontend_dir = Path(frontend_dir)
+    try:
+        info = frontend_dir.lstat()
+    except OSError:
+        return
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return
+    for name in ('debconf.sock', 'ready', 'exit-code'):
+        path = frontend_dir / name
+        try:
+            st = path.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            path.unlink(missing_ok=True)
+
+
+def start_console_frontend(account):
+    frontend_socket, backend_socket = socket.socketpair()
+    os.chown('/dev/tty7', account.pw_uid, account.pw_gid)
+    os.chmod('/dev/tty7', 0o600)
+    tty = os.open('/dev/tty7', os.O_RDWR | os.O_NOCTTY)
+
+    def frontend_setup():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        os.setgroups([])
+        os.setgid(account.pw_gid)
+        os.setuid(account.pw_uid)
+
+    fd = fcntl.fcntl(backend_socket.fileno(), fcntl.F_DUPFD_CLOEXEC, 64)
+    backend_socket.close()
+    frontend = subprocess.Popen(
+        [str(FRONTEND), '--frontend-fd', str(frontend_socket.fileno())],
+        stdin=tty,
+        stdout=tty,
+        stderr=tty,
+        pass_fds=(frontend_socket.fileno(),),
+        preexec_fn=frontend_setup,
+        env={
+            'PATH': ENV['PATH'],
+            'TERM': 'linux',
+            'HOME': account.pw_dir,
+            'USER': account.pw_name,
+            'LANG': 'C.UTF-8',
+        },
+        cwd='/',
+    )
+    frontend_socket.close()
+    os.close(tty)
+    command('chvt', '7')
+    return frontend, fd
+
+
+def start_wayland_frontend(
+    account,
+    *,
+    frontend_dir=FRONTEND_DIR,
+    sock_path=FRONTEND_SOCKET,
+    ready_path=FRONTEND_READY,
+    exit_code_path=FRONTEND_EXIT_CODE,
+    sway_bin=SWAY_BIN,
+    sway_config=SWAY_INSTALLER_CONFIG,
+    startup_timeout=FRONTEND_STARTUP_TIMEOUT,
+    popen=subprocess.Popen,
+    chown=os.chown,
+    chvt=lambda: command('chvt', '7'),
+    tty_open=lambda: os.open('/dev/tty7', os.O_RDWR | os.O_NOCTTY),
+    restore_console=restore_tty_console,
+    stop_pg=stop_process_group,
+    accept_peer=accept_frontend_peer,
+    clock=time.monotonic,
+    sleep=time.sleep,
+):
+    """Launch kiosk sway on tty7 as _wros-installer with seatd and SO_PEERCRED debconf socket.
+
+    Returns (frontend_proc, backend_fd) on success, or None if tty7 sway fails to connect and
+    commit its first frame before startup_timeout (after cleaning up and resetting tty7).
+    """
+    prepare_frontend_dir(frontend_dir, account.pw_uid, account.pw_gid, chown=chown)
+    listener = bind_frontend_socket(sock_path, account.pw_uid, account.pw_gid, chown=chown)
+    peer = None
+    sway = None
+    tty = None
+    try:
+        if tty_open is not None:
+            chown('/dev/tty7', account.pw_uid, account.pw_gid)
+            os.chmod('/dev/tty7', 0o600)
+            tty = tty_open()
+
+        def sway_setup():
+            os.setsid()
+            if tty is not None:
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            os.setgroups([])
+            os.setgid(account.pw_gid)
+            os.setuid(account.pw_uid)
+
+        chvt()
+        sway_env = {
+            'PATH': ENV['PATH'],
+            'HOME': account.pw_dir,
+            'USER': account.pw_name,
+            'LANG': 'C.UTF-8',
+            'XDG_RUNTIME_DIR': str(frontend_dir),
+            'XDG_SESSION_TYPE': 'wayland',
+            'XDG_CURRENT_DESKTOP': 'sway',
+            'XDG_VTNR': '7',
+            'LIBSEAT_BACKEND': 'seatd',
+            'WLR_NO_HARDWARE_CURSORS': '1',
+            'WROS_INSTALLER_READY_FILE': str(ready_path),
+        }
+        sway = popen(
+            [str(sway_bin), '--unsupported-gpu', '--config', str(sway_config)],
+            stdin=tty if tty is not None else subprocess.DEVNULL,
+            stdout=tty if tty is not None else subprocess.DEVNULL,
+            stderr=None,
+            preexec_fn=sway_setup if tty is not None else None,
+            env=sway_env,
+            cwd='/',
+        )
+        if tty is not None:
+            os.close(tty)
+            tty = None
+
+        deadline = clock() + startup_timeout
+        while clock() < deadline:
+            if sway.poll() is not None:
+                raise RuntimeError(f'tty7 sway exited before ready (code {sway.poll()})')
+            if peer is None:
+                peer = accept_peer(listener, account.pw_uid, account.pw_gid, timeout=0.05)
+            else:
+                sleep(0.05)
+            if peer is not None and _ready_file_present(ready_path, account.pw_uid):
+                listener.close()
+                listener = None
+                fd = fcntl.fcntl(peer.fileno(), fcntl.F_DUPFD_CLOEXEC, 64)
+                peer.close()
+                peer = None
+                return _WaylandFrontendProc(sway, exit_code_path, account.pw_uid), fd
+        raise TimeoutError(f'tty7 sway did not draw a first frame within {startup_timeout:.0f}s')
+    except Exception as exc:
+        print(
+            f'wros-install-session: tty7 Wayland installer unavailable ({exc}); '
+            'falling back to console installer on tty7',
+            file=sys.stderr,
+            flush=True,
+        )
+        if tty is not None:
+            os.close(tty)
+        if peer is not None:
+            peer.close()
+        if listener is not None:
+            listener.close()
+        if sway is not None:
+            stop_pg(sway)
+        _cleanup_frontend_files(frontend_dir)
+        restore_console()
+        return None
+
+
+def start_frontend(account, *, wayland_available=None, start_wayland=None, start_console=None):
+    wayland_available = wayland_installer_available if wayland_available is None else wayland_available
+    start_wayland = start_wayland_frontend if start_wayland is None else start_wayland
+    start_console = start_console_frontend if start_console is None else start_console
+    if wayland_available():
+        started = start_wayland(account)
+        if started is not None:
+            return started
+    return start_console(account)
+
+
 def worker(uid, parent, started):
     secure_process()
     uid, parent = int(uid), int(parent)
@@ -712,33 +1048,7 @@ def worker(uid, parent, started):
         require(birth(parent) == started, 'caller process changed before worker startup')
         account = pwd.getpwnam(FRONTEND_USER)
         require(0 < account.pw_uid < UID and 0 < account.pw_gid < GID, 'isolated frontend UID/GID required')
-        frontend_socket, backend_socket = socket.socketpair()
-        os.chown('/dev/tty7', account.pw_uid, account.pw_gid)
-        os.chmod('/dev/tty7', 0o600)
-        tty = os.open('/dev/tty7', os.O_RDWR | os.O_NOCTTY)
-
-        def frontend_setup():
-            os.setsid()
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-            os.setgroups([])
-            os.setgid(account.pw_gid)
-            os.setuid(account.pw_uid)
-
-        fd = fcntl.fcntl(backend_socket.fileno(), fcntl.F_DUPFD_CLOEXEC, 64)
-        backend_socket.close()
-        frontend = subprocess.Popen(
-            [str(FRONTEND), '--frontend-fd', str(frontend_socket.fileno())],
-            stdin=tty,
-            stdout=tty,
-            stderr=tty,
-            pass_fds=(frontend_socket.fileno(),),
-            preexec_fn=frontend_setup,
-            env={'PATH': ENV['PATH'], 'TERM': 'linux', 'HOME': account.pw_dir, 'USER': account.pw_name, 'LANG': 'C.UTF-8'},
-            cwd='/',
-        )
-        frontend_socket.close()
-        os.close(tty)
-        command('chvt', '7')
+        frontend, fd = start_frontend(account)
         backend = subprocess.Popen(
             [str(BACKEND)],
             stdin=subprocess.DEVNULL,
@@ -795,6 +1105,7 @@ def cleanup():
     if baseline_path.is_file():
         baseline = json.loads(baseline_path.read_bytes())
         host_cleanup = cleanup_target_stack(baseline, target_root=TARGET_ROOT)
+    _cleanup_frontend_files(FRONTEND_DIR)
     if Path('/dev/tty7').exists():
         os.chown('/dev/tty7', 0, 0)
         os.chmod('/dev/tty7', 0o600)
