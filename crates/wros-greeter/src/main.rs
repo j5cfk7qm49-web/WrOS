@@ -118,11 +118,8 @@ mod linux {
                 .open("/dev/tty")
                 .map_err(|_| "terminal initialization failed")?;
             enable_raw_mode().map_err(|_| "terminal initialization failed")?;
-            let screen = wros_graphics::Screen::new(
-                io::stdout(),
-                !wros_graphics::text_start(),
-                &tty,
-            );
+            let screen =
+                wros_graphics::Screen::new(io::stdout(), !wros_graphics::text_start(), &tty);
             if !screen.graphical() {
                 execute!(io::stdout(), EnterAlternateScreen)
                     .map_err(|_| "terminal initialization failed")?;

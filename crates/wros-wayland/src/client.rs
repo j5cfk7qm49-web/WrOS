@@ -405,7 +405,10 @@ impl WaylandPresenter {
         config: WindowConfig,
         initial_pixels: PixelSize,
     ) -> io::Result<WindowId> {
-        let id = self.state.table.open_window(config.clone(), initial_pixels)?;
+        let id = self
+            .state
+            .table
+            .open_window(config.clone(), initial_pixels)?;
         let Some(compositor) = self.state.compositor.clone() else {
             self.state.table.close_window(id);
             return Err(io::Error::other("wl_compositor unavailable"));
@@ -471,10 +474,7 @@ impl WaylandPresenter {
     }
 
     pub fn is_configured(&self, id: WindowId) -> bool {
-        self.state
-            .live
-            .get(&id)
-            .is_some_and(|live| live.configured)
+        self.state.live.get(&id).is_some_and(|live| live.configured)
     }
 
     pub fn first_frame_committed(&self, id: WindowId) -> bool {
@@ -509,10 +509,7 @@ impl WaylandPresenter {
             return Ok(false);
         }
         let Some(pixels_size) = self.state.table.window(id).map(|slot| slot.pixels_size) else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "unknown window id",
-            ));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown window id"));
         };
         let Some(shm) = self.state.shm.clone() else {
             return Err(io::Error::other("wl_shm unavailable"));
@@ -564,10 +561,7 @@ impl WaylandPresenter {
             return Err(io::Error::other("SHM slot out of range"));
         };
         let Some(slot) = self.state.table.window_mut(id) else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "unknown window id",
-            ));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown window id"));
         };
         if !crate::shm::blit_pixels_xrgb8888(&slot.raster, pixels_size, dst) {
             slot.ring.release(buf_index);
@@ -612,9 +606,12 @@ impl WaylandPresenter {
                 ));
             }
             if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                guard
-                    .read()
-                    .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, format!("Wayland read failed: {err}")))?;
+                guard.read().map_err(|err| {
+                    io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        format!("Wayland read failed: {err}"),
+                    )
+                })?;
                 self.queue
                     .dispatch_pending(&mut self.state)
                     .map_err(|err| io::Error::other(format!("Wayland dispatch failed: {err}")))?;

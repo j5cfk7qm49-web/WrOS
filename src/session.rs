@@ -12,8 +12,12 @@ const FOOT: &str = wros_sys::paths::FOOT;
 
 /// True inside a native or compositor-backed graphical session.
 pub fn graphical() -> bool {
-    std::env::var_os("WROS_SESSION")
-        .is_some_and(|kind| matches!(kind.to_str(), Some("graphical" | "drm" | "wgpu" | "wayland")))
+    std::env::var_os("WROS_SESSION").is_some_and(|kind| {
+        matches!(
+            kind.to_str(),
+            Some("graphical" | "drm" | "wgpu" | "wayland")
+        )
+    })
 }
 
 pub fn native() -> bool {
@@ -25,7 +29,8 @@ pub fn wayland() -> bool {
 }
 
 pub fn composited() -> bool {
-    std::env::var_os("WROS_SESSION").is_some_and(|kind| matches!(kind.to_str(), Some("graphical" | "wgpu" | "wayland")))
+    std::env::var_os("WROS_SESSION")
+        .is_some_and(|kind| matches!(kind.to_str(), Some("graphical" | "wgpu" | "wayland")))
 }
 
 /// Native output is compiled in; the foot trial also needs its Debian packages.

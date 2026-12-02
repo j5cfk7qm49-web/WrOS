@@ -13,10 +13,10 @@ use std::collections::VecDeque;
 
 pub mod clock;
 pub mod grimoire_theme;
-pub mod swaylock_theme;
 pub mod logo;
 pub mod look;
 pub mod paths;
+pub mod swaylock_theme;
 
 fn to_u16(n: usize) -> u16 {
     u16::try_from(n).unwrap_or(u16::MAX)

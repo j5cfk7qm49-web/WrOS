@@ -113,13 +113,12 @@ pub fn render_background_png(theme: &Theme, width: u32, height: u32) -> Vec<u8> 
         let is_y_edge = y == 2 || y + 3 == h;
         for x in 0..w {
             let is_x_edge = x == 2 || x + 3 == w;
-            let (r, g, b) = if (is_y_edge && x >= 2 && x + 2 < w)
-                || (is_x_edge && y >= 2 && y + 2 < h)
-            {
-                border
-            } else {
-                bg
-            };
+            let (r, g, b) =
+                if (is_y_edge && x >= 2 && x + 2 < w) || (is_x_edge && y >= 2 && y + 2 < h) {
+                    border
+                } else {
+                    bg
+                };
             raw.extend_from_slice(&[r, g, b]);
         }
     }

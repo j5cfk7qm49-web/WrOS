@@ -532,15 +532,21 @@ fn sway_keyboard_variant_parser_accepts_only_allowlisted_variants() {
         Some("")
     );
     assert_eq!(
-        parse_sway_variant("input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak\"\n}\n"),
+        parse_sway_variant(
+            "input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak\"\n}\n"
+        ),
         Some("colemak")
     );
     assert_eq!(
-        parse_sway_variant("input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak_dh\"\n}\n"),
+        parse_sway_variant(
+            "input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak_dh\"\n}\n"
+        ),
         Some("colemak_dh")
     );
     assert_eq!(
-        parse_sway_variant("input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak_dh_iso\"\n}\n"),
+        parse_sway_variant(
+            "input type:keyboard {\n    xkb_layout us\n    xkb_variant \"colemak_dh_iso\"\n}\n"
+        ),
         Some("colemak_dh_iso")
     );
     assert_eq!(
