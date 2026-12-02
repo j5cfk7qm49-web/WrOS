@@ -202,7 +202,10 @@ in
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      ExecStart = "${wrosPkgs.paths.helperPaths.liveSession}";
+      ExecStart =
+        if config.wros.wayland.enable
+        then "${wrosPkgs.paths.helperPaths.liveSession} --greeter-cmd ${config.wros.wayland.greeterLauncher}"
+        else "${wrosPkgs.paths.helperPaths.liveSession}";
     };
   };
 

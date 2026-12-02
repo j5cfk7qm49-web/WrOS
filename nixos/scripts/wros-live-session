@@ -67,8 +67,23 @@ def install_runtime(directory, files):
         os.replace(tmp, path)
 
 
+DEFAULT_GREETER = '/run/current-system/sw/bin/wros-greeter'
+GREETER_CMD_RE = re.compile(r'^/(?:nix/store|run/current-system/sw)/[A-Za-z0-9._+/=-]+$')
+
+
+def parse_greeter_cmd(argv):
+    if len(argv) == 1:
+        return DEFAULT_GREETER
+    require(len(argv) == 3 and argv[1] == '--greeter-cmd', 'invalid wros-live-session arguments')
+    cmd = argv[2]
+    require(GREETER_CMD_RE.fullmatch(cmd) is not None and '..' not in Path(cmd).parts,
+            'untrusted greeter command path')
+    return cmd
+
+
 def main():
-    require(os.geteuid() == 0 and len(sys.argv) == 1)
+    require(os.geteuid() == 0)
+    greeter_cmd = parse_greeter_cmd(sys.argv)
     cmdline = Path('/proc/cmdline').read_text(encoding='utf-8')
     if 'wros.live=1' not in cmdline.split():
         return 0
@@ -80,7 +95,7 @@ def main():
             pass
     require(LIVE_SQUASHFS.is_file(), '/iso/nix-store.squashfs missing on live boot')
     boot_id = Path('/proc/sys/kernel/random/boot_id').read_text(encoding='utf-8').strip()
-    files = render(cmdline, boot_id)
+    files = render(cmdline, boot_id, greeter_cmd=greeter_cmd)
     require(files is not None)
     install_runtime('/run/wros-live', files)
     return 0

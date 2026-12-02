@@ -345,6 +345,7 @@
         wayland-session = vmTest ./nixos/tests/wayland-session.nix;
         wayland-lock = vmTest ./nixos/tests/wayland-lock.nix;
         wayland-seams = vmTest ./nixos/tests/wayland-seams.nix;
+        wayland-live = vmTest ./nixos/tests/wayland-live.nix;
         keyboard-preview = vmTest ./nixos/tests/keyboard-preview.nix;
         console-lock = vmTest ./nixos/tests/console-lock.nix;
         update-goback = vmTest ./nixos/tests/update-goback.nix;

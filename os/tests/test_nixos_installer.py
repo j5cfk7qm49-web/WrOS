@@ -299,3 +299,23 @@ class LiveMedium(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LiveSession(unittest.TestCase):
+    def test_live_session_greeter_cmd_validation_and_render(self):
+        live = load('wros-live-session')
+        self.assertEqual(live.parse_greeter_cmd(['wros-live-session']), live.DEFAULT_GREETER)
+        wl_cmd = '/nix/store/abc123-wros-greeter-session/libexec/wros-greeter-session'
+        self.assertEqual(live.parse_greeter_cmd(['wros-live-session', '--greeter-cmd', wl_cmd]), wl_cmd)
+        for bad in (
+            ['wros-live-session', '--greeter-cmd', '/tmp/evil'],
+            ['wros-live-session', '--greeter-cmd', '/nix/store/a/../b'],
+            ['wros-live-session', '--greeter-cmd', '/nix/store/a"b'],
+            ['wros-live-session', '--other', wl_cmd],
+        ):
+            with self.assertRaises(ValueError):
+                live.parse_greeter_cmd(bad)
+        files = live.render('quiet wros.live=1', '12345678-1234-1234-1234-1234567890ab', greeter_cmd=wl_cmd)
+        toml = files['greetd.toml'][0].decode('utf-8')
+        self.assertIn(f'command = "{wl_cmd}"', toml)
+        self.assertIn('user = "wros-live"', toml)

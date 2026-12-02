@@ -378,6 +378,22 @@ class Launcher(unittest.TestCase):
         self.assertEqual(m.failures(), 1)
         self.assertEqual(m.notice(), session.FAILED_ONCE)
 
+    def test_live_session_defaults_to_wayland_when_sway_is_enabled(self):
+        m = self._wayland_machine(draws=True)
+        self.assertEqual(m.start({'HOME': str(m.home), 'PATH': '/usr/bin', 'WROS_LIVE_SESSION': '1'}), 0)
+        self.assertEqual(m.execs, [])
+        argv, env = m.runs[-1]
+        self.assertEqual(argv, [session.SWAY, '--unsupported-gpu', '--config', session.SWAY_WRITING_CONFIG])
+        self.assertEqual(env['WROS_SESSION'], 'wayland')
+        self.assertEqual(env['WROS_LIVE_SESSION'], '1')
+
+    def test_live_session_stays_drm_when_wayland_flag_is_off(self):
+        m = self.machine(choice=None, installed=False)
+        self.assertEqual(m.start({'HOME': str(m.home), 'PATH': '/usr/bin', 'WROS_LIVE_SESSION': '1'}), 'exec')
+        self.assertEqual(m.runs, [])
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'drm')
+        self.assertEqual(m.execs[-1][2]['WROS_LIVE_SESSION'], '1')
+
     def test_wayland_mid_session_crash_after_ready_returns_to_greetd_without_second_editor(self):
         m = self._wayland_machine(draws=True)
 

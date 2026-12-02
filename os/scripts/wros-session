@@ -185,7 +185,7 @@ class Launcher:
         if backend == 'drm-native':
             return 'drm', None
         if (backend == 'wayland'
-                or (backend is None and not self.live()
+                or (backend is None
                     and self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG))):
             if not (self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG) and self.runtime_dir):
                 return 'console', None
