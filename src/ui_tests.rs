@@ -1548,6 +1548,33 @@ fn typing_lock_in_the_palette_picks_lock() {
     assert!(d.shows("▸ Lock"), "{}", d.rows().join("\n"));
 }
 
+#[test]
+fn palette_lock_enter_requests_lock_and_respects_busy() {
+    let mut d = Desk::open(book("palette-lock-run", true), 120, 35);
+    d.app.deck.lock_available = true;
+    d.app.deck.busy = true;
+    d.ctrl('k');
+    d.typed("lock");
+    d.key(KeyCode::Enter);
+    assert!(
+        !d.app.deck.lock_requested,
+        "pending system request (deck.busy) must block lock"
+    );
+
+    assert_eq!(d.app.overlay, Overlay::None);
+    d.app.deck.busy = false;
+    d.ctrl('k');
+    d.typed("lock");
+    d.key(KeyCode::Enter);
+    assert!(
+        d.app.deck.lock_requested,
+        "Ctrl-K, lock, Enter must request lock when idle and lock_available; overlay={:?} msg={:?} notices={:?}",
+        d.app.overlay,
+        d.app.msg,
+        d.app.deck.shell.notices.latest(),
+    );
+}
+
 // ---- the bottom bars -----------------------------------------------------
 
 fn info_book(tag: &str, width: u16) -> Desk {

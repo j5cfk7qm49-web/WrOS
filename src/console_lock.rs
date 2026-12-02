@@ -211,6 +211,7 @@ fn wayland_lock_handoff(
         });
 
     crate::display::suspend(terminal)?;
+    eprintln!("wros: wayland_lock_handoff starting {WAYLAND_LOCKER} (suspend={suspend})");
     let mut cmd = Command::new(WAYLAND_LOCKER);
     if let Some(ref cfg) = config_path {
         cmd.arg("--config").arg(cfg);
@@ -218,9 +219,16 @@ fn wayland_lock_handoff(
     if suspend {
         cmd.arg("--suspend");
     }
-    let mut child = cmd.spawn().context("starting swaylock session locker")?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("wros: wayland_lock_handoff failed to start {WAYLAND_LOCKER}: {err}");
+            return Err(err).context("starting swaylock session locker");
+        }
+    };
     let status = crate::display::wait_for(terminal, &mut child)?;
     if !status.success() {
+        eprintln!("wros: wayland_lock_handoff failed: locker exited with {status}");
         bail!("Wayland session lock failed");
     }
     if suspend {
@@ -229,6 +237,7 @@ fn wayland_lock_handoff(
             .status()
             .context("requesting system suspend")?;
         if !susp_status.success() {
+            eprintln!("wros: wayland_lock_handoff suspend refused ({susp_status})");
             bail!("System suspend was refused");
         }
     }

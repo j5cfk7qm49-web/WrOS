@@ -44,18 +44,28 @@ run_swaylock() {
 
 if [ "$SUSPEND" -eq 1 ]; then
     # swaylock -f daemonizes only once ext-session-lock-v1 is locked and painted.
+    printf 'wros-session-lock: starting swaylock (suspend=1)
+' >&2
     exec_rc=0
     run_swaylock -f || exec_rc=$?
+    if [ "$exec_rc" -ne 0 ]; then
+        printf 'wros-session-lock: swaylock -f failed with status %s
+' "$exec_rc" >&2
+    fi
     exit "$exec_rc"
 fi
 
 attempt=1
 while [ "$attempt" -le 3 ]; do
+    printf 'wros-session-lock: starting swaylock (attempt=%s)
+' "$attempt" >&2
     rc=0
     run_swaylock "" || rc=$?
     if [ "$rc" -eq 0 ]; then
         exit 0
     fi
+    printf 'wros-session-lock: swaylock failed with status %s (attempt=%s)
+' "$rc" "$attempt" >&2
     attempt=$((attempt + 1))
     if [ "$attempt" -le 3 ]; then
         sleep 0.3
@@ -63,5 +73,7 @@ while [ "$attempt" -le 3 ]; do
 done
 
 # 3 consecutive failures: never unlock; exit sway cleanly back to greetd.
+printf 'wros-session-lock: 3 consecutive failures; exiting sway without unlocking
+' >&2
 /usr/bin/swaymsg exit >/dev/null 2>&1 || true
 exit 1

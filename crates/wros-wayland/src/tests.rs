@@ -320,3 +320,35 @@ fn wayland_app_id_validation() {
     assert!(!WindowConfig::is_valid_app_id(".leading-dot"));
     assert!(!WindowConfig::is_valid_app_id("bad id with spaces"));
 }
+
+#[test]
+fn wayland_ctrl_k_decodes_as_control_k_press() {
+    #[cfg(target_os = "linux")]
+    {
+        let mut xkb = crate::client::XkbState::default();
+        if xkb.load_named_layout("us", "") {
+            // Standard XKB Control modifier bit is 1 << 2 (0x4); evdev KEY_K is 37.
+            xkb.update_modifiers(0x4, 0, 0, 0);
+            let decoded = xkb.translate_key(37, true);
+            assert!(decoded.is_some());
+            if let Some((sym, text, mods)) = decoded {
+                assert!(mods.ctrl, "Control modifier must be active");
+                let ev = WindowEvent::Key {
+                    window: crate::WindowId(1),
+                    keysym: sym,
+                    text,
+                    modifiers: mods,
+                    pressed: true,
+                };
+                assert_eq!(
+                    to_crossterm_event(&ev),
+                    Some(Event::Key(KeyEvent::new_with_kind(
+                        KeyCode::Char('k'),
+                        KeyModifiers::CONTROL,
+                        KeyEventKind::Press,
+                    )))
+                );
+            }
+        }
+    }
+}
