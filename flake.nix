@@ -343,6 +343,7 @@
         boot-unlock-login = vmTest ./nixos/tests/boot-unlock-login.nix;
         wayland-greeter = vmTest ./nixos/tests/wayland-greeter.nix;
         wayland-session = vmTest ./nixos/tests/wayland-session.nix;
+        wayland-lock = vmTest ./nixos/tests/wayland-lock.nix;
         keyboard-preview = vmTest ./nixos/tests/keyboard-preview.nix;
         console-lock = vmTest ./nixos/tests/console-lock.nix;
         update-goback = vmTest ./nixos/tests/update-goback.nix;
