@@ -3,7 +3,9 @@ name: nix-ci
 # The NixOS build of WrOS (rc14 on): every flake output evaluates; the Rust workspace (both audio
 # configurations), the driven app tests, the Python and app suites and the repository gates pass;
 # and the WrOS packages and the installed system build from the committed flake.lock. The KVM VM
-# tests and the ISO run in local qualification (docs/NIXOS_QUALIFICATION.md).
+# tests run in nix-vm.yml and in local qualification; the ISO runs in local qualification
+# (docs/NIXOS_QUALIFICATION.md). Every job pulls from and pushes to the public `wros` Cachix cache,
+# which only speeds CI up (fork pull requests get no token, so they only pull).
 
 on:
   push:
@@ -26,6 +28,10 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - uses: cachix/cachix-action@v17
+        with:
+          name: wros
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - name: Evaluate every package and check, one at a time
         # A whole-flake `nix flake check` needs more memory than a 16 GB runner has.
         run: |
@@ -63,6 +69,10 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - uses: cachix/cachix-action@v17
+        with:
+          name: wros
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - name: nix build .#checks.x86_64-linux.${{ matrix.check }}
         run: nix build -L .#checks.x86_64-linux.${{ matrix.check }}
 
@@ -77,5 +87,9 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - uses: cachix/cachix-action@v17
+        with:
+          name: wros
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - name: Formatting, retained sources, content, docs and syntax (tools/nix-gates.sh)
         run: nix develop -c bash tools/nix-gates.sh
