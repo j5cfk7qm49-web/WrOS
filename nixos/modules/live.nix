@@ -15,6 +15,7 @@ in
     ./session.nix
     ./guards.nix
     ./polkit.nix
+    ./sway.nix
     ./recovery.nix
     ./updates.nix
   ];
