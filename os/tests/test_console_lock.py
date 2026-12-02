@@ -412,3 +412,161 @@ class ConsoleLockBoundary(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('the writing session will close safely', result.stderr)
+
+    def _make_wayland_proc(self, root, *, sway_exe, swaylock_exe, sway_uid=1000, lock_uid=1000,
+                           sway_state=b'S', lock_state=b'S', include_sway=True,
+                           lock_env=b'WAYLAND_DISPLAY=wayland-1\0HOME=/home/writer\0'):
+        proc = root / 'proc'
+        proc.mkdir(exist_ok=True)
+        if include_sway:
+            sp = proc / '200'
+            sp.mkdir()
+            (sp / 'stat').write_bytes(b'200 (sway) ' + sway_state + b' 1 200 200 0 -1 0\n')
+            (sp / 'status').write_text(f'Uid:\t{sway_uid}\t{sway_uid}\t{sway_uid}\t{sway_uid}\n')
+            (sp / 'exe').symlink_to(sway_exe)
+        lp = proc / '201'
+        lp.mkdir()
+        (lp / 'stat').write_bytes(b'201 (swaylock) ' + lock_state + b' 200 201 201 0 -1 0\n')
+        (lp / 'status').write_text(f'Uid:\t{lock_uid}\t{lock_uid}\t{lock_uid}\t{lock_uid}\n')
+        (lp / 'environ').write_bytes(lock_env)
+        (lp / 'exe').symlink_to(swaylock_exe)
+        return proc
+
+    def test_wayland_assert_suspend_accepts_packaged_sway_and_swaylock_in_same_tty1_session(self):
+        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
+                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
+            sway_bin.touch()
+            lock_bin.touch()
+            proc = self._make_wayland_proc(root, sway_exe=sway_bin, swaylock_exe=lock_bin)
+            with mock.patch.object(module, 'trusted_file'):
+                self.assertTrue(module.wayland_swaylock_active(
+                    proc_root=proc,
+                    sway_paths=(sway_bin,),
+                    swaylock_path=lock_bin,
+                    session_lookup=lambda pid: '5',
+                    session_info=lambda sid: good_session,
+                ))
+
+    def test_wayland_assert_suspend_refuses_lookalike_paths(self):
+        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
+                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
+            sway_bin.touch()
+            lock_bin.touch()
+            fake_dir = root / 'fake/bin'
+            fake_dir.mkdir(parents=True)
+            fake_sway = fake_dir / 'sway'
+            fake_lock = fake_dir / 'swaylock'
+            fake_sway.touch()
+            fake_lock.touch()
+            with mock.patch.object(module, 'trusted_file'):
+                for label, s_exe, l_exe in (
+                    ('lookalike swaylock', sway_bin, fake_lock),
+                    ('lookalike sway', fake_sway, lock_bin),
+                ):
+                    with self.subTest(label=label):
+                        sub = root / label.replace(' ', '_')
+                        sub.mkdir()
+                        proc = self._make_wayland_proc(sub, sway_exe=s_exe, swaylock_exe=l_exe)
+                        self.assertFalse(module.wayland_swaylock_active(
+                            proc_root=proc,
+                            sway_paths=(sway_bin,),
+                            swaylock_path=lock_bin,
+                            session_lookup=lambda pid: '5',
+                            session_info=lambda sid: good_session,
+                        ))
+
+    def test_wayland_assert_suspend_refuses_mismatched_uid_or_missing_sway(self):
+        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
+                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
+            sway_bin.touch()
+            lock_bin.touch()
+            with mock.patch.object(module, 'trusted_file'):
+                for label, kwargs in (
+                    ('other uid', dict(sway_uid=1001, lock_uid=1000)),
+                    ('root swaylock', dict(sway_uid=1000, lock_uid=0)),
+                    ('no sway', dict(include_sway=False)),
+                    ('empty wayland display', dict(lock_env=b'WAYLAND_DISPLAY=\0')),
+                ):
+                    with self.subTest(label=label):
+                        sub = root / label.replace(' ', '_')
+                        sub.mkdir()
+                        proc = self._make_wayland_proc(sub, sway_exe=sway_bin, swaylock_exe=lock_bin, **kwargs)
+                        self.assertFalse(module.wayland_swaylock_active(
+                            proc_root=proc,
+                            sway_paths=(sway_bin,),
+                            swaylock_path=lock_bin,
+                            session_lookup=lambda pid: '5',
+                            session_info=lambda sid: good_session,
+                        ))
+
+    def test_wayland_assert_suspend_refuses_zombie_stopped_and_wrong_session(self):
+        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
+                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
+            sway_bin.touch()
+            lock_bin.touch()
+            with mock.patch.object(module, 'trusted_file'):
+                for label, kwargs, s_lookup, s_info in (
+                    ('zombie swaylock', dict(lock_state=b'Z'), lambda p: '5', lambda s: good_session),
+                    ('stopped swaylock', dict(lock_state=b'T'), lambda p: '5', lambda s: good_session),
+                    ('zombie sway', dict(sway_state=b'Z'), lambda p: '5', lambda s: good_session),
+                    ('stopped sway', dict(sway_state=b'T'), lambda p: '5', lambda s: good_session),
+                    ('different sessions', {}, lambda p: '5' if p == 200 else '6', lambda s: good_session),
+                    ('tty2 session', {}, lambda p: '5', lambda s: good_session | {'TTY': 'tty2', 'VTNr': '2'}),
+                    ('inactive session', {}, lambda p: '5', lambda s: good_session | {'Active': 'no'}),
+                ):
+                    with self.subTest(label=label):
+                        sub = root / label.replace(' ', '_')
+                        sub.mkdir()
+                        proc = self._make_wayland_proc(sub, sway_exe=sway_bin, swaylock_exe=lock_bin, **kwargs)
+                        self.assertFalse(module.wayland_swaylock_active(
+                            proc_root=proc,
+                            sway_paths=(sway_bin,),
+                            swaylock_path=lock_bin,
+                            session_lookup=s_lookup,
+                            session_info=s_info,
+                        ))
+
+    def test_wayland_assert_suspend_refuses_symlinked_proc_entries(self):
+        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
+                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
+            sway_bin.touch()
+            lock_bin.touch()
+            with mock.patch.object(module, 'trusted_file'):
+                # Symlinked /proc/<pid> directory
+                sub1 = root / 'sym_dir'
+                sub1.mkdir()
+                proc1 = self._make_wayland_proc(sub1, sway_exe=sway_bin, swaylock_exe=lock_bin)
+                real_dir = sub1 / 'real_201'
+                (proc1 / '201').rename(real_dir)
+                (proc1 / '201').symlink_to(real_dir)
+                self.assertFalse(module.wayland_swaylock_active(
+                    proc_root=proc1, sway_paths=(sway_bin,), swaylock_path=lock_bin,
+                    session_lookup=lambda pid: '5', session_info=lambda sid: good_session,
+                ))
+
+                # Symlinked /proc/<pid>/status file
+                sub2 = root / 'sym_status'
+                sub2.mkdir()
+                proc2 = self._make_wayland_proc(sub2, sway_exe=sway_bin, swaylock_exe=lock_bin)
+                real_status = sub2 / 'real_status'
+                (proc2 / '201/status').rename(real_status)
+                (proc2 / '201/status').symlink_to(real_status)
+                self.assertFalse(module.wayland_swaylock_active(
+                    proc_root=proc2, sway_paths=(sway_bin,), swaylock_path=lock_bin,
+                    session_lookup=lambda pid: '5', session_info=lambda sid: good_session,
+                ))

@@ -21,6 +21,9 @@ UNIT = 'wros-console-lock.service'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8',
        'HOME': '/nonexistent', 'TERM': 'linux'}
 LOCKERS = {'wros': '/usr/lib/wros/wros-lock-screen', 'vlock': '/usr/sbin/vlock-main'}
+SWAY = '/usr/bin/sway'
+SWAY_UNWRAPPED = '/usr/lib/wros/sway-unwrapped'
+SWAYLOCK = '/usr/bin/swaylock'
 # openvt -w reports every child's ending as a success (NixOS's kbd: exit 3, SIGKILL and SIGSEGV
 # all give 0), so its status proves nothing. An unlock is proven by this root-only file instead,
 # which the worker creates empty. WrOS's lock screen, which runs as the writer, opens it while
@@ -301,34 +304,122 @@ def lock_service_owns(locker, proc_root=Path('/proc')):
     return (proc_root / str(locker) / 'cgroup').read_text().strip() == '0::/system.slice/' + UNIT
 
 
-def wayland_swaylock_active(proc_root=Path('/proc')):
-    """True when a non-root swaylock process is active inside a live Wayland sway session."""
-    has_sway = False
-    has_swaylock = False
+def _read_proc_nofollow(path, limit=65536):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        entries = list(proc_root.iterdir())
-    except OSError:
-        return False
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        try:
-            st = entry.lstat()
-            if st.st_uid == 0:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return os.read(fd, limit)
+    finally:
+        os.close(fd)
+
+
+def _proc_live_uid(entry, proc_root):
+    """Return (pid, uid) for a live, non-root, non-zombie/non-stopped process, or None."""
+    try:
+        st = entry.lstat()
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        raw_stat = _read_proc_nofollow(entry / 'stat', 4096)
+        raw_status = _read_proc_nofollow(entry / 'status', 16384)
+        if not raw_stat or not raw_status:
+            return None
+        fields = raw_stat.rsplit(b')', 1)[1].split()
+        if not fields or fields[0] not in (b'R', b'S', b'D'):
+            return None
+        status_text = raw_status.decode('ascii', errors='replace')
+        users = next(line.split()[1:] for line in status_text.splitlines() if line.startswith('Uid:'))
+        if len(users) != 4 or len(set(users)) != 1 or not users[0].isdigit():
+            return None
+        uid = int(users[0])
+        if not (0 < uid < 2**31):
+            return None
+        if proc_root == Path('/proc') and st.st_uid != uid:
+            return None
+        return int(entry.name), uid
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def _session_fields(sid):
+    fields = query(['/usr/bin/loginctl', '--no-pager', 'show-session', sid,
+        '-p', 'User', '-p', 'Active', '-p', 'Remote', '-p', 'TTY', '-p', 'VTNr',
+        '-p', 'Seat', '-p', 'Type', '-p', 'Class'])
+    return dict(line.split('=', 1) for line in fields.splitlines() if '=' in line)
+
+
+def wayland_swaylock_active(
+    proc_root=Path('/proc'),
+    sway_paths=None,
+    swaylock_path=None,
+    session_lookup=caller_session,
+    session_info=_session_fields,
+):
+    """True when a live packaged swaylock and sway share the writer's active tty1 Wayland session."""
+    try:
+        lock_bin = Path(swaylock_path) if swaylock_path is not None else Path(SWAYLOCK)
+        if not lock_bin.exists():
+            return False
+        trusted_file(lock_bin, True)
+
+        raw_sway = sway_paths if sway_paths is not None else (Path(SWAY_UNWRAPPED), Path(SWAY))
+        sway_bins = []
+        for candidate in raw_sway:
+            candidate = Path(candidate)
+            if not candidate.exists():
                 continue
-            exe = os.readlink(entry / 'exe')
+            trusted_file(candidate, True)
+            sway_bins.append(candidate)
+        if not sway_bins:
+            return False
+
+        entries = list(proc_root.iterdir())
+    except (OSError, ValueError):
+        return False
+
+    sway_by_uid = {}
+    locks = []
+    for entry in entries:
+        if not entry.name.isascii() or not entry.name.isdecimal():
+            continue
+        info = _proc_live_uid(entry, proc_root)
+        if info is None:
+            continue
+        pid, uid = info
+        exe = entry / 'exe'
+        try:
+            if not exe.is_symlink():
+                continue
+            is_lock = os.path.samefile(exe, lock_bin)
+            is_sway = False if is_lock else any(os.path.samefile(exe, s) for s in sway_bins)
         except OSError:
             continue
-        if exe.endswith('/bin/sway'):
-            has_sway = True
-        elif exe.endswith('/bin/swaylock'):
+        if is_sway:
+            sway_by_uid.setdefault(uid, []).append(pid)
+        elif is_lock:
             try:
-                env = (entry / 'environ').read_bytes()
+                env = _read_proc_nofollow(entry / 'environ', 65536)
             except OSError:
                 continue
-            if b'WAYLAND_DISPLAY=' in env:
-                has_swaylock = True
-    return has_sway and has_swaylock
+            if env and any(item.startswith(b'WAYLAND_DISPLAY=') and len(item) > len(b'WAYLAND_DISPLAY=')
+                           for item in env.split(b'\0')):
+                locks.append((pid, uid))
+
+    for lock_pid, uid in locks:
+        sway_pids = sway_by_uid.get(uid)
+        if not sway_pids:
+            continue
+        try:
+            sid = session_lookup(lock_pid)
+            if not any(session_lookup(spid) == sid for spid in sway_pids):
+                continue
+            values = session_info(sid)
+            if session_allowed(values, uid, composited=True):
+                return True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return False
 
 
 def assert_suspend():
