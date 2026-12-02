@@ -19,6 +19,11 @@ on:
         description: VM checks to run, separated by spaces
         required: true
         default: wayland-greeter
+      cache:
+        description: Use the wros Cachix cache (false builds everything on each runner)
+        type: choice
+        options: ['true', 'false']
+        default: 'true'
   push:
     branches: ['ci/vm-*']
 
@@ -63,9 +68,14 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - uses: cachix/cachix-action@v17
+        if: inputs.cache != 'false'
         with:
           name: wros
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          # Never push files that record other paths' hashes (closure-info, registrations) or
+          # whole images: a package built twice can differ by a few bytes, and a cached record of
+          # one build breaks a runner that downloaded the other.
+          pushFilter: '(closure-info|registration|nixos-disk-image|\.iso$)'
       - name: Build the WrOS packages and the installed system once, for every test runner
         run: |
           nix build -L .#grimoire .#wros-greeter .#wros-boot .#wros-installer .#wros-branding
@@ -109,9 +119,14 @@ jobs:
             experimental-features = nix-command flakes
             system-features = nixos-test benchmark big-parallel kvm
       - uses: cachix/cachix-action@v17
+        if: inputs.cache != 'false'
         with:
           name: wros
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          # Never push files that record other paths' hashes (closure-info, registrations) or
+          # whole images: a package built twice can differ by a few bytes, and a cached record of
+          # one build breaks a runner that downloaded the other.
+          pushFilter: '(closure-info|registration|nixos-disk-image|\.iso$)'
       - name: nix build .#checks.x86_64-linux.${{ matrix.check }}
         shell: bash
         run: |
