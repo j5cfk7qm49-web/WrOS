@@ -292,33 +292,22 @@ pkgs.testers.runNixOSTest {
             plymouth.fail(f"grep -rnFq '{secret}' /run 2>/dev/null")
             assert not any(secret in line for line in serial_log), "passphrase appeared in serial log"
 
-        # Inject a malformed /wros-plymouth/palette.v1 directly into the appended initrd
-        # archive in /boot/kernels/*-secrets; stage 1 must fall back to defaults and still unlock.
-        plymouth.succeed("""python3 - <<'PYEOF'
-import stat
-from pathlib import Path
+        # 1. Control check: append a valid non-default palette (#112233 -> accent.r = 0.0667)
+        #    to prove the appended initrd archive actually reaches stage 1.
+        plymouth.succeed("python3 ${./append-test-palette.py} control && sync")
+        serial_log_ctrl = []
+        drain_console(plymouth)
+        restart(plymouth)
+        screen_ctrl = wait_for_plymouth_prompt(plymouth, serial_log_ctrl)
+        assert "unlock" in screen_ctrl.lower(), f"WrOS unlock wording missing on control palette boot: {screen_ctrl!r}"
+        plymouth.send_chars(ply_pass)
+        plymouth.send_key("ret")
+        plymouth.wait_for_unit("multi-user.target", timeout=180)
+        plymouth.wait_for_unit("greetd.service", timeout=180)
+        plymouth.succeed("grep -q 'accent.r = 0.0667;' /run/plymouth/wros.script")
 
-def cpio_entry(name, mode, payload, ino):
-    nb = name.encode("ascii") + b"\x00"
-    nlink = 2 if stat.S_ISDIR(mode) else 1
-    fields = (ino, mode, 0, 0, nlink, 0, len(payload), 0, 0, 0, 0, len(nb), 0)
-    hdr = b"070701" + "".join(f"{f:08x}" for f in fields).encode("ascii") + nb
-    hdr += b"\x00" * (-len(hdr) % 4)
-    body = payload + b"\x00" * (-len(payload) % 4)
-    return hdr + body
-
-bad_archive = (
-    cpio_entry("wros-plymouth", 0o040755, b"", 1)
-    + cpio_entry("wros-plymouth/palette.v1", 0o100644, b"format=1\naccent=oops\n", 2)
-    + cpio_entry("TRAILER!!!", 0, b"", 3)
-)
-secrets = sorted(Path("/boot/kernels").glob("*-secrets"))
-assert secrets, "no /boot/kernels/*-secrets archive found"
-for path in secrets:
-    with path.open("ab") as f:
-        f.write(bad_archive)
-PYEOF""")
-        plymouth.succeed("sync")
+        # 2. Malformed palette appended over the control palette must fall back to defaults (0.8392).
+        plymouth.succeed("python3 ${./append-test-palette.py} malformed && sync")
         serial_log2 = []
         drain_console(plymouth)
         restart(plymouth)
@@ -330,7 +319,7 @@ PYEOF""")
         plymouth.wait_for_unit("greetd.service", timeout=180)
         serial_log2.extend(drain_console(plymouth))
         plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
-        plymouth.fail(f"journalctl -b | grep -Fq '{ply_pass}'")
+        plymouth.succeed("python3 ${./append-test-palette.py} check-no-secrets")
         assert not any(ply_pass in line for line in serial_log2), "passphrase appeared in serial log"
   '';
 }

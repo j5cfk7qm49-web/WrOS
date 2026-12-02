@@ -22,6 +22,14 @@ DEFAULT_DIM='#6c6c7a'
 DEFAULT_BORDER='#4a4a55'
 DEFAULT_WARNING='#d96b6b'
 
+TMP_FILE=
+cleanup_tmp() {
+    if [ -n "$TMP_FILE" ]; then
+        rm -f "$TMP_FILE" 2>/dev/null || true
+    fi
+}
+trap cleanup_tmp EXIT
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --cmdline)
@@ -42,195 +50,299 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Open a non-symlink regular file once and read at most `limit` bytes into FILE_DATA.
-# Rejects symlinks, non-regular files, and any file larger than `limit` bytes.
+# Open a non-symlink regular file once via fd 3, verify raw byte size <= limit
+# (preserving trailing newlines and rejecting NUL bytes), and read into FILE_DATA.
 read_bounded_regular() {
     _path=$1
     _limit=$2
     FILE_DATA=
     [ ! -L "$_path" ] && [ -f "$_path" ] || return 1
+    exec 3< "$_path" || return 1
+    # Verify raw byte count on the opened descriptor without stripping newlines or NULs.
     _cap=$((_limit + 1))
-    # Single open via redirection; head -c bounds the read even if the file grows.
-    _raw=$(head -c "$_cap" < "$_path" 2>/dev/null) || return 1
-    _len=$(printf '%s' "$_raw" | wc -c | tr -d ' \t\r\n')
-    case "$_len" in
+    _raw_len=$(head -c "$_cap" <&3 | wc -c | tr -d ' \t\r\n')
+    exec 3<&-
+    case "$_raw_len" in
         ''|*[!0-9]*) return 1 ;;
     esac
-    [ "$_len" -le "$_limit" ] || return 1
-    FILE_DATA=$_raw
+    [ "$_raw_len" -le "$_limit" ] || return 1
+    # Reject NUL bytes (compare byte count before and after stripping NUL).
+    _nonul_len=$(head -c "$_limit" < "$_path" | tr -d '\0' | wc -c | tr -d ' \t\r\n')
+    [ "$_nonul_len" = "$_raw_len" ] || return 1
+    # Sentinel 'x' preserves trailing newlines through command substitution.
+    _data=$(head -c "$_limit" < "$_path"; printf x)
+    FILE_DATA=${_data%x}
     return 0
 }
 
-# Strict top-level JSON object parser for keyboard.json.
-# Rejects invalid JSON (e.g. unquoted garbage) and ignores nested "layout" keys.
-parse_keyboard_json() {
-    _s=$(printf '%s' "$1" | tr '\t\r\n' '   ')
-    _layout=qwerty
-    _depth=0
-    _in_str=0
-    _esc=0
-    _expect=open_brace
-    _cur_key=
-    _tok=
-    _i=1
-    _n=${#_s}
+# --- Strict RFC 8259 recursive-descent JSON parser in POSIX sh ---
+# Operates on J_BUF (remaining text). Sets J_OK=1 on valid syntax, 0 otherwise.
+# Captures top-level (depth 1) string value of key "layout" in J_LAYOUT.
 
-    # Trim leading/trailing spaces
-    while [ "${_s# }" != "$_s" ]; do _s=${_s# }; done
-    while [ "${_s% }" != "$_s" ]; do _s=${_s% }; done
-    case "$_s" in
-        '{'*'}') ;;
-        *) LAYOUT=qwerty; return 0 ;;
-    esac
+J_CR=$(printf '\r')
+J_TAB=$(printf '\t')
+J_NL='
+'
 
-    # Strip outer braces
-    _inner=${_s#'{'}
-    _inner=${_inner%'}'}
-    while [ "${_inner# }" != "$_inner" ]; do _inner=${_inner# }; done
-    while [ "${_inner% }" != "$_inner" ]; do _inner=${_inner% }; done
-    if [ -z "$_inner" ]; then
-        LAYOUT=qwerty
-        return 0
-    fi
-
-    # Parse comma-separated top-level "key": value pairs.
-    _rest=$_inner
-    while [ -n "$_rest" ]; do
-        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
-        # Key must be a double-quoted string with no escapes/quotes inside.
-        case "$_rest" in
-            '"'*)
-                _rest=${_rest#'"'}
-                case "$_rest" in
-                    *'"'*) ;;
-                    *) LAYOUT=qwerty; return 0 ;;
-                esac
-                _key=${_rest%%'"'*}
-                _rest=${_rest#*'"'}
+j_skip_ws() {
+    while :; do
+        case "$J_BUF" in
+            ' '*|"$J_TAB"*|"$J_NL"*|"$J_CR"*)
+                J_BUF=${J_BUF#?}
                 ;;
             *)
-                LAYOUT=qwerty; return 0 ;;
-        esac
-        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
-        case "$_rest" in
-            ':'*) _rest=${_rest#':'} ;;
-            *) LAYOUT=qwerty; return 0 ;;
-        esac
-        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
-
-        # Value: string, number, bool/null, or balanced {...} / [...]
-        _val_is_str=0
-        _val=
-        case "$_rest" in
-            '"'*)
-                _val_is_str=1
-                _rest=${_rest#'"'}
-                case "$_rest" in
-                    *'"'*) ;;
-                    *) LAYOUT=qwerty; return 0 ;;
-                esac
-                _val=${_rest%%'"'*}
-                _rest=${_rest#*'"'}
+                break
                 ;;
-            '{'*|'['*)
-                _open=$(printf '%.1s' "$_rest")
-                if [ "$_open" = '{' ]; then _close='}'; else _close=']'; fi
-                _d=0
-                _q=0
-                _e=0
-                _pos=0
-                _buf=$_rest
-                while [ -n "$_buf" ]; do
-                    _ch=$(printf '%.1s' "$_buf")
-                    _buf=${_buf#"$_ch"}
-                    _pos=$((_pos + 1))
-                    if [ "$_q" -eq 1 ]; then
-                        if [ "$_e" -eq 1 ]; then
-                            _e=0
-                        elif [ "$_ch" = '\' ]; then
-                            _e=1
-                        elif [ "$_ch" = '"' ]; then
-                            _q=0
-                        fi
-                    else
-                        if [ "$_ch" = '"' ]; then
-                            _q=1
-                        elif [ "$_ch" = "$_open" ]; then
-                            _d=$((_d + 1))
-                        elif [ "$_ch" = "$_close" ]; then
-                            _d=$((_d - 1))
-                            if [ "$_d" -eq 0 ]; then
-                                _rest=$_buf
-                                break
-                            fi
-                        fi
-                    fi
-                done
-                if [ "$_d" -ne 0 ] || [ "$_q" -ne 0 ]; then
-                    LAYOUT=qwerty; return 0
-                fi
-                ;;
-            *)
-                # Primitive literal up to next ',' or end of object.
-                case "$_rest" in
-                    *,*)
-                        _prim=${_rest%%,*}
-                        _rest=",${_rest#*,}"
-                        ;;
-                    *)
-                        _prim=$_rest
-                        _rest=
-                        ;;
-                esac
-                while [ "${_prim% }" != "$_prim" ]; do _prim=${_prim% }; done
-                case "$_prim" in
-                    true|false|null) ;;
-                    [0-9]|-[0-9]) ;;
-                    *)
-                        # Verify numeric literal (integer/float)
-                        _num=$_prim
-                        case "$_num" in -*) _num=${_num#-} ;; esac
-                        case "$_num" in
-                            ''|*[!0-9.]*) LAYOUT=qwerty; return 0 ;;
-                        esac
-                        ;;
-                esac
-                ;;
-        esac
-
-        if [ "$_key" = "layout" ] && [ "$_val_is_str" -eq 1 ]; then
-            case "$_val" in
-                qwerty|colemak|colemak-dh-ansi|colemak-dh-iso)
-                    _layout=$_val ;;
-                *)
-                    _layout=qwerty ;;
-            esac
-        fi
-
-        while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
-        if [ -z "$_rest" ]; then
-            break
-        fi
-        case "$_rest" in
-            ','*)
-                _rest=${_rest#','}
-                while [ "${_rest# }" != "$_rest" ]; do _rest=${_rest# }; done
-                if [ -z "$_rest" ]; then
-                    # Trailing comma is invalid JSON
-                    LAYOUT=qwerty; return 0
-                fi
-                ;;
-            *)
-                LAYOUT=qwerty; return 0 ;;
         esac
     done
-    LAYOUT=$_layout
+}
+
+# Parse a JSON string starting with '"'. Leaves unescaped raw content in J_STR.
+j_parse_string() {
+    J_STR=
+    case "$J_BUF" in
+        '"'*) J_BUF=${J_BUF#'"'} ;;
+        *) J_OK=0; return 1 ;;
+    esac
+    while [ -n "$J_BUF" ]; do
+        _ch=$(printf '%.1s' "$J_BUF")
+        J_BUF=${J_BUF#"$_ch"}
+        case "$_ch" in
+            '"')
+                return 0
+                ;;
+            '\')
+                [ -n "$J_BUF" ] || { J_OK=0; return 1; }
+                _esc=$(printf '%.1s' "$J_BUF")
+                J_BUF=${J_BUF#"$_esc"}
+                case "$_esc" in
+                    '"'|'\'|'/'|b|f|n|r|t)
+                        J_STR="${J_STR}\\${_esc}"
+                        ;;
+                    u)
+                        _hex=$(printf '%.4s' "$J_BUF")
+                        case "$_hex" in
+                            [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
+                                J_BUF=${J_BUF#"$_hex"}
+                                J_STR="${J_STR}\\u${_hex}"
+                                ;;
+                            *)
+                                J_OK=0; return 1 ;;
+                        esac
+                        ;;
+                    *)
+                        J_OK=0; return 1 ;;
+                esac
+                ;;
+            "$J_NL"|"$J_TAB"|"$J_CR")
+                # Unescaped control characters are invalid in JSON strings.
+                J_OK=0; return 1
+                ;;
+            *)
+                J_STR="${J_STR}${_ch}"
+                ;;
+        esac
+    done
+    J_OK=0
+    return 1
+}
+
+j_parse_number() {
+    _num=
+    while [ -n "$J_BUF" ]; do
+        _ch=$(printf '%.1s' "$J_BUF")
+        case "$_ch" in
+            [-+0-9.eE])
+                _num="${_num}${_ch}"
+                J_BUF=${J_BUF#"$_ch"}
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+    # Validate RFC 8259 number: -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
+    _n=$_num
+    case "$_n" in -*) _n=${_n#-} ;; esac
+    case "$_n" in
+        0|0.*|0[eE]*)
+            _n=${_n#0}
+            ;;
+        [1-9]*)
+            while :; do
+                case "$_n" in
+                    [0-9]*) _n=${_n#?} ;;
+                    *) break ;;
+                esac
+            done
+            ;;
+        *)
+            J_OK=0; return 1 ;;
+    esac
+    case "$_n" in
+        .*)
+            _n=${_n#.}
+            case "$_n" in
+                [0-9]*)
+                    while :; do
+                        case "$_n" in
+                            [0-9]*) _n=${_n#?} ;;
+                            *) break ;;
+                        esac
+                    done
+                    ;;
+                *) J_OK=0; return 1 ;;
+            esac
+            ;;
+    esac
+    case "$_n" in
+        [eE]*)
+            _n=${_n#?}
+            case "$_n" in [+-]*) _n=${_n#?} ;; esac
+            case "$_n" in
+                [0-9]*)
+                    while :; do
+                        case "$_n" in
+                            [0-9]*) _n=${_n#?} ;;
+                            *) break ;;
+                        esac
+                    done
+                    ;;
+                *) J_OK=0; return 1 ;;
+            esac
+            ;;
+    esac
+    [ -z "$_n" ] || { J_OK=0; return 1; }
+    return 0
+}
+
+j_parse_value() {
+    _depth=$1
+    if [ "$_depth" -gt 16 ]; then
+        J_OK=0; return 1
+    fi
+    j_skip_ws
+    case "$J_BUF" in
+        '"'*)
+            j_parse_string || return 1
+            J_VAL_IS_STR=1
+            J_VAL_STR=$J_STR
+            ;;
+        '{'*)
+            J_VAL_IS_STR=0
+            j_parse_object $((_depth + 1)) || return 1
+            ;;
+        '['*)
+            J_VAL_IS_STR=0
+            j_parse_array $((_depth + 1)) || return 1
+            ;;
+        true*)
+            J_VAL_IS_STR=0
+            J_BUF=${J_BUF#true}
+            ;;
+        false*)
+            J_VAL_IS_STR=0
+            J_BUF=${J_BUF#false}
+            ;;
+        null*)
+            J_VAL_IS_STR=0
+            J_BUF=${J_BUF#null}
+            ;;
+        [-0-9]*)
+            J_VAL_IS_STR=0
+            j_parse_number || return 1
+            ;;
+        *)
+            J_OK=0; return 1
+            ;;
+    esac
+    return 0
+}
+
+j_parse_array() {
+    _adepth=$1
+    J_BUF=${J_BUF#'['}
+    j_skip_ws
+    case "$J_BUF" in
+        ']'*) J_BUF=${J_BUF#']'}; return 0 ;;
+    esac
+    while :; do
+        j_parse_value "$_adepth" || return 1
+        j_skip_ws
+        case "$J_BUF" in
+            ','*)
+                J_BUF=${J_BUF#','}
+                j_skip_ws
+                ;;
+            ']'*)
+                J_BUF=${J_BUF#']'}
+                return 0
+                ;;
+            *)
+                J_OK=0; return 1 ;;
+        esac
+    done
+}
+
+j_parse_object() {
+    _odepth=$1
+    J_BUF=${J_BUF#'{'}
+    j_skip_ws
+    case "$J_BUF" in
+        '}'*) J_BUF=${J_BUF#'}'}; return 0 ;;
+    esac
+    while :; do
+        j_skip_ws
+        j_parse_string || return 1
+        _okey=$J_STR
+        j_skip_ws
+        case "$J_BUF" in
+            ':'*) J_BUF=${J_BUF#':'} ;;
+            *) J_OK=0; return 1 ;;
+        esac
+        j_parse_value "$_odepth" || return 1
+        if [ "$_odepth" -eq 1 ] && [ "$_okey" = "layout" ] && [ "$J_VAL_IS_STR" -eq 1 ]; then
+            case "$J_VAL_STR" in
+                qwerty|colemak|colemak-dh-ansi|colemak-dh-iso)
+                    J_LAYOUT=$J_VAL_STR ;;
+                *)
+                    J_LAYOUT=qwerty ;;
+            esac
+        fi
+        j_skip_ws
+        case "$J_BUF" in
+            ','*)
+                J_BUF=${J_BUF#','}
+                ;;
+            '}'*)
+                J_BUF=${J_BUF#'}'}
+                return 0
+                ;;
+            *)
+                J_OK=0; return 1 ;;
+        esac
+    done
 }
 
 read_layout() {
     LAYOUT=qwerty
     if read_bounded_regular "$KEYBOARD_PATH" "$MAX_CONFIG_BYTES"; then
-        parse_keyboard_json "$FILE_DATA"
+        J_BUF=$FILE_DATA
+        J_OK=1
+        J_LAYOUT=qwerty
+        J_VAL_IS_STR=0
+        J_VAL_STR=
+        j_skip_ws
+        case "$J_BUF" in
+            '{'*)
+                if j_parse_object 1; then
+                    j_skip_ws
+                    if [ "$J_OK" -eq 1 ] && [ -z "$J_BUF" ]; then
+                        LAYOUT=$J_LAYOUT
+                    fi
+                fi
+                ;;
+        esac
     fi
     case "$LAYOUT" in
         qwerty) XKB_VARIANT='' ;;
@@ -334,7 +446,6 @@ check_use_plymouth() {
     if [ -r "$CMDLINE_PATH" ]; then
         _cmdline=$(head -c "$MAX_CONFIG_BYTES" < "$CMDLINE_PATH" 2>/dev/null || true)
     fi
-    # set -f is active, so word splitting never expands globs.
     for _word in $_cmdline; do
         case "$_word" in
             wros.unlock=text|wros.session=console)
@@ -414,36 +525,34 @@ render_template() {
         mkdir -p "$_parent"
     fi
 
-    _tmp="${_parent}/.wros-plymouth-script.$$"
-    rm -f "$_tmp"
-    (
-        umask 022
-        : > "$_tmp"
-        while IFS= read -r _line || [ -n "$_line" ]; do
-            REPLACED=$_line
-            case "$REPLACED" in
-                *@*)
-                    replace_all "$REPLACED" '@ACCENT_R@' "$ACCENT_R"
-                    replace_all "$REPLACED" '@ACCENT_G@' "$ACCENT_G"
-                    replace_all "$REPLACED" '@ACCENT_B@' "$ACCENT_B"
-                    replace_all "$REPLACED" '@TEXT_R@' "$TEXT_R"
-                    replace_all "$REPLACED" '@TEXT_G@' "$TEXT_G"
-                    replace_all "$REPLACED" '@TEXT_B@' "$TEXT_B"
-                    replace_all "$REPLACED" '@DIM_R@' "$DIM_R"
-                    replace_all "$REPLACED" '@DIM_G@' "$DIM_G"
-                    replace_all "$REPLACED" '@DIM_B@' "$DIM_B"
-                    replace_all "$REPLACED" '@BORDER_R@' "$BORDER_R"
-                    replace_all "$REPLACED" '@BORDER_G@' "$BORDER_G"
-                    replace_all "$REPLACED" '@BORDER_B@' "$BORDER_B"
-                    replace_all "$REPLACED" '@WARNING_R@' "$WARNING_R"
-                    replace_all "$REPLACED" '@WARNING_G@' "$WARNING_G"
-                    replace_all "$REPLACED" '@WARNING_B@' "$WARNING_B"
-                    ;;
-            esac
-            printf '%s\n' "$REPLACED" >> "$_tmp"
-        done < "$TEMPLATE_PATH"
-    )
-    mv -f "$_tmp" "$OUTPUT_SCRIPT"
+    # Exclusively create temp file via mktemp (O_CREAT|O_EXCL), write once, then mv -f.
+    TMP_FILE=$(mktemp "${_parent}/.wros-plymouth-script.XXXXXX")
+    chmod 0644 "$TMP_FILE"
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        REPLACED=$_line
+        case "$REPLACED" in
+            *@*)
+                replace_all "$REPLACED" '@ACCENT_R@' "$ACCENT_R"
+                replace_all "$REPLACED" '@ACCENT_G@' "$ACCENT_G"
+                replace_all "$REPLACED" '@ACCENT_B@' "$ACCENT_B"
+                replace_all "$REPLACED" '@TEXT_R@' "$TEXT_R"
+                replace_all "$REPLACED" '@TEXT_G@' "$TEXT_G"
+                replace_all "$REPLACED" '@TEXT_B@' "$TEXT_B"
+                replace_all "$REPLACED" '@DIM_R@' "$DIM_R"
+                replace_all "$REPLACED" '@DIM_G@' "$DIM_G"
+                replace_all "$REPLACED" '@DIM_B@' "$DIM_B"
+                replace_all "$REPLACED" '@BORDER_R@' "$BORDER_R"
+                replace_all "$REPLACED" '@BORDER_G@' "$BORDER_G"
+                replace_all "$REPLACED" '@BORDER_B@' "$BORDER_B"
+                replace_all "$REPLACED" '@WARNING_R@' "$WARNING_R"
+                replace_all "$REPLACED" '@WARNING_G@' "$WARNING_G"
+                replace_all "$REPLACED" '@WARNING_B@' "$WARNING_B"
+                ;;
+        esac
+        printf '%s\n' "$REPLACED"
+    done < "$TEMPLATE_PATH" > "$TMP_FILE"
+    mv -f "$TMP_FILE" "$OUTPUT_SCRIPT"
+    TMP_FILE=
 }
 
 read_layout

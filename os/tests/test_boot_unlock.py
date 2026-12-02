@@ -287,10 +287,35 @@ class PlymouthPlanTests(unittest.TestCase):
             )
             self.assertEqual(plan_multi['layout'], 'colemak-dh-ansi')
 
+            # Valid escaped JSON string alongside layout is accepted.
+            kb.write_text('{"note": "a \\"quoted\\" \\\\ value", "layout": "colemak-dh-ansi"}\n', encoding='utf-8')
+            plan_esc = run_plymouth_plan(
+                cmdline_path=cmdline, keyboard_path=kb,
+                boot_screen_path=root / 'boot-screen', palette_path=pal,
+            )
+            self.assertEqual(plan_esc['layout'], 'colemak-dh-ansi')
+
+            # Raw-byte limit: 8212 bytes (trailing newlines) and NUL bytes must fall back to qwerty.
+            kb.write_bytes(b'{"layout":"colemak"}' + b'\n' * 8192)
+            plan_oversize = run_plymouth_plan(
+                cmdline_path=cmdline, keyboard_path=kb,
+                boot_screen_path=root / 'boot-screen', palette_path=pal,
+            )
+            self.assertEqual(plan_oversize['layout'], 'qwerty')
+
+            kb.write_bytes(b'{"layout":"colemak"}\x00')
+            plan_nul = run_plymouth_plan(
+                cmdline_path=cmdline, keyboard_path=kb,
+                boot_screen_path=root / 'boot-screen', palette_path=pal,
+            )
+            self.assertEqual(plan_nul['layout'], 'qwerty')
+
             for bad_json in (
                 '{"nested":{"layout":"colemak"},"layout":"qwerty"}\n',
                 '{"layout":"colemak",garbage}\n',
                 '{"layout":"colemak",}\n',
+                '{"layout":"colemak","extra":{garbage}}\n',
+                '{"layout":"colemak","extra":..}\n',
             ):
                 kb.write_text(bad_json, encoding='utf-8')
                 plan_bad = run_plymouth_plan(
