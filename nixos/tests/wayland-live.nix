@@ -49,7 +49,9 @@ pkgs.testers.runNixOSTest {
             "true > /run/wros-empty-live-sway.conf"
             " && mount --bind /run/wros-empty-live-sway.conf /etc/wros/sway-writing.conf"
         )
-        live.succeed("systemctl restart greetd.service")
+        # greetd runs initial_session (the wros-live autologin) once per boot and records that in
+        # /run/greetd.run, so a plain restart shows the greeter instead. Forget the record first.
+        live.succeed("rm -f /run/greetd.run && systemctl restart greetd.service")
         live.wait_until_succeeds("pgrep -u wros-live -x grimoire", timeout=120)
         live.fail("pgrep -u wros-live -x sway")
         gpid = live.succeed("pgrep -u wros-live -x grimoire -o").strip()

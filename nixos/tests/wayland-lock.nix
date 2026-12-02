@@ -273,15 +273,22 @@ pkgs.testers.runNixOSTest {
             wayland.succeed(ASSERT_SUSPEND)
 
             # Input wakes the output while swaylock keeps the session locked.
-            wayland.send_key("shift_l")
-            wait_or_dump(
-                wayland,
-                "swayidle-dpms-on",
-                lambda: wayland.wait_until_succeeds(
-                    f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')} | grep -q '\"dpms\": true'",
-                    timeout=15,
-                ),
-            )
+            # Keep pressing a key while polling: with a 2 s idle timeout, swayidle would power the
+            # outputs off again between one input and the next check.
+            def outputs_back_on_after_input():
+                check = (
+                    f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')}"
+                    " | grep -q '\"dpms\": true'"
+                )
+                for _ in range(15):
+                    wayland.send_key("shift_l")
+                    time.sleep(0.5)
+                    if wayland.execute(check)[0] == 0:
+                        return
+                    time.sleep(0.5)
+                raise Exception("outputs never came back on after input")
+
+            wait_or_dump(wayland, "swayidle-dpms-on", outputs_back_on_after_input)
             idle_lock_pid = wayland.succeed("pgrep -u writer -f '^[^ ]*/swaylock( |$)' -o").strip()
             # Supervised idle lock must restart if swaylock is killed, without unlocking.
             wayland.succeed("pkill -KILL -u writer -f '^[^ ]*/swaylock( |$)'")
