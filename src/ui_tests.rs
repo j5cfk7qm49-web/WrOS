@@ -1560,6 +1560,12 @@ fn palette_lock_enter_requests_lock_and_respects_busy() {
         !d.app.deck.lock_requested,
         "pending system request (deck.busy) must block lock"
     );
+    assert!(
+        d.app.msg.contains("a system request is pending")
+            && d.app.msg.contains("Try again in a moment"),
+        "refused busy lock must tell the writer why; msg={:?}",
+        d.app.msg
+    );
 
     assert_eq!(d.app.overlay, Overlay::None);
     d.app.deck.busy = false;

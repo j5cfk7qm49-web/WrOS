@@ -123,8 +123,10 @@ pkgs.testers.runNixOSTest {
         writing_conf = wayland.succeed("cat /etc/wros/sway-writing.conf")
         assert "swayidle -w -C /etc/wros/swayidle-writing.conf" in writing_conf, writing_conf
         idle_conf = wayland.succeed("cat /etc/wros/swayidle-writing.conf")
-        for expected in ("output * power off", "output * power on", "before-sleep", "after-resume", "wros-session-lock --suspend"):
+        for expected in ("timeout 300", "output * power off", "output * power on", "timeout 600", "before-sleep", "after-resume", "wros-session-lock --suspend"):
             assert expected in idle_conf, (expected, idle_conf)
+        timeout_600_lines = [line for line in idle_conf.splitlines() if line.strip().startswith("timeout 600")]
+        assert timeout_600_lines and "--suspend" not in timeout_600_lines[0], idle_conf
         wayland.succeed("grep -q 'IdleAction=ignore' /etc/systemd/logind.conf /etc/systemd/logind.conf.d/*.conf 2>/dev/null")
 
         # Missing swaylock must refuse both assert-suspend and systemd-suspend.service.
@@ -226,7 +228,7 @@ pkgs.testers.runNixOSTest {
             f"swayidle -w "
             f"timeout 2 'swaymsg \"output * power off\"' "
             f"resume 'swaymsg \"output * power on\"' "
-            f"timeout 4 '/run/current-system/sw/libexec/wros-session-lock --suspend' "
+            f"timeout 4 '/run/current-system/sw/libexec/wros-session-lock' "
             f">/tmp/test-swayidle.log 2>&1 & echo $!"
         )
         test_idle_pid = wayland.succeed(f"su -s /bin/sh writer -c {shlex.quote(test_idle_cmd)}").strip()
@@ -257,7 +259,26 @@ pkgs.testers.runNixOSTest {
                     timeout=15,
                 ),
             )
-            wayland.succeed("pgrep -u writer -x swaylock")
+            idle_lock_pid = wayland.succeed("pgrep -u writer -x swaylock -o").strip()
+            # Supervised idle lock must restart if swaylock is killed, without unlocking.
+            wayland.succeed("pkill -KILL -u writer -x swaylock")
+            wait_or_dump(
+                wayland,
+                "swayidle-lock-restart",
+                lambda: wayland.wait_until_succeeds(
+                    f"pid=$(pgrep -u writer -x swaylock -o); test -n \"$pid\" && test \"$pid\" != {idle_lock_pid}",
+                    timeout=30,
+                ),
+            )
+            restarted_pid = wayland.succeed("pgrep -u writer -x swaylock -o").strip()
+            pids_before = set(wayland.succeed("pgrep -u writer -x swaylock").splitlines())
+            # A subsequent before-sleep --suspend while idle lock is active must stay a single locker.
+            run_in_sway(wayland, "/run/current-system/sw/libexec/wros-session-lock --suspend")
+            pids_after = set(wayland.succeed("pgrep -u writer -x swaylock").splitlines())
+            assert restarted_pid in pids_after and pids_after == pids_before, (
+                f"expected single idle locker {restarted_pid} ({pids_before}), got {pids_after}"
+            )
+            wayland.succeed(ASSERT_SUSPEND)
         finally:
             wayland.execute(f"kill {test_idle_pid} 2>/dev/null || true")
 

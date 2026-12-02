@@ -130,7 +130,7 @@ protected console for your local account password. After successful unlock,
 the same writing context returns. If the locker cannot start or fails, the
 writing session closes through its save/recovery path and requires a new login.
 The passwordless VM demo and desktop/SSH sessions do not offer this action.
-This manual lock does not enable sleep or lid/idle locking.
+On the Wayland screen, leaving the laptop alone turns the display off after 5 minutes and locks the session after 10 minutes. Press any key to wake the display and enter your password to unlock. If a system task is still running when you ask to lock, wait a moment and try again.
 
 ## Interactive tutorial
 

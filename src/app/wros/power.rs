@@ -324,11 +324,17 @@ impl App {
                 .push("Live sessions have no personal screen lock.");
             return;
         }
-        if !self.deck.lock_available || self.deck.busy {
+        if !self.deck.lock_available {
             self.deck
                 .shell
                 .notices
-                .push("Console locking is unavailable or a system request is pending.");
+                .push("Console locking is unavailable in this session.");
+            return;
+        }
+        if self.deck.busy {
+            let notice = "Lock waiting: a system request is pending. Try again in a moment.";
+            self.deck.shell.notices.push(notice);
+            self.msg = notice.into();
             return;
         }
         if !self.commit_saves()

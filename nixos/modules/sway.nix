@@ -26,12 +26,15 @@ let
       --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
       --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg"
   '';
+  idleScreenOffSec = 300;
+  idleLockSec = 600;
   swayidleWritingConf = ''
-    # WrOS writing-session idle rules: screen off after 5 min, lock after 10 min,
-    # confirm swaylock before sleep, and power outputs back on after resume.
+    # WrOS writing-session idle rules: screen off after ${toString idleScreenOffSec}s,
+    # supervised lock after ${toString idleLockSec}s, confirm swaylock before sleep,
+    # and power outputs back on after resume.
     # Logind keeps os/config/60-wros-power-guard.conf (IdleAction=ignore; no auto-suspend).
-    timeout 300 '${pkgs.sway}/bin/swaymsg "output * power off"' resume '${pkgs.sway}/bin/swaymsg "output * power on"'
-    timeout 600 '${wrosSessionLock}/libexec/wros-session-lock --suspend'
+    timeout ${toString idleScreenOffSec} '${pkgs.sway}/bin/swaymsg "output * power off"' resume '${pkgs.sway}/bin/swaymsg "output * power on"'
+    timeout ${toString idleLockSec} '${wrosSessionLock}/libexec/wros-session-lock'
     before-sleep '${wrosSessionLock}/libexec/wros-session-lock --suspend'
     after-resume '${pkgs.sway}/bin/swaymsg "output * power on"'
   '';
