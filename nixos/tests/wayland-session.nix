@@ -20,35 +20,6 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
-    import queue
-
-    def drain_console(machine):
-        lines = []
-        while True:
-            try:
-                lines.append(machine.last_lines.get_nowait())
-            except queue.Empty:
-                break
-        return lines
-
-    def wait_for_plymouth_prompt(machine, timeout=120):
-        deadline = time.monotonic() + timeout
-        seen = False
-        while time.monotonic() < deadline:
-            try:
-                line = machine.last_lines.get(timeout=0.5)
-                if ("Started Forward Password Requests to Plymouth" in line
-                        or "Please enter passphrase for disk" in line):
-                    seen = True
-            except queue.Empty:
-                pass
-            if seen:
-                text = machine.get_screen_text()
-                if "unlock" in text.lower():
-                    return text
-                time.sleep(0.5)
-        raise AssertionError("Plymouth unlock prompt did not appear")
-
     with subtest("Greeter signs writer in and hands tty1 to Grimoire under kiosk sway"):
         disk_img = build_encrypted_disk(
             installer,

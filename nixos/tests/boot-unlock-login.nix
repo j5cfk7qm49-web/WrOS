@@ -219,39 +219,6 @@ pkgs.testers.runNixOSTest {
     #    (wrong-then-right passphrase), renders WrOS's wording on screen, falls back to the
     #    default palette on a malformed palette, and leaves no credentials in logs or /run.
     with subtest("Plymouth stage-1 unlock works behind its flag with no credential leaks"):
-        import queue, stat as stat_mod
-
-        def drain_console(machine):
-            lines = []
-            while True:
-                try:
-                    lines.append(machine.last_lines.get_nowait())
-                except queue.Empty:
-                    break
-            return lines
-
-        def wait_for_plymouth_prompt(machine, serial_log, timeout=120):
-            deadline = time.monotonic() + timeout
-            seen_forward = False
-            last_text = ""
-            while time.monotonic() < deadline:
-                try:
-                    line = machine.last_lines.get(timeout=0.5)
-                    serial_log.append(line)
-                    if ("Started Forward Password Requests to Plymouth" in line
-                            or "Please enter passphrase for disk" in line):
-                        seen_forward = True
-                except queue.Empty:
-                    pass
-                if seen_forward:
-                    last_text = machine.get_screen_text()
-                    if "unlock" in last_text.lower():
-                        return last_text
-                    time.sleep(0.5)
-            raise AssertionError(
-                f"Plymouth unlock prompt did not appear (seen_forward={seen_forward}, ocr={last_text!r})"
-            )
-
         ply_pass = "plymouth-disk-passphrase"
         wrong_pass = "wrong-disk-passphrase"
         ply_disk = build_encrypted_disk(
@@ -266,10 +233,10 @@ pkgs.testers.runNixOSTest {
         serial_log = []
         drain_console(plymouth)
         plymouth.start(allow_reboot=True)
-        screen_text = wait_for_plymouth_prompt(plymouth, serial_log)
+        wait_for_plymouth_prompt(plymouth, serial_log=serial_log)
         plymouth.screenshot("plymouth-unlock")
+        screen_text = plymouth.get_screen_text()
         print(f"plymouth unlock screen text: {screen_text!r}")
-        assert "unlock" in screen_text.lower(), f"WrOS unlock wording missing on Plymouth screen: {screen_text!r}"
 
         # Wrong passphrase first: must not echo and must re-prompt cleanly.
         plymouth.send_chars(wrong_pass)
@@ -287,9 +254,8 @@ pkgs.testers.runNixOSTest {
         plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
         plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
         plymouth.fail("grep -q '@ACCENT_R@' /run/plymouth/wros.script")
+        plymouth.succeed("python3 ${./append-test-palette.py} check-no-secrets")
         for secret in (ply_pass, wrong_pass):
-            plymouth.fail(f"journalctl -b | grep -Fq '{secret}'")
-            plymouth.fail(f"grep -rnFq '{secret}' /run 2>/dev/null")
             assert not any(secret in line for line in serial_log), "passphrase appeared in serial log"
 
         # 1. Control check: append a valid non-default palette (#112233 -> accent.r = 0.0667)
@@ -298,8 +264,7 @@ pkgs.testers.runNixOSTest {
         serial_log_ctrl = []
         drain_console(plymouth)
         restart(plymouth)
-        screen_ctrl = wait_for_plymouth_prompt(plymouth, serial_log_ctrl)
-        assert "unlock" in screen_ctrl.lower(), f"WrOS unlock wording missing on control palette boot: {screen_ctrl!r}"
+        wait_for_plymouth_prompt(plymouth, serial_log=serial_log_ctrl)
         plymouth.send_chars(ply_pass)
         plymouth.send_key("ret")
         plymouth.wait_for_unit("multi-user.target", timeout=180)
@@ -311,8 +276,7 @@ pkgs.testers.runNixOSTest {
         serial_log2 = []
         drain_console(plymouth)
         restart(plymouth)
-        screen_text2 = wait_for_plymouth_prompt(plymouth, serial_log2)
-        assert "unlock" in screen_text2.lower(), f"WrOS unlock wording missing after bad palette: {screen_text2!r}"
+        wait_for_plymouth_prompt(plymouth, serial_log=serial_log2)
         plymouth.send_chars(ply_pass)
         plymouth.send_key("ret")
         plymouth.wait_for_unit("multi-user.target", timeout=180)

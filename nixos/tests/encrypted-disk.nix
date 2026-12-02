@@ -96,6 +96,33 @@ rec {
         machine.wait_for_console_text("wros-initrd-unlock: asking for the disk password")
         time.sleep(settle)  # host-side: let wros-boot take the terminal and draw
 
+    def drain_console(machine) -> list:
+        import queue
+        lines = []
+        while True:
+            try:
+                lines.append(machine.last_lines.get_nowait())
+            except queue.Empty:
+                break
+        return lines
+
+    def wait_for_plymouth_prompt(machine, serial_log=None, timeout: int = 120, settle: int = 3) -> None:
+        import queue
+        import time
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = machine.last_lines.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if serial_log is not None:
+                serial_log.append(line)
+            if ("Started Forward Password Requests to Plymouth" in line
+                    or "Please enter passphrase for disk" in line):
+                time.sleep(settle)
+                return
+        raise AssertionError("Plymouth password request did not appear on serial console")
+
     def unlock_at_prompt(machine, keys: str, attempts: int = 3) -> None:
         # Type the disk password at the graphical prompt and check it was taken. Once in a
         # loaded run the keys never reached the prompt, and with nothing typing again the guest
