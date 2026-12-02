@@ -1852,6 +1852,8 @@ class NixosUpdateEngineTests(unittest.TestCase):
             gcroots.mkdir()
             (gcroots / 'staged').symlink_to(unrelated_top)
             failed_file = root / 'failed-generations'
+            booted_file = root / 'booted-generations'
+            booted_file.write_text(f'{Path(old_top).name}\n', encoding='utf-8')
 
             # 1. Switch failure: must not delete generation 2 or unlink unrelated staged root, and must record error.
             def failing_switch(cmd, **kwargs):
@@ -1861,7 +1863,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 res1 = self.engine.cleanup_failed_generation(
                     profile=profile, before_gens={1: old_top}, before_current=1,
                     failed_toplevel=failed_top, current_system=root / 'none',
-                    booted_system=root / 'none', booted_file=root / 'missing-booted',
+                    booted_system=root / 'none', booted_file=booted_file,
                     failed_file=failed_file, gcroots_dir=gcroots, prune_firmware=True,
                     run=failing_switch,
                 )
@@ -1885,7 +1887,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 res2 = self.engine.cleanup_failed_generation(
                     profile=profile, before_gens={1: old_top}, before_current=1,
                     failed_toplevel=failed_top, current_system=root / 'none',
-                    booted_system=root / 'none', booted_file=root / 'missing-booted',
+                    booted_system=root / 'none', booted_file=booted_file,
                     failed_file=failed_file, gcroots_dir=gcroots, prune_firmware=True,
                     run=failing_delete,
                 )
@@ -1907,7 +1909,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 res3 = self.engine.cleanup_failed_generation(
                     profile=profile, before_gens={1: old_top}, before_current=1,
                     failed_toplevel=failed_top, current_system=root / 'none',
-                    booted_system=root / 'none', booted_file=root / 'missing-booted',
+                    booted_system=root / 'none', booted_file=booted_file,
                     failed_file=failed_file, gcroots_dir=gcroots, prune_firmware=True,
                     run=clean_delete,
                 )
@@ -1958,6 +1960,107 @@ class NixosUpdateEngineTests(unittest.TestCase):
                         gcroots_dir=root / 'gcroots', runner=fake_run,
                     )
             self.assertIn([str(self.engine.FIRMWARE_TOOL), 'prune', '--profile', str(profile)], calls)
+
+
+    def test_cleanup_preserves_generation_on_missing_malformed_history_or_concurrent_links(self):
+        with tempfile.TemporaryDirectory(prefix='wros-cleanup-conservative-') as tmp:
+            root = Path(tmp)
+            profiles = root / 'profiles'
+            profiles.mkdir()
+            profile = profiles / 'system'
+            old_top = '/nix/store/' + '1' * 32 + '-nixos-system-wros-old'
+            failed_top = '/nix/store/' + '4' * 32 + '-nixos-system-wros-fail'
+            (profiles / 'system-1-link').symlink_to(old_top)
+            (profiles / 'system-2-link').symlink_to(failed_top)
+            profile.symlink_to('system-2-link')
+
+            calls = []
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+
+            # Missing boot history -> conservative: refuses to delete generation 2.
+            with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
+                res_missing = self.engine.cleanup_failed_generation(
+                    profile=profile, before_gens={1: old_top}, before_current=1,
+                    failed_toplevel=failed_top, current_system=root / 'none',
+                    booted_system=root / 'none', booted_file=root / 'missing-booted',
+                    gcroots_dir=root / 'gcroots', prune_firmware=False, run=fake_run,
+                )
+            self.assertEqual(res_missing['cleaned_generations'], [])
+            self.assertTrue(any('boot history' in e for e in res_missing['errors']))
+            self.assertEqual(calls, [])
+
+            # Malformed boot history -> conservative: refuses to delete generation 2.
+            bad_hist = root / 'bad-booted'
+            bad_hist.write_text('not a valid store path!\n', encoding='utf-8')
+            with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
+                res_bad = self.engine.cleanup_failed_generation(
+                    profile=profile, before_gens={1: old_top}, before_current=1,
+                    failed_toplevel=failed_top, current_system=root / 'none',
+                    booted_system=root / 'none', booted_file=bad_hist,
+                    gcroots_dir=root / 'gcroots', prune_firmware=False, run=fake_run,
+                )
+            self.assertEqual(res_bad['cleaned_generations'], [])
+            self.assertEqual(calls, [])
+
+            # Concurrent second link to the same toplevel -> ambiguous: preserves both links.
+            good_hist = root / 'good-booted'
+            good_hist.write_text(f'{Path(old_top).name}\n', encoding='utf-8')
+            (profiles / 'system-3-link').symlink_to(failed_top)
+            with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
+                res_ambig = self.engine.cleanup_failed_generation(
+                    profile=profile, before_gens={1: old_top}, before_current=1,
+                    failed_toplevel=failed_top, current_system=root / 'none',
+                    booted_system=root / 'none', booted_file=good_hist,
+                    failed_file=root / 'failed-gens', gcroots_dir=root / 'gcroots',
+                    prune_firmware=False, run=fake_run,
+                )
+            self.assertEqual(res_ambig['cleaned_generations'], [])
+            self.assertTrue(any('ambiguous concurrent' in e for e in res_ambig['errors']))
+
+    def test_cleanup_repairs_partial_grub_menu_before_pruning_firmware(self):
+        with tempfile.TemporaryDirectory(prefix='wros-cleanup-grub-') as tmp:
+            root = Path(tmp)
+            profiles = root / 'profiles'
+            profiles.mkdir()
+            profile = profiles / 'system'
+            old_top = '/nix/store/' + '1' * 32 + '-nixos-system-wros-old'
+            failed_top = '/nix/store/' + '4' * 32 + '-nixos-system-wros-fail'
+            (profiles / 'system-1-link').symlink_to(old_top)
+            (profiles / 'system-2-link').symlink_to(failed_top)
+            profile.symlink_to('system-2-link')
+            good_hist = root / 'good-booted'
+            good_hist.write_text(f'{Path(old_top).name}\n', encoding='utf-8')
+            grub_cfg = root / 'grub.cfg'
+            # Simulate partial activation leaving only failed_top in grub.cfg
+            grub_cfg.write_text(f'menuentry "WrOS" {{ linux {failed_top}/kernel }}\n', encoding='utf-8')
+
+            calls = []
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if '--switch-generation' in cmd:
+                    profile.unlink()
+                    profile.symlink_to('system-1-link')
+                elif cmd[0].endswith('/bin/switch-to-configuration'):
+                    grub_cfg.write_text(f'menuentry "WrOS" {{ linux {old_top}/kernel }}\n', encoding='utf-8')
+                elif '--delete-generations' in cmd:
+                    (profiles / 'system-2-link').unlink(missing_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+
+            with mock.patch.object(self.engine, 'TRUSTED_UID', os.geteuid()):
+                res = self.engine.cleanup_failed_generation(
+                    profile=profile, before_gens={1: old_top}, before_current=1,
+                    failed_toplevel=failed_top, current_system=root / 'none',
+                    booted_system=root / 'none', booted_file=good_hist,
+                    grub_cfg=grub_cfg, gcroots_dir=root / 'gcroots',
+                    prune_firmware=True, run=fake_run,
+                )
+            self.assertTrue(res['grub_ok'])
+            self.assertEqual(res['cleaned_generations'], [2])
+            self.assertTrue(res['firmware_pruned'])
+            self.assertIn([f'{old_top}/bin/switch-to-configuration', 'boot'], calls)
+            self.assertIn(old_top, grub_cfg.read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':
