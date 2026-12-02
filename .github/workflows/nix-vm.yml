@@ -132,6 +132,24 @@ jobs:
         run: |
           set -o pipefail
           nix build -L .#checks.x86_64-linux.${{ matrix.check }} 2>&1 | tee vm-${{ matrix.check }}.log
+      - name: Collect the test's screenshots
+        if: failure()
+        shell: bash
+        run: |
+          # A failed VM test leaves its output folder, with any screenshots it took, in the store.
+          mkdir -p shots
+          for d in $(grep -ao '/nix/store/[a-z0-9]\{32\}-vm-test-run-[A-Za-z0-9._+-]*' vm-${{ matrix.check }}.log | sort -u); do
+            if [ -d "$d" ]; then cp "$d"/*.png shots/ 2>/dev/null || true; fi
+          done
+          ls -l shots
+      - name: Keep the screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vm-${{ matrix.check }}-screenshots
+          path: shots/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Keep the test log
         if: always()
         uses: actions/upload-artifact@v7
