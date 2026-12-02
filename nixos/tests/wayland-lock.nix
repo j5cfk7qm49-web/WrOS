@@ -244,11 +244,11 @@ pkgs.testers.runNixOSTest {
         # session the way the real swayidle's does. A script avoids nesting quotes in swaymsg exec.
         test_idle_script = (
             "#!/bin/sh\n"
-            "exec ${pkgs.swayidle}/bin/swayidle -w "
+            "exec ${pkgs.swayidle}/bin/swayidle -d -w "
             "timeout 2 '${pkgs.sway}/bin/swaymsg \"output * power off\"' "
             "resume '/run/current-system/sw/libexec/wros-outputs-on' "
             "timeout 4 '${pkgs.sway}/bin/swaymsg exec /run/current-system/sw/libexec/wros-session-lock' "
-            "</dev/null >/dev/null 2>&1\n"
+            "</dev/null >/run/user/1000/test-swayidle.log 2>&1\n"
         )
         wayland.succeed(
             f"printf %s {shlex.quote(test_idle_script)} > /run/wros-test-swayidle.sh"
@@ -256,7 +256,7 @@ pkgs.testers.runNixOSTest {
         )
         run_in_sway(wayland, "swaymsg exec /run/wros-test-swayidle.sh")
         test_idle_pid = wayland.wait_until_succeeds(
-            "pgrep -u writer -f '^[^ ]*swayidle[^ ]* -w timeout 2 ' -o", timeout=15
+            "pgrep -u writer -f '^[^ ]*swayidle[^ ]* -d -w timeout 2 ' -o", timeout=15
         ).strip()
         try:
             def outputs_off():
@@ -283,12 +283,14 @@ pkgs.testers.runNixOSTest {
                     f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')}"
                     " | grep -q '\"dpms\": true'"
                 )
-                for _ in range(15):
-                    wayland.send_key("shift_l")
+                for i in range(15):
+                    # Alternate a modifier and a plain key, in case a modifier alone is not activity.
+                    wayland.send_key("shift_l" if i % 2 == 0 else "esc")
                     time.sleep(0.5)
                     if wayland.execute(check)[0] == 0:
                         return
                     time.sleep(0.5)
+                print(wayland.execute("tail -n 80 /run/user/1000/test-swayidle.log")[1])
                 raise Exception("outputs never came back on after input")
 
             wait_or_dump(wayland, "swayidle-dpms-on", outputs_back_on_after_input)
