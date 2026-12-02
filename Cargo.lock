@@ -9741,6 +9741,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "wros-shell",
+ "wros-wayland",
  "zeroize",
 ]
 

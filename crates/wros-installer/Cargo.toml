@@ -16,6 +16,7 @@ zeroize = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
 signal-hook = { workspace = true }
+wros-wayland = { path = "../wros-wayland" }
 
 [dev-dependencies]
 serde_json = { workspace = true }
