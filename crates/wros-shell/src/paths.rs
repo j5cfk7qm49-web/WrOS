@@ -23,10 +23,6 @@ pub const SYSTEMCTL: &str = match option_env!("WROS_PATH_SYSTEMCTL") {
     None => "/usr/bin/systemctl",
 };
 
-pub const SWAYMSG: &str = match option_env!("WROS_PATH_SWAYMSG") {
-    Some(path) => path,
-    None => "/usr/bin/swaymsg",
-};
 pub const WROS_KEYBOARD: &str = match option_env!("WROS_PATH_HELPER_KEYBOARD") {
     Some(v) => v,
     None => "/usr/libexec/wros-keyboard",

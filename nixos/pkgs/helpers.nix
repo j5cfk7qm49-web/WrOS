@@ -245,9 +245,6 @@ pkgs.stdenv.mkDerivation {
       --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
       --replace-fail "/usr/bin/grub-editenv" "${pkgs.grub2}/bin/grub-editenv"
 
-    install -m 755 nixos/scripts/wros-greeter-session "$out/libexec/wros-greeter-session"
-    substituteInPlace "$out/libexec/wros-greeter-session" \
-      --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway"
 
     install -m 755 nixos/scripts/wros-plymouth-plan "$out/bin/wros-plymouth-plan"
 

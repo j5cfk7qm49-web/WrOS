@@ -232,6 +232,36 @@ pub fn parse_sway_variant(conf: &str) -> Option<&'static str> {
 
 /// Apply the root-published `/run/wros/sway-keyboard.conf` inside the greeter's
 /// own unprivileged sway session via `swaymsg` argv when `$SWAYSOCK` is set.
+/// Return the validated packaged `swaymsg` binary path from `WROS_SWAYMSG_BIN`
+/// (must be an immutable `/nix/store/.../bin/swaymsg` path) or the system profile path.
+pub fn validated_swaymsg_path(env_value: Option<&str>) -> std::path::PathBuf {
+    if let Some(raw) = env_value
+        && raw.starts_with("/nix/store/")
+        && raw.ends_with("/bin/swaymsg")
+        && !raw.contains("..")
+        && !raw.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
+        return std::path::PathBuf::from(raw);
+    }
+    std::path::PathBuf::from("/run/current-system/sw/bin/swaymsg")
+}
+
+/// True when `swaymsg` exited 0 and every IPC command result reported `"success": true`.
+pub fn swaymsg_reply_ok(exit_ok: bool, stdout: &[u8]) -> bool {
+    if !exit_ok {
+        return false;
+    }
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(stdout) else {
+        return stdout.iter().all(|b| b.is_ascii_whitespace());
+    };
+    match parsed.as_array() {
+        Some(items) if !items.is_empty() => items
+            .iter()
+            .all(|item| item.get("success").and_then(serde_json::Value::as_bool) == Some(true)),
+        _ => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn sync_sway_layout(last_mtime: &mut Option<std::time::SystemTime>) {
     use std::{
@@ -263,19 +293,26 @@ pub fn sync_sway_layout(last_mtime: &mut Option<std::time::SystemTime>) {
     let Some(variant) = parse_sway_variant(&text) else {
         return;
     };
-    let _ = Process::new(wros_shell::paths::SWAYMSG)
-        .args(["input", "type:keyboard", "xkb_layout", "us"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = Process::new(wros_shell::paths::SWAYMSG)
-        .args(["input", "type:keyboard", "xkb_variant", variant])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    *last_mtime = mtime;
+    let env_bin = std::env::var("WROS_SWAYMSG_BIN").ok();
+    let swaymsg = validated_swaymsg_path(env_bin.as_deref());
+    let run_ipc = |args: [&str; 4]| -> bool {
+        let Ok(out) = Process::new(&swaymsg)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            return false;
+        };
+        swaymsg_reply_ok(out.status.success(), &out.stdout)
+    };
+    let layout_ok = run_ipc(["input", "type:keyboard", "xkb_layout", "us"]);
+    let variant_ok = layout_ok && run_ipc(["input", "type:keyboard", "xkb_variant", variant]);
+    // Only record mtime after both IPC commands succeed so transient failures retry.
+    if variant_ok {
+        *last_mtime = mtime;
+    }
 }
 
 #[cfg(target_os = "linux")]

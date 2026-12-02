@@ -1,4 +1,4 @@
-{ config, lib, pkgs, wrosPkgs, ... }:
+{ config, lib, pkgs, wrosPkgs, wrosRoot, ... }:
 let
   cfg = config.wros.wayland;
   swayBaseConf = ''
@@ -18,10 +18,27 @@ let
     for_window [app_id="wros.greeter"] fullscreen enable
     exec "${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
   '';
+  wrosGreeterSession = pkgs.runCommand "wros-greeter-session" { } ''
+    mkdir -p "$out/libexec"
+    install -m 755 ${wrosRoot + "/nixos/scripts/wros-greeter-session"} "$out/libexec/wros-greeter-session"
+    substituteInPlace "$out/libexec/wros-greeter-session" \
+      --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway" \
+      --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg" \
+      --replace-fail "/usr/bin/wros-greeter" "${wrosPkgs.wros-greeter}/bin/wros-greeter"
+  '';
 in
 {
-  options.wros.wayland.enable = lib.mkEnableOption
-    "Wayland graphical greeter and writing session under minimal sway";
+  options.wros.wayland = {
+    enable = lib.mkEnableOption
+      "Wayland graphical greeter and writing session under minimal sway";
+    greeterLauncher = lib.mkOption {
+      type = lib.types.str;
+      internal = true;
+      readOnly = true;
+      default = "${wrosGreeterSession}/libexec/wros-greeter-session";
+      description = "Packaged Wayland greeter launcher evaluated only when wros.wayland.enable is true.";
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     programs.sway = {
