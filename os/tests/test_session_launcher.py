@@ -286,6 +286,43 @@ class Launcher(unittest.TestCase):
         self.assertEqual(m.failures(), 1)
 
 
+    def test_wayland_backend_runs_kiosk_sway_and_checks_ready_file(self):
+        import subprocess
+        m = self.machine(choice=None)
+        m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': 'wayland'})
+        m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.DISPLAY) or Path(path).exists()
+        seen = []
+        def run(argv, **kwargs):
+            seen.append((list(argv), dict(kwargs.get('env') or {})))
+            if argv[0] == session.PKEXEC:
+                return subprocess.CompletedProcess(argv, 0)
+            self.assertEqual(argv, [session.SWAY, '--unsupported-gpu', '--config', session.SWAY_WRITING_CONFIG])
+            self.assertEqual(kwargs['env']['WROS_SESSION'], 'wayland')
+            self.assertEqual(kwargs['env']['WROS_COMPOSITOR_WARMTH'], 'ready')
+            Path(kwargs['env']['WROS_READY_FILE']).touch()
+            return subprocess.CompletedProcess(argv, 0)
+        m.run = run
+        self.assertEqual(m.start(), 0)
+        self.assertEqual(seen[0][0][-1], 'prepare-compositor')
+        self.assertEqual(seen[-1][0][-1], 'finish-compositor')
+        self.assertEqual(m.failures(), 0)
+
+    def test_wayland_failure_without_ready_file_falls_back_to_console_and_counts_failure(self):
+        m = self.machine(choice=None, draws=False)
+        m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': 'wayland'})
+        m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or Path(path).exists()
+        self.assertEqual(m.start(), 'exec')
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'console')
+        self.assertEqual(m.failures(), 1)
+
+    def test_drm_native_diagnostic_selects_drm_even_when_sway_exists(self):
+        m = self.machine(choice=None)
+        m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': 'drm-native'})
+        m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or Path(path).exists()
+        self.assertEqual(m.start(), 'exec')
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'drm')
+
+
 class Keyboard(unittest.TestCase):
     def xkb(self, keyboard=None, debian=None):
         with tempfile.TemporaryDirectory() as temp:
@@ -324,7 +361,6 @@ class Keyboard(unittest.TestCase):
             m.start()
             env = m.runs[0][1]
             self.assertEqual((env['XKB_DEFAULT_LAYOUT'], env['XKB_DEFAULT_VARIANT']), ('us', 'colemak'))
-
 
 if __name__ == '__main__':
     unittest.main()

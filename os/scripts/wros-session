@@ -16,6 +16,8 @@ import sys
 GRIMOIRE = '/usr/bin/grimoire'
 CAGE = '/usr/bin/cage'
 PACKAGED_CAGE = '/usr/lib/wros/cage'
+SWAY = '/run/current-system/sw/bin/sway'
+SWAY_WRITING_CONFIG = '/etc/wros/sway-writing.conf'
 DPKG_QUERY = '/usr/bin/dpkg-query'
 FOOT = '/usr/bin/foot'
 FOOT_CONFIG = '/usr/share/wros/foot.ini'
@@ -167,9 +169,17 @@ class Launcher:
             return 'console', None
         if self.console_asked():
             return 'console', RECOVERY_CHOSE
-        # A compositor trial needs an explicit backend. New and re-enabled sessions
-        # use the native renderer; missing DRM falls back inside the app.
         backend = settings.get('backend')
+        if backend == 'drm-native':
+            return 'drm', None
+        if (backend == 'wayland'
+                or (backend is None and not self.live()
+                    and self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG))):
+            if not (self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG) and self.runtime_dir):
+                return 'console', None
+            if self.failures('wayland') >= MAX_FAILURES:
+                return 'console', FAILED_TWICE
+            return 'wayland', None
         if backend not in ('foot', 'wgpu') or self.live():
             return 'drm', None
         if backend == 'wgpu' and not self.exists(WAYLAND_EGL):
@@ -214,10 +224,21 @@ class Launcher:
         # but refuses compositor warmth rather than replacing uncertain colours.
         env['WROS_COMPOSITOR_WARMTH'] = 'unavailable'
         if self.display_handoff('prepare-compositor'):
-            env['WROS_COMPOSITOR_WARMTH'] = 'unsupported-cage' if self.stock_cage_without_gamma() else 'ready'
-        client = [GRIMOIRE] if kind == 'wgpu' else [FOOT, '--config=' + FOOT_CONFIG, '--', GRIMOIRE]
-        cage = PACKAGED_CAGE if self.exists(PACKAGED_CAGE) else CAGE
-        command = [cage, '-s', '--', *client]
+            if kind == 'wayland':
+                env['WROS_COMPOSITOR_WARMTH'] = 'ready'
+            else:
+                env['WROS_COMPOSITOR_WARMTH'] = 'unsupported-cage' if self.stock_cage_without_gamma() else 'ready'
+        if kind == 'wayland':
+            env.update({
+                'XDG_SESSION_TYPE': 'wayland',
+                'XDG_CURRENT_DESKTOP': 'sway',
+                'WLR_NO_HARDWARE_CURSORS': '1',
+            })
+            command = [SWAY, '--unsupported-gpu', '--config', SWAY_WRITING_CONFIG]
+        else:
+            client = [GRIMOIRE] if kind == 'wgpu' else [FOOT, '--config=' + FOOT_CONFIG, '--', GRIMOIRE]
+            cage = PACKAGED_CAGE if self.exists(PACKAGED_CAGE) else CAGE
+            command = [cage, '-s', '--', *client]
         try:
             self.run(command, env=env, stdin=subprocess.DEVNULL, check=False)
         except OSError:
@@ -270,7 +291,7 @@ class Launcher:
                 env['WROS_SESSION_NOTICE'] = notice
             self.execve(GRIMOIRE, [GRIMOIRE], env)
             return 1
-        if kind in ('graphical', 'wgpu'):
+        if kind in ('graphical', 'wgpu', 'wayland'):
             if self.graphical(kind):
                 self.set_failures(0, kind)
                 return 0

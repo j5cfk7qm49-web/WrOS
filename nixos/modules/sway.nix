@@ -18,6 +18,11 @@ let
     for_window [app_id="wros.greeter"] fullscreen enable
     exec "${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
   '';
+  swayWritingConf = ''
+    include /etc/wros/sway-base.conf
+    for_window [app_id="wros.grimoire"] fullscreen enable
+    exec "/run/current-system/sw/bin/grimoire; ${pkgs.sway}/bin/swaymsg exit"
+  '';
   wrosGreeterSession = pkgs.runCommand "wros-greeter-session" { } ''
     mkdir -p "$out/libexec"
     install -m 755 ${wrosRoot + "/nixos/scripts/wros-greeter-session"} "$out/libexec/wros-greeter-session"
@@ -56,6 +61,11 @@ in
     environment.etc."wros/sway-greeter.conf" = {
       mode = "0444";
       text = swayGreeterConf;
+    };
+
+    environment.etc."wros/sway-writing.conf" = {
+      mode = "0444";
+      text = swayWritingConf;
     };
   };
 }
