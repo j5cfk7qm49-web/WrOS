@@ -195,11 +195,28 @@ fn display_available() -> bool {
     )
 }
 
+/// Write a lock diagnostic line to both stderr and syslog (journald), since
+/// greetd attaches the writing session's stdio to `/dev/tty1` rather than the journal.
+pub(crate) fn log_lock_event(message: &str) {
+    eprintln!("wros-lock: {message}");
+    let sanitized: String = message
+        .chars()
+        .map(|c| if c == '\0' { '?' } else { c })
+        .collect();
+    if let Ok(cmsg) = std::ffi::CString::new(sanitized) {
+        unsafe {
+            libc::syslog(libc::LOG_INFO, c"wros-lock: %s".as_ptr(), cmsg.as_ptr());
+        }
+    }
+}
+
 fn wayland_lock_handoff(
     terminal: &mut crate::display::Terminal,
     suspend: bool,
     transition_theme: Option<&crate::theme::Theme>,
 ) -> Result<()> {
+    let t0 = std::time::Instant::now();
+    log_lock_event(&format!("wayland_lock_handoff entered (suspend={suspend})"));
     let default_theme = wros_shell::grimoire_theme::default_theme();
     let theme = transition_theme.unwrap_or(&default_theme);
     let config_path = std::env::var_os("HOME")
@@ -209,9 +226,17 @@ fn wayland_lock_handoff(
             let dir = home.join(".local/state/wros/swaylock");
             wros_shell::swaylock_theme::write_theme_files(theme, &dir).ok()
         });
+    log_lock_event(&format!(
+        "write_theme_files done (+{}ms, config={})",
+        t0.elapsed().as_millis(),
+        config_path.is_some()
+    ));
 
     crate::display::suspend(terminal)?;
-    eprintln!("wros: wayland_lock_handoff starting {WAYLAND_LOCKER} (suspend={suspend})");
+    log_lock_event(&format!(
+        "display::suspend done (+{}ms); spawning {WAYLAND_LOCKER}",
+        t0.elapsed().as_millis()
+    ));
     let mut cmd = Command::new(WAYLAND_LOCKER);
     if let Some(ref cfg) = config_path {
         cmd.arg("--config").arg(cfg);
@@ -220,15 +245,28 @@ fn wayland_lock_handoff(
         cmd.arg("--suspend");
     }
     let mut child = match cmd.spawn() {
-        Ok(child) => child,
+        Ok(child) => {
+            log_lock_event(&format!(
+                "spawned {WAYLAND_LOCKER} pid={} (+{}ms)",
+                child.id(),
+                t0.elapsed().as_millis()
+            ));
+            child
+        }
         Err(err) => {
-            eprintln!("wros: wayland_lock_handoff failed to start {WAYLAND_LOCKER}: {err}");
+            log_lock_event(&format!(
+                "failed to start {WAYLAND_LOCKER}: {err} (+{}ms)",
+                t0.elapsed().as_millis()
+            ));
             return Err(err).context("starting swaylock session locker");
         }
     };
     let status = crate::display::wait_for(terminal, &mut child)?;
+    log_lock_event(&format!(
+        "locker exited with {status} (+{}ms)",
+        t0.elapsed().as_millis()
+    ));
     if !status.success() {
-        eprintln!("wros: wayland_lock_handoff failed: locker exited with {status}");
         bail!("Wayland session lock failed");
     }
     if suspend {
@@ -237,7 +275,10 @@ fn wayland_lock_handoff(
             .status()
             .context("requesting system suspend")?;
         if !susp_status.success() {
-            eprintln!("wros: wayland_lock_handoff suspend refused ({susp_status})");
+            log_lock_event(&format!(
+                "systemctl suspend refused ({susp_status}, +{}ms)",
+                t0.elapsed().as_millis()
+            ));
             bail!("System suspend was refused");
         }
     }

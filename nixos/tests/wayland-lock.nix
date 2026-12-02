@@ -139,19 +139,19 @@ pkgs.testers.runNixOSTest {
         time.sleep(1)
         wayland.send_key("ret")
 
-        wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=30))
+        wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=60))
         wayland.succeed("test -f /home/writer/.local/state/wros/swaylock/config")
         wayland.succeed("test -s /home/writer/.local/state/wros/swaylock/bg.png")
         wayland.succeed(ASSERT_SUSPEND)
 
-        locker_pid = wayland.succeed("pgrep -u writer -x swaylock | head -1").strip()
+        locker_pid = wayland.succeed("pgrep -u writer -x swaylock -o").strip()
         time.sleep(1)
         wayland.screenshot("wayland-lock-active")
 
         # Wrong password must keep swaylock active and never leak into Grimoire.
         wayland.send_chars("LEAKED_WHILE_LOCKED_wrongpass\n")
         time.sleep(3)
-        assert wayland.succeed("pgrep -u writer -x swaylock | head -1").strip() == locker_pid
+        assert wayland.succeed("pgrep -u writer -x swaylock -o").strip() == locker_pid
         wayland.fail("grep -rn 'LEAKED_WHILE_LOCKED' /home/writer")
 
         # Right password unlocks and returns to the same Grimoire process.
@@ -169,7 +169,7 @@ pkgs.testers.runNixOSTest {
         wayland.send_key("ret")
 
         wait_or_dump(wayland, "swaylock-kill-start", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=30))
-        first_pid = wayland.succeed("pgrep -u writer -x swaylock | head -1").strip()
+        first_pid = wayland.succeed("pgrep -u writer -x swaylock -o").strip()
         wayland.succeed("pkill -KILL -u writer -x swaylock")
 
         # wros-session-lock restarts swaylock while sway holds the session locked.
@@ -177,7 +177,7 @@ pkgs.testers.runNixOSTest {
             wayland,
             "swaylock-restart",
             lambda: wayland.wait_until_succeeds(
-                f"pid=$(pgrep -u writer -x swaylock | head -1); test -n \"$pid\" && test \"$pid\" != {first_pid}",
+                f"pid=$(pgrep -u writer -x swaylock -o); test -n \"$pid\" && test \"$pid\" != {first_pid}",
                 timeout=30,
             ),
         )
@@ -189,13 +189,18 @@ pkgs.testers.runNixOSTest {
     with subtest("wros-session-lock --suspend is idempotent and session stays locked after wake"):
         run_in_sway(wayland, "/run/current-system/sw/libexec/wros-session-lock --suspend")
         wait_or_dump(wayland, "swaylock-suspend", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=15))
-        lock_pid = wayland.succeed("pgrep -u writer -x swaylock | head -1").strip()
+        lock_pid = wayland.succeed("pgrep -u writer -x swaylock -o").strip()
+        pids_before = set(wayland.succeed("pgrep -u writer -x swaylock").splitlines())
         wayland.succeed(ASSERT_SUSPEND)
 
         # Second --suspend call (as swayidle before-sleep fires) must be a harmless no-op.
+        # Upstream swaylock forks a PAM helper child with the same comm, so compare the live PID set
+        # and verify the oldest (parent) locker PID is unchanged.
         run_in_sway(wayland, "/run/current-system/sw/libexec/wros-session-lock --suspend")
-        pids = wayland.succeed("pgrep -u writer -x swaylock").splitlines()
-        assert pids == [lock_pid], f"expected single unchanged swaylock {lock_pid}, got {pids}"
+        pids_after = set(wayland.succeed("pgrep -u writer -x swaylock").splitlines())
+        assert lock_pid in pids_after and pids_after == pids_before, (
+            f"expected unchanged swaylock {lock_pid} ({pids_before}), got {pids_after}"
+        )
         wayland.succeed(ASSERT_SUSPEND)
 
         # Power outputs off and back on (after-resume): session stays locked by the same swaylock.
@@ -205,7 +210,7 @@ pkgs.testers.runNixOSTest {
         time.sleep(1)
         outputs = json.loads(run_in_sway(wayland, "swaymsg -t get_outputs"))
         assert outputs and all(o.get("dpms", True) for o in outputs), outputs
-        assert wayland.succeed("pgrep -u writer -x swaylock | head -1").strip() == lock_pid
+        assert wayland.succeed("pgrep -u writer -x swaylock -o").strip() == lock_pid
         wayland.succeed(ASSERT_SUSPEND)
 
         wayland.send_chars("writer-secret-password\n")

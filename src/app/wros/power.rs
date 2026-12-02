@@ -305,6 +305,18 @@ impl App {
     }
 
     pub(crate) fn request_console_lock(&mut self) {
+        #[cfg(target_os = "linux")]
+        if crate::session::wayland() {
+            crate::console_lock::log_lock_event(&format!(
+                "request_console_lock entered (live={}, available={}, busy={}, dirty={}, stale={}, conflicts={})",
+                self.deck.live_session,
+                self.deck.lock_available,
+                self.deck.busy,
+                self.project.dirty_count(),
+                self.tree_stale,
+                self.conflicts().len(),
+            ));
+        }
         if self.deck.live_session {
             self.deck
                 .shell
@@ -333,6 +345,12 @@ impl App {
         self.save_deck();
         self.end_timeline_session(chrono::Local::now());
         self.deck.lock_requested = true;
+        #[cfg(target_os = "linux")]
+        if crate::session::wayland() {
+            crate::console_lock::log_lock_event(
+                "request_console_lock accepted (lock_requested=true)",
+            );
+        }
     }
 
     /// The console lock handed the session back after the writer's password.

@@ -133,6 +133,13 @@ class SessionLockTests(unittest.TestCase):
         self.assertEqual(calls[-1], [mod.SWAYMSG, 'exit'])
         self.assertIn('3 consecutive failures', err.getvalue())
 
+    def test_diagnostics_reach_syslog_as_well_as_stderr(self):
+        mod = load_module()
+        with mock.patch.object(mod.syslog, 'syslog') as sys_mock,              redirect_stderr(StringIO()) as err:
+            mod._log('wros-session-lock: test marker')
+        self.assertIn('test marker', err.getvalue())
+        sys_mock.assert_called_once_with(mod.syslog.LOG_INFO, 'wros-session-lock: test marker')
+
 
 if __name__ == '__main__':
     unittest.main()
