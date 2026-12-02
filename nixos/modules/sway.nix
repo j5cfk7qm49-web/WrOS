@@ -27,6 +27,11 @@ let
       --replace-fail "/usr/lib/wros/swaylock-unwrapped" "${pkgs.swaylock}/bin/.swaylock-wrapped" \
       --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg"
   '';
+  wrosOutputsOn = pkgs.runCommand "wros-outputs-on" { } ''
+    mkdir -p "$out/libexec"
+    install -m 755 ${wrosRoot + "/nixos/scripts/wros-outputs-on"} "$out/libexec/wros-outputs-on"
+    substituteInPlace "$out/libexec/wros-outputs-on"       --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I"       --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg"
+  '';
   idleScreenOffSec = 300;
   idleLockSec = 600;
   swayidleWritingConf = ''
@@ -34,10 +39,10 @@ let
     # supervised lock after ${toString idleLockSec}s, confirm swaylock before sleep,
     # and power outputs back on after resume.
     # Logind keeps os/config/60-wros-power-guard.conf (IdleAction=ignore; no auto-suspend).
-    timeout ${toString idleScreenOffSec} '${pkgs.sway}/bin/swaymsg "output * power off"' resume '${pkgs.sway}/bin/swaymsg "output * power on"'
+    timeout ${toString idleScreenOffSec} '${pkgs.sway}/bin/swaymsg "output * power off"' resume '${wrosOutputsOn}/libexec/wros-outputs-on'
     timeout ${toString idleLockSec} '${wrosSessionLock}/libexec/wros-session-lock'
     before-sleep '${wrosSessionLock}/libexec/wros-session-lock --suspend'
-    after-resume '${pkgs.sway}/bin/swaymsg "output * power on"'
+    after-resume '${wrosOutputsOn}/libexec/wros-outputs-on'
   '';
   swayWritingConf = ''
     include /etc/wros/sway-base.conf
@@ -98,6 +103,6 @@ in
       text = swayidleWritingConf;
     };
 
-    environment.systemPackages = [ pkgs.sway wrosSessionLock ];
+    environment.systemPackages = [ pkgs.sway wrosSessionLock wrosOutputsOn ];
   };
 }

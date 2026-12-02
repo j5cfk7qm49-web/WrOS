@@ -125,7 +125,7 @@ pkgs.testers.runNixOSTest {
         writing_conf = wayland.succeed("cat /etc/wros/sway-writing.conf")
         assert "swayidle -w -C /etc/wros/swayidle-writing.conf" in writing_conf, writing_conf
         idle_conf = wayland.succeed("cat /etc/wros/swayidle-writing.conf")
-        for expected in ("timeout 300", "output * power off", "output * power on", "timeout 600", "before-sleep", "after-resume", "wros-session-lock --suspend"):
+        for expected in ("timeout 300", "output * power off", "wros-outputs-on", "timeout 600", "before-sleep", "after-resume", "wros-session-lock --suspend"):
             assert expected in idle_conf, (expected, idle_conf)
         timeout_600_lines = [line for line in idle_conf.splitlines() if line.strip().startswith("timeout 600")]
         assert timeout_600_lines and "--suspend" not in timeout_600_lines[0], idle_conf
@@ -143,7 +143,7 @@ pkgs.testers.runNixOSTest {
         time.sleep(1)
         wayland.send_key("ret")
 
-        wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=60))
+        wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=15))
         wayland.succeed("test -f /home/writer/.local/state/wros/swaylock/config")
         wayland.succeed("test -s /home/writer/.local/state/wros/swaylock/bg.png")
         wayland.succeed(ASSERT_SUSPEND)
@@ -224,12 +224,9 @@ pkgs.testers.runNixOSTest {
         wayland.succeed(ASSERT_SUSPEND)
 
         # Power outputs off and back on (after-resume): session stays locked by the same swaylock.
-        # KNOWN FAILURE until round 12: on the DRM backend `output * power on` never turns an
-        # output back on (a named `output <name> power on` does). The wake-up must use the same
-        # command as swayidle's resume and after-resume.
         run_in_sway(wayland, "swaymsg 'output * power off'")
         wait_outputs_power(wayland, False, "locked-off")
-        run_in_sway(wayland, "swaymsg 'output * power on'")
+        run_in_sway(wayland, "/run/current-system/sw/libexec/wros-outputs-on")
         wait_outputs_power(wayland, True, "locked-on")
         assert wayland.succeed("pgrep -u writer -f '^[^ ]*/swaylock( |$)' -o").strip() == lock_pid
         wayland.succeed(ASSERT_SUSPEND)
@@ -246,7 +243,7 @@ pkgs.testers.runNixOSTest {
             "#!/bin/sh\n"
             "exec ${pkgs.swayidle}/bin/swayidle -w "
             "timeout 2 '${pkgs.sway}/bin/swaymsg \"output * power off\"' "
-            "resume '${pkgs.sway}/bin/swaymsg \"output * power on\"' "
+            "resume '/run/current-system/sw/libexec/wros-outputs-on' "
             "timeout 4 /run/current-system/sw/libexec/wros-session-lock "
             "</dev/null >/dev/null 2>&1\n"
         )
