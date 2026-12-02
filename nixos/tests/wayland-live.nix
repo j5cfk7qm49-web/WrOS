@@ -25,7 +25,9 @@ pkgs.testers.runNixOSTest {
         deadline = time.monotonic() + timeout
         last_text = ""
         while time.monotonic() < deadline:
-            last_text = machine.get_screen_text()
+            # One OCR pass misses a small box over a busy page (round 14: the live prompt was on
+            # screen but unread). The driver's variants are what its own wait_for_text uses.
+            last_text = "\n".join(machine.get_screen_text_variants())
             low = last_text.lower()
             if any(needle in low for needle in needles):
                 machine.screenshot(shot_name)
