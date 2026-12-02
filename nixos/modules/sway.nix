@@ -22,6 +22,7 @@ let
     mkdir -p "$out/libexec"
     install -m 755 ${wrosRoot + "/nixos/scripts/wros-session-lock"} "$out/libexec/wros-session-lock"
     substituteInPlace "$out/libexec/wros-session-lock" \
+      --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
       --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
       --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg"
   '';
