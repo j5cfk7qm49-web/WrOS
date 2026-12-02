@@ -1,8 +1,10 @@
 name: nix-vm
 
 # The KVM VM tests (nixos/tests/*.nix, each one flake check), one runner per test so they run side
-# by side. A first job builds the WrOS packages and the installed system once and pushes them to
-# the public `wros` Cachix cache, so the test runners download them instead of each rebuilding.
+# by side. A first job builds the WrOS packages, the installed system and each requested test's VM
+# systems and driver once and pushes them to the public `wros` Cachix cache, so the test runners
+# only download. A passing test's result is cached too, so a test whose inputs did not change is
+# downloaded instead of run again.
 # The cache only speeds CI up: releases build in local qualification and are signed with the WrOS
 # release key, and nothing that ships trusts it.
 #
@@ -66,6 +68,19 @@ jobs:
         run: |
           nix build -L .#grimoire .#wros-greeter .#wros-boot .#wros-installer .#wros-branding
           nix build -L .#nixosConfigurations.wros.config.system.build.toplevel
+      - name: Build each requested test's VM systems and driver, so test runners only download
+        env:
+          REQUESTED: ${{ inputs.checks }}
+        run: |
+          set -eu
+          # Names were checked in the plan step. A check that is not a VM test has no driver.
+          targets=()
+          for c in ${REQUESTED:-$DEFAULT_CHECKS}; do
+            if nix eval --raw ".#checks.x86_64-linux.$c.driver.drvPath" > /dev/null 2>&1; then
+              targets+=(".#checks.x86_64-linux.$c.driver")
+            fi
+          done
+          if [ ${#targets[@]} -gt 0 ]; then nix build -L "${targets[@]}"; fi
 
   vm:
     needs: warm
@@ -79,10 +94,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Free disk space (the runner keeps about 14 GB free; a test needs more)
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
       - name: Let the Nix build users open /dev/kvm
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
