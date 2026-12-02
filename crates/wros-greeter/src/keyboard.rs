@@ -262,6 +262,17 @@ pub fn swaymsg_reply_ok(exit_ok: bool, stdout: &[u8]) -> bool {
     }
 }
 
+/// Build the `swaymsg` argv for setting `xkb_variant`.
+///
+/// `swaymsg` joins its arguments with spaces before sending the command string to sway,
+/// so an empty argv element disappears and sway rejects `xkb_variant` with 0 arguments.
+/// Passing `""` preserves the empty string argument so sway reverts to the default variant.
+#[cfg(any(target_os = "linux", test))]
+fn sway_xkb_variant_args(variant: &str) -> [&str; 4] {
+    let arg = if variant.is_empty() { "\"\"" } else { variant };
+    ["input", "type:keyboard", "xkb_variant", arg]
+}
+
 #[cfg(target_os = "linux")]
 pub fn sync_sway_layout(last_mtime: &mut Option<std::time::SystemTime>) {
     use std::{
@@ -308,7 +319,7 @@ pub fn sync_sway_layout(last_mtime: &mut Option<std::time::SystemTime>) {
         swaymsg_reply_ok(out.status.success(), &out.stdout)
     };
     let layout_ok = run_ipc(["input", "type:keyboard", "xkb_layout", "us"]);
-    let variant_ok = layout_ok && run_ipc(["input", "type:keyboard", "xkb_variant", variant]);
+    let variant_ok = layout_ok && run_ipc(sway_xkb_variant_args(variant));
     // Only record mtime after both IPC commands succeed so transient failures retry.
     if variant_ok {
         *last_mtime = mtime;
@@ -517,5 +528,20 @@ mod tests {
                 assert!(!text.contains(TOKEN));
             }
         }
+    }
+    #[test]
+    fn sway_xkb_variant_args_quotes_empty_variant_for_swaymsg() {
+        assert_eq!(
+            sway_xkb_variant_args(""),
+            ["input", "type:keyboard", "xkb_variant", "\"\""]
+        );
+        assert_eq!(
+            sway_xkb_variant_args("colemak"),
+            ["input", "type:keyboard", "xkb_variant", "colemak"]
+        );
+        assert_eq!(
+            sway_xkb_variant_args("colemak_dh"),
+            ["input", "type:keyboard", "xkb_variant", "colemak_dh"]
+        );
     }
 }
