@@ -112,7 +112,9 @@ pkgs.testers.runNixOSTest {
             "pgrep -u _greetd -x wros-greeter && ! pgrep -u _greetd -x sway", timeout=30
         )
         fallback_pid = wayland.succeed("pgrep -u _greetd -x wros-greeter | head -1").strip()
-        fallback_env = wayland.succeed(f"tr '\0' '\n' < /proc/{fallback_pid}/environ")
+        fallback_env = wayland.succeed(f"tr '\\0' '\\n' < /proc/{fallback_pid}/environ")
+        # The environ must split into lines, or the check below passes on an unsplit blob.
+        assert len(fallback_env.splitlines()) > 1, fallback_env
         assert not any(line.startswith("WAYLAND_DISPLAY=") for line in fallback_env.splitlines()), fallback_env
         # Restore the real greeter config.
         wayland.succeed("umount /etc/wros/sway-greeter.conf")

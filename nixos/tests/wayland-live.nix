@@ -34,7 +34,7 @@ pkgs.testers.runNixOSTest {
         live.wait_until_succeeds("test -f /run/user/1000/wros-live-install-prompt", timeout=120)
 
         pid = live.succeed("pgrep -u wros-live -x grimoire -o").strip()
-        environ = live.succeed(f"tr '\0' '\n' < /proc/{pid}/environ")
+        environ = live.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ")
         assert "WROS_SESSION=wayland" in environ.splitlines(), environ
         assert "WROS_LIVE_SESSION=1" in environ.splitlines(), environ
 
@@ -53,7 +53,7 @@ pkgs.testers.runNixOSTest {
         live.wait_until_succeeds("pgrep -u wros-live -x grimoire", timeout=120)
         live.fail("pgrep -u wros-live -x sway")
         gpid = live.succeed("pgrep -u wros-live -x grimoire -o").strip()
-        genv = live.succeed(f"tr '\0' '\n' < /proc/{gpid}/environ")
+        genv = live.succeed(f"tr '\\0' '\\n' < /proc/{gpid}/environ")
         assert "WROS_SESSION=console" in genv.splitlines(), genv
         assert "WROS_LIVE_SESSION=1" in genv.splitlines(), genv
         live.succeed("umount /etc/wros/sway-writing.conf")

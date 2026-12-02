@@ -122,7 +122,7 @@ pkgs.testers.runNixOSTest {
             wayland.wait_until_succeeds("pgrep -u writer -x grimoire", timeout=60)
             wayland.fail("pgrep -u writer -x sway")
             gpid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
-            genv = wayland.succeed(f"tr '\0' '\n' < /proc/{gpid}/environ")
+            genv = wayland.succeed(f"tr '\\0' '\\n' < /proc/{gpid}/environ")
             assert "WROS_SESSION=console" in genv.splitlines(), genv
             state = json.loads(wayland.succeed("cat /home/writer/.local/state/wros/session.json"))
             assert state.get("backend") == "wayland" and state.get("failures") == expected_count, state
