@@ -269,6 +269,8 @@ pkgs.stdenv.mkDerivation {
     substituteInPlace "$out/libexec/wros-install-session" \
       --replace-fail "ctypes.CDLL('libsystemd.so.0')" "ctypes.CDLL('${pkgs.systemd}/lib/libsystemd.so.0')" \
       --replace-fail "/usr/sbin:/usr/bin:/sbin:/bin" "${safePath}" \
+      --replace-fail "/usr/lib/wros/sway-unwrapped" "${pkgs.sway-unwrapped}/bin/sway" \
+      --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway" \
       --replace-fail "/usr/libexec/wros-installer-backend" "$out/libexec/wros-installer-backend" \
       --replace-fail "/usr/libexec/wros-install-session" "$out/libexec/wros-install-session"
 

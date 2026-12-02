@@ -34,9 +34,21 @@ fn outcome(code: Option<i32>) -> Result<Outcome> {
     }
 }
 
+fn display_ready(wayland: bool, has_wayland_display: bool, has_console: bool) -> bool {
+    if wayland {
+        has_wayland_display
+    } else {
+        has_console
+    }
+}
+
 pub fn available() -> bool {
     crate::installed_session()
-        && console()
+        && display_ready(
+            crate::session::wayland(),
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            console(),
+        )
         && unsafe { libc::geteuid() } != 0
         && !Path::new("/etc/wros/VM-DEMO-ONLY").exists()
         && Path::new(wros_sys::paths::LIVE_SESSION_JSON).is_file()
@@ -64,11 +76,37 @@ fn console() -> bool {
     })
 }
 
+fn wayland_handoff(terminal: &mut crate::display::Terminal) -> Result<Outcome> {
+    crate::display::suspend(terminal)?;
+    let mut child = Command::new(wros_sys::paths::PKEXEC)
+        .args([
+            "--disable-internal-agent",
+            wros_sys::paths::WROS_INSTALL_SESSION,
+        ])
+        .env_clear()
+        .env("PATH", wros_sys::paths::SAFE_PATH)
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "linux")
+        .spawn()
+        .context("starting the supervised live installer")?;
+    let status = crate::display::wait_for(terminal, &mut child)?;
+    let outcome = outcome(status.code())?;
+    crate::display::resume(terminal)
+        .context("restoring writing display after installer handoff")?;
+    Ok(outcome)
+}
+
 pub fn handoff(
     terminal: &mut crate::display::Terminal,
     input: &mut Option<wros_input::Input>,
 ) -> Result<Outcome> {
-    if !available() || !console() || unsafe { libc::geteuid() } == 0 {
+    if !available() || unsafe { libc::geteuid() } == 0 {
+        bail!("Live installer handoff is unavailable in this session");
+    }
+    if crate::session::wayland() {
+        return wayland_handoff(terminal);
+    }
+    if !console() {
         bail!("Live installer handoff is unavailable in this session");
     }
     let input = input
@@ -142,5 +180,13 @@ mod tests {
         for code in [None, Some(1), Some(126), Some(127), Some(137)] {
             assert!(outcome(code).is_err());
         }
+    }
+
+    #[test]
+    fn wayland_display_gate_uses_wayland_display_instead_of_tty1() {
+        assert!(display_ready(true, true, false));
+        assert!(!display_ready(true, false, true));
+        assert!(display_ready(false, false, true));
+        assert!(!display_ready(false, true, false));
     }
 }

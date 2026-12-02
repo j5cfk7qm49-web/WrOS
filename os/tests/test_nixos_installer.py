@@ -85,6 +85,58 @@ class Session(unittest.TestCase):
             self.assertEqual(outcome, 'failed')
             self.assertIn('permissions 755', reason)
 
+    def test_session_allowed_accepts_tty_and_trusted_wayland_only(self):
+        base = {
+            'User': '1000',
+            'Active': 'yes',
+            'Remote': 'no',
+            'TTY': 'tty1',
+            'VTNr': '1',
+            'Seat': 'seat0',
+            'Type': 'tty',
+            'Class': 'user',
+        }
+        self.assertTrue(session.session_allowed(base, 1000))
+        wl = dict(base, Type='wayland')
+        self.assertFalse(session.session_allowed(wl, 1000))
+        self.assertTrue(session.session_allowed(wl, 1000, trusted_wayland=True))
+        self.assertFalse(session.session_allowed(dict(wl, TTY='tty2'), 1000, trusted_wayland=True))
+        self.assertFalse(session.session_allowed(dict(wl, Type='x11'), 1000, trusted_wayland=True))
+
+    def test_trusted_compositor_requires_packaged_sway_in_same_session_and_uid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sway_bin = root / 'sway'
+            sway_bin.write_text('#!/bin/sh\n')
+            sway_bin.chmod(0o755)
+            other_bin = root / 'other'
+            other_bin.write_text('#!/bin/sh\n')
+            other_bin.chmod(0o755)
+
+            proc = root / 'proc'
+            for pid, ppid, uid, exe in (
+                (200, 100, 1000, other_bin),
+                (100, 1, 1000, sway_bin),
+            ):
+                pdir = proc / str(pid)
+                pdir.mkdir(parents=True)
+                (pdir / 'status').write_text(f'PPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+                (pdir / 'exe').symlink_to(exe)
+
+            noop_trust = lambda path, executable=False: None
+            self.assertTrue(session.trusted_compositor(
+                200, 1000, proc_root=proc, compositors=(sway_bin,),
+                session_lookup=lambda pid: 'c1', trust_check=noop_trust))
+            # Different logind session must be refused.
+            self.assertFalse(session.trusted_compositor(
+                200, 1000, proc_root=proc, compositors=(sway_bin,),
+                session_lookup=lambda pid: 'c1' if pid == 200 else 'c2', trust_check=noop_trust))
+            # Wrong UID on ancestor must be refused.
+            (proc / '100/status').write_text('PPid:\t1\nUid:\t0\t0\t0\t0\n')
+            self.assertFalse(session.trusted_compositor(
+                200, 1000, proc_root=proc, compositors=(sway_bin,),
+                session_lookup=lambda pid: 'c1', trust_check=noop_trust))
+
     def test_the_backend_log_goes_to_the_journal(self):
         source = (ROOT / 'nixos/scripts/wros-install-session').read_text()
         block = source.split('backend = subprocess.Popen(', 1)[1].split('start_new_session', 1)[0]

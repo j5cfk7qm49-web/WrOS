@@ -44,6 +44,8 @@ FRONTEND = Path('/run/current-system/sw/bin/wros-installer')
 BACKEND = Path('/usr/libexec/wros-installer-backend')
 SELF_PATH = Path('/usr/libexec/wros-install-session')
 GRIMOIRE_BIN = Path('/run/current-system/sw/bin/grimoire')
+SWAY_BIN = Path('/usr/bin/sway')
+SWAY_UNWRAPPED_BIN = Path('/usr/lib/wros/sway-unwrapped')
 BLOCK_NAME = re.compile(r'[A-Za-z0-9_.-]{1,128}')
 QUERY_LIMIT = 65536
 MAPPER_TEARDOWN_SECONDS = '120'
@@ -137,7 +139,13 @@ def command(*arguments):
     )
 
 
-def session_allowed(values, uid=UID):
+def session_allowed(values, uid=UID, trusted_wayland=False):
+    session_type = values.get('Type')
+    if session_type == 'wayland':
+        if not trusted_wayland:
+            return False
+    elif session_type != 'tty':
+        return False
     return all(values.get(key) == value for key, value in {
         'User': str(uid),
         'Active': 'yes',
@@ -145,7 +153,6 @@ def session_allowed(values, uid=UID):
         'TTY': 'tty1',
         'VTNr': '1',
         'Seat': 'seat0',
-        'Type': 'tty',
         'Class': 'user',
     }.items())
 
@@ -188,6 +195,40 @@ def caller_session(parent):
         libc = ctypes.CDLL(None)
         libc.free.argtypes = [ctypes.c_void_p]
         libc.free(pointer)
+
+
+def trusted_compositor(parent, uid=UID, proc_root=Path('/proc'), compositors=None,
+                       session_lookup=caller_session, trust_check=trusted_file):
+    """Require a packaged sway ancestor in the same active logind session and UID."""
+    try:
+        candidates = (
+            tuple(Path(c) for c in compositors)
+            if compositors is not None
+            else (SWAY_BIN, SWAY_UNWRAPPED_BIN)
+        )
+        trusted = []
+        for candidate in candidates:
+            if not candidate.exists():
+                continue
+            trust_check(candidate, executable=True)
+            trusted.append(candidate)
+        if not trusted:
+            return False
+        session, pid = session_lookup(parent), parent
+        for _ in range(16):
+            if pid <= 1:
+                return False
+            path = proc_root / str(pid)
+            status = path.joinpath('status').read_text()
+            users = next(line.split()[1:] for line in status.splitlines() if line.startswith('Uid:'))
+            if users != [str(uid)] * 4:
+                return False
+            if any(os.path.samefile(path / 'exe', candidate) for candidate in trusted):
+                return session_lookup(pid) == session
+            pid = int(next(line.split()[1] for line in status.splitlines() if line.startswith('PPid:')))
+    except (OSError, ValueError, StopIteration):
+        return False
+    return False
 
 
 def birth(pid):
@@ -477,9 +518,6 @@ def validate_caller():
             and marker.get('home') == HOME and marker.get('boot_id') == boot_id,
             'live session marker mismatch')
     require(NIX_LIVE_SQUASHFS.is_file(), 'read-only NixOS live squashfs required')
-    for fd in (0, 1, 2):
-        require(os.isatty(fd) and os.fstat(fd).st_rdev == os.makedev(4, 1),
-                'installer handoff requires tty1')
     frontend_account = pwd.getpwnam(FRONTEND_USER)
     require(0 < frontend_account.pw_uid < UID and 0 < frontend_account.pw_gid < GID
             and frontend_account.pw_dir == '/var/empty'
@@ -498,8 +536,14 @@ def validate_caller():
         '-p', 'User', '-p', 'Active', '-p', 'Remote', '-p', 'TTY', '-p', 'VTNr',
         '-p', 'Seat', '-p', 'Type', '-p', 'Class',
     ])
-    require(session_allowed(dict(line.split('=', 1) for line in fields.splitlines()), UID),
+    values = dict(line.split('=', 1) for line in fields.splitlines())
+    is_wayland = values.get('Type') == 'wayland' and trusted_compositor(parent, UID)
+    require(session_allowed(values, UID, trusted_wayland=is_wayland),
             'active local tty1 session required')
+    if not is_wayland:
+        for fd in (0, 1, 2):
+            require(os.isatty(fd) and os.fstat(fd).st_rdev == os.makedev(4, 1),
+                    'installer handoff requires tty1')
     require(input_readers_retired(), 'writing input reader has not retired')
     require(os.getppid() == parent, 'caller changed during validation')
     return parent
@@ -788,7 +832,11 @@ def client(owner=0):
     lock = os.open(RUN_DIR / 'owner', os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR | os.O_CLOEXEC, 0o600)
     with os.fdopen(lock, 'w'):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        active, _, used = console_state(0)
+        tty1_fd = os.open('/dev/tty1', os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+        try:
+            active, _, used = console_state(tty1_fd)
+        finally:
+            os.close(tty1_fd)
         require(active == 1 and not (used & (1 << 7)), 'tty7 is already in use')
         clear_run_markers(RUN_DIR)
         baseline = capture_storage_baseline(target_root=TARGET_ROOT)
