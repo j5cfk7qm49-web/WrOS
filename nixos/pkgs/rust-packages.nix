@@ -90,7 +90,15 @@ let
     pname = "grimoire";
     buildFeatures = [ "gui-drm" "gui-wgpu" "audio" ];
     cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" ];
+    postPatch = ''
+      # Harper's blanket macro emits trait impls in HashSet order, changing their Rust symbols.
+      substituteInPlace "$cargoDepsCopy/blanket-0.4.0/src/lib.rs" --replace-fail HashSet BTreeSet
+      substituteInPlace "$cargoDepsCopy/blanket-0.4.0/src/types/mod.rs" \
+        --replace-fail 'PartialEq, Eq, Hash' 'PartialEq, Eq, PartialOrd, Ord'
+    '';
     pathEnv = paths.rustPathEnv // {
+      # Harper's no_std Burn backend otherwise embeds a seed drawn from OS entropy at compile time.
+      CONST_RANDOM_SEED = "wros-grimoire";
       WROS_TYPST = lib.getExe pkgs.typst;
       WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
     };

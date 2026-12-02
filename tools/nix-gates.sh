@@ -8,6 +8,8 @@ step() { printf '== %s\n' "$*"; "$@"; }
 
 step cargo fetch --locked --quiet
 step cargo fmt --all -- --check
+step nix eval --offline --no-write-lock-file --raw .#grimoire.CONST_RANDOM_SEED \
+  --apply 'seed: assert builtins.isString seed && seed != ""; "Grimoire compile-time seed is set\n"'
 step python3 tools/audit-terminal-library.py > /dev/null
 step python3 tools/build-spark-corpus.py --check
 step python3 tools/audit-writing-checks-assets.py
