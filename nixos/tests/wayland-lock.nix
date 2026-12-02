@@ -112,7 +112,7 @@ pkgs.testers.runNixOSTest {
             wayland,
             "boot-theme-sync",
             lambda: wayland.wait_until_succeeds(
-                "test -f /etc/wros/boot-theme.toml && ! pgrep -f wros-boot-settings",
+                "test -f /etc/wros/boot-theme.toml && ! pgrep -f '[w]ros-boot-settings'",
                 timeout=60,
             ),
         )
