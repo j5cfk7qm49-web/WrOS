@@ -40,17 +40,20 @@ let
   idleScreenOffSec = 300;
   idleLockSec = 600;
   swayidleWritingConf = ''
-    # WrOS writing-session idle rules: screen off after ${toString idleScreenOffSec}s,
-    # supervised lock after ${toString idleLockSec}s, confirm swaylock before sleep,
+    # WrOS writing-session idle rules: screen off after ${toString idleScreenOffSec}s${
+      lib.optionalString cfg.idleLock
+        ", supervised lock after ${toString idleLockSec}s, confirm swaylock before sleep,"
+    }
     # and power outputs back on after resume.
     # Logind keeps os/config/60-wros-power-guard.conf (IdleAction=ignore; no auto-suspend).
-    # swayidle -w waits for every command, and the idle lock's supervisor runs until unlock, so
-    # it is started through sway (still in the writer's session) and swayidle stays free to run
-    # resume: a key press must light the screen while it is locked.
     timeout ${toString idleScreenOffSec} '${pkgs.sway}/bin/swaymsg "output * power off"' resume '${wrosOutputsOn}/libexec/wros-outputs-on'
-    timeout ${toString idleLockSec} '${pkgs.sway}/bin/swaymsg exec ${wrosSessionLock}/libexec/wros-session-lock'
-    before-sleep '${wrosSessionLock}/libexec/wros-session-lock --suspend'
-    after-resume '${wrosOutputsOn}/libexec/wros-outputs-on'
+    ${lib.optionalString cfg.idleLock ''
+      # swayidle -w waits for every command, and the idle lock's supervisor runs until unlock, so
+      # it is started through sway (still in the writer's session) and swayidle stays free to run
+      # resume: a key press must light the screen while it is locked.
+      timeout ${toString idleLockSec} '${pkgs.sway}/bin/swaymsg exec ${wrosSessionLock}/libexec/wros-session-lock'
+      before-sleep '${wrosSessionLock}/libexec/wros-session-lock --suspend'
+    ''}after-resume '${wrosOutputsOn}/libexec/wros-outputs-on'
   '';
   swayWritingConf = ''
     include /etc/wros/sway-base.conf
@@ -72,6 +75,11 @@ in
   options.wros.wayland = {
     enable = lib.mkEnableOption
       "Wayland graphical greeter and writing session under minimal sway";
+    idleLock = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Lock the Wayland writing session after idle timeout and before sleep.";
+    };
     greeterLauncher = lib.mkOption {
       type = lib.types.str;
       internal = true;

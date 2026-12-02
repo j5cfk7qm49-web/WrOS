@@ -177,6 +177,10 @@ in
   };
   users.groups._wros-installer = {};
 
+  # Live sessions use an internal account password the writer does not know; keep
+  # screen-off on idle (300s) and resume wake-up, but never idle-lock wros-live out.
+  wros.wayland.idleLock = false;
+
   # Dedicated seatd for the tty7 installer sway under _wros-installer only,
   # keeping tty1's logind session untouched and never exposing seatd to wros-live.
   services.seatd = lib.mkIf config.wros.wayland.enable {

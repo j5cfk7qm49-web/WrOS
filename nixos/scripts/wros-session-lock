@@ -24,6 +24,11 @@ SWAYLOCK = '/usr/bin/swaylock'
 SWAYLOCK_UNWRAPPED = '/usr/lib/wros/swaylock-unwrapped'
 SWAYMSG = '/usr/bin/swaymsg'
 FALLBACK_ARGS = ('--color', '121216', '--font', 'Unifont', '--indicator-caps-lock', '--show-keyboard-layout')
+LIVE_MARKERS = (
+    Path('/run/wros-live/session.json'),
+    Path('/run/live/medium/live/filesystem.squashfs'),
+    Path('/iso/nix-store.squashfs'),
+)
 
 
 def _log(msg):
@@ -135,11 +140,31 @@ def _swaylock_argv(extra, config):
     return argv
 
 
+def is_live_session(markers=None, env=None):
+    """True in a live ISO session, where the writer does not know wros-live's password."""
+    environ = os.environ if env is None else env
+    if markers is None:
+        markers = LIVE_MARKERS
+    if environ.get('WROS_LIVE_SESSION', '') == '1':
+        return True
+    for marker in markers:
+        try:
+            if marker.exists():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def run_lock(*, suspend=False, config=''):
     t0 = time.monotonic()
 
     def ms():
         return int((time.monotonic() - t0) * 1000)
+
+    if is_live_session():
+        _log(f'wros-session-lock: refusing to lock live session (+{ms()}ms)')
+        return 1
 
     if suspend:
         with _suspend_lock():

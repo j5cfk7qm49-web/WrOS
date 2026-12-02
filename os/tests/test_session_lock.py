@@ -157,5 +157,40 @@ class SessionLockTests(unittest.TestCase):
         sys_mock.assert_called_once_with(mod.syslog.LOG_INFO, 'wros-session-lock: test marker')
 
 
+    def test_live_session_refuses_lock_without_starting_swaylock_or_exiting_sway(self):
+        mod = load_module()
+        run_mock = mock.Mock(side_effect=AssertionError('must not invoke swaylock or swaymsg in live session'))
+        for suspend in (False, True):
+            with mock.patch.object(mod.subprocess, 'run', run_mock), \
+                 mock.patch.object(mod, 'LIVE_MARKERS', ()), \
+                 mock.patch.dict(os.environ, {'WROS_LIVE_SESSION': '1'}), \
+                 redirect_stderr(StringIO()) as err:
+                rc = mod.run_lock(suspend=suspend, config='')
+            self.assertEqual(rc, 1)
+            run_mock.assert_not_called()
+            self.assertIn('refusing to lock live session', err.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'session.json'
+            marker.write_text('{}')
+            with mock.patch.object(mod.subprocess, 'run', run_mock), \
+                 mock.patch.object(mod, 'LIVE_MARKERS', (marker,)), \
+                 mock.patch.dict(os.environ, {}, clear=False), \
+                 redirect_stderr(StringIO()) as err:
+                os.environ.pop('WROS_LIVE_SESSION', None)
+                rc = mod.run_lock(suspend=False, config='')
+            self.assertEqual(rc, 1)
+            run_mock.assert_not_called()
+            self.assertIn('refusing to lock live session', err.getvalue())
+
+    def test_live_module_disables_wayland_idle_lock_while_default_stays_true(self):
+        sway = (ROOT / 'nixos/modules/sway.nix').read_text()
+        live = (ROOT / 'nixos/modules/live.nix').read_text()
+        self.assertIn('idleLock = lib.mkOption', sway)
+        self.assertIn('default = true;', sway)
+        self.assertIn('lib.optionalString cfg.idleLock', sway)
+        self.assertIn('wros.wayland.idleLock = false;', live)
+
+
 if __name__ == '__main__':
     unittest.main()
