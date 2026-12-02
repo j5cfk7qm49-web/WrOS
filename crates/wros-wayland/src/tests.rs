@@ -55,11 +55,7 @@ fn wayland_shm_matches_unifont_pixels_and_cell_hits() {
     assert_eq!(shm_buf[di + 3], 0xff);
 
     assert_eq!(
-        pixel_to_cell(
-            (2 * CELL_WIDTH + 3) as f64,
-            (CELL_HEIGHT + 5) as f64,
-            cells
-        ),
+        pixel_to_cell((2 * CELL_WIDTH + 3) as f64, (CELL_HEIGHT + 5) as f64, cells),
         CellPos { column: 2, row: 1 }
     );
     assert_eq!(
@@ -294,9 +290,8 @@ fn wayland_compose_and_colemak_decode_events() {
             }
         }
         // Minimal compose table: <Multi_key> <e> <apostrophe> -> "é"
-        assert!(xkb.load_compose_buffer(
-            b"<Multi_key> <e> <apostrophe> : \"\xc3\xa9\" eacute\n".to_vec()
-        ));
+        let compose = b"<Multi_key> <e> <apostrophe> : \"\xc3\xa9\" eacute\n".to_vec();
+        assert!(xkb.load_compose_buffer(compose));
     }
 
     let enter_ev = WindowEvent::Key {

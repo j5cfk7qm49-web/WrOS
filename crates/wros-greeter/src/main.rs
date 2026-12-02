@@ -90,7 +90,7 @@ mod linux {
             presenter: Box<wros_wayland::Presenter>,
             queued: VecDeque<Event>,
         },
-        Console(wros_graphics::Screen<io::Stdout>),
+        Console(Box<wros_graphics::Screen<io::Stdout>>),
     }
 
     impl GreeterBackend {
@@ -127,7 +127,7 @@ mod linux {
                 execute!(io::stdout(), EnterAlternateScreen)
                     .map_err(|_| "terminal initialization failed")?;
             }
-            Ok((Self::Console(screen), true))
+            Ok((Self::Console(Box::new(screen)), true))
         }
 
         fn graphical(&self) -> bool {

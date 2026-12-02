@@ -143,16 +143,9 @@ impl SurfaceTable {
 
     /// Acquire a free SHM slot for `id` and pack its current `Pixels` into `dst`.
     /// Returns `Ok(None)` when both buffers for `id` are still in flight.
-    pub fn render_into_slot(
-        &mut self,
-        id: WindowId,
-        dst: &mut [u8],
-    ) -> io::Result<Option<usize>> {
+    pub fn render_into_slot(&mut self, id: WindowId, dst: &mut [u8]) -> io::Result<Option<usize>> {
         let Some(slot) = self.windows.get_mut(&id.0) else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "unknown window id",
-            ));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown window id"));
         };
         let Some(buf_index) = slot.ring.acquire() else {
             return Ok(None);
