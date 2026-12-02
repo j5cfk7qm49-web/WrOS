@@ -285,5 +285,42 @@ pkgs.testers.runNixOSTest {
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swayidle-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -x swaylock", timeout=30))
         wayland.fail(ASSERT_SUSPEND)
+
+    with subtest("Three consecutive swaylock crashes exit sway cleanly back to greetd without unlocking"):
+        time.sleep(2)
+        wayland.send_key("ctrl-k")
+        time.sleep(1)
+        wayland.send_chars("lock")
+        time.sleep(1)
+        wayland.send_key("ret")
+
+        wait_or_dump(wayland, "swaylock-3crash-1", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swaylock", timeout=30))
+        prev_pid = wayland.succeed("pgrep -u writer -x swaylock -o").strip()
+        # Crash attempt 1 -> supervisor restarts swaylock (attempt 2).
+        wayland.succeed("pkill -KILL -u writer -x swaylock")
+        wait_or_dump(
+            wayland,
+            "swaylock-3crash-2",
+            lambda: wayland.wait_until_succeeds(
+                f"pid=$(pgrep -u writer -x swaylock -o); test -n \"$pid\" && test \"$pid\" != {prev_pid}",
+                timeout=30,
+            ),
+        )
+        prev_pid = wayland.succeed("pgrep -u writer -x swaylock -o").strip()
+        # Crash attempt 2 -> supervisor restarts swaylock (attempt 3).
+        wayland.succeed("pkill -KILL -u writer -x swaylock")
+        wait_or_dump(
+            wayland,
+            "swaylock-3crash-3",
+            lambda: wayland.wait_until_succeeds(
+                f"pid=$(pgrep -u writer -x swaylock -o); test -n \"$pid\" && test \"$pid\" != {prev_pid}",
+                timeout=30,
+            ),
+        )
+        # Crash attempt 3 -> supervisor exits sway cleanly to greetd without unlocking.
+        wayland.succeed("pkill -KILL -u writer -x swaylock")
+        wait_or_dump(wayland, "swaylock-3crash-sway-exit", lambda: wayland.wait_until_fails("pgrep -u writer -x sway", timeout=30))
+        wait_or_dump(wayland, "swaylock-3crash-grimoire-exit", lambda: wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30))
+        wait_or_dump(wayland, "swaylock-3crash-greeter", lambda: wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60))
   '';
 }
