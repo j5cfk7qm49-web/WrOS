@@ -19,7 +19,9 @@ def load_module():
 
 
 class OutputsOnTests(unittest.TestCase):
-    def test_wakes_each_output_by_name_never_wildcard(self):
+    def test_clears_the_wildcard_power_off_then_wakes_each_output_by_name(self):
+        # sway 1.12 keeps `output * power off` as a stored setting: a named `power on` alone
+        # leaves the DRM output dark until the wildcard setting is set back to on.
         mod = load_module()
         calls = []
 
@@ -36,6 +38,7 @@ class OutputsOnTests(unittest.TestCase):
         rc = mod.wake_outputs(run=fake_run, swaymsg='/usr/bin/swaymsg')
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [
+            ['/usr/bin/swaymsg', 'output', '*', 'power', 'on'],
             ['/usr/bin/swaymsg', '-t', 'get_outputs'],
             ['/usr/bin/swaymsg', 'output', 'Virtual-1', 'power', 'on'],
             ['/usr/bin/swaymsg', 'output', 'eDP-1', 'power', 'on'],
@@ -59,7 +62,10 @@ class OutputsOnTests(unittest.TestCase):
 
         rc = mod.wake_outputs(run=fake_run, swaymsg='/usr/bin/swaymsg')
         self.assertEqual(rc, 1)
-        self.assertEqual(calls, [['/usr/bin/swaymsg', '-t', 'get_outputs']])
+        self.assertEqual(calls, [
+            ['/usr/bin/swaymsg', 'output', '*', 'power', 'on'],
+            ['/usr/bin/swaymsg', '-t', 'get_outputs'],
+        ])
 
     def test_returns_nonzero_when_swaymsg_fails(self):
         mod = load_module()
