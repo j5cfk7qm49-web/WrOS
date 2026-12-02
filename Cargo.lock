@@ -3268,6 +3268,7 @@ dependencies = [
  "wros-input",
  "wros-shell",
  "wros-sys",
+ "wros-wayland",
  "zeroize",
 ]
 

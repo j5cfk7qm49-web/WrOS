@@ -4,6 +4,10 @@ mod backend;
 pub type Terminal = ratatui::Terminal<backend::Backend>;
 
 pub fn init() -> std::io::Result<Terminal> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WROS_SESSION").is_some_and(|v| v == "wayland") {
+        return ratatui::Terminal::new(backend::Backend::wayland()?);
+    }
     #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
     if std::env::var_os("WROS_SESSION").is_some_and(|v| v == "wgpu") {
         return ratatui::Terminal::new(backend::Backend::Window(Box::new(
