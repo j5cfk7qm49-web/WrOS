@@ -340,6 +340,7 @@
         firmware-table = firmwareTable;
         firmware-sets = firmwareSets;
         firmware-set = vmTest ./nixos/tests/firmware-set.nix;
+        firmware-stick-mountless = vmTest ./nixos/tests/firmware-stick-mountless.nix;
         boot-unlock-login = vmTest ./nixos/tests/boot-unlock-login.nix;
         wayland-greeter = vmTest ./nixos/tests/wayland-greeter.nix;
         wayland-session = vmTest ./nixos/tests/wayland-session.nix;
