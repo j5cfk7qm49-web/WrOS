@@ -2624,7 +2624,7 @@ def _append_verified_nar_export(export_stream, nar_bundle, entry):
 
 
 def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, run,
-                          open_device=open_stick_device):
+                          open_device=None):
     del media_root  # Mountless reader never touches or creates mount points under media_root.
     found = find_firmware_stick_device(run, label=LIVE_MEDIA_LABEL)
     if found is None:
@@ -2659,7 +2659,8 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
 
     # Root opens the removable block device read-only (O_NOFOLLOW) and passes only that fd
     # into the unprivileged sandboxed reader. Root never mounts or traverses the stick.
-    stick_fd = open_device(device_path)
+    # Looked up at call time, so a test can replace open_stick_device on the module.
+    stick_fd = (open_device or open_stick_device)(device_path)
     with tempfile.TemporaryFile(dir=sets_dir, buffering=0) as nar_bundle:
         try:
             cmd = stick_reader_command(device_path, fstype, specs, max_squashfs_bytes=ARCHIVE_LIMIT)

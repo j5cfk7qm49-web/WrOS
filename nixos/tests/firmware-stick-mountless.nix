@@ -76,7 +76,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Test firmware package is absent from /nix/store before stick import"):
         machine.fail(f"nix-store --check-validity {store_path}")
-        machine.fail(f"test -e {store_path}")
+        # The test VM shares the host's /nix/store, where this package was built, so the files
+        # can be visible; the guest's Nix database is what says it is not installed.
 
     with subtest("Import verified firmware from unmounted USB stick via sandboxed reader"):
         runner_script = textwrap.dedent(f"""
