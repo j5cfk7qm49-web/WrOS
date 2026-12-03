@@ -2259,7 +2259,11 @@ class StickFirmwareMountlessTests(unittest.TestCase):
                     'PrivateTmp=yes',
                     'PrivateNetwork=yes',
                     'PrivateDevices=yes',
+                    'DevicePolicy=closed',
                     'DeviceAllow=/dev/sdb r',
+                    # The tools reopen the stick through /proc/self/fd/0, which checks the
+                    # device node's group; the closed policy keeps that to this one stick.
+                    'SupplementaryGroups=disk',
                     'ProtectSystem=strict',
                     'ProtectHome=yes',
                     'NoNewPrivileges=yes',

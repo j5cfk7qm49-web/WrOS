@@ -2553,7 +2553,11 @@ def stick_reader_command(device_path, fstype, specs, *, max_squashfs_bytes=ARCHI
         '-p', 'PrivateDevices=yes',
     ]
     if _base.DEVICE_RE.fullmatch(str(device_path)) is not None:
-        cmd.extend(['-p', f'DeviceAllow={device_path} r'])
+        # mtools, bsdtar and debugfs reopen the stick through /proc/self/fd/0, which checks the
+        # device node's permissions (root:disk 0660), so the reader joins `disk`. The closed
+        # device policy limits that to opening this one stick, read-only.
+        cmd.extend(['-p', 'DevicePolicy=closed', '-p', f'DeviceAllow={device_path} r',
+                    '-p', 'SupplementaryGroups=disk'])
     cmd.extend([
         '-p', 'ProtectSystem=strict',
         '-p', 'ProtectHome=yes',
