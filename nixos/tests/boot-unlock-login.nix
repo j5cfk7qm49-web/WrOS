@@ -236,6 +236,13 @@ pkgs.testers.runNixOSTest {
         plymouth.start(allow_reboot=True)
         wait_for_plymouth_prompt(plymouth, serial_log=serial_log)
         plymouth.screenshot("plymouth-unlock")
+
+        def show(name):
+            # The start-up mark (#178), printed for review: the log is what CI keeps.
+            import base64, os
+            with open(os.path.join(plymouth.out_dir, f"{name}.png"), "rb") as shot:
+                print(f"START-FRAME {name}.png {base64.b64encode(shot.read()).decode()}")
+        show("plymouth-unlock")
         screen_text = plymouth.get_screen_text()
         print(f"plymouth unlock screen text: {screen_text!r}")
 
@@ -249,12 +256,19 @@ pkgs.testers.runNixOSTest {
         # Now send the right passphrase and confirm boot reaches greetd.
         plymouth.send_chars(ply_pass)
         plymouth.send_key("ret")
+        # One picture once the passphrase has gone in (a burst of screendumps once lost an Enter).
+        time.sleep(2)
+        plymouth.screenshot("plymouth-opening")
+        show("plymouth-opening")
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
         serial_log.extend(drain_console(plymouth))
         plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
         plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
         plymouth.fail("grep -q '@ACCENT_R@' /run/plymouth/wros.script")
+        # The start-up mark's tiles (#178): Grimoire's four, with nothing left unsubstituted.
+        plymouth.succeed("grep -qF 'ink[0].r = 0.2902;' /run/plymouth/wros.script")
+        plymouth.fail("grep -q '@TILE_' /run/plymouth/wros.script")
         plymouth.succeed("python3 ${./append-test-palette.py} check-no-secrets")
         for secret in (ply_pass, wrong_pass):
             assert not any(secret in line for line in serial_log), "passphrase appeared in serial log"
