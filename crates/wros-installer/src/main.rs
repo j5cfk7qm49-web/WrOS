@@ -446,20 +446,34 @@ mod linux {
                 Duration::from_millis(15)
             };
             match receive.recv_timeout(wait) {
-                Ok(result) => {
+                Ok(first) => {
                     dirty = true;
-                    let line = result?.ok_or("Installer backend disconnected")?;
-                    match session.command(&line)? {
-                        Exchange::Reply(response) => {
-                            channel
-                                .write_all(response.as_bytes())
-                                .and_then(|_| channel.write_all(b"\n"))
-                                .map_err(|_| "Installer reply failed")?;
-                        }
-                        Exchange::Show => {
-                            terminal.backend_mut().drain_input()?;
-                            scroll = 0;
-                            help = false;
+                    let mut next = Some(first);
+                    for _ in 0..64 {
+                        let Some(result) = next.take() else {
+                            break;
+                        };
+                        let line = result?.ok_or("Installer backend disconnected")?;
+                        match session.command(&line)? {
+                            Exchange::Reply(response) => {
+                                channel
+                                    .write_all(response.as_bytes())
+                                    .and_then(|_| channel.write_all(b"\n"))
+                                    .map_err(|_| "Installer reply failed")?;
+                                match receive.try_recv() {
+                                    Ok(more) => next = Some(more),
+                                    Err(mpsc::TryRecvError::Empty) => break,
+                                    Err(mpsc::TryRecvError::Disconnected) => {
+                                        return Err("Installer reader stopped");
+                                    }
+                                }
+                            }
+                            Exchange::Show => {
+                                terminal.backend_mut().drain_input()?;
+                                scroll = 0;
+                                help = false;
+                                break;
+                            }
                         }
                     }
                 }

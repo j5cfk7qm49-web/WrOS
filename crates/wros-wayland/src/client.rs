@@ -529,7 +529,11 @@ impl WaylandPresenter {
     /// Returns `Ok(false)` before the first acknowledged `xdg_surface.configure` or
     /// when both buffers are still held by the compositor.
     pub fn present(&mut self, id: WindowId) -> io::Result<bool> {
+        self.queue
+            .dispatch_pending(&mut self.state)
+            .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
         if !self.is_configured(id) {
+            self.state.table.mark_pending_present(id);
             return Ok(false);
         }
         let Some(pixels_size) = self.state.table.window(id).map(|slot| slot.pixels_size) else {
@@ -566,6 +570,7 @@ impl WaylandPresenter {
             .window_mut(id)
             .and_then(|slot| slot.ring.acquire())
         else {
+            self.state.table.mark_pending_present(id);
             return Ok(false);
         };
 
@@ -592,6 +597,7 @@ impl WaylandPresenter {
             return Err(io::Error::other("SHM blit failed"));
         }
         slot.presented_frames = slot.presented_frames.saturating_add(1);
+        slot.pending_present = false;
 
         let width_i32 = i32::try_from(pixels_size.width).unwrap_or(i32::MAX);
         let height_i32 = i32::try_from(pixels_size.height).unwrap_or(i32::MAX);
@@ -643,7 +649,15 @@ impl WaylandPresenter {
                 drop(guard);
             }
         }
+        self.present_pending()?;
         Ok(self.state.table.drain_events())
+    }
+
+    fn present_pending(&mut self) -> io::Result<()> {
+        for id in self.state.table.pending_present_windows() {
+            let _ = self.present(id)?;
+        }
+        Ok(())
     }
 }
 

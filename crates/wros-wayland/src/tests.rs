@@ -352,3 +352,35 @@ fn wayland_ctrl_k_decodes_as_control_k_press() {
         }
     }
 }
+
+#[test]
+fn wayland_deferred_present_retries_after_buffer_release() {
+    let pixels = PixelSize {
+        width: 640,
+        height: 400,
+    };
+    let mut table = SurfaceTable::new();
+    let win = table
+        .open_window(
+            WindowConfig::new("wros.installer", "WrOS Installer"),
+            pixels,
+        )
+        .unwrap_or_else(|err| panic!("open_window failed: {err}"));
+    let mut shm = vec![0u8; buffer_bytes(pixels).unwrap_or(0)];
+
+    // First two frames occupy both SHM ring slots.
+    assert_eq!(table.render_into_slot(win, &mut shm).unwrap(), Some(0));
+    assert_eq!(table.render_into_slot(win, &mut shm).unwrap(), Some(1));
+    assert!(!table.window(win).unwrap().pending_present);
+
+    // A third frame drawn while both slots are held defers and records pending_present.
+    assert_eq!(table.render_into_slot(win, &mut shm).unwrap(), None);
+    assert!(table.window(win).unwrap().pending_present);
+    assert_eq!(table.pending_present_windows(), vec![win]);
+
+    // Once the compositor releases a buffer, presenting succeeds and clears pending_present.
+    table.release_buffer(win, 0);
+    assert_eq!(table.render_into_slot(win, &mut shm).unwrap(), Some(0));
+    assert!(!table.window(win).unwrap().pending_present);
+    assert!(table.pending_present_windows().is_empty());
+}

@@ -27,6 +27,7 @@ pub struct SurfaceSlot {
     pub close_requested: bool,
     pub presented_frames: u64,
     pub completed_frames: u64,
+    pub pending_present: bool,
 }
 
 impl SurfaceSlot {
@@ -46,6 +47,7 @@ impl SurfaceSlot {
             close_requested: false,
             presented_frames: 0,
             completed_frames: 0,
+            pending_present: false,
         }
     }
 
@@ -148,6 +150,7 @@ impl SurfaceTable {
             return Err(io::Error::new(io::ErrorKind::NotFound, "unknown window id"));
         };
         let Some(buf_index) = slot.ring.acquire() else {
+            slot.pending_present = true;
             return Ok(None);
         };
         if !blit_pixels_xrgb8888(&slot.raster, slot.pixels_size, dst) {
@@ -158,7 +161,22 @@ impl SurfaceTable {
             ));
         }
         slot.presented_frames = slot.presented_frames.saturating_add(1);
+        slot.pending_present = false;
         Ok(Some(buf_index))
+    }
+
+    pub fn mark_pending_present(&mut self, id: WindowId) {
+        if let Some(slot) = self.windows.get_mut(&id.0) {
+            slot.pending_present = true;
+        }
+    }
+
+    pub fn pending_present_windows(&self) -> Vec<WindowId> {
+        self.windows
+            .values()
+            .filter(|slot| slot.pending_present)
+            .map(|slot| slot.id)
+            .collect()
     }
 
     pub fn release_buffer(&mut self, id: WindowId, buf_index: usize) {
