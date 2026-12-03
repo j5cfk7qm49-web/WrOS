@@ -116,6 +116,9 @@ pkgs.testers.runNixOSTest {
         # A fresh live session shows the install prompt again (greetd runs its autologin once
         # per boot and records that in /run/greetd.run, so forget the record first).
         old_g = live.succeed("pgrep -u wros-live -x grimoire -o").strip()
+        # /run/user/1000 outlives a quick session restart, so drop the old session's prompt
+        # marker first: the wait below must see the new session's prompt.
+        live.succeed("rm -f /run/user/1000/wros-live-install-prompt")
         live.succeed("rm -f /run/greetd.run && systemctl restart greetd.service")
         live.wait_until_fails(f"test -d /proc/{old_g}", timeout=60)
         live.wait_until_succeeds("pgrep -u wros-live -x grimoire", timeout=120)
