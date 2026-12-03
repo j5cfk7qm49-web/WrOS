@@ -130,8 +130,14 @@ def redact(text, secrets):
     return text
 
 
+def log_step(message):
+    """Log an installer progress milestone to stderr (the worker's journal). Never pass answers."""
+    print(f'wros-installer-backend: {message}', file=sys.stderr, flush=True)
+
+
 def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_identity=None,
                layout_runner=None):
+    log_step('starting installer dialog')
     channel.send('CAPB backup')
     channel.send('TITLE Install WrOS')
 
@@ -158,6 +164,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
     while idx < len(steps):
         step = steps[idx]
         if step == 'layout':
+            log_step('asking step keyboard-layout')
             ans = channel.ask(
                 'wros/keyboard_layout', 'select',
                 'Keyboard layout',
@@ -172,6 +179,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             (layout_runner or apply_live_layout)(ans)
             idx += 1
         elif step == 'hostname':
+            log_step('asking step hostname')
             ans = channel.ask(
                 'wros/hostname', 'string',
                 'Appliance hostname',
@@ -188,6 +196,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             if problems['hostname'] is None:
                 idx += 1
         elif step == 'full_name':
+            log_step('asking step display-name')
             ans = channel.ask(
                 'wros/full_name', 'string',
                 'Writer display name',
@@ -200,6 +209,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             answers['full_name'] = ans.strip() or 'Writer'
             idx += 1
         elif step == 'username':
+            log_step('asking step username')
             ans = channel.ask(
                 'wros/username', 'string',
                 'Writer account username',
@@ -215,6 +225,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             if problems['username'] is None:
                 idx += 1
         elif step == 'user_password':
+            log_step('asking step user-password')
             ans = channel.ask(
                 'wros/user_password', 'password',
                 'Writer account password',
@@ -229,6 +240,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             if problems['user_password'] is None:
                 idx += 1
         elif step == 'luks_passphrase':
+            log_step('asking step disk-passphrase')
             ans = channel.ask(
                 'wros/luks_passphrase', 'password',
                 'Disk encryption passphrase',
@@ -244,6 +256,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
             if problems['luks_passphrase'] is None:
                 idx += 1
         elif step == 'confirm':
+            log_step('asking step confirm-erase')
             ans = channel.ask(
                 'wros/confirm_erase', 'boolean',
                 f'Erase /dev/{target_disk} and install encrypted WrOS?',
@@ -254,9 +267,11 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
                 idx = max(0, idx - 1)
                 continue
             if ans != 'true':
+                log_step('cancelled at confirm-erase')
                 raise SystemExit(2)
             idx += 1
 
+    log_step('starting installation')
     channel.define('wros/progress', 'text', 'Installing WrOS',
                    'Encrypting the disk and copying WrOS onto it. This takes a few minutes.')
     channel.send('PROGRESS START 0 100 wros/progress')
@@ -277,6 +292,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
         proof = core_runner(payload)
     except Exception as exc:
         reason = redact(str(exc), secrets)
+        log_step(f'installation failed: {reason}')
         reason = reason if len(reason) <= REASON_LIMIT else reason[:REASON_LIMIT] + '…'
         try:
             # Shown before the failure marker is written: the session closes the screens as
@@ -289,6 +305,7 @@ def run_dialog(channel, target_disk, session_nonce, core_runner=None, target_ide
         finally:
             FAILED_OUT.write_text(reason + '\n', encoding='utf-8')
         raise RuntimeError(reason) from None
+    log_step('installation complete')
     channel.send('PROGRESS SET 100')
     channel.send('PROGRESS STOP')
     channel.ask(

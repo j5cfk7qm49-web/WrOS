@@ -389,6 +389,42 @@ class Dialog(unittest.TestCase):
         order = [tag for tag, _ in channel.asked]
         self.assertLess(order.index('wros/keyboard_layout'), order.index('wros/user_password'))
 
+    def test_dialog_logs_each_step_name_without_any_answers_or_passwords(self):
+        err = io.StringIO()
+        answers = {
+            'wros/keyboard_layout': ['colemak'],
+            'wros/hostname': ['secret-host-name'],
+            'wros/full_name': ['Ada Lovelace'],
+            'wros/username': ['adalovelace'],
+            'wros/user_password': ['writer-super-secret-pw'],
+            'wros/luks_passphrase': ['disk-super-secret-luks'],
+            'wros/confirm_erase': ['true'],
+        }
+        with mock.patch.object(sys, 'stderr', err):
+            self.run_dialog(answers)
+        log = err.getvalue()
+        expected = [
+            'wros-installer-backend: starting installer dialog',
+            'wros-installer-backend: asking step keyboard-layout',
+            'wros-installer-backend: asking step hostname',
+            'wros-installer-backend: asking step display-name',
+            'wros-installer-backend: asking step username',
+            'wros-installer-backend: asking step user-password',
+            'wros-installer-backend: asking step disk-passphrase',
+            'wros-installer-backend: asking step confirm-erase',
+            'wros-installer-backend: starting installation',
+            'wros-installer-backend: installation complete',
+        ]
+        positions = [log.find(line) for line in expected]
+        for line, pos in zip(expected, positions):
+            self.assertNotEqual(pos, -1, f'missing log line: {line!r} in {log!r}')
+        self.assertEqual(positions, sorted(positions))
+        for secret in (
+            'colemak', 'secret-host-name', 'Ada Lovelace', 'adalovelace',
+            'writer-super-secret-pw', 'disk-super-secret-luks',
+        ):
+            self.assertNotIn(secret, log)
+
     def test_the_install_shows_its_steps(self):
         # The bar sat at 20% for the whole install (#134).
         channel = Channel(GOOD)
