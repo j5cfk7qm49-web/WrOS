@@ -76,7 +76,49 @@ pkgs.testers.runNixOSTest {
         time.sleep(1)
         capture_screen(live, "wayland-live-session")
 
+    with subtest("Forced tty7 installer sway failure falls back to console installer on tty7"):
+        live.succeed(
+            "true > /run/wros-empty-inst-sway.conf"
+            " && mount --bind /run/wros-empty-inst-sway.conf /etc/wros/sway-installer.conf"
+        )
+        time.sleep(1)
+        # The live prompt from the boot subtest is still showing: Up selects
+        # "Install WrOS to disk", Enter launches it. Run before the full install, so the
+        # disk is still blank and the cancel happens at the first screen.
+        live.send_key("up")
+        time.sleep(0.5)
+        live.send_key("ret")
+
+        # Wayland tty7 sway times out (~15s) and falls back to console wros-installer on tty7.
+        live.wait_until_succeeds("pgrep -u _wros-installer -x wros-installer", timeout=90)
+        time.sleep(1)
+        capture_screen(live, "wayland-live-fallback-console")
+        live.fail("pgrep -u _wros-installer -x sway")
+        fpid = live.succeed("pgrep -u _wros-installer -x wros-installer -o").strip()
+        fcmd = live.succeed(f"tr '\\0' ' ' < /proc/{fpid}/cmdline")
+        assert "--frontend-fd" in fcmd, fcmd
+
+        # Cancel the console installer and verify clean return to tty1 Wayland session.
+        time.sleep(1)
+        live.send_key("ctrl-c")
+        live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=30)
+        live.wait_until_succeeds("test -f /run/wros-installer/outcome.json", timeout=30)
+        cancel_outcome = json.loads(live.succeed("cat /run/wros-installer/outcome.json"))
+        assert cancel_outcome.get("outcome") == "cancelled", cancel_outcome
+        assert cancel_outcome.get("host_cleanup_verified") is True, cancel_outcome
+        live.succeed("pgrep -u wros-live -x sway")
+        live.succeed("pgrep -u wros-live -x grimoire")
+        live.succeed("umount /etc/wros/sway-installer.conf")
+
     with subtest("Installer runs on tty7 under its own sway as _wros-installer and completes encrypted install"):
+        # A fresh live session shows the install prompt again (greetd runs its autologin once
+        # per boot and records that in /run/greetd.run, so forget the record first).
+        old_g = live.succeed("pgrep -u wros-live -x grimoire -o").strip()
+        live.succeed("rm -f /run/greetd.run && systemctl restart greetd.service")
+        live.wait_until_fails(f"test -d /proc/{old_g}", timeout=60)
+        live.wait_until_succeeds("pgrep -u wros-live -x grimoire", timeout=120)
+        live.wait_until_succeeds("test -f /run/user/1000/wros-live-install-prompt", timeout=120)
+        time.sleep(2)
         # Live prompt starts on "Try it first"; Up selects "Install WrOS to disk", Enter launches it.
         live.send_key("up")
         time.sleep(0.5)
@@ -191,43 +233,6 @@ pkgs.testers.runNixOSTest {
         live.succeed("blkid -L WROS-LUKS")
         live.succeed("pgrep -u wros-live -x sway")
         live.succeed("pgrep -u wros-live -x grimoire")
-
-    with subtest("Forced tty7 installer sway failure falls back to console installer on tty7"):
-        live.succeed(
-            "true > /run/wros-empty-inst-sway.conf"
-            " && mount --bind /run/wros-empty-inst-sway.conf /etc/wros/sway-installer.conf"
-        )
-        time.sleep(1)
-        # Open Find anything -> Install WrOS to disk -> confirm (Down + Enter).
-        live.send_key("ctrl-k")
-        time.sleep(0.5)
-        live.send_chars("Install WrOS to disk")
-        time.sleep(0.5)
-        live.send_key("ret")
-        time.sleep(2.0)
-        capture_screen(live, "wayland-live-fallback-confirm")
-        live.send_key("down")
-        time.sleep(0.4)
-        live.send_key("ret")
-
-        # Wayland tty7 sway times out (~15s) and falls back to console wros-installer on tty7.
-        live.wait_until_succeeds("pgrep -u _wros-installer -x wros-installer", timeout=90)
-        live.fail("pgrep -u _wros-installer -x sway")
-        fpid = live.succeed("pgrep -u _wros-installer -x wros-installer -o").strip()
-        fcmd = live.succeed(f"tr '\\0' ' ' < /proc/{fpid}/cmdline")
-        assert "--frontend-fd" in fcmd, fcmd
-
-        # Cancel the console installer and verify clean return to tty1 Wayland session.
-        time.sleep(1)
-        live.send_key("ctrl-c")
-        live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=30)
-        live.wait_until_succeeds("test -f /run/wros-installer/outcome.json", timeout=30)
-        cancel_outcome = json.loads(live.succeed("cat /run/wros-installer/outcome.json"))
-        assert cancel_outcome.get("outcome") == "cancelled", cancel_outcome
-        assert cancel_outcome.get("host_cleanup_verified") is True, cancel_outcome
-        live.succeed("pgrep -u wros-live -x sway")
-        live.succeed("pgrep -u wros-live -x grimoire")
-        live.succeed("umount /etc/wros/sway-installer.conf")
 
     with subtest("Forced sway startup failure on live ISO falls back to console"):
         live.succeed(
