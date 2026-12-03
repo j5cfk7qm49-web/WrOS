@@ -132,6 +132,8 @@ global.asked = 0;
 global.waiting = 0;
 global.progress = 0;
 global.step_from = 0;
+# The step's own words; a system message shows in their place while it lasts.
+global.words = "";
 
 fun go_to(new_step, words) {
     if (new_step <= global.step) {
@@ -145,6 +147,7 @@ fun go_to(new_step, words) {
     }
     global.step = new_step;
     global.step_from = global.progress;
+    global.words = words;
     set_status(words);
 }
 
@@ -199,7 +202,15 @@ fun root_mounted_callback() {
 }
 
 fun display_message_callback(msg) {
-    set_status(msg);
+    if (msg == "") {
+        set_status(global.words);
+    } else {
+        set_status(msg);
+    }
+}
+
+fun hide_message_callback(msg) {
+    set_status(global.words);
 }
 
 Plymouth.SetBootProgressFunction(boot_progress_callback);
@@ -207,3 +218,4 @@ Plymouth.SetRootMountedFunction(root_mounted_callback);
 Plymouth.SetDisplayNormalFunction(display_normal_callback);
 Plymouth.SetDisplayPasswordFunction(display_password_callback);
 Plymouth.SetMessageFunction(display_message_callback);
+Plymouth.SetHideMessageFunction(hide_message_callback);
