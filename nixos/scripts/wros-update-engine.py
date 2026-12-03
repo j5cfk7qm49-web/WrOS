@@ -8,7 +8,7 @@ generation switching, boot-loader installation, explicit GC roots for running, p
 and staged closures, and generation pruning + garbage collection once a new version is
 marked healthy.
 """
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
@@ -22,7 +22,6 @@ from pathlib import Path
 import re
 import secrets
 import shutil
-import signal
 import ssl
 import stat
 import struct
@@ -101,6 +100,10 @@ DEFAULT_GCROOTS_DIR = Path('/nix/var/nix/gcroots/wros')
 DEFAULT_VERSION_FILE = Path('/etc/wros/version')
 FIRMWARE_TOOL = DEFAULT_CURRENT_SYSTEM / 'sw/bin/wros-firmware'
 SYSTEMCTL = '/run/current-system/sw/bin/systemctl'
+STICK_READER = '/usr/libexec/wros-stick-reader'
+SYSTEMD_RUN = '/usr/bin/systemd-run'
+STICK_READER_TIMEOUT = 180
+STICK_READER_MISSING_EXIT = 3
 FIRMWARE_SETS = Path('/nix/var/wros/firmware')
 LIVE_MEDIA_LABEL = 'WROS_LIVE'
 FIRMWARE_CONNECTION_ERRORS = (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError,
@@ -2454,131 +2457,239 @@ def download_device_firmware(cache, inrelease, closure, packages, *, base_url, o
     shutil.rmtree(partial)
 
 
-def unmount_firmware_media(path, run):
-    result = run(['umount', '--', str(path)])
-    if result.returncode != 0:
-        fail(f'could not unmount the WrOS USB stick: {_tail(result)}')
-    path.rmdir()
+def _resolve_stick_reader():
+    configured = Path(STICK_READER)
+    if configured.is_file():
+        return str(configured)
+    sibling = Path(__file__).resolve().parent / 'wros-stick-reader'
+    if sibling.is_file():
+        return str(sibling)
+    return str(configured)
 
 
-@contextmanager
-def firmware_stick_store(media_root, run):
-    media_root = Path(media_root)
-    parents = (Path('/run'), media_root.parent) if media_root == DEFAULT_MEDIA_ROOT else ()
-    for directory in (*parents, media_root):
+def find_firmware_stick_device(run, *, label=LIVE_MEDIA_LABEL):
+    """Locate a removable USB block device carrying the WrOS live label without mounting it."""
+    listing = run(['lsblk', '-rn', '-o', 'PATH,FSTYPE,LABEL,TYPE,RM,TRAN,PKNAME,NAME'])
+    if listing.returncode != 0:
+        fail('cannot list block devices')
+    rows = []
+    by_name = {}
+    for line in listing.stdout.splitlines():
+        fields = line.split(' ')
+        if len(fields) != 8:
+            continue
+        path, fstype, device_label, kind, rm, tran, pkname, name = fields
+        row = {
+            'path': path, 'fstype': fstype, 'label': device_label, 'type': kind,
+            'rm': rm, 'tran': tran, 'pkname': pkname, 'name': name,
+        }
+        rows.append(row)
+        if name:
+            by_name[name] = row
+
+    supported = []
+    unsupported = []
+    for row in rows:
+        path = row['path']
+        fstype = row['fstype']
+        kind = row['type']
+        if (row['label'] != label or kind not in ('part', 'disk', 'rom')
+                or _base.DEVICE_RE.fullmatch(path) is None or '..' in Path(path).parts):
+            continue
+        parent = row if kind != 'part' else by_name.get(row['pkname'])
+        if parent is None:
+            continue
+        is_removable = row['rm'] == '1' or parent['rm'] == '1'
+        is_usb = parent['tran'] == 'usb'
+        if not (is_removable and is_usb):
+            continue
+        if fstype in MEDIA_FILESYSTEMS:
+            supported.append((path, fstype))
+        elif fstype:
+            unsupported.append((path, fstype))
+
+    if supported:
+        return sorted(supported)[0]
+    if unsupported:
+        bad_fs = sorted(unsupported)[0][1]
+        fail(f'unsupported filesystem on the WrOS USB stick: {bad_fs} '
+             f'(supported: {", ".join(MEDIA_FILESYSTEMS)})')
+    return None
+
+
+def open_stick_device(path):
+    """Open a removable block device read-only without following symlinks."""
+    path_str = str(path)
+    if _base.DEVICE_RE.fullmatch(path_str) is None or '..' in Path(path_str).parts:
+        fail(f'invalid WrOS USB stick device path: {path_str}')
+    try:
+        fd = os.open(path_str, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        fail(f'could not open the WrOS USB stick device {path_str}: {exc.strerror or exc}')
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISBLK(info.st_mode):
+            fail(f'WrOS USB stick path is not a block device: {path_str}')
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def stick_reader_command(device_path, fstype, specs, *, max_squashfs_bytes=ARCHIVE_LIMIT):
+    """Build the sandboxed systemd-run invocation for the unprivileged stick reader."""
+    total_stream = sum(size + 8 for _, _, size in specs)
+    fsize_limit = max(max_squashfs_bytes, total_stream)
+    cmd = [
+        SYSTEMD_RUN,
+        '--pipe',
+        '--wait',
+        '--quiet',
+        '--collect',
+        '-p', 'DynamicUser=yes',
+        '-p', 'CacheDirectory=wros-stick-reader',
+        '-p', 'PrivateTmp=yes',
+        '-p', 'PrivateNetwork=yes',
+        '-p', 'PrivateDevices=yes',
+    ]
+    if _base.DEVICE_RE.fullmatch(str(device_path)) is not None:
+        cmd.extend(['-p', f'DeviceAllow={device_path} r'])
+    cmd.extend([
+        '-p', 'ProtectSystem=strict',
+        '-p', 'ProtectHome=yes',
+        '-p', 'ProtectKernelTunables=yes',
+        '-p', 'ProtectKernelModules=yes',
+        '-p', 'ProtectControlGroups=yes',
+        '-p', 'NoNewPrivileges=yes',
+        '-p', 'CapabilityBoundingSet=',
+        '-p', 'AmbientCapabilities=',
+        '-p', 'RestrictAddressFamilies=AF_UNIX',
+        '-p', 'RestrictNamespaces=yes',
+        '-p', 'RestrictSUIDSGID=yes',
+        '-p', 'LockPersonality=yes',
+        '-p', 'MemoryDenyWriteExecute=yes',
+        '-p', 'MemoryMax=256M',
+        '-p', 'TasksMax=16',
+        '-p', f'RuntimeMaxSec={STICK_READER_TIMEOUT}',
+        '-p', 'LimitCORE=0',
+        '-p', f'LimitFSIZE={fsize_limit}',
+        '--',
+        _resolve_stick_reader(),
+        '--fstype', fstype,
+        '--max-squashfs-bytes', str(max_squashfs_bytes),
+    ])
+    for name, basename, size in specs:
+        cmd.extend(['--spec', f'{name}={basename}:{size}'])
+    return cmd
+
+
+def _read_exact(stream, count):
+    chunks = []
+    remaining = count
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b''.join(chunks)
+
+
+def _append_verified_nar_export(export_stream, nar_bundle, entry):
+    path_bytes = entry['store_path'].encode('ascii')
+    pkg_base = Path(entry['store_path']).name
+    size, digest = entry['nar_size'], entry['nar_sha256']
+    mismatch = f'firmware on the WrOS USB stick failed SHA-256 or size check: {pkg_base}'
+    header = _read_exact(nar_bundle, 8)
+    if header is None or struct.unpack('<Q', header)[0] != size:
+        fail(mismatch)
+    # Nix's export format is an item marker, the NAR, then its NIXE header and store metadata.
+    # The firmware packages are self-contained. There are no references, deriver or legacy
+    # signature to import. The running system's table supplies the store path and NAR hash.
+    export_stream.write(struct.pack('<Q', 1))
+    hasher = hashlib.sha256()
+    remaining = size
+    while remaining > 0:
+        chunk = nar_bundle.read(min(65536, remaining))
+        if not chunk:
+            fail(mismatch)
+        hasher.update(chunk)
+        export_stream.write(chunk)
+        remaining -= len(chunk)
+    if hasher.hexdigest() != digest:
+        fail(mismatch)
+    export_stream.write(struct.pack('<QQ', 0x4558494E, len(path_bytes)))  # NIXE and padded path
+    export_stream.write(path_bytes + b'\0' * (-len(path_bytes) % 8))
+    export_stream.write(struct.pack('<QQQ', 0, 0, 0))  # empty references, deriver, legacy sig
+
+
+def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, run,
+                          open_device=open_stick_device):
+    del media_root  # Mountless reader never touches or creates mount points under media_root.
+    found = find_firmware_stick_device(run, label=LIVE_MEDIA_LABEL)
+    if found is None:
+        return {'status': 'media-needed', 'packages': sorted(entries)}
+    device_path, fstype = found
+
+    wanted = []
+    specs = []
+    for name, entry in sorted(entries.items()):
+        path, size, digest = entry.get('store_path'), entry.get('nar_size'), entry.get('nar_sha256')
+        if (not isinstance(path, str) or not STORE_PATH_RE.fullmatch(path)
+                or type(size) is not int or not 0 < size <= ARCHIVE_LIMIT
+                or not isinstance(digest, str) or not HEX64_RE.fullmatch(digest)):
+            fail(f'invalid running system firmware table entry: {name}')
+        pkg_base = Path(path).name
+        wanted.append((name, pkg_base, entry))
+        specs.append((name, pkg_base, size))
+
+    sets_dir = Path(sets_dir)
+    if sets_dir == FIRMWARE_SETS:
+        for parent in reversed(sets_dir.parent.parents):
+            require_private_entry(parent, 'dir')
+    for directory in ((sets_dir.parent, sets_dir) if sets_dir == FIRMWARE_SETS else (sets_dir,)):
         try:
             directory.mkdir(mode=0o755)
         except FileExistsError:
             require_private_entry(directory, 'dir')
         else:
-            # The ordinary update-media review must still be able to traverse these parents.
             directory.chmod(0o755)
-    # Both mounts belong to this invocation. The outer mount is read-only, and the mount
-    # points are inaccessible to other users until they are removed again.
-    work = Path(tempfile.mkdtemp(prefix='.firmware-', dir=media_root))
-    media = work / 'media'
-    media.mkdir()
-    try:
-        with ExitStack() as mounts:
-            found = find_update_media(runner=run, media_root=media, label=LIVE_MEDIA_LABEL)
-            if found['status'] == 'none':
-                yield None
-                return
-            medium = Path(found['path'])
-            mounts.callback(unmount_firmware_media, medium, run)
-            try:
-                image = regular_stream(medium / 'nix-store.squashfs')
-            except (OSError, ValueError):
-                fail('could not read nix-store.squashfs on the WrOS USB stick')
-            with image:
-                store = work / 'store'
-                store.mkdir()
-                result = run([
-                    'mount', '-c', '-i', '-n', '-t', 'squashfs',
-                    '-o', 'loop,ro,nodev,nosuid,noexec,nosymfollow', '--',
-                    f'/proc/{os.getpid()}/fd/{image.fileno()}', str(store),
-                ])
-                if result.returncode != 0:
-                    store.rmdir()
-                    fail(f'could not mount the WrOS USB stick firmware store: {_tail(result)}')
-                mounts.callback(unmount_firmware_media, store, run)
-                yield store
-    finally:
-        # If an unmount failed, leave its private mount point alone and preserve the error.
-        for directory in (media, work):
-            if not any(directory.iterdir()):
-                directory.rmdir()
+    total_nar = sum(entry['nar_size'] for _, _, entry in wanted)
+    require_free_space(sets_dir, 3 * total_nar)
 
+    # Root opens the removable block device read-only (O_NOFOLLOW) and passes only that fd
+    # into the unprivileged sandboxed reader. Root never mounts or traverses the stick.
+    stick_fd = open_device(device_path)
+    with tempfile.TemporaryFile(dir=sets_dir, buffering=0) as nar_bundle:
+        try:
+            cmd = stick_reader_command(device_path, fstype, specs, max_squashfs_bytes=ARCHIVE_LIMIT)
+            result = run(cmd, stdin=stick_fd, stdout=nar_bundle)
+        finally:
+            os.close(stick_fd)
+        if result.returncode == STICK_READER_MISSING_EXIT:
+            for line in (result.stderr or '').splitlines():
+                if line.startswith('MISSING:'):
+                    missing = [pkg for pkg in line[len('MISSING:'):].split(',') if pkg]
+                    if missing:
+                        return {'status': 'not-on-stick', 'packages': sorted(missing)}
+            return {'status': 'not-on-stick', 'packages': sorted(entries)}
+        if result.returncode != 0:
+            fail(f'could not read firmware from the WrOS USB stick: {_tail(result)}')
 
-def append_verified_firmware_export(stream, source, entry, run):
-    path = entry['store_path'].encode('ascii')
-    size, digest = entry['nar_size'], entry['nar_sha256']
-    mismatch = f'firmware on the WrOS USB stick failed SHA-256 or size check: {source.name}'
-    # Nix's export format is an item marker, the NAR, then its NIXE header and store metadata.
-    # The firmware packages are self-contained. There are no references, deriver or legacy
-    # signature to import. The running system's table supplies the store path and NAR hash.
-    stream.write(struct.pack('<Q', 1))
-    start = stream.tell()
-    result = run(['prlimit', f'--fsize={start + size}', '--core=0', '--',
-                  'nix-store', '--dump', str(source)], stdout=stream)
-    if result.returncode == -signal.SIGXFSZ:
-        fail(mismatch)
-    if result.returncode != 0:
-        fail(f'could not read firmware from the WrOS USB stick: {_tail(result)}')
-    if stream.tell() != start + size:
-        fail(mismatch)
-    stream.seek(start)
-    if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
-        fail(mismatch)
-    stream.seek(0, os.SEEK_END)
-    stream.write(struct.pack('<QQ', 0x4558494E, len(path)))  # NIXE and the padded path string
-    stream.write(path + b'\0' * (-len(path) % 8))
-    stream.write(struct.pack('<QQQ', 0, 0, 0))  # empty references, deriver and legacy signature
-
-
-def import_stick_firmware(entries, *, media_root, sets_dir, run):
-    with firmware_stick_store(media_root, run) as source:
-        if source is None:
-            return {'status': 'media-needed', 'packages': sorted(entries)}
-        wanted = []
-        missing = []
-        for name, entry in sorted(entries.items()):
-            path, size, digest = entry.get('store_path'), entry.get('nar_size'), entry.get('nar_sha256')
-            if (not isinstance(path, str) or not STORE_PATH_RE.fullmatch(path)
-                    or type(size) is not int or not 0 < size <= ARCHIVE_LIMIT
-                    or not isinstance(digest, str) or not HEX64_RE.fullmatch(digest)):
-                fail(f'invalid running system firmware table entry: {name}')
-            package = source / Path(path).name
-            if not os.path.lexists(package):
-                missing.append(name)
-                continue
-            require_private_entry(package, 'dir')
-            wanted.append((package, entry))
-        if missing:
-            return {'status': 'not-on-stick', 'packages': missing}
-        sets_dir = Path(sets_dir)
-        if sets_dir == FIRMWARE_SETS:
-            for parent in reversed(sets_dir.parent.parents):
-                require_private_entry(parent, 'dir')
-        for directory in ((sets_dir.parent, sets_dir) if sets_dir == FIRMWARE_SETS else (sets_dir,)):
-            try:
-                directory.mkdir(mode=0o755)
-            except FileExistsError:
-                require_private_entry(directory, 'dir')
-            else:
-                directory.chmod(0o755)
-        require_free_space(sets_dir, 2 * sum(entry['nar_size'] for _, entry in wanted))
+        nar_bundle.seek(0)
         # A bounded anonymous file holds the exact bytes verified, so import neither rereads the
         # removable medium nor leaves a staging file behind if this process is interrupted.
-        with tempfile.TemporaryFile(dir=sets_dir, buffering=0) as stream:
-            for package, entry in wanted:
-                append_verified_firmware_export(stream, package, entry, run)
-            stream.write(struct.pack('<Q', 0))  # end of export stream
-            stream.seek(0)
-            result = run(['nix-store', '--import'], stdin=stream)
+        with tempfile.TemporaryFile(dir=sets_dir, buffering=0) as export_stream:
+            for _, _, entry in wanted:
+                _append_verified_nar_export(export_stream, nar_bundle, entry)
+            if nar_bundle.read(1):
+                fail('firmware on the WrOS USB stick failed SHA-256 or size check: trailing data')
+            export_stream.write(struct.pack('<Q', 0))  # end of export stream
+            export_stream.seek(0)
+            imported = run(['nix-store', '--import'], stdin=export_stream)
             forget_valid_store_paths()
-            if result.returncode != 0:
-                fail(f'could not import verified firmware from the WrOS USB stick: {_tail(result)}')
+            if imported.returncode != 0:
+                fail(f'could not import verified firmware from the WrOS USB stick: {_tail(imported)}')
     return None
 
 

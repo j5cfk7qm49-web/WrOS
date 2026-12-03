@@ -12,7 +12,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -391,26 +393,42 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 body = (bundle / rel).read_bytes()
                 return io.BytesIO(body[:3] if short_download and '/nar/' in rel else body)
 
+        def _build_stick_iso():
+            sqfs = root / 'stick-nix-store.squashfs'
+            iso_dir = root / 'stick-iso-root'
+            if sqfs.exists():
+                sqfs.unlink()
+            if iso_dir.exists():
+                shutil.rmtree(iso_dir)
+            iso_dir.mkdir()
+            subprocess.run(
+                ['mksquashfs', str(root / 'stick-store'), str(sqfs), '-quiet', '-noappend'],
+                check=True, capture_output=True,
+            )
+            shutil.move(str(sqfs), str(iso_dir / 'nix-store.squashfs'))
+            iso_img = root / 'stick.iso'
+            subprocess.run(
+                ['xorriso', '-as', 'mkisofs', '-V', 'WROS_LIVE', '-R', '-J',
+                 '-o', str(iso_img), str(iso_dir)],
+                check=True, capture_output=True,
+            )
+            return iso_img
+
+        def open_test_device(device_path):
+            self.assertEqual(device_path, '/dev/sdb')
+            iso_img = _build_stick_iso()
+            return os.open(iso_img, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+
         def run(cmd, **streams):
             commands.append(cmd)
             executable = Path(cmd[0]).name
             if executable == 'lsblk':
-                output = '/dev/sdb iso9660 WROS_LIVE disk\n' if stick else ''
+                output = '/dev/sdb iso9660 WROS_LIVE disk 1 usb  sdb\n' if stick else ''
                 return subprocess.CompletedProcess(cmd, 0, output, '')
-            if executable == 'mount':
-                target = Path(cmd[-1])
-                if 'squashfs' in cmd:
-                    shutil.copytree(root / 'stick-store', target, dirs_exist_ok=True, symlinks=True)
-                else:
-                    (target / 'nix-store.squashfs').touch()
-            if executable == 'umount':
-                for entry in Path(cmd[-1]).iterdir():
-                    if entry.is_dir() and not entry.is_symlink():
-                        shutil.rmtree(entry)
-                    else:
-                        entry.unlink()
-            if cmd[0] == 'prlimit':
-                return subprocess.run(cmd, stderr=subprocess.PIPE, text=True, **streams)
+            if executable == 'systemd-run':
+                sep = cmd.index('--')
+                inner = [sys.executable, *cmd[sep + 1:]]
+                return subprocess.run(inner, stderr=subprocess.PIPE, text=True, **streams)
             if cmd == ['nix-store', '--import']:
                 result = subprocess.run(
                     [*cmd, '--store', f'local?root={root / "import-root"}'],
@@ -438,13 +456,14 @@ class NixosUpdateEngineTests(unittest.TestCase):
             # Preserve the test process's umask across launcher_main.
             previous = os.umask(0o022)
             try:
-                return self.engine.launcher_main(
-                    'firmware', [], '1000', euid=0, runner=run,
-                    base_url='http://channel.test/', opener=Opener(), cache=root / 'firmware-download',
-                    keyring=keyring, signers=signers, now=moment + timedelta(minutes=1),
-                    state_dir=root / 'state', trigger_path=root / 'system-update',
-                    current_system=current_system, profile=profile,
-                    firmware_sets_dir=sets, store_dir=store, media_root=root / 'media')
+                with mock.patch.object(self.engine, 'open_stick_device', side_effect=open_test_device):
+                    return self.engine.launcher_main(
+                        'firmware', [], '1000', euid=0, runner=run,
+                        base_url='http://channel.test/', opener=Opener(), cache=root / 'firmware-download',
+                        keyring=keyring, signers=signers, now=moment + timedelta(minutes=1),
+                        state_dir=root / 'state', trigger_path=root / 'system-update',
+                        current_system=current_system, profile=profile,
+                        firmware_sets_dir=sets, store_dir=store, media_root=root / 'media')
             finally:
                 os.umask(previous)
 
@@ -457,10 +476,10 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(invoke(), {'status': 'added', 'packages': ['rtw88']})
             self.assertEqual(asked, ['InRelease'])
             self.assertEqual([Path(cmd[0]).name for cmd in commands[1:-2]],
-                             ['lsblk', 'mount', 'mount', 'prlimit', 'nix-store', 'umount', 'umount'])
+                             ['lsblk', 'systemd-run', 'nix-store'])
+            self.assertFalse(any(Path(cmd[0]).name in ('mount', 'umount') for cmd in commands))
             self.assertEqual([cmd[1] for cmd in commands[-2:]], ['ensure', 'boot'])
-            self.assertEqual(list((root / 'media').iterdir()), [])
-            self.assertEqual((root / 'media').stat().st_mode & 0o777, 0o755)
+            self.assertFalse((root / 'media').exists())
             self.assertEqual(list((root / 'sets').glob('.firmware-*')), [])
             store_path = packages['rtw88']['store_path']
             rows = subprocess.check_output([
@@ -488,7 +507,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'failed SHA-256 or size check'):
                     invoke()
                 self.assertFalse(any(cmd[1] in ('--import', 'ensure', 'boot') for cmd in commands))
-                self.assertEqual(list((root / 'media').iterdir()), [])
+                self.assertFalse((root / 'media').exists())
 
     def test_stick_requires_the_exact_package_path_and_refuses_a_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -501,7 +520,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'wrong type'):
                 invoke()
             self.assertFalse(any(cmd[1] in ('--import', 'ensure', 'boot') for cmd in commands))
-            self.assertEqual(list((root / 'media').iterdir()), [])
+            self.assertFalse((root / 'media').exists())
 
     def test_no_stick_and_no_network_says_so(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
@@ -510,16 +529,16 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(asked, ['InRelease'])
             self.assertEqual([cmd[1] for cmd in commands], ['detect', '-rn'])
 
-    def test_firmware_refuses_a_symlinked_media_directory(self):
+    def test_firmware_stick_never_touches_media_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             invoke, _, commands, _, _ = self._device_firmware(root, offline=True)
             other = root / 'other'
             other.mkdir()
             (root / 'media').symlink_to(other)
-            with self.assertRaisesRegex(ValueError, 'wrong type: media'):
-                invoke()
-            self.assertEqual([cmd[1] for cmd in commands], ['detect'])
+            self.assertEqual(invoke(), {'status': 'media-needed', 'packages': ['rtw88']})
+            self.assertEqual([cmd[1] for cmd in commands], ['detect', '-rn'])
+            self.assertFalse(any(Path(cmd[0]).name in ('mount', 'umount') for cmd in commands))
             self.assertEqual(list(other.iterdir()), [])
 
     def test_firmware_does_not_try_media_when_the_channel_manifest_fails_verification(self):
@@ -2062,6 +2081,348 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertIn([f'{old_top}/bin/switch-to-configuration', 'boot'], calls)
             self.assertIn(old_top, grub_cfg.read_text(encoding='utf-8'))
 
+
+
+class StickFirmwareMountlessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = load_nixos_engine()
+        reader_path = REPO / 'nixos/scripts/wros-stick-reader'
+        loader = importlib.machinery.SourceFileLoader('wros_stick_reader_test', str(reader_path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        cls.reader = importlib.util.module_from_spec(spec)
+        loader.exec_module(cls.reader)
+
+    def _dump_nar(self, pkg_dir, pkg_base):
+        buf = self.reader._BoundedNarBuffer(1024 * 1024, pkg_base)
+        buf.write_str(b'nix-archive-1')
+        self.reader._dump_nar_node(buf, str(pkg_dir), '', pkg_base)
+        return buf.getvalue()
+
+    def _make_package_tree(self, store_root, pkg_base, payload=b'test firmware bytes'):
+        pkg = store_root / pkg_base
+        fw = pkg / 'lib/firmware/example.bin'
+        fw.parent.mkdir(parents=True, exist_ok=True)
+        fw.write_bytes(payload)
+        (fw.parent / 'alias.bin').symlink_to('example.bin')
+        return pkg
+
+    def _build_squashfs(self, src_dir, dest_sqfs):
+        subprocess.run(
+            ['mksquashfs', str(src_dir), str(dest_sqfs), '-quiet', '-noappend'],
+            check=True, capture_output=True,
+        )
+
+    def _build_stick_image(self, root, fstype, sqfs_path, *, symlink_sqfs=False):
+        if fstype == 'vfat':
+            img = root / 'stick.vfat'
+            with open(img, 'wb') as fh:
+                fh.truncate(34 * 1024 * 1024)
+            subprocess.run(
+                ['mkfs.vfat', '-F', '32', '-n', 'WROS_LIVE', str(img)],
+                check=True, capture_output=True,
+            )
+            subprocess.run(
+                ['mcopy', '-i', str(img), str(sqfs_path), '::/nix-store.squashfs'],
+                check=True, capture_output=True,
+            )
+            return img
+        if fstype == 'iso9660':
+            iso_dir = root / f'iso-root-{symlink_sqfs}'
+            iso_dir.mkdir(exist_ok=True)
+            target = iso_dir / 'nix-store.squashfs'
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            if symlink_sqfs:
+                (iso_dir / 'real.squashfs').write_bytes(sqfs_path.read_bytes())
+                target.symlink_to('real.squashfs')
+            else:
+                target.write_bytes(sqfs_path.read_bytes())
+            img = root / f'stick-{symlink_sqfs}.iso'
+            subprocess.run(
+                ['xorriso', '-as', 'mkisofs', '-V', 'WROS_LIVE', '-R', '-J',
+                 '-o', str(img), str(iso_dir)],
+                check=True, capture_output=True,
+            )
+            return img
+        if fstype == 'ext4':
+            ext4_dir = root / f'ext4-root-{symlink_sqfs}'
+            ext4_dir.mkdir(exist_ok=True)
+            target = ext4_dir / 'nix-store.squashfs'
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            if symlink_sqfs:
+                (ext4_dir / 'real.squashfs').write_bytes(sqfs_path.read_bytes())
+                target.symlink_to('real.squashfs')
+            else:
+                target.write_bytes(sqfs_path.read_bytes())
+            img = root / f'stick-{symlink_sqfs}.ext4'
+            with open(img, 'wb') as fh:
+                fh.truncate(8 * 1024 * 1024)
+            subprocess.run(
+                ['mkfs.ext4', '-q', '-L', 'WROS_LIVE', '-d', str(ext4_dir), str(img)],
+                check=True, capture_output=True,
+            )
+            return img
+        raise AssertionError(fstype)
+
+    def _run_mountless_import(self, root, fstype, img_path, entries, *,
+                              lsblk_line=None, expect_import=True):
+        commands = []
+        imported_exports = []
+        if lsblk_line is None:
+            lsblk_line = f'/dev/sdb {fstype} WROS_LIVE disk 1 usb  sdb\n'
+
+        def fake_run(cmd, **streams):
+            commands.append(cmd)
+            exe = Path(cmd[0]).name
+            if exe == 'lsblk':
+                return subprocess.CompletedProcess(cmd, 0, lsblk_line, '')
+            if exe == 'systemd-run':
+                sep = cmd.index('--')
+                inner = [sys.executable, *cmd[sep + 1:]]
+                return subprocess.run(inner, stderr=subprocess.PIPE, text=True, **streams)
+            if cmd == ['nix-store', '--import']:
+                imported_exports.append(streams['stdin'].read())
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            raise AssertionError(f'unexpected command: {cmd}')
+
+        def open_img(device_path):
+            self.assertEqual(device_path, '/dev/sdb')
+            return os.open(img_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+        outcome = self.engine.import_stick_firmware(
+            entries,
+            media_root=root / 'media',
+            sets_dir=root / 'sets',
+            run=fake_run,
+            open_device=open_img,
+        )
+        self.assertFalse(any(Path(cmd[0]).name in ('mount', 'umount') for cmd in commands))
+        if expect_import:
+            self.assertEqual(len(imported_exports), 1)
+        return outcome, commands, imported_exports
+
+    def test_reads_valid_package_from_unmounted_vfat_iso9660_and_ext4_without_mount(self):
+        pkg_base = 'a' * 32 + '-rtw88'
+        other_base = 'b' * 32 + '-ath9k-htc'
+        store_path = '/nix/store/' + pkg_base
+        for fstype in ('vfat', 'iso9660', 'ext4'):
+            with self.subTest(fstype=fstype), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root / 'store-src'
+                pkg = self._make_package_tree(src, pkg_base, payload=f'fw-{fstype}'.encode())
+                self._make_package_tree(src, other_base, payload=b'unrequested')
+                nar = self._dump_nar(pkg, pkg_base)
+                sqfs = root / 'nix-store.squashfs'
+                self._build_squashfs(src, sqfs)
+                img = self._build_stick_image(root, fstype, sqfs)
+                entries = {
+                    'rtw88': {
+                        'store_path': store_path,
+                        'nar_size': len(nar),
+                        'nar_sha256': hashlib.sha256(nar).hexdigest(),
+                    },
+                }
+                outcome, commands, exports = self._run_mountless_import(root, fstype, img, entries)
+                self.assertIsNone(outcome)
+                self.assertEqual([Path(c[0]).name for c in commands],
+                                 ['lsblk', 'systemd-run', 'nix-store'])
+                sandbox_cmd = commands[1]
+                for prop in (
+                    'DynamicUser=yes',
+                    'CacheDirectory=wros-stick-reader',
+                    'PrivateTmp=yes',
+                    'PrivateNetwork=yes',
+                    'PrivateDevices=yes',
+                    'DeviceAllow=/dev/sdb r',
+                    'ProtectSystem=strict',
+                    'ProtectHome=yes',
+                    'NoNewPrivileges=yes',
+                    'CapabilityBoundingSet=',
+                    'MemoryMax=256M',
+                    'TasksMax=16',
+                    'LimitCORE=0',
+                ):
+                    self.assertIn(prop, sandbox_cmd)
+                # Verify exact NIXE export stream contains the verified NAR and store_path.
+                export_bytes = exports[0]
+                self.assertEqual(struct.unpack('<Q', export_bytes[:8])[0], 1)
+                self.assertEqual(export_bytes[8:8 + len(nar)], nar)
+                self.assertEqual(struct.unpack('<Q', export_bytes[8 + len(nar):16 + len(nar)])[0],
+                                 0x4558494E)
+                self.assertIn(store_path.encode('ascii'), export_bytes[16 + len(nar):])
+                self.assertNotIn(other_base.encode('ascii'), export_bytes)
+                self.assertFalse((root / 'media').exists())
+
+    def test_refuses_wrong_hash_and_wrong_size_on_unmounted_images(self):
+        pkg_base = 'a' * 32 + '-rtw88'
+        store_path = '/nix/store/' + pkg_base
+        for mode in ('wrong-hash', 'extra-bytes', 'short-bytes'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root / 'store-src'
+                pkg = self._make_package_tree(src, pkg_base, payload=b'good-firmware-data')
+                nar = self._dump_nar(pkg, pkg_base)
+                expected_sha = hashlib.sha256(nar).hexdigest()
+                expected_size = len(nar)
+                if mode == 'wrong-hash':
+                    (pkg / 'lib/firmware/example.bin').write_bytes(b'BAD!-firmware-data')
+                elif mode == 'extra-bytes':
+                    (pkg / 'lib/firmware/example.bin').write_bytes(b'good-firmware-data' + b'X' * 512)
+                elif mode == 'short-bytes':
+                    (pkg / 'lib/firmware/example.bin').write_bytes(b'short')
+                sqfs = root / 'nix-store.squashfs'
+                self._build_squashfs(src, sqfs)
+                img = self._build_stick_image(root, 'vfat', sqfs)
+                entries = {
+                    'rtw88': {
+                        'store_path': store_path,
+                        'nar_size': expected_size,
+                        'nar_sha256': expected_sha,
+                    },
+                }
+                with self.assertRaisesRegex(ValueError, 'failed SHA-256 or size check'):
+                    self._run_mountless_import(root, 'vfat', img, entries, expect_import=False)
+
+    def test_refuses_symlinked_package_and_symlinked_squashfs(self):
+        pkg_base = 'a' * 32 + '-rtw88'
+        other_base = 'c' * 32 + '-other'
+        store_path = '/nix/store/' + pkg_base
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'store-src'
+            other = self._make_package_tree(src, other_base)
+            nar = self._dump_nar(other, other_base)
+            (src / pkg_base).symlink_to(other_base)
+            sqfs = root / 'nix-store.squashfs'
+            self._build_squashfs(src, sqfs)
+            img = self._build_stick_image(root, 'iso9660', sqfs)
+            entries = {
+                'rtw88': {
+                    'store_path': store_path,
+                    'nar_size': len(nar),
+                    'nar_sha256': hashlib.sha256(nar).hexdigest(),
+                },
+            }
+            with self.assertRaisesRegex(ValueError, 'wrong type'):
+                self._run_mountless_import(root, 'iso9660', img, entries, expect_import=False)
+
+        for fstype in ('iso9660', 'ext4'):
+            with self.subTest(symlink_sqfs=fstype), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root / 'store-src'
+                pkg = self._make_package_tree(src, pkg_base)
+                nar = self._dump_nar(pkg, pkg_base)
+                sqfs = root / 'nix-store.squashfs'
+                self._build_squashfs(src, sqfs)
+                img = self._build_stick_image(root, fstype, sqfs, symlink_sqfs=True)
+                entries = {
+                    'rtw88': {
+                        'store_path': store_path,
+                        'nar_size': len(nar),
+                        'nar_sha256': hashlib.sha256(nar).hexdigest(),
+                    },
+                }
+                with self.assertRaisesRegex(ValueError, 'wrong type'):
+                    self._run_mountless_import(root, fstype, img, entries, expect_import=False)
+
+    def test_refuses_escaping_and_absolute_symlinks_in_package(self):
+        pkg_base = 'a' * 32 + '-rtw88'
+        store_path = '/nix/store/' + pkg_base
+        for target, pattern in (
+            ('../../../etc/passwd', 'escaping symlink not allowed'),
+            ('/etc/passwd', 'absolute symlink not allowed'),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root / 'store-src'
+                pkg = self._make_package_tree(src, pkg_base)
+                (pkg / 'lib/firmware/evil.bin').symlink_to(target)
+                sqfs = root / 'nix-store.squashfs'
+                self._build_squashfs(src, sqfs)
+                img = self._build_stick_image(root, 'iso9660', sqfs)
+                entries = {
+                    'rtw88': {
+                        'store_path': store_path,
+                        'nar_size': 4096,
+                        'nar_sha256': '0' * 64,
+                    },
+                }
+                with self.assertRaisesRegex(ValueError, pattern):
+                    self._run_mountless_import(root, 'iso9660', img, entries, expect_import=False)
+
+    def test_refuses_dotdot_hardlink_and_special_file_entries(self):
+        pkg_base = 'a' * 32 + '-rtw88'
+        specs = [('rtw88', pkg_base, 4096)]
+        # 1. .. path component in squashfs listing
+        bad_listing = (
+            f'drwxr-xr-x root/root 10 2026-01-01 00:00 squashfs-root/{pkg_base}\n'
+            f'-rw-r--r-- root/root 5 2026-01-01 00:00 squashfs-root/{pkg_base}/../evil\n'
+        )
+        with mock.patch.object(
+            self.reader.subprocess, 'run',
+            return_value=subprocess.CompletedProcess([], 0, bad_listing, ''),
+        ):
+            with self.assertRaisesRegex(self.reader.ReaderError, 'unsafe path'):
+                self.reader.inspect_squashfs_entries(Path('/nonexistent'), specs)
+
+        # 2. Device node in squashfs listing
+        dev_listing = (
+            f'drwxr-xr-x root/root 10 2026-01-01 00:00 squashfs-root/{pkg_base}\n'
+            f'crw-rw-rw- root/root 1, 3 2026-01-01 00:00 squashfs-root/{pkg_base}/null\n'
+        )
+        with mock.patch.object(
+            self.reader.subprocess, 'run',
+            return_value=subprocess.CompletedProcess([], 0, dev_listing, ''),
+        ):
+            with self.assertRaisesRegex(self.reader.ReaderError, 'disallowed file type'):
+                self.reader.inspect_squashfs_entries(Path('/nonexistent'), specs)
+
+        # 3. Hard link and FIFO during NAR serialization
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = self._make_package_tree(root, pkg_base)
+            os.link(pkg / 'lib/firmware/example.bin', pkg / 'lib/firmware/hardlink.bin')
+            with self.assertRaisesRegex(self.reader.ReaderError, 'hard link not allowed'):
+                self.reader.serialize_validated_nar(pkg, pkg_base, 65536)
+            (pkg / 'lib/firmware/hardlink.bin').unlink()
+            os.mkfifo(pkg / 'lib/firmware/pipe')
+            with self.assertRaisesRegex(self.reader.ReaderError, 'disallowed file type'):
+                self.reader.serialize_validated_nar(pkg, pkg_base, 65536)
+
+    def test_refuses_unsupported_filesystem_and_fixed_disks(self):
+        def run_with(output):
+            return lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, output, '')
+
+        # exFAT removable USB stick -> refused with plain message
+        with self.assertRaisesRegex(ValueError, 'unsupported filesystem on the WrOS USB stick: exfat'):
+            self.engine.find_firmware_stick_device(
+                run_with('/dev/sdb exfat WROS_LIVE disk 1 usb  sdb\n')
+            )
+
+        # Fixed internal SATA disk with WROS_LIVE label -> ignored (None)
+        self.assertIsNone(
+            self.engine.find_firmware_stick_device(
+                run_with('/dev/sda1 vfat WROS_LIVE part 0  sda sda1\n/dev/sda   disk 0 sata  sda\n')
+            )
+        )
+
+        # Removable USB partition inheriting RM=1 and TRAN=usb from parent disk -> accepted
+        self.assertEqual(
+            self.engine.find_firmware_stick_device(
+                run_with('/dev/sdb   disk 1 usb  sdb\n/dev/sdb1 vfat WROS_LIVE part 1  sdb sdb1\n')
+            ),
+            ('/dev/sdb1', 'vfat'),
+        )
+
+    def test_open_stick_device_refuses_symlinks_regular_files_and_invalid_paths(self):
+        with self.assertRaisesRegex(ValueError, 'invalid WrOS USB stick device path'):
+            self.engine.open_stick_device('/tmp/not-a-dev')
+        with self.assertRaisesRegex(ValueError, 'invalid WrOS USB stick device path'):
+            self.engine.open_stick_device('/dev/../etc/passwd')
+        with self.assertRaisesRegex(ValueError, 'not a block device'):
+            self.engine.open_stick_device('/dev/null')
 
 if __name__ == '__main__':
     unittest.main()

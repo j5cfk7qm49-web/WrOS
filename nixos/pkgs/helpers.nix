@@ -242,6 +242,8 @@ pkgs.stdenv.mkDerivation {
     install -m 644 nixos/scripts/wros-update-engine.py "$out/lib/wros-update/engine.py"
     substituteInPlace "$out/lib/wros-update/engine.py" \
       --replace-fail "/usr/lib/wros-update/debian_engine.py" "$out/lib/wros-update/debian_engine.py" \
+      --replace-fail "/usr/libexec/wros-stick-reader" "$out/libexec/wros-stick-reader" \
+      --replace-fail "/usr/bin/systemd-run" "${pkgs.systemd}/bin/systemd-run" \
       --replace-fail "/usr/sbin:/usr/bin:/sbin:/bin" "${safePath}" \
       --replace-fail "/run/current-system/sw/bin/systemctl" "${pkgs.systemd}/bin/systemctl"
 

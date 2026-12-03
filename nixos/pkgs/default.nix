@@ -87,6 +87,8 @@ let
       --replace-fail "/usr/bin/gpgv" "${pkgs.gnupg}/bin/gpgv"
     substituteInPlace nixos/scripts/wros-update-engine.py \
       --replace-fail "/run/current-system/sw/bin/systemctl" "${pkgs.systemd}/bin/systemctl"
+    substituteInPlace nixos/scripts/wros-stick-reader \
+      --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I"
     # The rebase kit ships only in Argon handover zips, not in the product tree.
     if [ -f rebase-kit/test_check_rebase.py ]; then python3 rebase-kit/test_check_rebase.py; fi
     python3 -m unittest test_keyboard test_clock test_sound test_media_key test_passwd_helper \
