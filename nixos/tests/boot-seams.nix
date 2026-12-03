@@ -186,7 +186,13 @@ pkgs.testers.runNixOSTest {
         # has to take the display back, and no frame after Enter is the console's text.
         notes = installed.succeed("journalctl -k -b --no-pager | grep 'progress screen (system) ended'")
         assert "taken back from the console 0 times" in notes, notes
-        console = [moment - after[0][0] for moment, lit, _ in after if lit >= 0.045]
+        # A bright frame is the console's text unless it shows WrOS's mark (the sign-in screen's
+        # logo has its W, r and O boxes filled in the tile colours, #178).
+        console = [moment - after[0][0] for moment, lit, digest in after if lit >= 0.045 and not boxes.get(digest)]
+        # Every distinct picture from the unlock screen to sign-in, for review (#178's start-up mark).
+        for d in dict.fromkeys([unlock_screen] + [digest for _, _, digest in after]):
+            with open(os.path.join(SHOTS, files[d]), "rb") as shot:
+                print(f"START-FRAME {files[d]} {base64.b64encode(shot.read()).decode()}")
         assert not console, f"the console showed between the unlock and the login screen at {console}"
         # The boot menu's picture was drawn for this screen on the first boot
         # (wros-boot-logo.service); this boot's GRUB showed it with the logo where the unlock
