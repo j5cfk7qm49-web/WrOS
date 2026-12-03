@@ -100,6 +100,7 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "ready", lambda: wayland.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=60))
         wait_or_dump(wayland, "swayidle", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swayidle", timeout=30))
         gamma_before_lock = gamma_owner(wayland)
+        assert gamma_before_lock, "expected one live sunsetr before locking"
 
         # Verify every Wayland lock_available precondition visible in the VM.
         grimoire_pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
@@ -150,7 +151,8 @@ pkgs.testers.runNixOSTest {
         wayland.send_key("ret")
 
         wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=15))
-        assert gamma_owner(wayland) == gamma_before_lock, "locking started a second gamma client"
+        gamma_locked = gamma_owner(wayland)
+        assert gamma_locked == gamma_before_lock, f"sunsetr changed during lock: {gamma_before_lock} -> {gamma_locked}"
         wayland.succeed("test -f /home/writer/.local/state/wros/swaylock/config")
         wayland.succeed("test -s /home/writer/.local/state/wros/swaylock/bg.png")
         wayland.succeed(ASSERT_SUSPEND)
@@ -169,6 +171,8 @@ pkgs.testers.runNixOSTest {
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=30))
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
+        gamma_unlocked = gamma_owner(wayland)
+        assert gamma_unlocked == gamma_before_lock, f"sunsetr changed during unlock: {gamma_before_lock} -> {gamma_unlocked}"
         wayland.fail(ASSERT_SUSPEND)
 
     with subtest("Killing swaylock restarts it under supervision without unlocking"):
