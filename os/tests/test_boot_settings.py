@@ -48,6 +48,17 @@ class BootSettings(unittest.TestCase):
         self.assertFalse((self.root / 'etc/boot-screen').exists())
         self.assertEqual(self.calls, [['/usr/bin/systemctl', 'start', '--no-block', 'wros-boot-rebuild.path']])
 
+    def test_a_theme_may_carry_the_start_up_tiles_but_only_as_colours(self):
+        # #178: the app adds the W r O S mark's four colours to the boot theme.
+        theme = ('name = "Nord"\naccent = "#88c0d0"\ntile_w = "#4a76f8"\ntile_r = "#4af863"\n'
+                 'tile_o = "#f8ba4a"\ntile_s = "#f84a84"\n')
+        self.settings.change('theme', theme)
+        self.assertEqual((self.root / 'etc/boot-theme.toml').read_text(), theme)
+        for bad in ('name = "Nord"\ntile_w = "blue"\n', 'name = "Nord"\ntile_x = "#123456"\n'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.settings.change('theme', bad)
+        self.assertEqual((self.root / 'etc/boot-theme.toml').read_text(), theme)
+
     def test_the_choice_and_theme_reach_the_existing_boot_image_hook(self):
         theme = 'name = "Custom"\naccent = "#123456"\nborder = "#654321"\n'
         self.assertTrue(self.settings.change('screen', 'ratatui', theme)['enabled'])
@@ -238,6 +249,40 @@ class InitrdAppenderTests(unittest.TestCase):
         self.assertIn('text=#f4efe6', palette)
         self.assertTrue(set(archives[0].keys()).isdisjoint(set(archives[1].keys())))
         self.assertTrue((self.receipts / f'{self.system.name}.json').is_file())
+
+    def test_tile_colours_ride_in_their_own_file_and_only_all_four(self):
+        # #178: the app writes the W r O S mark's four colours; older generations' plans read only
+        # palette.v1, so the tiles go in tiles.v1 beside it.
+        fw_bytes = make_fake_fw_archive(b'gpu-firmware-tiles')
+        out = self.boot_kernels / (self.system.name + '-secrets')
+
+        def fake_fw(argv, **kwargs):
+            Path(argv[-1]).write_bytes(fw_bytes)
+            return subprocess.CompletedProcess(argv, 0, '{}', '')
+
+        tiles = 'tile_w = "#4A76F8"\ntile_r = "#4af863"\ntile_o = "#f8ba4a"\ntile_s = "#f84a84"\n'
+        self.theme_file.write_text('name = "Grimoire"\naccent = "#d6ad60"\n' + tiles, encoding='utf-8')
+        self.app.build_archive(
+            self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+            run=fake_fw, store_dir=self.root / 'nix/store',
+        )
+        archives = parse_concatenated_newc(out.read_bytes())
+        self.assertEqual(set(archives[1].keys()),
+                         {'wros-plymouth', 'wros-plymouth/palette.v1', 'wros-plymouth/tiles.v1'})
+        self.assertEqual(archives[1]['wros-plymouth/tiles.v1'][1].decode('ascii'),
+                         'format=1\nw=#4a76f8\nr=#4af863\no=#f8ba4a\ns=#f84a84\n')
+        self.assertNotIn('tile', archives[1]['wros-plymouth/palette.v1'][1].decode('ascii'))
+
+        # Three of four, or a bad one, leaves the file out (Plymouth uses Grimoire's four).
+        for partial in (tiles.replace('tile_s = "#f84a84"\n', ''), tiles.replace('#f84a84', 'pink')):
+            with self.subTest(partial=partial):
+                self.theme_file.write_text('name = "Grimoire"\n' + partial, encoding='utf-8')
+                self.app.build_archive(
+                    self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                    run=fake_fw, store_dir=self.root / 'nix/store',
+                )
+                archives = parse_concatenated_newc(out.read_bytes())
+                self.assertEqual(set(archives[1].keys()), {'wros-plymouth', 'wros-plymouth/palette.v1'})
 
     def test_invalid_theme_keeps_firmware(self):
         fw_bytes = make_fake_fw_archive(b'gpu-firmware-keep')

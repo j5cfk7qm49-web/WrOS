@@ -226,10 +226,12 @@ DEFAULT_PLYMOUTH_PALETTE = {
     'border': '#4a4a55',
     'warning': '#d96b6b',
 }
+# Grimoire's W r O S start-up tiles (#178), the same four wros-shell's tile_colours test pins.
+DEFAULT_PLYMOUTH_TILES = {'w': '#4a76f8', 'r': '#4af863', 'o': '#f8ba4a', 's': '#f84a84'}
 
 
 def run_plymouth_plan(*, cmdline_path, keyboard_path, boot_screen_path, palette_path,
-                      template_path=None, output_script=None):
+                      template_path=None, output_script=None, tiles_path=None):
     import json
     cmd = [
         '/bin/sh', str(PLYMOUTH_PLAN),
@@ -237,6 +239,8 @@ def run_plymouth_plan(*, cmdline_path, keyboard_path, boot_screen_path, palette_
         '--keyboard', str(keyboard_path),
         '--boot-screen', str(boot_screen_path),
         '--palette', str(palette_path),
+        # Never the build machine's own /wros-plymouth/tiles.v1.
+        '--tiles', str(tiles_path if tiles_path is not None else Path(palette_path).with_name('no-tiles.v1')),
     ]
     if template_path is not None and output_script is not None:
         cmd.extend(['--template', str(template_path), '--output-script', str(output_script)])
@@ -358,6 +362,49 @@ class PlymouthPlanTests(unittest.TestCase):
                 boot_screen_path=root / 'boot-screen', palette_path=link_pal,
             )
             self.assertEqual(plan_link['palette'], DEFAULT_PLYMOUTH_PALETTE)
+
+    def test_plymouth_plan_reads_the_four_tile_colours_or_grimoires(self):
+        with tempfile.TemporaryDirectory(prefix='wros-plymouth-tiles-') as tmp:
+            root = Path(tmp)
+            (root / 'cmdline').write_text('quiet\n', encoding='utf-8')
+            tiles = root / 'tiles.v1'
+            tpl = root / 'wros.script.in'
+            tpl.write_text('ink = @TILE_W_R@, @TILE_W_G@, @TILE_W_B@, @TILE_S_R@, @TILE_S_G@, @TILE_S_B@;\n',
+                           encoding='utf-8')
+            out = root / 'wros.script'
+
+            def plan(text=None):
+                if text is None:
+                    tiles.unlink(missing_ok=True)
+                else:
+                    tiles.write_text(text, encoding='utf-8')
+                return run_plymouth_plan(
+                    cmdline_path=root / 'cmdline', keyboard_path=root / 'keyboard.json',
+                    boot_screen_path=root / 'boot-screen', palette_path=root / 'palette.v1',
+                    template_path=tpl, output_script=out, tiles_path=tiles,
+                )
+
+            self.assertEqual(plan()['tiles'], DEFAULT_PLYMOUTH_TILES)
+            self.assertEqual(out.read_text(encoding='utf-8'),
+                             'ink = 0.2902, 0.4627, 0.9725, 0.9725, 0.2902, 0.5176;\n')
+            good = 'format=1\nw=#112233\nr=#445566\no=#778899\ns=#AABBCC\n'
+            self.assertEqual(plan(good)['tiles'], {'w': '#112233', 'r': '#445566', 'o': '#778899', 's': '#aabbcc'})
+            self.assertEqual(out.read_text(encoding='utf-8'),
+                             'ink = 0.0667, 0.1333, 0.2000, 0.6667, 0.7333, 0.8000;\n')
+            for bad in (good.replace('s=#AABBCC\n', ''), good + 'w=#000000\n', good.replace('#778899', 'teal'),
+                        good.replace('format=1', 'format=2'), good + 'accent=#000000\n'):
+                with self.subTest(bad=bad):
+                    self.assertEqual(plan(bad)['tiles'], DEFAULT_PLYMOUTH_TILES)
+
+    def test_the_start_up_script_has_every_tile_placeholder_and_the_four_steps(self):
+        script = (ROOT / 'nixos/plymouth/wros.script.in').read_text(encoding='utf-8')
+        for tile in 'WROS':
+            for channel in 'RGB':
+                self.assertIn(f'@TILE_{tile}_{channel}@', script)
+        for words in ('Unlock the disk', 'Opening the disk', 'Starting WrOS'):
+            self.assertIn(f'"{words}"', script)
+        for hook in ('SetBootProgressFunction', 'SetRootMountedFunction', 'SetDisplayPasswordFunction'):
+            self.assertIn(f'Plymouth.{hook}(', script)
 
     def test_text_choice_bypasses_plymouth_even_with_a_palette(self):
         with tempfile.TemporaryDirectory(prefix='wros-plymouth-text-') as tmp:

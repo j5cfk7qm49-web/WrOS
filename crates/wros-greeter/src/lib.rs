@@ -408,7 +408,8 @@ pub fn render_themed_with_clock(
     time: Option<wros_shell::clock::Time>,
 ) {
     let theme = palette.into();
-    let body = render_header(frame, palette, time);
+    // The start-up mark (#178): W, r and O are done; S fills when the first page is up.
+    let body = render_header(frame, palette, time, Some(3));
     let title = "WrOS · Sign in";
     if matches!(conversation.phase, Phase::Prompt(_) | Phase::Retry) {
         let rows = vec![conversation.prompt.clone(), conversation.shown_input()];
@@ -452,7 +453,7 @@ pub fn render_lock(
     time: Option<wros_shell::clock::Time>,
     notice: &str,
 ) {
-    let body = render_header(frame, palette, time);
+    let body = render_header(frame, palette, time, None);
     let body = wros_shell::render_panel(
         frame,
         body,
@@ -475,10 +476,28 @@ fn render_header(
     frame: &mut ratatui::Frame,
     palette: &wros_shell::grimoire_theme::Theme,
     time: Option<wros_shell::clock::Time>,
+    done: Option<usize>,
 ) -> ratatui::layout::Rect {
     use ratatui::layout::{Constraint, Layout, Rect};
-    use wros_shell::{clock::Clock, logo::Logo};
+    use ratatui::style::Color;
+    use wros_shell::{
+        clock::Clock,
+        logo::{Logo, TileLogo},
+        tile_colours::tile_colours,
+    };
     let theme = palette.into();
+    // The tile colours need a true-colour theme; the console's named colours keep the plain logo.
+    let draw_logo = |frame: &mut ratatui::Frame, area: Rect| match done {
+        Some(done) if matches!(palette.moon, Color::Rgb(..)) => frame.render_widget(
+            TileLogo {
+                theme: palette,
+                colours: tile_colours(palette).map(|[r, g, b]| Color::Rgb(r, g, b)),
+                done,
+            },
+            area,
+        ),
+        _ => frame.render_widget(Logo { theme: palette }, area),
+    };
     // Leave the complete Lemurs form visible even on a 25-line console.
     let area = frame.area();
     let height = Logo::height_for(Rect {
@@ -499,10 +518,7 @@ fn render_header(
     {
         let width = logo_width + 3 + Clock::WIDTH;
         let x = logo.x + (logo.width - width) / 2;
-        frame.render_widget(
-            Logo { theme: palette },
-            Rect::new(x, logo.y, logo_width, logo.height),
-        );
+        draw_logo(frame, Rect::new(x, logo.y, logo_width, logo.height));
         frame.render_widget(
             Clock { time, theme },
             Rect::new(
@@ -513,7 +529,7 @@ fn render_header(
             ),
         );
     } else {
-        frame.render_widget(Logo { theme: palette }, logo);
+        draw_logo(frame, logo);
     }
     body
 }

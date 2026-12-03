@@ -1,6 +1,9 @@
 use super::Theme;
 use crate::theme::contrast;
 use ratatui::style::Color;
+use wros_shell::tile_colours::tile_colours;
+#[cfg(test)]
+use wros_shell::tile_colours::{apart, hsv};
 
 pub(super) type Rgb = [u8; 3];
 pub(super) const BLACK: Rgb = [0; 3];
@@ -30,77 +33,8 @@ fn ratio(a: Rgb, b: Rgb) -> f32 {
     contrast(colour(a), colour(b)).unwrap_or(1.0)
 }
 
-fn hsv([r, g, b]: Rgb) -> (f32, f32, f32) {
-    let [r, g, b] = [r, g, b].map(f32::from);
-    let value = r.max(g).max(b);
-    let chroma = value - r.min(g).min(b);
-    let hue = if chroma == 0.0 {
-        0.0
-    } else if value == r {
-        (g - b) / chroma
-    } else if value == g {
-        (b - r) / chroma + 2.0
-    } else {
-        (r - g) / chroma + 4.0
-    };
-    (
-        hue.rem_euclid(6.0) * 60.0,
-        if value == 0.0 { 0.0 } else { chroma / value },
-        value / 255.0,
-    )
-}
-
-fn vivid(hue: f32, saturation: f32, value: f32) -> Rgb {
-    let h = hue / 60.0;
-    let v = (value * 255.0).round().max((0.97_f32 * 255.0).ceil());
-    let s = saturation.max(0.7);
-    let c = v * s;
-    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
-    let raw = match h {
-        h if h < 1.0 => [c, x, 0.0],
-        h if h < 2.0 => [x, c, 0.0],
-        h if h < 3.0 => [0.0, c, x],
-        h if h < 4.0 => [0.0, x, c],
-        h if h < 5.0 => [x, 0.0, c],
-        _ => [c, 0.0, x],
-    };
-    // Round the minimum down so even an 8-bit swatch keeps the saturation floor.
-    raw.map(|k| {
-        byte(if k == 0.0 {
-            (v * (1.0 - s)).floor()
-        } else {
-            v - c + k
-        })
-    })
-}
-
-fn apart(a: f32, b: f32) -> bool {
-    ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs() >= 30.0
-}
-
 fn bar_colours(theme: &Theme) -> [Rgb; 4] {
-    let mut colours = [BLACK; 4];
-    let mut hues = [0.0; 4];
-    for (i, role) in [theme.moon, theme.foliage, theme.sun, theme.bloom]
-        .into_iter()
-        .enumerate()
-    {
-        let (h, s, v) = hsv(rgb(role).unwrap_or(WHITE));
-        let (hue, ink) = std::iter::once(0)
-            .chain((1..=180i16).flat_map(|d| [d, -d]))
-            .map(|d| (h + f32::from(d)).rem_euclid(360.0))
-            .map(|hue| (hue, vivid(hue, s, v)))
-            .find(|&(hue, ink)| {
-                hues[..i].iter().all(|&previous| apart(hue, previous))
-                    && colours[..i]
-                        .iter()
-                        .all(|&previous| apart(hsv(ink).0, hsv(previous).0))
-            })
-            .unwrap_or_else(|| unreachable!("three earlier colours cannot cover the hue wheel"));
-        colours[i] = ink;
-        hues[i] = hue;
-    }
-    colours
+    tile_colours(theme)
 }
 
 /// Move as little as possible toward the contrast endpoint.

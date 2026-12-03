@@ -14,6 +14,8 @@ import tomllib
 
 ROLES = {'accent', 'text', 'dim', 'border', 'selection', 'warning', 'sun', 'moon',
          'foliage', 'bark', 'bloom', 'turf'}
+# The W r O S start-up mark's four colours (#178), worked out by the app.
+TILES = {'tile_w', 'tile_r', 'tile_o', 'tile_s'}
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
 SYSTEMCTL = '/usr/bin/systemctl'
 UPDATE_INITRAMFS = '/usr/sbin/update-initramfs'
@@ -28,12 +30,12 @@ def theme_data(text):
         values = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         raise ValueError('The theme could not be read.') from None
-    if not values.get('name') or values.keys() - (ROLES | {'name', 'pomodoro', 'visualizer'}):
+    if not values.get('name') or values.keys() - (ROLES | TILES | {'name', 'pomodoro', 'visualizer'}):
         raise ValueError('The theme has an unknown setting.')
     for key, value in values.items():
         if not isinstance(value, str) or not 1 <= len(value) <= 64 or any(ord(c) < 32 for c in value):
             raise ValueError('The theme has an invalid setting.')
-        if key in ROLES and not re.fullmatch(r'#[0-9a-fA-F]{6}', value):
+        if key in ROLES | TILES and not re.fullmatch(r'#[0-9a-fA-F]{6}', value):
             raise ValueError('The theme has an invalid colour.')
     return text.encode()
 

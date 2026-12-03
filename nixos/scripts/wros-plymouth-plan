@@ -10,6 +10,7 @@ CMDLINE_PATH=/proc/cmdline
 KEYBOARD_PATH=/etc/wros/keyboard.json
 BOOT_SCREEN_PATH=/etc/wros/boot-screen
 PALETTE_PATH=/wros-plymouth/palette.v1
+TILES_PATH=/wros-plymouth/tiles.v1
 TEMPLATE_PATH=
 OUTPUT_SCRIPT=
 
@@ -21,6 +22,11 @@ DEFAULT_TEXT='#dedcd4'
 DEFAULT_DIM='#6c6c7a'
 DEFAULT_BORDER='#4a4a55'
 DEFAULT_WARNING='#d96b6b'
+# Grimoire's W r O S tile colours (wros-shell tile_colours; its test pins the same four).
+DEFAULT_TILE_W='#4a76f8'
+DEFAULT_TILE_R='#4af863'
+DEFAULT_TILE_O='#f8ba4a'
+DEFAULT_TILE_S='#f84a84'
 
 TMP_FILE=
 cleanup_tmp() {
@@ -40,6 +46,8 @@ while [ $# -gt 0 ]; do
             BOOT_SCREEN_PATH=$2; shift 2 ;;
         --palette)
             PALETTE_PATH=$2; shift 2 ;;
+        --tiles)
+            TILES_PATH=$2; shift 2 ;;
         --template)
             TEMPLATE_PATH=$2; shift 2 ;;
         --output-script)
@@ -440,6 +448,73 @@ read_palette() {
     fi
 }
 
+# tiles.v1: format=1 and w, r, o, s, each once, or Grimoire's four. Same strictness as palette.v1.
+read_tiles() {
+    TILE_W=$DEFAULT_TILE_W
+    TILE_R=$DEFAULT_TILE_R
+    TILE_O=$DEFAULT_TILE_O
+    TILE_S=$DEFAULT_TILE_S
+    if ! read_bounded_regular "$TILES_PATH" "$MAX_PALETTE_BYTES"; then
+        return 0
+    fi
+    _fmt=
+    _w=
+    _r=
+    _o=
+    _s=
+    _bad=0
+    _pdata=$FILE_DATA
+    while [ -n "$_pdata" ]; do
+        case "$_pdata" in
+            *'
+'*)
+                _line=${_pdata%%'
+'*}
+                _pdata=${_pdata#*'
+'}
+                ;;
+            *)
+                _line=$_pdata
+                _pdata=
+                ;;
+        esac
+        _line=$(printf '%s' "$_line" | tr -d '\r')
+        _trimmed=$(printf '%s' "$_line" | tr -d ' \t')
+        [ -z "$_trimmed" ] && continue
+        case "$_line" in
+            *=*)
+                _key=${_line%%=*}
+                _val=${_line#*=}
+                ;;
+            *)
+                _bad=1; break ;;
+        esac
+        case "$_key" in
+            format)
+                if [ -n "$_fmt" ] || [ "$_val" != "1" ]; then _bad=1; break; fi
+                _fmt=1 ;;
+            w|r|o|s)
+                if ! is_hex_colour "$_val"; then _bad=1; break; fi
+                _val=$(printf '%s' "$_val" | tr 'A-F' 'a-f')
+                case "$_key" in
+                    w) [ -z "$_w" ] || { _bad=1; break; }; _w=$_val ;;
+                    r) [ -z "$_r" ] || { _bad=1; break; }; _r=$_val ;;
+                    o) [ -z "$_o" ] || { _bad=1; break; }; _o=$_val ;;
+                    s) [ -z "$_s" ] || { _bad=1; break; }; _s=$_val ;;
+                esac
+                ;;
+            *)
+                _bad=1; break ;;
+        esac
+    done
+    if [ "$_bad" -eq 0 ] && [ "$_fmt" = "1" ]         && [ -n "$_w" ] && [ -n "$_r" ] && [ -n "$_o" ] && [ -n "$_s" ]; then
+        TILE_W=$_w
+        TILE_R=$_r
+        TILE_O=$_o
+        TILE_S=$_s
+    fi
+}
+
 check_use_plymouth() {
     USE_PLYMOUTH=true
     _cmdline=''
@@ -509,6 +584,10 @@ render_template() {
     split_hex_rgb "$PAL_DIM"; DIM_R=$RGB_R; DIM_G=$RGB_G; DIM_B=$RGB_B
     split_hex_rgb "$PAL_BORDER"; BORDER_R=$RGB_R; BORDER_G=$RGB_G; BORDER_B=$RGB_B
     split_hex_rgb "$PAL_WARNING"; WARNING_R=$RGB_R; WARNING_G=$RGB_G; WARNING_B=$RGB_B
+    split_hex_rgb "$TILE_W"; TILE_W_R=$RGB_R; TILE_W_G=$RGB_G; TILE_W_B=$RGB_B
+    split_hex_rgb "$TILE_R"; TILE_R_R=$RGB_R; TILE_R_G=$RGB_G; TILE_R_B=$RGB_B
+    split_hex_rgb "$TILE_O"; TILE_O_R=$RGB_R; TILE_O_G=$RGB_G; TILE_O_B=$RGB_B
+    split_hex_rgb "$TILE_S"; TILE_S_R=$RGB_R; TILE_S_G=$RGB_G; TILE_S_B=$RGB_B
 
     if [ -L "$OUTPUT_SCRIPT" ]; then
         printf 'wros-plymouth-plan: refusing symlinked output script\n' >&2
@@ -547,6 +626,18 @@ render_template() {
                 replace_all "$REPLACED" '@WARNING_R@' "$WARNING_R"
                 replace_all "$REPLACED" '@WARNING_G@' "$WARNING_G"
                 replace_all "$REPLACED" '@WARNING_B@' "$WARNING_B"
+                replace_all "$REPLACED" '@TILE_W_R@' "$TILE_W_R"
+                replace_all "$REPLACED" '@TILE_W_G@' "$TILE_W_G"
+                replace_all "$REPLACED" '@TILE_W_B@' "$TILE_W_B"
+                replace_all "$REPLACED" '@TILE_R_R@' "$TILE_R_R"
+                replace_all "$REPLACED" '@TILE_R_G@' "$TILE_R_G"
+                replace_all "$REPLACED" '@TILE_R_B@' "$TILE_R_B"
+                replace_all "$REPLACED" '@TILE_O_R@' "$TILE_O_R"
+                replace_all "$REPLACED" '@TILE_O_G@' "$TILE_O_G"
+                replace_all "$REPLACED" '@TILE_O_B@' "$TILE_O_B"
+                replace_all "$REPLACED" '@TILE_S_R@' "$TILE_S_R"
+                replace_all "$REPLACED" '@TILE_S_G@' "$TILE_S_G"
+                replace_all "$REPLACED" '@TILE_S_B@' "$TILE_S_B"
                 ;;
         esac
         printf '%s\n' "$REPLACED"
@@ -557,12 +648,14 @@ render_template() {
 
 read_layout
 read_palette
+read_tiles
 check_use_plymouth
 
 if [ -n "$TEMPLATE_PATH" ] && [ -n "$OUTPUT_SCRIPT" ]; then
     render_template
 fi
 
-printf '{"layout": "%s", "palette": {"accent": "%s", "border": "%s", "dim": "%s", "text": "%s", "warning": "%s"}, "use_plymouth": %s, "xkb_variant": "%s"}\n' \
+printf '{"layout": "%s", "palette": {"accent": "%s", "border": "%s", "dim": "%s", "text": "%s", "warning": "%s"}, "tiles": {"w": "%s", "r": "%s", "o": "%s", "s": "%s"}, "use_plymouth": %s, "xkb_variant": "%s"}\n' \
     "$LAYOUT" "$PAL_ACCENT" "$PAL_BORDER" "$PAL_DIM" "$PAL_TEXT" "$PAL_WARNING" \
+    "$TILE_W" "$TILE_R" "$TILE_O" "$TILE_S" \
     "$USE_PLYMOUTH" "$XKB_VARIANT"

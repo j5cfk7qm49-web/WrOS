@@ -173,9 +173,11 @@ fn accepted_themes_reach_the_start_screen_after_another_system_request_finishes(
             .count(),
         1
     );
-    assert!(calls.contains(&Request::BootTheme(crate::theme::to_config(
-        &desk.app.theme
-    ))));
+    assert!(
+        calls.contains(&Request::BootTheme(wros_shell::tile_colours::boot_config(
+            &desk.app.theme
+        )))
+    );
     assert_eq!(desk.app.theme.name, "Dracula");
 }
 
@@ -227,7 +229,11 @@ fn an_existing_theme_is_carried_to_the_start_screen_once_after_an_update() {
     desk.app.tick_deck();
     wait_system(&mut desk);
     assert!(desk.app.deck.boot_status.as_ref().unwrap().pending);
-    fs::write(&path, crate::theme::to_config(&desk.app.theme)).unwrap();
+    fs::write(
+        &path,
+        wros_shell::tile_colours::boot_config(&desk.app.theme),
+    )
+    .unwrap();
     desk.app.sync_boot_theme_if_changed(&path);
     desk.app.tick_deck();
     assert!(

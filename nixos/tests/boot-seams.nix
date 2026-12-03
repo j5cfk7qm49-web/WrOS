@@ -41,17 +41,20 @@ pkgs.testers.runNixOSTest {
                       + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
 
     ACCENT = (0xd6, 0xad, 0x60)
+    # The start-up mark (#178) draws W r O S in Grimoire's four tile colours, not the accent.
+    MARK = [ACCENT, (0x4a, 0x76, 0xf8), (0x4a, 0xf8, 0x63), (0xf8, 0xba, 0x4a), (0xf8, 0x4a, 0x84)]
     boxes = {}
     files = {}  # picture -> its PNG
 
     def accent_box(w, h, rgb):
-        # Where the logo's accent colour is on screen (the unlock screen types nothing in it yet).
+        # Where the logo (the accent, or the mark's tile colours) is on screen (the unlock screen
+        # types nothing in it yet).
         xs, ys = [], []
         for y in range(0, h, 2):
             row = 3 * y * w
             for x in range(0, w, 2):
                 i = row + 3 * x
-                if all(abs(rgb[i + k] - ACCENT[k]) < 30 for k in range(3)):
+                if any(all(abs(rgb[i + k] - c[k]) < 30 for k in range(3)) for c in MARK):
                     xs.append(x)
                     ys.append(y)
         return (min(xs), min(ys), max(xs), max(ys)) if xs else None

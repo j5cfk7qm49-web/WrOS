@@ -1,5 +1,5 @@
 use super::Deck;
-use crate::{app::App, theme};
+use crate::app::App;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +30,8 @@ impl Deck {
 impl App {
     pub(crate) fn sync_boot_theme_if_changed(&mut self, path: &Path) {
         if self.deck.boot_settings_available
-            && fs::read_to_string(path).ok().as_deref() != Some(&theme::to_config(&self.theme))
+            && fs::read_to_string(path).ok().as_deref()
+                != Some(&wros_shell::tile_colours::boot_config(&self.theme))
         {
             self.sync_boot_theme();
         }
@@ -38,7 +39,8 @@ impl App {
 
     pub(crate) fn sync_boot_theme(&mut self) {
         if self.deck.boot_settings_available {
-            self.deck.pending_boot_theme = Some(theme::to_config(&self.theme));
+            // The tile colours ride along so start-up and sign-in draw the same W r O S mark (#178).
+            self.deck.pending_boot_theme = Some(wros_shell::tile_colours::boot_config(&self.theme));
         }
     }
 

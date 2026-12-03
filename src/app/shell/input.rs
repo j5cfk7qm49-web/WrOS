@@ -248,7 +248,7 @@ impl App {
                                 } else {
                                     !status.enabled
                                 },
-                                theme: crate::theme::to_config(&self.theme),
+                                theme: wros_shell::tile_colours::boot_config(&self.theme),
                             });
                         }
                     }

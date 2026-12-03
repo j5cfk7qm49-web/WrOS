@@ -4,7 +4,8 @@
 The supplemental file at /boot/kernels/<generation>-secrets holds:
 1. The rc33 early-boot firmware newc cpio archive from `wros-firmware initrd`.
 2. An optional, separately complete, 4-byte-aligned newc cpio archive containing only
-   `wros-plymouth/` and `wros-plymouth/palette.v1` (<= 512 bytes, 6-digit RGB hex).
+   `wros-plymouth/`, `wros-plymouth/palette.v1` (<= 512 bytes, 6-digit RGB hex) and, when the
+   boot theme carries all four, `wros-plymouth/tiles.v1` (the start-up mark's W r O S colours).
 
 A bad or missing theme never fails bootloader publication (firmware alone is kept).
 A failed firmware build never publishes a theme-only archive.
@@ -44,6 +45,10 @@ MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 STORE_NAME_RE = re.compile(r'^[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+?=-]+$')
 HEX_COLOUR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 PALETTE_KEYS = ('accent', 'text', 'dim', 'border', 'warning')
+# The W r O S start-up mark (#178): the app writes these four into the boot theme. They go in a
+# file of their own, which older generations' Plymouth plans never read, so a refreshed tail
+# keeps their palette.v1 exactly as they expect it.
+TILE_KEYS = (('tile_w', 'w'), ('tile_r', 'r'), ('tile_o', 'o'), ('tile_s', 's'))
 DEFAULT_PALETTE = {
     'accent': '#d6ad60',
     'text': '#dedcd4',
@@ -152,11 +157,18 @@ def palette_archive_from_theme(theme_path=THEME_PATH):
     payload = ('\n'.join(lines) + '\n').encode('ascii')
     if len(payload) > MAX_PALETTE_BYTES:
         return None
-    return (
-        _cpio_entry('wros-plymouth', 0o040755, b'', 1)
-        + _cpio_entry('wros-plymouth/palette.v1', 0o100644, payload, 2)
-        + _cpio_entry('TRAILER!!!', 0, b'', 3)
-    )
+    entries = [
+        _cpio_entry('wros-plymouth', 0o040755, b'', 1),
+        _cpio_entry('wros-plymouth/palette.v1', 0o100644, payload, 2),
+    ]
+    tiles = [parsed.get(key) for key, _ in TILE_KEYS]
+    # All four valid or none: without the file, Plymouth falls back to Grimoire's four.
+    if all(isinstance(value, str) and HEX_COLOUR_RE.fullmatch(value) for value in tiles):
+        tile_lines = ['format=1'] + [f'{name}={value.lower()}' for (_, name), value in zip(TILE_KEYS, tiles)]
+        entries.append(_cpio_entry('wros-plymouth/tiles.v1', 0o100644,
+                                   ('\n'.join(tile_lines) + '\n').encode('ascii'), 3))
+    entries.append(_cpio_entry('TRAILER!!!', 0, b'', len(entries) + 1))
+    return b''.join(entries)
 
 
 def _check_esp_reserve(directory, extra_bytes):
