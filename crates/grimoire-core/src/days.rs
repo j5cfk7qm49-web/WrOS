@@ -14,6 +14,22 @@ pub struct Day {
     pub total: usize,
     /// What the day added (below zero after a day of cutting).
     pub written: i64,
+    /// Absent on older, unsplit days.
+    pub without_footnotes: Option<DayCounts>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DayCounts {
+    pub total: usize,
+    pub written: i64,
+}
+
+impl Day {
+    pub fn written(&self, include_footnotes: bool) -> i64 {
+        self.without_footnotes
+            .filter(|_| !include_footnotes)
+            .map_or(self.written, |counts| counts.written)
+    }
 }
 
 fn path(root: &Path) -> PathBuf {
@@ -34,6 +50,12 @@ pub fn read(root: &Path) -> Vec<Day> {
                 date: NaiveDate::parse_from_str(f.next()?, "%Y-%m-%d").ok()?,
                 total: f.next()?.parse().ok()?,
                 written: f.next()?.parse().ok()?,
+                without_footnotes: (|| {
+                    Some(DayCounts {
+                        total: f.next()?.parse().ok()?,
+                        written: f.next()?.parse().ok()?,
+                    })
+                })(),
             })
         })
         .collect();
@@ -48,10 +70,20 @@ pub fn record(root: &Path, day: Day) -> Result<()> {
     days.retain(|d| d.date != day.date);
     days.push(day);
     days.sort_by_key(|d| d.date);
-    let text: String = days
-        .iter()
-        .map(|d| format!("{} {} {}\n", d.date.format("%Y-%m-%d"), d.total, d.written))
-        .collect();
+    let mut text = String::new();
+    for d in days {
+        text.push_str(&format!(
+            "{} {} {}",
+            d.date.format("%Y-%m-%d"),
+            d.total,
+            d.written
+        ));
+        if let Some(counts) = d.without_footnotes {
+            // Older readers use only the original three fields.
+            text.push_str(&format!(" {} {}", counts.total, counts.written));
+        }
+        text.push('\n');
+    }
     let file = path(root);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
@@ -67,7 +99,12 @@ pub fn week_of(date: NaiveDate) -> NaiveDate {
 /// Words written in each of the `n` weeks up to and including `today`'s,
 /// oldest first: (the week's Monday, words). Weeks before the first day
 /// written down are left out, since nothing was counting then.
-pub fn weeks(days: &[Day], today: NaiveDate, n: usize) -> Vec<(NaiveDate, i64)> {
+pub fn weeks(
+    days: &[Day],
+    today: NaiveDate,
+    n: usize,
+    include_footnotes: bool,
+) -> Vec<(NaiveDate, i64)> {
     let this = week_of(today);
     let Some(first) = days.first().map(|d| week_of(d.date)) else {
         return vec![(this, 0)];
@@ -80,7 +117,7 @@ pub fn weeks(days: &[Day], today: NaiveDate, n: usize) -> Vec<(NaiveDate, i64)> 
             let words = days
                 .iter()
                 .filter(|d| week_of(d.date) == w)
-                .map(|d| d.written)
+                .map(|d| d.written(include_footnotes))
                 .sum();
             (w, words)
         })
@@ -90,8 +127,8 @@ pub fn weeks(days: &[Day], today: NaiveDate, n: usize) -> Vec<(NaiveDate, i64)> 
 /// Words a week lately: the average of the last four weeks before this one
 /// (fewer if counting began more recently), this week included only when
 /// there's nothing else to go on. `None` until there's something to measure.
-pub fn pace(days: &[Day], today: NaiveDate) -> Option<f64> {
-    let all = weeks(days, today, 5);
+pub fn pace(days: &[Day], today: NaiveDate, include_footnotes: bool) -> Option<f64> {
+    let all = weeks(days, today, 5, include_footnotes);
     let done: Vec<i64> = all.iter().rev().skip(1).map(|&(_, w)| w).collect();
     let (sum, count) = if done.is_empty() {
         (all.last().map_or(0, |&(_, w)| w), 1)
@@ -129,6 +166,7 @@ mod tests {
             date: d(s),
             total,
             written,
+            without_footnotes: None,
         }
     }
 
@@ -156,7 +194,7 @@ mod tests {
             day("2026-09-29", 1600, 600),
         ];
         assert_eq!(
-            weeks(&days, d("2026-10-01"), 8),
+            weeks(&days, d("2026-10-01"), 8, true),
             vec![
                 (d("2026-09-14"), 900),
                 (d("2026-09-21"), 100),
@@ -164,7 +202,7 @@ mod tests {
             ]
         );
         // Two finished weeks: (900 + 100) / 2.
-        assert_eq!(pace(&days, d("2026-10-01")), Some(500.0));
+        assert_eq!(pace(&days, d("2026-10-01"), true), Some(500.0));
         assert_eq!(
             arrives(1600, 2600, Some(700.0), d("2026-10-01")),
             Some(d("2026-10-11"))
@@ -174,6 +212,31 @@ mod tests {
             None,
             "already there"
         );
-        assert_eq!(pace(&[], d("2026-10-01")), None);
+        assert_eq!(pace(&[], d("2026-10-01"), true), None);
+    }
+
+    #[test]
+    fn split_days_follow_the_setting_and_old_days_keep_their_counts() {
+        let root = std::env::temp_dir().join(format!("grimoire-split-days-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".grimoire")).unwrap();
+        std::fs::write(path(&root), "2026-09-22 1000 100\n").unwrap();
+        let split = Day {
+            without_footnotes: Some(DayCounts {
+                total: 1200,
+                written: 25,
+            }),
+            ..day("2026-09-23", 1300, 300)
+        };
+        record(&root, split).unwrap();
+        let text = std::fs::read_to_string(path(&root)).unwrap();
+        assert_eq!(text, "2026-09-22 1000 100\n2026-09-23 1300 300 1200 25\n");
+        let record = read(&root);
+        assert_eq!(record, [day("2026-09-22", 1000, 100), split]);
+        let today = d("2026-09-28");
+        assert_eq!(weeks(&record, today, 2, false)[0].1, 125);
+        assert_eq!(pace(&record, today, false), Some(125.0));
+        assert_eq!(pace(&record, today, true), Some(400.0));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

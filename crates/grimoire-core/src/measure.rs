@@ -148,6 +148,64 @@ fn contains(ranges: &[Range<usize>], at: usize) -> bool {
         .get(ranges.partition_point(|r| r.end <= at))
         .is_some_and(|r| r.contains(&at))
 }
+
+fn footnote_lines(text: &str) -> impl Iterator<Item = (&str, bool, bool)> {
+    let mut foot = false;
+    text.split_inclusive('\n').map(move |line| {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let definition = trimmed.starts_with("[^") && trimmed.find("]:").is_some();
+        if definition {
+            foot = true;
+        } else if !trimmed.trim().is_empty() && indent < 4 && !line.starts_with('\t') {
+            foot = false;
+        }
+        (line, definition, foot)
+    })
+}
+
+fn footnote_markers(line: &str) -> impl Iterator<Item = Range<usize>> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at + line[at..].find("[^")?;
+        let end = line[start..]
+            .find(']')
+            .map_or(line.trim_end_matches('\n').len(), |n| start + n + 1);
+        at = end;
+        Some(start..end)
+    })
+}
+
+/// The native whitespace count with footnote definitions and markers removed.
+pub fn count_words_without_footnotes(text: &str) -> usize {
+    if !text.contains("[^") {
+        return crate::notes::count_words(text);
+    }
+    let text = crate::notes::strip_notes(text);
+    let mut kept = String::new();
+    footnote_lines(&text)
+        .filter(|&(_, _, foot)| !foot)
+        .map(|(line, _, _)| {
+            let mut at = 0;
+            kept.clear();
+            for marker in footnote_markers(line) {
+                kept.push_str(&line[at..marker.start]);
+                at = marker.end;
+            }
+            let prose = if at == 0 {
+                line
+            } else {
+                kept.push_str(&line[at..]);
+                &kept
+            };
+            prose
+                .split_whitespace()
+                .filter(|t| !crate::notes::is_tk_token(t))
+                .count()
+        })
+        .sum()
+}
+
 /// Excluded source units are retained only in memory for identity matching.
 /// Revealing a private note/TK/reference label is reclassification, never new
 /// authored prose. No excluded text is serialized in an operation receipt.
@@ -158,34 +216,18 @@ fn words(text: &str) -> Vec<Word> {
         .collect();
     let mut foot_ranges = vec![];
     let mut offset = 0;
-    let mut foot = false;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
-        let definition = trimmed.starts_with("[^") && trimmed.find("]:").is_some();
-        if definition {
-            foot = true;
-        } else if !trimmed.trim().is_empty() && indent < 4 && !line.starts_with('\t') {
-            foot = false;
-        }
+    for (line, definition, foot) in footnote_lines(text) {
         if foot {
             foot_ranges.push(offset..offset + line.len());
         }
-        let mut at = 0;
-        while let Some(start) = line[at..].find("[^").map(|n| n + at) {
-            let end = line[start..]
-                .find(']')
-                .map_or(line.trim_end_matches('\n').len(), |n| start + n + 1);
-            let end = if definition && start == indent && line[end..].starts_with(':') {
-                end + 1
-            } else {
-                end
-            };
-            excluded.push(offset + start..offset + end);
-            at = end;
-            if at >= line.len() {
-                break;
+        for mut marker in footnote_markers(line) {
+            if definition
+                && line[..marker.start].trim().is_empty()
+                && line[marker.end..].starts_with(':')
+            {
+                marker.end += 1;
             }
+            excluded.push(offset + marker.start..offset + marker.end);
         }
         offset += line.len();
     }
@@ -425,6 +467,18 @@ ordinary again"
             ),
             (3, 4)
         );
+    }
+    #[test]
+    fn native_count_omits_footnotes_and_keeps_whitespace_rules() {
+        let text = "Body[^a] words [^b] — TK %% private words %%\n\n\
+                    [^a]: One line.\n\n\
+                    [^b]: First line.\n    More words.\n\n\tAnd more.\n\
+                    Back to prose.";
+        assert_eq!(count_words_without_footnotes(text), 6);
+        // The ledger's source classifier also recognizes markers in inline code.
+        let code = "See `one [^code] two`";
+        assert_eq!(totals(code), (3, 0));
+        assert_eq!(count_words_without_footnotes(code), 3);
     }
     #[test]
     fn incomplete_footnote_marker_does_not_create_label_words() {

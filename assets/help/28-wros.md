@@ -167,6 +167,7 @@ and the playing track; charge and brightness; or the date and a month calendar.
 The battery panel opens the night light or Warm screen settings. Each panel links to Settings.
 Esc or a click outside closes it. Find anything opens them by name too: Wi-Fi, Sound,
 Battery and brightness, and Date and calendar.
-The lower bar shows project progress, today's words and messages. When no
-message is fresh, the playing track scrolls there. Focus mode shows only the page;
+The lower bar shows project progress, today's words and messages. Today's words
+follow the footnote switch in *Tools › Progress › Edits…*. When no message is
+fresh, the playing track scrolls there. Focus mode shows only the page;
 a line appears at the bottom only for a failed save, a conflict or a low-battery sleep.

@@ -76,7 +76,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Dictionary and thesaurus…** and **Writing checks…**.
 - **Revision ›**: Notes and TKs (`Ctrl-T`), Next TK or note, Next scene still in draft, Turn echo words on or off, Check names, Corkboard, Footnote navigator, Read footnote at caret, Continuity tracker, Draft milestones, Revision notes and Prose and revision dashboard.
 - **Notes ›**: read (`Super+2`), Look up the name here (`Ctrl-O`), Pinboard, Pin this document, Writing journal, Scratchpad, Session handoff, Project sources, Add a source, Import sources, Project sources timeline and Resolve source conflict.
-- **Progress ›** holds Progress (the project's word count and pace), Goals, Calendar, Sprints, Edits, Collection, Challenges and Story Spark.
+- **Progress ›** holds Progress (the project's word count and pace), Goals, Calendar, Sprints, Edits, Collection, Challenges and Story Spark. In Edits, `f` toggles footnotes for Progress and today's words.
 
 ## Settings
 

@@ -6427,6 +6427,7 @@ fn progress_shows_the_weeks_and_the_pace_and_a_click_on_the_count_opens_it() {
                 date: today - chrono::Duration::days(back),
                 total: 5000,
                 written,
+                without_footnotes: None,
             },
         )
         .unwrap();
@@ -9540,6 +9541,30 @@ fn journal_manuscript_save(d: &mut Desk, text: &str) {
 }
 
 #[test]
+fn wros_footnote_switch_updates_today_progress_and_saved_journal_counts() {
+    let (mut d, _) = secondary_book("footnote-days", 120, 40, false);
+    journal_manuscript_save(&mut d, "\n\nBody words[^note].\n\n[^note]: Two words.\n\n");
+    let day = journal_day(&d);
+    assert_eq!(day.facts[0].observation.daily_net(true), Some(5));
+    assert_eq!(day.facts[0].observation.daily_net(false), Some(2));
+    assert!(d.shows("today 5"));
+
+    d.app.run_action(palette::Action::Productivity);
+    d.key(KeyCode::Char('f'));
+    d.key(KeyCode::Esc);
+    assert!(d.shows("today 2"));
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    assert!(d.shows("Today: 2 words"));
+    let progress_total = crate::ui::thousands(d.app.project.total_words() - 3);
+    assert!(d.shows(&format!("{progress_total} of")));
+    d.app.run_action(palette::Action::Journal);
+    d.draw();
+    assert!(d.shows("daily net +2"));
+    assert_eq!(journal_day(&d), day);
+}
+
+#[test]
 fn wros_journal_saved_facts_and_original_reflection_work_at_four_sizes_and_restart() {
     use grimoire_core::documents::Pane;
     use grimoire_core::journal::Kind as FactKind;
@@ -9759,7 +9784,7 @@ fn wros_journal_fact_and_reflection_reader_scrolls_preserve_both_editor_position
             store
                 .append(
                     FactKind::SavedCheckpoint,
-                    Observation::new(at, at, Some(10), 10 + n, Some(n as i64)).unwrap(),
+                    Observation::new(at, at, Some(10), 10 + n, Some(n as i64), None).unwrap(),
                 )
                 .unwrap();
         }
@@ -9844,7 +9869,7 @@ fn wros_journal_external_append_requires_explicit_reload_before_merging_pending_
     external
         .append(
             FactKind::SavedCheckpoint,
-            Observation::new(at, at, Some(13), 17, Some(4)).unwrap(),
+            Observation::new(at, at, Some(13), 17, Some(4), None).unwrap(),
         )
         .unwrap();
     let bytes = fs::read(journal_path(&d)).unwrap();

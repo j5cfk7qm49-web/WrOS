@@ -58,6 +58,9 @@ pub struct Observation {
     /// Existing daily tracker, not gross additions, exclusive typing or time.
     /// None when the tracker's date doesn't match this observation's date.
     pub daily_net_words: Option<i64>,
+    /// Absent when the day's baseline does not have a footnote split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_net_without_footnotes: Option<i64>,
 }
 impl Observation {
     pub fn new(
@@ -66,6 +69,7 @@ impl Observation {
         initial: Option<u64>,
         total: u64,
         daily: Option<i64>,
+        daily_without_footnotes: Option<i64>,
     ) -> Result<Self> {
         let o = Self {
             at: at.to_rfc3339_opts(SecondsFormat::Nanos, false),
@@ -73,6 +77,7 @@ impl Observation {
             initial_manuscript_words: initial,
             manuscript_words: total,
             daily_net_words: daily,
+            daily_net_without_footnotes: daily_without_footnotes,
         };
         o.validate()?;
         Ok(o)
@@ -84,6 +89,11 @@ impl Observation {
         self.initial_manuscript_words
             .map(|n| self.manuscript_words as i64 - n as i64)
     }
+    pub fn daily_net(&self, include_footnotes: bool) -> Option<i64> {
+        self.daily_net_without_footnotes
+            .filter(|_| !include_footnotes)
+            .or(self.daily_net_words)
+    }
     fn validate(&self) -> Result<()> {
         instant(&self.at)?;
         instant(&self.app_opened_at)?;
@@ -92,6 +102,9 @@ impl Observation {
             || self
                 .daily_net_words
                 .is_some_and(|n| n.unsigned_abs() > MAX_WORDS)
+            || self
+                .daily_net_without_footnotes
+                .is_some_and(|n| self.daily_net_words.is_none() || n.unsigned_abs() > MAX_WORDS)
         {
             bail!("journal word count out of range");
         }
@@ -354,6 +367,7 @@ mod tests {
             Some(100),
             93,
             Some(-7),
+            None,
         )
         .unwrap()
     }
@@ -372,6 +386,7 @@ mod tests {
         );
         assert_eq!(Store::load(&r, "2026-10-24").unwrap().day(), s.day());
         assert_eq!(s.day.facts[0].observation.delta_since_open(), Some(-7));
+        assert_eq!(s.day.facts[0].observation.daily_net(false), Some(-7));
         assert!(!String::from_utf8(bytes).unwrap().contains("reflection"));
         fs::remove_dir_all(r).unwrap();
     }

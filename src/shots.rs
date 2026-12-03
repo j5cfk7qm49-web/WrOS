@@ -207,7 +207,7 @@ impl Shot {
         });
         app.music.modes.repeat = Some(Repeat::All);
         app.music.modes.volume = Some(100);
-        app.baseline = app.project.total_words().saturating_sub(173);
+        app.baseline.total = app.project.total_words().saturating_sub(173);
         app.pomo.run_for_shots(Duration::from_secs(12 * 60 + 20));
         app.frame = 57;
         let mut s = Shot {
@@ -592,6 +592,7 @@ fn shots() {
                 date: today - chrono::Duration::days(back),
                 total: 40_000 + i * 2_000,
                 written: *words,
+                without_footnotes: None,
             },
         )
         .unwrap();
@@ -773,6 +774,7 @@ fn demo() {
                 date: today - chrono::Duration::days(back),
                 total: 40_000 + i * 2_000,
                 written: *words,
+                without_footnotes: None,
             },
         )
         .unwrap();
