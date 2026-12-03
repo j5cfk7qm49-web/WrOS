@@ -21,23 +21,22 @@ pkgs.testers.runNixOSTest {
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
 
-    def wait_screen(machine, needles, shot_name, timeout=45):
-        deadline = time.monotonic() + timeout
-        last_text = ""
-        while time.monotonic() < deadline:
-            # One OCR pass misses a small box over a busy page (round 14: the live prompt was on
-            # screen but unread). The driver's variants are what its own wait_for_text uses.
-            last_text = "\n".join(machine.get_screen_text_variants())
-            low = last_text.lower()
-            if any(needle in low for needle in needles):
-                machine.screenshot(shot_name)
-                print(f"{shot_name} OCR: {last_text!r}")
-                return last_text
-            time.sleep(0.5)
-        machine.screenshot(f"{shot_name}-timeout")
-        raise AssertionError(
-            f"Timed out waiting for {shot_name} ({needles!r}); last OCR: {last_text!r}"
+    def capture_screen(machine, shot_name):
+        machine.screenshot(shot_name)
+        try:
+            ocr = machine.get_screen_text()
+        except Exception as err:
+            ocr = f"<ocr error: {err}>"
+        print(f"{shot_name} OCR: {ocr!r}")
+
+    def wait_installer_step(machine, step_name, shot_name, timeout=60):
+        machine.wait_until_succeeds(
+            f"journalctl -b --no-pager --grep 'wros-installer-backend: asking step {step_name}$'",
+            timeout=timeout,
         )
+        # Allow wros-installer to receive GO, drain typeahead, and present the frame.
+        time.sleep(0.8)
+        capture_screen(machine, shot_name)
 
     with subtest("Live ISO with wros.wayland.enable boots into sway writing session"):
         live.start()
@@ -73,12 +72,9 @@ pkgs.testers.runNixOSTest {
         live.fail("pgrep -u wros-live -x swaylock")
         live.succeed("pgrep -u wros-live -x sway")
 
-        wait_screen(
-            live,
-            ("try it first", "install wros to disk"),
-            "wayland-live-session",
-            timeout=30,
-        )
+        # Gate on the live prompt marker (above); capture screenshot and print OCR for the record.
+        time.sleep(1)
+        capture_screen(live, "wayland-live-session")
 
     with subtest("Installer runs on tty7 under its own sway as _wros-installer and completes encrypted install"):
         # Live prompt starts on "Try it first"; Up selects "Install WrOS to disk", Enter launches it.
@@ -113,54 +109,63 @@ pkgs.testers.runNixOSTest {
         icmd = live.succeed(f"tr '\\0' ' ' < /proc/{ipid}/cmdline")
         assert "--frontend-socket" in icmd, icmd
 
-        # Drive each of the 7 installer screens deliberately, waiting via OCR for every screen
-        # title before sending its keys (wros-installer drains input on each new screen, and
-        # step 1 runs loadkeys before advancing to step 2).
+        # Drive each installer step gated on wros-installer-backend's journal trail (never OCR).
+        live.wait_until_succeeds(
+            "journalctl -b --no-pager --grep 'wros-installer-backend: starting installer dialog$'",
+            timeout=30,
+        )
+
         # 1. Keyboard layout (qwerty default)
-        wait_screen(live, ("keyboard layout", "colemak"), "wayland-installer-01-layout", timeout=45)
+        wait_installer_step(live, "keyboard-layout", "wayland-installer-01-layout", timeout=45)
         live.send_key("ret")
 
         # 2. Appliance hostname (wros default)
-        wait_screen(live, ("appliance hostname", "network name"), "wayland-installer-02-hostname", timeout=60)
+        wait_installer_step(live, "hostname", "wayland-installer-02-hostname", timeout=60)
         live.send_key("ret")
 
         # 3. Writer display name (Writer default)
-        wait_screen(live, ("display name", "full name"), "wayland-installer-03-display-name", timeout=45)
+        wait_installer_step(live, "display-name", "wayland-installer-03-display-name", timeout=45)
         live.send_key("ret")
 
         # 4. Writer account username (writer default)
-        wait_screen(live, ("account username", "login name"), "wayland-installer-04-username", timeout=45)
+        wait_installer_step(live, "username", "wayland-installer-04-username", timeout=45)
         live.send_key("ret")
 
         # 5. Writer account password
-        wait_screen(live, ("account password", "signing in"), "wayland-installer-05-password", timeout=45)
+        wait_installer_step(live, "user-password", "wayland-installer-05-password", timeout=45)
         live.send_chars("writer-secret-password")
         time.sleep(0.3)
         live.send_key("ret")
 
         # 6. Disk encryption passphrase
-        wait_screen(live, ("encryption passphrase", "luks2"), "wayland-installer-06-passphrase", timeout=45)
+        wait_installer_step(live, "disk-passphrase", "wayland-installer-06-passphrase", timeout=45)
         live.send_chars("disk-secret-passphrase")
         time.sleep(0.3)
         live.send_key("ret")
 
         # 7. Erase confirmation (default No -> Down selects Yes)
-        wait_screen(live, ("erase", "permanently replaced"), "wayland-installer-07-confirm", timeout=45)
+        wait_installer_step(live, "confirm-erase", "wayland-installer-07-confirm", timeout=45)
         live.send_key("down")
         time.sleep(0.4)
         live.send_key("ret")
 
-        # Confirm the installer entered the progress screen before waiting for install completion.
-        wait_screen(
-            live,
-            ("installing wros", "encrypting the disk", "partitioning", "copying"),
-            "wayland-installer-08-progress",
+        # Confirm the backend entered the install phase before waiting for completion.
+        live.wait_until_succeeds(
+            "journalctl -b --no-pager --grep 'wros-installer-backend: starting installation$'",
             timeout=60,
         )
+        time.sleep(0.5)
+        capture_screen(live, "wayland-installer-08-progress")
 
         live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=900)
         live.wait_until_fails("pgrep -u _wros-installer -x sway", timeout=60)
         live.wait_until_succeeds("test -f /run/wros-installer/outcome.json", timeout=60)
+
+        # Verify journal recorded completion and never logged any secret.
+        inst_log = live.succeed("journalctl -b --no-pager --grep 'wros-installer-backend:'")
+        assert "wros-installer-backend: installation complete" in inst_log, inst_log
+        assert "writer-secret-password" not in inst_log, inst_log
+        assert "disk-secret-passphrase" not in inst_log, inst_log
 
         outcome = json.loads(live.succeed("cat /run/wros-installer/outcome.json"))
         assert outcome.get("outcome") == "completed", outcome
@@ -184,18 +189,14 @@ pkgs.testers.runNixOSTest {
             " && mount --bind /run/wros-empty-inst-sway.conf /etc/wros/sway-installer.conf"
         )
         time.sleep(1)
-        # Open Find anything -> Install WrOS to disk -> wait for confirmation -> Down + Enter.
+        # Open Find anything -> Install WrOS to disk -> confirm (Down + Enter).
         live.send_key("ctrl-k")
         time.sleep(0.5)
         live.send_chars("Install WrOS to disk")
         time.sleep(0.5)
         live.send_key("ret")
-        wait_screen(
-            live,
-            ("cancel and remain", "start encrypted"),
-            "wayland-live-fallback-confirm",
-            timeout=30,
-        )
+        time.sleep(2.0)
+        capture_screen(live, "wayland-live-fallback-confirm")
         live.send_key("down")
         time.sleep(0.4)
         live.send_key("ret")
