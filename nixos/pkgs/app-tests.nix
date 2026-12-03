@@ -109,6 +109,7 @@ in
     export WROS_CAPTURE_PTY=1 WROS_QA_PTY=1
     export WROS_TOOLS_PYTHON=${wros-prose-runtime}/bin/python3
     export WROS_WORDNET_DIR=${pkgs.wordnet}/dict
+    export WROS_TEST_ZONEINFO="${pkgs.tzdata}/share/zoneinfo"
     export WROS_CAGE=${wros-cage}/bin/cage
     export WROS_INSTALLER_BINARY=${app-test-binary}/bin/wros-installer
     export WROS_EPUBCHECK=${pkgs.epubcheck}/bin/epubcheck

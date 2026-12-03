@@ -1,7 +1,5 @@
 { pkgs }:
 ''
-  import shlex
-
   def enable_night_light_trace(machine, fake_backlight=False, constant_warmth=False):
       config = "/etc/wros/sway-writing.conf"
       script = machine.succeed(
