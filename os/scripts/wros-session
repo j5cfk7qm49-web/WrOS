@@ -232,22 +232,21 @@ class Launcher:
         env.pop('TERM', None)
         env.update(xkb_environment(self.keyboard, self.debian_keyboard))
         env.update({'WROS_SESSION': kind, 'WROS_READY_FILE': str(ready)})
-        # This is before cage takes the display. Failure leaves writing available
-        # but refuses compositor warmth rather than replacing uncertain colours.
-        env['WROS_COMPOSITOR_WARMTH'] = 'unavailable'
-        if self.display_handoff('prepare-compositor'):
-            if kind == 'wayland':
-                env['WROS_COMPOSITOR_WARMTH'] = 'ready'
-            else:
-                env['WROS_COMPOSITOR_WARMTH'] = 'unsupported-cage' if self.stock_cage_without_gamma() else 'ready'
+        # Release any native gamma state before the compositor takes the display.
+        prepared = self.display_handoff('prepare-compositor')
         if kind == 'wayland':
+            env.pop('WROS_COMPOSITOR_WARMTH', None)
             env.update({
                 'XDG_SESSION_TYPE': 'wayland',
                 'XDG_CURRENT_DESKTOP': 'sway',
                 'WLR_NO_HARDWARE_CURSORS': '1',
+                'WROS_NIGHT_LIGHT_HANDOFF': 'ready' if prepared else 'unavailable',
             })
             command = [SWAY, '--unsupported-gpu', '--config', SWAY_WRITING_CONFIG]
         else:
+            env['WROS_COMPOSITOR_WARMTH'] = 'unavailable'
+            if prepared:
+                env['WROS_COMPOSITOR_WARMTH'] = 'unsupported-cage' if self.stock_cage_without_gamma() else 'ready'
             client = [GRIMOIRE] if kind == 'wgpu' else [FOOT, '--config=' + FOOT_CONFIG, '--', GRIMOIRE]
             cage = PACKAGED_CAGE if self.exists(PACKAGED_CAGE) else CAGE
             command = [cage, '-s', '--', *client]

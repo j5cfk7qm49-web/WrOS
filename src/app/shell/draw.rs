@@ -38,6 +38,9 @@ pub(in crate::app) fn draw(frame: &mut ratatui::Frame, app: &App, area: Rect, th
         .collect::<Vec<_>>();
     let route = app.deck.shell.nav.current();
     let mut title = breadcrumb(route).unwrap_or_else(|| match route {
+        Route::WarmScreen if app.deck.shell.wayland_display => {
+            "WrOS · Settings › Display › Night light".into()
+        }
         Route::WarmScreen => "WrOS · Settings › Display › Warm screen".into(),
         Route::WarmPreview => "WrOS · Keep display preview?".into(),
         Route::Timezones => "WrOS · Settings › Date and time › Timezone".into(),

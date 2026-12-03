@@ -20,6 +20,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
+    ${import ./night-light-vm.nix { inherit pkgs; }}
 
     ASSERT_SUSPEND = "systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend"
 
@@ -85,6 +86,7 @@ pkgs.testers.runNixOSTest {
         wayland.wait_for_unit("multi-user.target", timeout=180)
         wayland.wait_for_unit("greetd.service", timeout=180)
         wait_or_dump(wayland, "greeter", lambda: wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60))
+        enable_night_light_trace(wayland, constant_warmth=True)
         time.sleep(2)
 
         wayland.send_chars("writer")
@@ -97,6 +99,7 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "grimoire", lambda: wayland.wait_until_succeeds("pgrep -u writer -x grimoire", timeout=120))
         wait_or_dump(wayland, "ready", lambda: wayland.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=60))
         wait_or_dump(wayland, "swayidle", lambda: wayland.wait_until_succeeds("pgrep -u writer -x swayidle", timeout=30))
+        gamma_before_lock = gamma_owner(wayland)
 
         # Verify every Wayland lock_available precondition visible in the VM.
         grimoire_pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
@@ -147,6 +150,7 @@ pkgs.testers.runNixOSTest {
         wayland.send_key("ret")
 
         wait_or_dump(wayland, "swaylock-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=15))
+        assert gamma_owner(wayland) == gamma_before_lock, "locking started a second gamma client"
         wayland.succeed("test -f /home/writer/.local/state/wros/swaylock/config")
         wayland.succeed("test -s /home/writer/.local/state/wros/swaylock/bg.png")
         wayland.succeed(ASSERT_SUSPEND)

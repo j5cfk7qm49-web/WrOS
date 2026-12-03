@@ -351,6 +351,12 @@ pub enum Request {
     DisplayPreview(display::Warmth),
     DisplayConfirm(String),
     DisplayCancel(String),
+    NightLightStatus,
+    NightLightPreview(display::NightLight),
+    AutomaticBrightness {
+        enabled: bool,
+        webcam: bool,
+    },
     ListLocalAccounts,
     // The writer's own login password (#121). Both secrets are redacted from
     // Debug, skipped by Serialize, and reach /usr/libexec/wros-passwd only on
@@ -458,6 +464,9 @@ impl Request {
             Request::DisplayPreview(_) => "Trying the screen warmth…".into(),
             Request::DisplayConfirm(_) => "Keeping the screen warmth…".into(),
             Request::DisplayCancel(_) => "Putting the screen warmth back…".into(),
+            Request::NightLightStatus => "Reading the night light settings…".into(),
+            Request::NightLightPreview(_) => "Trying the night light…".into(),
+            Request::AutomaticBrightness { .. } => "Changing automatic brightness…".into(),
             Request::ListLocalAccounts => "Reading the accounts on this computer…".into(),
             Request::ChangePassword { .. } => "Changing your password…".into(),
             Request::GetGoogleStatus => "Reading the Google account status…".into(),
@@ -524,6 +533,7 @@ pub enum Reply {
         seconds: u64,
     },
     DisplayStatus(display::Status),
+    NightLightStatus(display::NightStatus),
     DisplayPreview {
         token: String,
         seconds: u64,

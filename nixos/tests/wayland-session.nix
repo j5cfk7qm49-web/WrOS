@@ -20,6 +20,8 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
+    ${import ./night-light-vm.nix { inherit pkgs; }}
+    WLUMA_PROCESS = "pgrep -u writer -x 'wluma|[.]wluma-wrapped'"
     with subtest("Greeter signs writer in and hands tty1 to Grimoire under kiosk sway"):
         disk_img = build_encrypted_disk(
             installer,
@@ -39,6 +41,7 @@ pkgs.testers.runNixOSTest {
         wayland.wait_for_unit("multi-user.target", timeout=180)
         wayland.wait_for_unit("greetd.service", timeout=180)
         wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+        enable_night_light_trace(wayland, fake_backlight=True)
         time.sleep(2)
 
         # Sign in as writer through the sway greeter.
@@ -63,6 +66,30 @@ pkgs.testers.runNixOSTest {
         screen_text = wayland.get_screen_text()
         print(f"wayland session OCR: {screen_text!r}")
         assert len(screen_text.strip()) > 0, "writing session screen is blank"
+
+    with subtest("Night light owns gamma and stopping it releases the only client"):
+        gamma_owner(wayland)
+        status = night_light(wayland, "status")
+        assert status["available"] and status["night"]["enabled"], status
+        assert status["night"]["day_kelvin"] == 6500, status
+        wayland.succeed("grep -E '^day_temp = [0-9]+$' /run/user/1000/wros-night-light-*.d/sunsetr/sunsetr.toml")
+        wayland.fail(WLUMA_PROCESS)
+        wayland.fail("grep -q 'zwlr_screencopy_manager_v1.*capture_output' /run/user/1000/test-night-light.log")
+        token = night_light(wayland, "preview", {**status["night"], "enabled": False})["token"]
+        night_light(wayland, "keep", token)
+        wayland.fail("pgrep -x sunsetr")
+        assert not night_light(wayland, "status")["night"]["enabled"]
+
+    with subtest("Opt-in wluma process memory with a fixture backlight"):
+        status = night_light(wayland, "automatic", True, False)
+        assert status["automatic"] and not status["webcam"], status
+        wayland.succeed("grep -Fx 'capturer = \"wayland\"' /run/user/1000/wros-night-light-*.d/wluma/config.toml")
+        wayland.fail("grep -F '[als.webcam]' /run/user/1000/wros-night-light-*.d/wluma/config.toml")
+        pid = wayland.wait_until_succeeds(WLUMA_PROCESS, timeout=15).strip()
+        rss = wayland.succeed(f"ps -p {pid} -o rss=").strip()
+        print(f"wluma RSS on the guest: {rss} KiB")
+        night_light(wayland, "automatic", False, False)
+        wayland.fail(WLUMA_PROCESS)
 
     with subtest("Kiosk sway blocks default bindings while Grimoire stays fullscreen"):
         sway_pid = wayland.succeed("pgrep -u writer -x sway | head -1").strip()

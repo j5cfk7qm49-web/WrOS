@@ -41,9 +41,11 @@ System, Backups and accounts, and Updates and recovery. Settings opens over the
 writing page and uses arrow keys, Enter and Esc. System contains Wi-Fi and
 networking, Display, Battery and power, Sound and volume, Date and time, and
 Storage. Backups, Google Drive, updates and recovery have working controls.
-Unsupported services report unavailable. In Display, Warm screen · blue light
-filter offers a 15-second Keep/Cancel preview on supported drivers. Battery and
-power offers Lock and suspend when available.
+Unsupported services report unavailable. In Display, Night light offers
+separate day and night temperatures in the Wayland writing session. Other
+sessions offer Warm screen. Both use a 15-second Keep/Cancel preview. Experimental
+automatic brightness and its separate webcam switch start off. See *Settings*.
+Battery and power offers Lock and suspend when available.
 
 ## System settings
 
@@ -162,7 +164,7 @@ the outline showing, it shows scene details or the selected word count. With
 the outline hidden, it shows the project, chapter, scene and scene words. Click
 Wi-Fi, sound, battery or the clock to open a panel. They show networks; volume
 and the playing track; charge and brightness; or the date and a month calendar.
-The battery panel opens the night light preview. Each panel links to Settings.
+The battery panel opens the night light or Warm screen settings. Each panel links to Settings.
 Esc or a click outside closes it. Find anything opens them by name too: Wi-Fi, Sound,
 Battery and brightness, and Date and calendar.
 The lower bar shows project progress, today's words and messages. When no

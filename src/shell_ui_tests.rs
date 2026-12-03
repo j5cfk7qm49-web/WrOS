@@ -1046,6 +1046,38 @@ fn choose_warm_row(desk: &mut Desk, row: usize) {
 }
 
 #[test]
+fn night_light_settings_offer_both_temperatures_and_separate_webcam_consent() {
+    let mut desk = Desk::open(book("night-light-settings", true), 100, 40);
+    desk.app.deck.simulate();
+    desk.app.deck.shell.wayland_display = true;
+    open_warm(&mut desk);
+    let screen = desk.rows().join("\n");
+    assert!(screen.contains("Day temperature: 6500 K"), "{screen}");
+    assert!(screen.contains("Night temperature"), "{screen}");
+    assert!(screen.contains("Automatic brightness: off"), "{screen}");
+    assert!(screen.contains("Webcam for room light: off"), "{screen}");
+
+    desk.choose("Day temperature: 6500 K");
+    desk.choose("Preview choice");
+    wait_system(&mut desk);
+    assert_eq!(desk.app.deck.shell.nav.current(), Route::WarmPreview);
+    desk.choose("Keep these display settings");
+    wait_system(&mut desk);
+    assert_eq!(desk.app.deck.shell.night.day_kelvin, 6400);
+    assert_eq!(desk.app.deck.shell.night.night_kelvin, 3300);
+
+    desk.choose("Automatic brightness: off");
+    wait_system(&mut desk);
+    assert!(desk.shows("Webcam for room light: off"));
+    desk.choose("Webcam for room light: off");
+    wait_system(&mut desk);
+    assert!(desk.shows("Webcam for room light: on"));
+    desk.choose("Webcam for room light: on");
+    wait_system(&mut desk);
+    assert!(desk.shows("Webcam for room light: off"));
+}
+
+#[test]
 fn warm_screen_preview_confirm_cancel_and_timeout_retain_both_editors() {
     use std::time::{Duration, Instant};
     for (width, height) in [(80, 24), (100, 30), (120, 40), (160, 50)] {

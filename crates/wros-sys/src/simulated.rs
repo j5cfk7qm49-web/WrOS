@@ -35,6 +35,8 @@ pub struct Simulated {
     pub audio: AudioStatus,
     preview: Option<String>,
     display_preview: Option<(String, display::Warmth)>,
+    night_preview: Option<(String, display::NightLight)>,
+    night: display::NightStatus,
     warmth: display::Warmth,
     boot: boot::Status,
 }
@@ -104,6 +106,16 @@ impl Default for Simulated {
             audio: AudioStatus::default(),
             preview: None,
             display_preview: None,
+            night_preview: None,
+            night: display::NightStatus {
+                night: display::NightLight::default(),
+                available: true,
+                automatic: false,
+                webcam: false,
+                paused: false,
+                brightness_available: true,
+                message: "SIMULATED sunrise and sunset schedule.".into(),
+            },
             warmth: display::Warmth::default(),
             boot: boot::Status::default(),
         }
@@ -238,7 +250,32 @@ impl Backend for Simulated {
                 self.display_preview = Some((token.clone(), choice));
                 Ok(Reply::DisplayPreview { token, seconds: 15 })
             }
+            Request::NightLightStatus => Ok(Reply::NightLightStatus(self.night.clone())),
+            Request::AutomaticBrightness { enabled, webcam } => {
+                self.night.automatic = enabled;
+                self.night.webcam = enabled && webcam;
+                self.night.paused = false;
+                Ok(Reply::NightLightStatus(self.night.clone()))
+            }
+            Request::NightLightPreview(choice) => {
+                choice.validate()?;
+                let token = "fedcba9876543210fedcba9876543210".to_string();
+                self.night_preview = Some((token.clone(), choice));
+                Ok(Reply::DisplayPreview { token, seconds: 15 })
+            }
             Request::DisplayConfirm(token) | Request::DisplayCancel(token) => {
+                if let Some((expected, choice)) = &self.night_preview {
+                    if expected != &token {
+                        bail!("invalid simulated night-light token");
+                    }
+                    if matches!(self.requests.last(), Some(Request::DisplayConfirm(_))) {
+                        self.night.night = *choice;
+                    }
+                    self.night_preview = None;
+                    return Ok(Reply::Message(
+                        "SIMULATED night light preview finished.".into(),
+                    ));
+                }
                 let Some((expected, choice)) = self.display_preview.as_ref() else {
                     bail!("no simulated display preview");
                 };
@@ -259,6 +296,7 @@ impl Backend for Simulated {
                     bail!("brightness must be 1..100");
                 }
                 self.snapshot.brightness_percent = Some(p);
+                self.night.paused = self.night.automatic;
                 Ok(Reply::Snapshot(self.snapshot.clone()))
             }
             Request::KeyboardPreview(layout) => {

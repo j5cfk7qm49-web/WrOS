@@ -377,6 +377,11 @@ pub fn invocation(request: &Request) -> Result<Invocation> {
             }
             Invocation::new(crate::paths::PKEXEC, &args)
         }
+        Request::NightLightStatus
+        | Request::NightLightPreview(_)
+        | Request::AutomaticBrightness { .. } => {
+            bail!("Night light settings require the writing sway session");
+        }
         Request::DisplayStatus => Invocation::new(
             crate::paths::PKEXEC,
             &[

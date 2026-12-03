@@ -45,7 +45,11 @@ pub(super) fn display_panel_rows(app: &App, rows: &mut Vec<Entry>) {
         Entry::new("Brightness +10%", Choice::System(6)),
         if app.warm_screen_available() {
             Entry::new(
-                "Warm screen · blue light filter",
+                if app.deck.shell.wayland_display {
+                    "Night light and automatic brightness"
+                } else {
+                    "Warm screen · blue light filter"
+                },
                 Choice::Open(Route::WarmScreen),
             )
         } else {
@@ -92,6 +96,9 @@ pub(super) fn display_panel_rows(app: &App, rows: &mut Vec<Entry>) {
 
 pub(super) fn warm_screen_rows(app: &App) -> Vec<Entry> {
     let shell = &app.deck.shell;
+    if shell.wayland_display {
+        return night_light_rows(app);
+    }
     let choice = shell.warmth;
     let status = shell
         .display
@@ -147,6 +154,92 @@ pub(super) fn warm_screen_rows(app: &App) -> Vec<Entry> {
     ]
 }
 
+fn night_light_rows(app: &App) -> Vec<Entry> {
+    use wros_sys::Request;
+    let shell = &app.deck.shell;
+    let night = shell.night;
+    let status = shell.night_status.as_ref();
+    let mut rows = vec![
+        Entry::new("Read saved display settings", Choice::WarmStatus),
+        Entry::info(status.map_or("Reading the night light settings…", |s| {
+            s.message.as_str()
+        })),
+        Entry::new(
+            format!("Night light: {}", if night.enabled { "on" } else { "off" }),
+            Choice::WarmToggle,
+        ),
+    ];
+    for (day, label, temperature) in [
+        (true, "Day temperature", night.day_kelvin),
+        (false, "Night temperature", night.night_kelvin),
+    ] {
+        rows.extend([
+            Entry::new(
+                format!("{label}: {temperature} K · warmer −100 K"),
+                Choice::NightAdjust { day, kelvin: -100 },
+            ),
+            Entry::new(
+                format!("{label}: cooler +100 K"),
+                Choice::NightAdjust { day, kelvin: 100 },
+            ),
+        ]);
+    }
+    rows.extend([
+        Entry::new(
+            format!("Strength: {}% · decrease 10%", night.strength),
+            Choice::WarmAdjust(0, -10),
+        ),
+        Entry::new("Strength: increase 10%", Choice::WarmAdjust(0, 10)),
+        Entry::new("Preview choice · keep within 15 seconds", Choice::WarmApply),
+    ]);
+    if let Some(status) = status {
+        if status.brightness_available || status.automatic {
+            rows.push(Entry::new(
+                if status.automatic {
+                    "Automatic brightness: on · turn off"
+                } else {
+                    "Automatic brightness: off · allow screen-content adjustment"
+                },
+                Choice::Read(Request::AutomaticBrightness {
+                    enabled: !status.automatic,
+                    webcam: false,
+                }),
+            ));
+        } else {
+            rows.push(Entry::info(
+                "Automatic brightness: off · backlight unavailable",
+            ));
+        }
+        if status.automatic && status.paused {
+            rows.push(Entry::new(
+                "Paused after manual brightness · resume automatic adjustment",
+                Choice::Read(Request::AutomaticBrightness {
+                    enabled: true,
+                    webcam: status.webcam,
+                }),
+            ));
+        }
+        rows.push(
+            if status.automatic && (status.brightness_available || status.webcam) {
+                Entry::new(
+                    if status.webcam {
+                        "Webcam for room light: on · turn off"
+                    } else {
+                        "Webcam for room light: off · allow camera access"
+                    },
+                    Choice::Read(Request::AutomaticBrightness {
+                        enabled: true,
+                        webcam: !status.webcam,
+                    }),
+                )
+            } else {
+                Entry::info("Webcam for room light: off")
+            },
+        );
+    }
+    rows
+}
+
 pub(super) fn warm_preview_rows(app: &App) -> Vec<Entry> {
     vec![
         Entry::info(format!(
@@ -164,7 +257,11 @@ pub(super) fn warm_preview_rows(app: &App) -> Vec<Entry> {
             Choice::WarmResolve(false),
         ),
         Entry::new("Keep these display settings", Choice::WarmResolve(true)),
-        Entry::info("The independent system timer restores unconfirmed changes if WrOS exits."),
+        Entry::info(if app.deck.shell.wayland_display {
+            "The display service restores unconfirmed changes if WrOS exits."
+        } else {
+            "The independent system timer restores unconfirmed changes if WrOS exits."
+        }),
     ]
 }
 
@@ -198,9 +295,45 @@ pub(super) fn keyboard_wizard_rows(app: &App) -> Vec<Entry> {
 
 impl App {
     pub(in crate::app) fn warm_screen_available(&self) -> bool {
-        !self.deck.graphical_session
+        self.deck.shell.wayland_display
+            || !self.deck.graphical_session
             || crate::session::native()
             || cfg!(all(target_os = "linux", feature = "compositor-warmth"))
+    }
+
+    pub(in crate::app) fn request_display_status(&mut self) {
+        self.deck.request(if self.deck.shell.wayland_display {
+            wros_sys::Request::NightLightStatus
+        } else {
+            wros_sys::Request::DisplayStatus
+        });
+    }
+
+    pub(super) fn preview_display(&mut self) {
+        use wros_sys::Request;
+        let shell = &self.deck.shell;
+        let request = if shell.wayland_display {
+            shell
+                .night_status
+                .as_ref()
+                .filter(|s| s.available)
+                .map(|_| Request::NightLightPreview(shell.night))
+        } else {
+            shell
+                .display
+                .as_ref()
+                .filter(|s| s.available)
+                .map(|_| Request::DisplayPreview(shell.warmth))
+        };
+        if let Some(request) = request {
+            self.deck.request(request);
+            self.deck.shell.warm_wait = self.deck.busy;
+        } else {
+            self.deck
+                .shell
+                .notices
+                .push("Display support is unavailable or unchecked; colors unchanged.");
+        }
     }
 
     pub(super) fn resolve_warm_preview(&mut self, keep: bool) {

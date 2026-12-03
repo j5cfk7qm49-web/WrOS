@@ -62,7 +62,7 @@ pkgs.stdenv.mkDerivation {
       --replace-fail "/usr/libexec/wros-media-key" "$out/libexec/wros-media-key"
 
     for script in \
-      wros-keyboard wros-display wros-boot-settings wros-clock \
+      wros-keyboard wros-display wros-night-light wros-boot-settings wros-clock \
       wros-sound wros-passwd wros-media-key wros-backup wros-sync \
       wros-session wros-lock wros-recovery wros-import-media \
       wros-update wros-update-stage wros-update-cancel wros-update-repair \
@@ -91,6 +91,10 @@ pkgs.stdenv.mkDerivation {
       --replace-fail "/usr/sbin:/usr/bin:/sbin:/bin" "${safePath}" \
       --replace-fail "/usr/bin/systemctl" "${pkgs.systemd}/bin/systemctl" \
       --replace-fail "/usr/libexec/wros-display-hw" "${wros-display-hw}/libexec/wros-display-hw"
+
+    substituteInPlace "$out/libexec/wros-night-light" \
+      --replace-fail "@brightnessctl@" "${lib.getExe pkgs.brightnessctl}" \
+      --replace-fail "@zone_table@" "${pkgs.tzdata}/share/zoneinfo/zone.tab"
 
     substituteInPlace "$out/libexec/wros-boot-settings" \
       --replace-fail "/usr/sbin:/usr/bin:/sbin:/bin" "${safePath}" \

@@ -1,11 +1,30 @@
 # Settings
 
-**WrOS Settings → System → Display → Warm screen** offers an offline blue-light
-filter on supported displays. Start at 2200 K for very warm light, or choose
-1000–6500 K and adjust strength. Turn it on, choose Preview, then Keep within
-15 seconds. Esc/Cancel restores the previous colors; an independent timer also
-restores unconfirmed changes if WrOS exits. Off restores the original color
-curves. Unsupported drivers report unavailable and leave the screen unchanged.
+Open **Settings › System › Display** in the Wayland writing session and
+choose **Night light and automatic brightness**. Night light starts with a neutral day (6500 K)
+and a warmer night. Lower either temperature for warmer light, or set both
+temperatures to the same value to stay warm all day. Your saved Warm screen
+choice from an older WrOS becomes the same day and night setting.
+
+Night light follows sunrise and sunset using the time zone saved on this
+machine. When WrOS cannot find the location or a sunrise and sunset, Display
+shows a notice and uses 07:00 to 19:00 local time for daytime. Night light
+also covers the lock screen.
+
+Choose **Preview choice** after adjusting night light. Choose **Keep these
+display settings** within 15 seconds, or press Esc to restore the previous
+colors. Unconfirmed changes revert even if the writing app closes. To turn
+night light off, change the switch, preview it and keep it. Console sessions
+and older graphical sessions use **Warm screen** with one temperature and
+strength and the same Keep/Cancel preview.
+
+**Automatic brightness** is experimental and starts off. Turn it on to let
+WrOS use the screen contents to adjust a supported laptop backlight. A
+manual brightness change pauses automatic adjustment for this sign-in. Use
+**Resume automatic adjustment** to start it again. **Webcam for room light**
+is a separate switch, off until you allow camera access. Turn that switch
+off to stop using the camera. Turning automatic brightness off also turns
+the webcam off.
 
 The *Settings* menu opens Settings on one of its six groups, in a box over the page: Writing, Look and keyboard, System, Backups and accounts, Updates and recovery, and Music. `Esc` steps back a page, and closes it from the first. Switches stay on screen to show their new state, and each row says what it does while it's highlighted. The mouse works here too: click a row, or click outside the box to close it. These rows from older versions now live in Settings' pages:
 

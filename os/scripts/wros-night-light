@@ -1,0 +1,560 @@
+#!/usr/bin/python3 -I
+"""Writer-owned display settings and child processes for one writing sway session."""
+import ctypes
+from datetime import datetime, time as wall_time, timedelta, timezone
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from zoneinfo import ZoneInfo
+
+BRIGHTNESSCTL = '@brightnessctl@'
+ZONES = Path('@zone_table@')
+BACKLIGHTS = Path('/sys/class/backlight')
+DEFAULT = {'enabled': True, 'day_kelvin': 6500, 'night_kelvin': 3300, 'strength': 100}
+FALLBACK = (wall_time(7), wall_time(19))
+PREVIEW_SECONDS = 15
+MAX_REQUEST = 4096
+
+
+def read_json(path):
+    with path.open('rb') as source:
+        data = source.read(MAX_REQUEST + 1)
+    if len(data) > MAX_REQUEST:
+        raise ValueError('Display preferences are too large.')
+    return json.loads(data)
+
+
+def save_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(json.dumps(value).encode())
+            output.flush()
+            os.fsync(output.fileno())
+            output.close()
+            temporary.replace(path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def validate(choice):
+    if (not isinstance(choice, dict) or choice.keys() != DEFAULT.keys()
+            or type(choice['enabled']) is not bool
+            or any(type(choice[key]) is not int or not 1000 <= choice[key] <= 6500
+                   for key in ('day_kelvin', 'night_kelvin'))
+            or type(choice['strength']) is not int or not 0 <= choice['strength'] <= 100):
+        raise ValueError('Invalid night-light preference.')
+    return choice
+
+
+def migrate(path):
+    try:
+        saved = read_json(path)
+    except FileNotFoundError:
+        return DEFAULT.copy()
+    if not isinstance(saved, dict) or type(saved.get('version')) is not int or saved['version'] != 1:
+        raise ValueError('Unsupported rc33 warm-screen preference.')
+    if saved.get('generation') == 'initial':
+        return DEFAULT.copy()
+    kelvin = saved.get('kelvin')
+    return validate({'enabled': saved.get('enabled'), 'day_kelvin': kelvin,
+                     'night_kelvin': kelvin, 'strength': saved.get('strength')})
+
+
+def coordinates(value, degree_digits):
+    sign = -1 if value[0] == '-' else 1
+    degrees = int(value[1:1 + degree_digits])
+    minutes = int(value[1 + degree_digits:3 + degree_digits])
+    seconds = int(value[3 + degree_digits:] or '0')
+    return sign * (degrees + minutes / 60 + seconds / 3600)
+
+
+def location(localtime, table):
+    """Read the NixOS zoneinfo symlink and IANA's small packaged zone.tab."""
+    parts = localtime.resolve().parts
+    if 'zoneinfo' not in parts:
+        return None, None
+    zone = '/'.join(parts[parts.index('zoneinfo') + 1:])
+    with table.open(encoding='utf-8') as rows:
+        for row in rows:
+            if row.strip() and not row.startswith('#'):
+                _, point, name, *_ = row.rstrip().split('\t')
+                if name == zone:
+                    lat, lon = re.findall(r'[+-][0-9]+', point)
+                    return zone, (coordinates(lat, 2), coordinates(lon, 3))
+    return zone, None
+
+
+def solar_time(date, latitude, longitude, rising):
+    """Approximate the 90.833° sunrise/sunset zenith, returning a UTC instant."""
+    lon_hour = longitude / 15
+    day = date.timetuple().tm_yday + ((6 if rising else 18) - lon_hour) / 24
+    anomaly = 0.9856 * day - 3.289
+    radians = math.radians
+    sin, cos = math.sin, math.cos
+    sun = (anomaly + 1.916 * sin(radians(anomaly)) + 0.020 * sin(radians(2 * anomaly)) + 282.634) % 360
+    ascension = math.degrees(math.atan2(0.91764 * sin(radians(sun)), cos(radians(sun)))) % 360
+    declination = math.asin(0.39782 * sin(radians(sun)))
+    hour_cos = ((cos(radians(90.833)) - sin(declination) * sin(radians(latitude)))
+                / (cos(declination) * cos(radians(latitude))))
+    if not -1 <= hour_cos <= 1:
+        return None
+    hour = math.degrees(math.acos(hour_cos))
+    local_mean = ((360 - hour if rising else hour) + ascension) / 15 - 0.06571 * day - 6.622
+    # Keep the UTC day next to the expected local solar hour, including near the date line.
+    expected = (6 if rising else 18) - lon_hour
+    utc = expected + (local_mean - lon_hour - expected + 12) % 24 - 12
+    return datetime.combine(date, wall_time(), timezone.utc) + timedelta(hours=utc)
+
+
+class Schedule:
+    def __init__(self, localtime, table):
+        self.localtime, self.table = localtime, table
+        self.target = None
+        self.coords = self.zone = None
+        self.date = None
+
+    def current(self, now):
+        target = self.localtime.resolve()
+        if self.target != target:
+            self.target = target
+            self.date = None
+            try:
+                _, self.coords = location(self.localtime, self.table)
+                with self.localtime.open('rb') as source:
+                    self.zone = ZoneInfo.from_file(source)
+            except (OSError, ValueError):
+                self.coords = self.zone = None
+        local = now.astimezone(self.zone)
+        if self.date != local.date():
+            self.date = local.date()
+            self.events = (None, None) if self.coords is None else tuple(
+                solar_time(self.date, *self.coords, rising) for rising in (True, False))
+        rise, set_ = self.events
+        if rise is not None and set_ is not None:
+            return rise <= now < set_, 'Schedule follows local sunrise and sunset.'
+        reason = 'Time zone has no coordinates' if self.coords is None else 'No sunrise or sunset today'
+        return FALLBACK[0] <= local.time() < FALLBACK[1], f'{reason}. Day is 07:00–19:00 local time.'
+
+
+def effective_kelvin(kelvin, strength):
+    """Keep the rc33 strength percent, matching its blue gain with a single white point."""
+    if strength == 100:
+        return kelvin
+    if strength == 0 or kelvin == 6500:
+        return 6500
+
+    def blue(temperature):
+        constant = 0.01438776877
+        return math.expm1(constant / (610e-9 * temperature)) / math.expm1(constant / (460e-9 * temperature))
+
+    neutral = blue(6500)
+    target = neutral * (1 - strength / 100) + max(neutral * 0.02, blue(kelvin)) * strength / 100
+    low, high = kelvin, 6500
+    while high - low > 1:
+        middle = (low + high) // 2
+        if blue(middle) < target:
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def sunsetr_config(choice, daytime):
+    kelvin = choice['day_kelvin' if daytime else 'night_kelvin']
+    target = effective_kelvin(kelvin, choice['strength'])
+    # WrOS selects the current white point. Both sunsetr phases use it, so its
+    # own clock cannot override a preview or an all-day temperature.
+    return {'transition_mode': 'start_at', 'day_temp': target, 'night_temp': target,
+            'day_gamma': 100, 'night_gamma': 100}
+
+
+def wluma_config(output, path, webcam):
+    als = ('[als.webcam]\nvideo = 0\nthresholds = { 0 = "dark", 20 = "dim", 50 = "normal", 80 = "bright" }'
+           if webcam else '[als.none]')
+    return (f'{als}\n\n[[output.backlight]]\nname = {json.dumps(output)}\n'
+            f'path = {json.dumps(str(path))}\ncapturer = "wayland"\nmin_brightness = 1\n')
+
+
+class Backlight:
+    """Give wluma ordinary brightness files and arbitrate writes to the real backlight.
+
+    Both brightnessctl and the physical keys can change the real backlight. An
+    observed change there takes precedence over a pending wluma adjustment.
+    """
+
+    def __init__(self, output, device, proxy):
+        self.output, self.device, self.proxy = output, device, proxy
+        self.real = device / 'brightness'
+        self.requested = proxy / 'brightness'
+        self.maximum = int((device / 'max_brightness').read_text())
+        if self.maximum < 1:
+            raise ValueError('Invalid backlight range.')
+        self.expected = int(self.real.read_text())
+        proxy.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.requested.write_text(f'{self.expected}\n')
+        (proxy / 'max_brightness').write_text(f'{self.maximum}\n')
+        actual = proxy / 'actual_brightness'
+        if not actual.is_symlink():
+            actual.symlink_to('brightness')
+        self.last_request = self.expected
+
+    def apply(self):
+        """False when a manual or firmware change should stop the automatic client."""
+        if int(self.real.read_text()) != self.expected:
+            return False
+        try:
+            requested = int(self.requested.read_text())
+        except ValueError:
+            return True  # wluma may be in the middle of writing the file.
+        if requested != self.last_request:
+            if int(self.real.read_text()) != self.expected:
+                return False
+            lowest = (self.maximum + 19) // 20  # Same 5% floor as the hardware keys.
+            self.expected = min(self.maximum, max(lowest, requested))
+            self.real.write_text(f'{self.expected}\n')
+            self.last_request = requested
+        return True
+
+
+class Display:
+    def __init__(self, config, legacy, localtime, *, start, stop, clock, brightness, backlight,
+                 proxy, table=ZONES, can_color=True, wall_clock=lambda: datetime.now(timezone.utc)):
+        self.config, self.proxy = config, proxy
+        self.schedule = Schedule(localtime, table)
+        self.start, self.stop, self.clock, self.wall_clock = start, stop, clock, wall_clock
+        self.brightness, self.backlight = brightness, backlight
+        self.can_color = can_color
+        self.previewing = None
+        self.paused = False
+        self.auto_backlight = None
+        self.outputs = ()
+        self.children = {}
+        self.failed = set()
+        self.problem = None
+        self.auto = self.webcam = False
+        self.night = DEFAULT.copy()
+        try:
+            try:
+                saved = read_json(config)
+            except FileNotFoundError:
+                self.night = migrate(legacy)
+            else:
+                if (not isinstance(saved, dict) or saved.keys() != {'version', 'night', 'automatic', 'webcam'}
+                        or type(saved['version']) is not int or saved['version'] != 1
+                        or type(saved['automatic']) is not bool
+                        or type(saved['webcam']) is not bool or (saved['webcam'] and not saved['automatic'])):
+                    raise ValueError('Unsupported Wayland display preferences.')
+                self.night = validate(saved['night'])
+                self.auto, self.webcam = saved['automatic'], saved['webcam']
+        except (OSError, ValueError):
+            self.problem = 'Could not read saved display settings. The original file was kept.'
+
+    def save(self, night, automatic, webcam):
+        if self.problem:
+            raise ValueError(self.problem)
+        save_json(self.config, {'version': 1, 'night': night, 'automatic': automatic, 'webcam': webcam})
+        self.night, self.auto, self.webcam = night, automatic, webcam
+
+    def process(self, name, config, refresh=False):
+        current, child = self.children.get(name, (None, None))
+        if current == config and not refresh:
+            return
+        if child is not None:
+            self.stop(child)
+        self.children.pop(name, None)
+        self.failed.discard(name)
+        if config is not None:
+            try:
+                child = self.start(name, config)
+            except OSError:
+                self.failed.add(name)
+                child = None
+            self.children[name] = (config, child)
+
+    def tick(self, outputs=None, resumed=False):
+        changed = False
+        if outputs is not None:
+            old_names = {name for name, _ in self.outputs}
+            new_names = {name for name, _ in outputs}
+            old_power = {name for name, on in self.outputs if on}
+            changed = old_names != new_names or any(on and name not in old_power for name, on in outputs)
+            self.outputs = outputs
+        if self.previewing and self.clock() >= self.previewing[1]:
+            self.previewing = None
+        daytime, _ = self.schedule.current(self.wall_clock())
+        night = self.night
+        if self.previewing:
+            _, _, night, day_preview = self.previewing
+            daytime = day_preview
+        config = sunsetr_config(night, daytime) if (night['enabled'] and self.outputs
+                    and self.can_color and not self.problem) else None
+        self.process('sunsetr', config, changed or resumed)
+        self.tick_brightness(resumed)
+
+    def tick_brightness(self, resumed):
+        target = self.backlight() if self.auto and not self.paused and not self.problem else None
+        if target is None:
+            self.process('wluma', None)
+            self.auto_backlight = None
+            return
+        output, device = target
+        current = self.auto_backlight
+        try:
+            if current is None or (current.output, current.device) != target:
+                self.process('wluma', None)
+                current = self.auto_backlight = Backlight(output, device, self.proxy)
+            elif not current.apply():
+                self.pause()
+                return
+            self.process('wluma', wluma_config(output, self.proxy, self.webcam), resumed)
+        except (OSError, ValueError):
+            self.process('wluma', None)
+            self.failed.add('wluma')
+
+    def status(self):
+        _, schedule = self.schedule.current(self.wall_clock())
+        message = self.problem or ('Native display handoff failed. ' if not self.can_color else '') + schedule
+        if 'sunsetr' in self.failed:
+            message += ' This display did not accept the night light.'
+        if 'wluma' in self.failed:
+            message += ' Automatic brightness could not start.'
+        return {'night': self.night, 'available': self.can_color and not self.problem,
+                'automatic': self.auto, 'webcam': self.webcam, 'paused': self.paused,
+                'brightness_available': self.backlight() is not None and not self.problem,
+                'message': message}
+
+    def preview(self, choice):
+        validate(choice)
+        if not self.can_color or self.problem:
+            raise ValueError('Night light is unavailable.')
+        if self.previewing:
+            raise ValueError('Finish the current preview first.')
+        token = secrets.token_hex(16)
+        day_preview = choice['day_kelvin'] != self.night['day_kelvin'] and choice['night_kelvin'] == self.night['night_kelvin']
+        self.previewing = (token, self.clock() + PREVIEW_SECONDS, choice, day_preview)
+        try:
+            self.tick()
+            if choice['enabled'] and 'sunsetr' in self.failed:
+                raise ValueError('This display did not accept the night light.')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.previewing = None
+            self.tick()
+            raise
+        return {'token': token, 'seconds': PREVIEW_SECONDS}
+
+    def resolve(self, token, keep):
+        if self.previewing is None or self.clock() >= self.previewing[1]:
+            self.tick()
+            if keep:
+                raise ValueError('The display preview expired.')
+            return {}
+        if self.previewing[0] != token:
+            raise ValueError('The display preview changed.')
+        if keep:
+            self.save(self.previewing[2], self.auto, self.webcam)
+        self.previewing = None
+        self.tick()
+        return {}
+
+    def automatic(self, enabled, webcam):
+        if type(enabled) is not bool or type(webcam) is not bool or (webcam and not enabled):
+            raise ValueError('Invalid automatic brightness preference.')
+        if enabled and self.backlight() is None and (not self.auto or webcam):
+            raise ValueError('No supported laptop backlight is available.')
+        paused = self.paused and enabled and webcam != self.webcam
+        self.save(self.night, enabled, webcam)
+        self.paused = paused
+        self.tick()
+        return self.status()
+
+    def pause(self):
+        if self.auto and not self.paused:
+            self.paused = True
+            self.process('wluma', None)
+            self.auto_backlight = None
+
+    def manual(self, target):
+        if not isinstance(target, str) or not re.fullmatch(r'(?:[1-9][0-9]?|100)%', target):
+            raise ValueError('Brightness must be 1–100%.')
+        self.pause()
+        self.brightness(target)
+        return {}
+
+    def request(self, request):
+        if request == ['status']:
+            return self.status()
+        if isinstance(request, list):
+            match request:
+                case ['preview', choice]:
+                    return self.preview(choice)
+                case ['keep', str(token)]:
+                    return self.resolve(token, True)
+                case ['cancel', str(token)]:
+                    return self.resolve(token, False)
+                case ['automatic', enabled, webcam]:
+                    return self.automatic(enabled, webcam)
+                case ['brightness', target]:
+                    return self.manual(target)
+        raise ValueError('Unknown display request.')
+
+
+def sway_outputs(path):
+    def read_exact(connection, size):
+        data = bytearray()
+        while len(data) < size:
+            chunk = connection.recv(size - len(data))
+            if not chunk:
+                raise ConnectionError('Sway disconnected.')
+            data.extend(chunk)
+        return bytes(data)
+
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(0.5)
+        connection.connect(path)
+        connection.sendall(b'i3-ipc' + struct.pack('<II', 0, 3))  # GET_OUTPUTS
+        header = read_exact(connection, 14)
+        size, kind = struct.unpack('<II', header[6:])
+        if header[:6] != b'i3-ipc' or kind != 3 or size > 1024 * 1024:
+            raise ValueError('Invalid sway output list.')
+        outputs = json.loads(read_exact(connection, size))
+    return tuple(sorted((item['name'], item.get('power', item.get('dpms', True)))
+                        for item in outputs if item['active']))
+
+
+def children(root):
+    def start(name, config):
+        folder = root / name
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if name == 'sunsetr':
+            config = ''.join(f'{key} = {json.dumps(value)}\n' for key, value in config.items())
+        (folder / ('sunsetr.toml' if name == 'sunsetr' else 'config.toml')).write_text(config, encoding='utf-8')
+        parent = os.getpid()
+
+        def die_with_session():
+            libc = ctypes.CDLL(None)
+            if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+                os._exit(1)
+
+        return subprocess.Popen([os.environ[f'WROS_{name.upper()}']],
+                                env={**os.environ, 'XDG_CONFIG_HOME': str(root)},
+                                stdin=subprocess.DEVNULL, preexec_fn=die_with_session)
+
+    def stop(child):
+        child.terminate()
+        try:
+            child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+    return start, stop
+
+
+def serve(server, display, sway):
+    outputs = None
+    next_outputs = 0
+    resume_offset = 0
+    pending_resume = False
+    while True:
+        now = time.monotonic()
+        offset = display.clock() - now
+        pending_resume |= offset - resume_offset > 0.25
+        resume_offset = offset
+        resumed = False
+        if now >= next_outputs or pending_resume:
+            try:
+                outputs = sway_outputs(sway)
+                resumed, pending_resume = pending_resume, False
+            except TimeoutError:
+                pass  # Recheck once sway wakes up.
+            next_outputs = now + 2
+        display.tick(outputs=outputs, resumed=resumed)
+        for name, (_, child) in display.children.items():
+            if child is not None and child.poll() is not None:
+                display.failed.add(name)  # Retry only when the settings or outputs change.
+        try:
+            connection, _ = server.accept()
+        except TimeoutError:
+            continue
+        with connection:
+            connection.settimeout(0.5)
+            try:
+                with connection.makefile('rb') as stream:
+                    line = stream.readline(MAX_REQUEST + 1)
+                if len(line) > MAX_REQUEST or not line.endswith(b'\n'):
+                    raise ValueError('Invalid display request.')
+                result = display.request(json.loads(line))
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                result = {'error': str(error)}
+            try:
+                connection.sendall(json.dumps(result).encode() + b'\n')
+            except OSError:
+                pass
+
+
+def main():
+    output = os.environ.get('WAYLAND_DISPLAY', '')
+    sway = os.environ.get('SWAYSOCK')
+    if (os.geteuid() == 0 or not sway or not re.fullmatch(r'wayland-[0-9]+', output)
+            or not all(Path(os.environ.get(key, '')).is_absolute() for key in ('WROS_SUNSETR', 'WROS_WLUMA'))):
+        return 1
+    os.umask(0o077)
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    address = runtime / f'wros-night-light-{output}.sock'
+    settings = Path.home() / '.config/wros/night-light.json'
+    start, stop = children(address.with_suffix('.d'))
+
+    def backlight():
+        internal = next((name for name, power in display.outputs if name.startswith(('eDP-', 'LVDS-', 'DSI-'))), None)
+        device = next(iter(sorted(BACKLIGHTS.glob('*'))), None)
+        return (internal, device) if internal and device and os.access(device / 'brightness', os.W_OK) else None
+
+    def brightness(target):
+        subprocess.run([BRIGHTNESSCTL, '--class=backlight', 'set', target],
+                       check=True, timeout=3, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+    display = Display(settings, Path('/etc/wros/display.json'), Path('/etc/localtime'),
+                      start=start, stop=stop, clock=lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
+                      brightness=brightness, backlight=backlight, proxy=address.with_suffix('.d') / 'backlight',
+                      can_color=os.environ.get('WROS_NIGHT_LIGHT_HANDOFF') == 'ready')
+    with address.with_suffix('.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        with socket.socket(socket.AF_UNIX) as server:
+            address.unlink(missing_ok=True)
+            server.bind(str(address))
+            server.listen(4)
+            server.settimeout(0.5)
+            try:
+                serve(server, display, sway)
+            except (ConnectionError, FileNotFoundError):
+                pass  # The compositor has ended.
+            finally:
+                for name in list(display.children):
+                    display.process(name, None)
+                address.unlink(missing_ok=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

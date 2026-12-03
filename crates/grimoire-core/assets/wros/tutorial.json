@@ -288,10 +288,10 @@
   },
   {
     "id": 42,
-    "title": "Warm screen",
+    "title": "Night light and Warm screen",
     "help_topic": "wros",
     "event": "WarmthKept",
-    "instructions": "Open Settings › System › Display › Warm screen. Change the temperature or strength and preview it. The preview turns itself off after 15 seconds unless you choose Keep these display settings. Keeping a setting completes this lesson; it stays on after a restart."
+    "instructions": "Open Settings › System › Display. Choose Night light and automatic brightness or Warm screen, whichever your session offers. Change a temperature or the strength and preview it. The previous colors return after 15 seconds unless you choose Keep these display settings. Keeping a setting completes this lesson. It stays on after a restart."
   },
   {
     "id": 43,

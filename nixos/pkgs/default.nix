@@ -73,6 +73,7 @@ let
     cd source
     export TMPDIR="$TMP"
     export PYTHONPATH="os/tests"
+    export WROS_TEST_ZONEINFO="${pkgs.tzdata}/share/zoneinfo"
     # ckbcomp finds XKB under /usr/share/X11/xkb on Debian; here it is told (as keymaps.nix does).
     mkdir -p "$TMPDIR/wros-ckbcomp"
     printf '#!%s\nexec %s -I%s "$@"\n' \

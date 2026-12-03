@@ -361,6 +361,14 @@ impl App {
                     }
                     Choice::View(..) | Choice::Read(_) => {}
                     Choice::Information => self.deck.shell.notices.push(&row.label),
+                    Choice::WarmAdjust(_, strength)
+                        if self.deck.shell.wayland_display && !self.deck.busy =>
+                    {
+                        let night = &mut self.deck.shell.night;
+                        night.strength =
+                            u8::try_from((i16::from(night.strength) + strength).clamp(0, 100))
+                                .unwrap_or(100);
+                    }
                     Choice::WarmAdjust(kelvin, strength) if !self.deck.busy => {
                         let choice = &mut self.deck.shell.warmth;
                         choice.kelvin = to_u16_i(
@@ -370,31 +378,29 @@ impl App {
                             u8::try_from((i16::from(choice.strength) + strength).clamp(0, 100))
                                 .unwrap_or(100);
                     }
+                    Choice::NightAdjust { day, kelvin } if !self.deck.busy => {
+                        let night = &mut self.deck.shell.night;
+                        let target = if day {
+                            &mut night.day_kelvin
+                        } else {
+                            &mut night.night_kelvin
+                        };
+                        *target =
+                            to_u16_i((i32::from(*target) + i32::from(kelvin)).clamp(1000, 6500));
+                    }
+                    Choice::WarmToggle if self.deck.shell.wayland_display && !self.deck.busy => {
+                        self.deck.shell.night.enabled = !self.deck.shell.night.enabled;
+                    }
                     Choice::WarmToggle if !self.deck.busy => {
                         self.deck.shell.warmth.enabled = !self.deck.shell.warmth.enabled
                     }
-                    Choice::WarmStatus if !self.deck.busy => {
-                        self.deck.request(wros_sys::Request::DisplayStatus)
-                    }
+                    Choice::WarmStatus if !self.deck.busy => self.request_display_status(),
                     Choice::WarmApply if !self.deck.busy => {
-                        if self
-                            .deck
-                            .shell
-                            .display
-                            .as_ref()
-                            .is_some_and(|s| s.available)
-                        {
-                            self.deck
-                                .request(wros_sys::Request::DisplayPreview(self.deck.shell.warmth));
-                            self.deck.shell.warm_wait = self.deck.busy;
-                        } else {
-                            self.deck.shell.notices.push(
-                                "Display support is unavailable or unchecked; colors unchanged.",
-                            );
-                        }
+                        self.preview_display();
                     }
                     Choice::WarmResolve(keep) if !self.deck.busy => self.resolve_warm_preview(keep),
                     Choice::WarmAdjust(..)
+                    | Choice::NightAdjust { .. }
                     | Choice::WarmToggle
                     | Choice::WarmStatus
                     | Choice::WarmApply

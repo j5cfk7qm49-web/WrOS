@@ -1,6 +1,8 @@
 """Normal-user transaction tests with real state files and a fake display/timer."""
 import importlib.machinery
+from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -9,6 +11,161 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 module = importlib.machinery.SourceFileLoader('wros_display', str(ROOT / 'os/scripts/wros-display')).load_module()
+
+
+class WaylandDisplayTests(unittest.TestCase):
+    def setUp(self):
+        self.night = importlib.machinery.SourceFileLoader(
+            'wros_night_light', str(ROOT / 'os/scripts/wros-night-light')).load_module()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.config = self.root / 'settings.json'
+        self.legacy = self.root / 'display.json'
+        self.localtime = self.root / 'localtime'
+        self.device = self.root / 'backlight'
+        self.device.mkdir()
+        (self.device / 'brightness').write_text('50\n')
+        (self.device / 'max_brightness').write_text('100\n')
+        self.proxy = self.root / 'proxy'
+        self.zoneinfo = Path(os.environ.get('WROS_TEST_ZONEINFO', '/usr/share/zoneinfo'))
+        self.table = self.root / 'zone.tab'
+        self.table.write_text('US\t+340308-1181434\tAmerica/Los_Angeles\n')
+        self.now = 100.0
+        self.events = []
+        self.active = {}
+
+        def start(name, config):
+            self.assertNotIn(name, self.active)
+            self.events.append(('start', name, config))
+            process = object()
+            self.active[name] = process
+            return process
+
+        def stop(process):
+            name = next(name for name, child in self.active.items() if child is process)
+            del self.active[name]
+            self.events.append(('stop', name))
+
+        self.start, self.stop = start, stop
+        self.display = self.open_display()
+
+    def open_display(self):
+        return self.night.Display(
+            self.config, self.legacy, self.localtime, start=self.start, stop=self.stop,
+            clock=lambda: self.now, brightness=lambda target: self.events.append(('brightness', target)),
+            backlight=lambda: ('eDP-1', self.device), proxy=self.proxy,
+            table=self.table, wall_clock=lambda: datetime(2026, 1, 1, 23, tzinfo=timezone.utc),
+        )
+
+    def test_equal_temperatures_stay_warm_all_day(self):
+        settings = self.night.DEFAULT.copy()
+        self.assertEqual(settings['day_kelvin'], 6500)
+        settings.update(day_kelvin=3300, night_kelvin=3300)
+        for daytime in (True, False):
+            config = self.night.sunsetr_config(settings, daytime)
+            self.assertEqual(config['day_temp'], 3300)
+            self.assertEqual(config['night_temp'], 3300)
+
+    def test_a_saved_warmth_setting_migrates_to_constant_warmth(self):
+        self.legacy.write_text(json.dumps({
+            'version': 1, 'enabled': True, 'kelvin': 2200, 'strength': 40, 'generation': 'a' * 32,
+        }))
+        self.display = self.open_display()
+        self.assertTrue(self.display.status()['night']['enabled'])
+        night = self.display.status()['night']
+        self.assertEqual(night['day_kelvin'], night['night_kelvin'])
+        self.assertEqual(night['strength'], 40)
+        config = self.night.sunsetr_config(night, None)
+        self.assertEqual(config['day_temp'], config['night_temp'])
+        self.assertGreater(config['day_temp'], 2200)
+        self.assertLess(config['day_temp'], 6500)
+        self.assertFalse(self.config.exists())
+
+    def test_timezone_schedule_handles_dst_and_missing_zone(self):
+        zonefile = self.zoneinfo / 'America/Los_Angeles'
+        self.localtime.symlink_to(zonefile)
+        zone, coords = self.night.location(self.localtime, self.table)
+        self.assertEqual(zone, 'America/Los_Angeles')
+        self.assertIsNotNone(coords)
+        before = datetime(2026, 3, 8, 9, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 3, 8, 10, 1, tzinfo=timezone.utc)
+        with zonefile.open('rb') as source:
+            tz = self.night.ZoneInfo.from_file(source)
+        self.assertEqual(before.astimezone(tz).hour, 1)
+        self.assertEqual(after.astimezone(tz).hour, 3)
+        schedule = self.night.Schedule(self.localtime, self.table)
+        schedule.current(datetime(2026, 3, 7, 16, tzinfo=timezone.utc))
+        winter_rise = schedule.events[0].astimezone(tz)
+        self.assertEqual(schedule.current(before), (False, 'Schedule follows local sunrise and sunset.'))
+        self.assertEqual(schedule.current(after), (False, 'Schedule follows local sunrise and sunset.'))
+        summer_rise = schedule.events[0].astimezone(tz)
+        local_shift = (summer_rise.replace(tzinfo=None) - winter_rise.replace(tzinfo=None)).total_seconds() - 86400
+        self.assertTrue(50 * 60 < local_shift < 70 * 60)
+        self.assertTrue(schedule.current(datetime(2026, 3, 8, 16, tzinfo=timezone.utc))[0])
+        self.table.write_text('')
+        fallback = self.night.Schedule(self.localtime, self.table)
+        self.assertFalse(fallback.current(datetime(2026, 3, 7, 14, 30, tzinfo=timezone.utc))[0])
+        self.assertTrue(fallback.current(datetime(2026, 3, 8, 14, 30, tzinfo=timezone.utc))[0])
+        self.localtime.unlink()
+        self.assertIn('07:00', self.display.status()['message'])
+        self.assertIn('19:00', self.display.status()['message'])
+
+    def test_preview_reverts_without_the_editor(self):
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.display.preview({**self.night.DEFAULT, 'night_kelvin': 3000})
+        self.assertEqual(self.events[-1][2]['night_temp'], 3000)
+        self.now += 16
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.assertEqual(self.events[-1][2]['night_temp'], self.night.DEFAULT['night_kelvin'])
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.display.status()['night'], self.night.DEFAULT)
+
+    def test_resume_and_hotplug_reapply_without_a_second_gamma_owner(self):
+        internal = (('eDP-1', True),)
+        for outputs, resumed in [(internal, False), (internal, True),
+                                 (internal + (('HDMI-A-1', True),), False)]:
+            self.display.tick(outputs=outputs, resumed=resumed)
+            self.assertEqual(list(self.active), ['sunsetr'])
+        self.assertEqual([event[0] for event in self.events], ['start', 'stop', 'start', 'stop', 'start'])
+
+    def test_wluma_off_by_default_and_webcam_requires_its_own_control(self):
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.assertNotIn('wluma', self.active)
+        self.display.automatic(enabled=True, webcam=False)
+        self.assertNotIn('webcam', self.events[-1][2])
+        self.assertIn('capturer = "wayland"', self.events[-1][2])
+        self.assertIn(str(self.proxy).replace('\\', '\\\\'), self.events[-1][2])
+        self.display.automatic(enabled=True, webcam=True)
+        self.assertIn('webcam', self.events[-1][2])
+        self.display.automatic(enabled=True, webcam=False)
+        self.assertNotIn('webcam', self.events[-1][2])
+        self.display.automatic(enabled=False, webcam=False)
+        self.assertNotIn('wluma', self.active)
+
+    def test_manual_brightness_wins_even_after_resume_and_hotplug(self):
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.display.automatic(enabled=True, webcam=False)
+        self.display.manual('55%')
+        self.assertEqual(self.events[-2:], [('stop', 'wluma'), ('brightness', '55%')])
+        self.display.tick(outputs=(('eDP-1', True), ('HDMI-A-1', True)), resumed=True)
+        self.assertNotIn('wluma', self.active)
+        self.assertTrue(self.display.status()['paused'])
+
+    def test_external_brightness_change_wins_over_a_pending_wluma_write(self):
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.display.automatic(enabled=True, webcam=False)
+        brightness = self.device / 'brightness'
+        proposed = self.proxy / 'brightness'
+        proposed.write_text('60\n')
+        self.display.tick()
+        self.assertEqual(int(brightness.read_text()), 60)
+        brightness.write_text('70\n')  # Another brightnessctl client or a physical key.
+        proposed.write_text('35\n')
+        self.display.tick()
+        self.assertEqual(int(brightness.read_text()), 70)
+        self.assertNotIn('wluma', self.active)
+        self.assertTrue(self.display.status()['paused'])
 
 
 def snapshot():

@@ -298,7 +298,8 @@ class Launcher(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0)
             self.assertEqual(argv, [session.SWAY, '--unsupported-gpu', '--config', session.SWAY_WRITING_CONFIG])
             self.assertEqual(kwargs['env']['WROS_SESSION'], 'wayland')
-            self.assertEqual(kwargs['env']['WROS_COMPOSITOR_WARMTH'], 'ready')
+            self.assertEqual(kwargs['env']['WROS_NIGHT_LIGHT_HANDOFF'], 'ready')
+            self.assertNotIn('WROS_COMPOSITOR_WARMTH', kwargs['env'])
             Path(kwargs['env']['WROS_READY_FILE']).touch()
             return subprocess.CompletedProcess(argv, 0)
         m.run = run

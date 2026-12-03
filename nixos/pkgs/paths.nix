@@ -53,6 +53,7 @@ let
     keyboardCompat = "${wros-helpers}/libexec/writingdeck-keyboard";
     liveSession = "${wros-helpers}/libexec/wros-live-session";
     lock = "${wros-helpers}/libexec/wros-lock";
+    nightLight = "${wros-helpers}/libexec/wros-night-light";
     # Rust since rc30 (#174); os/scripts/wros-media-key is no longer what the keys run.
     mediaKey = "${wros-media-key}/bin/wros-media-key";
     passwd = "${wros-helpers}/libexec/wros-passwd";

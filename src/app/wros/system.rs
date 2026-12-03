@@ -36,6 +36,12 @@ pub(super) struct Worker {
 }
 impl Worker {
     pub(super) fn system() -> Self {
+        #[cfg(target_os = "linux")]
+        if crate::session::wayland() {
+            return Self::spawn(Box::new(wros_sys::display::Wayland(
+                wros_sys::linux::Linux::default(),
+            )));
+        }
         #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
         if crate::session::composited() {
             return Self::spawn(crate::compositor_warmth::backend());
@@ -281,7 +287,7 @@ impl App {
                         request,
                         Request::DisplayConfirm(_) | Request::DisplayCancel(_)
                     ) {
-                        self.deck.request(Request::DisplayStatus);
+                        self.request_display_status();
                     }
                     if matches!(request, Request::ChangePassword { .. }) {
                         self.deck.shell.password_form = None;
@@ -481,6 +487,13 @@ impl App {
                     self.deck.note = status.message.clone();
                     self.deck.shell.display = Some(status);
                 }
+                Ok(Reply::NightLightStatus(status)) => {
+                    if request == Request::NightLightStatus {
+                        self.deck.shell.night = status.night;
+                    }
+                    self.deck.note = status.message.clone();
+                    self.deck.shell.night_status = Some(status);
+                }
                 Ok(Reply::DisplayPreview { token, seconds }) => {
                     if self.deck.shell.warm_wait
                         && matches!(self.overlay, Overlay::Deck(Page::Settings))
@@ -518,6 +531,9 @@ impl App {
                     self.deck.shell.warm_wait = false;
                     if matches!(request, Request::DisplayStatus) {
                         self.deck.shell.display = None;
+                    }
+                    if matches!(request, Request::NightLightStatus) {
+                        self.deck.shell.night_status = None;
                     }
                     if matches!(request, Request::ConnectWifi { .. })
                         && let Some(form) = &mut self.deck.shell.wifi_form

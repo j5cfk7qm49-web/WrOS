@@ -182,7 +182,7 @@ impl App {
             self.deck.shell.notices.push(message);
         }
         if route == Route::WarmScreen && !self.deck.busy {
-            self.deck.request(wros_sys::Request::DisplayStatus);
+            self.request_display_status();
         }
         if route == Route::Panel(Panel::Display)
             && self.deck.boot_settings_available
