@@ -41,7 +41,8 @@ pub(crate) struct ProgressState<'a> {
 
 impl<'a> ProgressBar<'a> {
     pub(crate) fn from_app(app: &App, t: &'a Theme, now: Instant) -> Self {
-        let total = app.project.total_words();
+        let counts = app.daily_progress();
+        let total = counts.total;
         let target = app.project.meta.target_words.max(1);
         let dim = Style::default().fg(t.dim);
         let accent = Style::default().fg(t.accent);
@@ -50,7 +51,7 @@ impl<'a> ProgressBar<'a> {
             Style::default().fg(t.text),
         );
         let goal = Span::styled(format!(" / {} ", thousands(target)), dim);
-        let daily = daily_words(app, t);
+        let daily = daily_words(app, t, counts.written);
         let sprint = app.sprint_label().map(|(label, reached)| {
             let style = if reached {
                 accent
@@ -236,12 +237,11 @@ impl<'a> StatefulWidget for ProgressBar<'a> {
 
 // Keep the existing daily count formatting and target comparison on every target.
 #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-fn daily_words(app: &App, t: &Theme) -> Span<'static> {
+fn daily_words(app: &App, t: &Theme, today: i64) -> Span<'static> {
     let dim = Style::default().fg(t.dim);
     if app.today_is_rest_day() {
         return Span::styled("  rest day", dim);
     }
-    let today = app.today_words();
     let sign = if today >= 0 {
         ""
     } else if app.linux_console {

@@ -19,6 +19,7 @@ use crate::visualizer::Visualizer;
 use grimoire_core::codex;
 use grimoire_core::cork;
 use grimoire_core::create::{self, New, Plan};
+use grimoire_core::days::{self, Day};
 use grimoire_core::documents::{Assignment, Pane};
 use grimoire_core::editor::{self, Editor};
 use grimoire_core::export;
@@ -38,6 +39,7 @@ mod aids;
 pub(crate) mod backup;
 pub(crate) mod checks;
 pub(crate) mod continuity;
+mod day_words;
 pub(crate) mod documents;
 pub(crate) mod journal;
 pub(crate) mod lexicon;
@@ -57,6 +59,7 @@ mod timeline;
 pub(crate) mod workflow;
 pub(crate) mod wros;
 pub use aids::{MarkRow, Sprint, filter_marks as aids_filter};
+use day_words::DayTotals;
 pub(crate) use overlays::import::ImportState;
 
 /// A scene being read aloud: the voice at work on its own thread, the
@@ -232,7 +235,7 @@ pub struct App {
     pub caret: Option<usize>,
     /// The manuscript's word count at the start of today: "today" is what it
     /// has grown by since. See [`App::tick_today`].
-    pub baseline: usize,
+    pub(crate) baseline: DayTotals,
     baseline_date: String,
     challenge_days_checked: HashSet<String>,
     pub msg: String,
@@ -437,7 +440,7 @@ pub struct App {
     pub clip: String,
     /// When the day's words were last written down for the Progress page,
     /// and what they were.
-    day_noted: Option<(Instant, usize, i64)>,
+    day_noted: Option<(Instant, Day)>,
     /// Where the last book and the recent ones are kept; `None` in tests,
     /// which set it to a temp file when they want a list.
     pub state_file: Option<PathBuf>,
@@ -1699,8 +1702,7 @@ impl App {
             self.note_day(true);
             self.day_noted = None;
             self.baseline_date = date;
-            let total = self.project.total_words();
-            self.set_baseline(total);
+            self.set_baseline(DayTotals::project(&self.project, true));
             if self.msg.starts_with(CHALLENGE_NOTICE_PREFIX) {
                 self.msg.clear();
             }
@@ -1737,35 +1739,34 @@ impl App {
     /// Write the day's words down for the Progress page when they've changed:
     /// at most every half minute while writing, and always when `now`.
     pub fn note_day(&mut self, now: bool) {
-        let (total, written) = (self.project.total_words(), self.today_words());
-        let unchanged = self
-            .day_noted
-            .is_some_and(|(_, t, w)| t == total && w == written);
         let recent = self
             .day_noted
-            .is_some_and(|(at, ..)| at.elapsed() < Duration::from_secs(30));
+            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(30));
+        if recent && !now {
+            return;
+        }
+        let (counts, without_footnotes) = self.day_counts();
         // A day nothing was written stays off the record.
-        if unchanged || (recent && !now) || (self.day_noted.is_none() && written == 0) {
+        if self.day_noted.is_none()
+            && counts.written == 0
+            && without_footnotes.is_none_or(|c| c.written == 0)
+        {
             return;
         }
         let Ok(date) = chrono::NaiveDate::parse_from_str(&self.baseline_date, "%Y-%m-%d") else {
             return;
         };
-        let day = grimoire_core::days::Day {
+        let day = Day {
             date,
-            total,
-            written,
+            total: counts.total,
+            written: counts.written,
+            without_footnotes,
         };
-        if grimoire_core::days::record(&self.project.root, day).is_ok() {
-            self.day_noted = Some((Instant::now(), total, written));
+        if self.day_noted.is_none_or(|(_, previous)| previous != day)
+            && days::record(&self.project.root, day).is_ok()
+        {
+            self.day_noted = Some((Instant::now(), day));
         }
-    }
-
-    /// The day's net change in words: below zero after cutting more than has
-    /// been written, so every word typed still moves it. Cut and paste
-    /// elsewhere in the book comes out even.
-    pub fn today_words(&self) -> i64 {
-        self.project.total_words() as i64 - self.baseline as i64
     }
 
     pub(crate) fn today_is_rest_day(&self) -> bool {
@@ -1778,17 +1779,29 @@ impl App {
 
     /// Deleting a scene, or bringing one back, isn't writing: it moves the
     /// day's starting point by the same amount, so "today" doesn't change.
-    fn keep_today(&mut self, before: usize) {
-        let after = self.project.total_words();
+    fn keep_today(&mut self, before: DayTotals, after: DayTotals) {
         if after != before {
-            self.set_baseline((self.baseline + after).saturating_sub(before));
-            if let Some(s) = &mut self.sprint {
-                s.start = (s.start + after).saturating_sub(before);
+            let adjusted = |baseline: usize, before: usize, after: usize| {
+                (baseline + after).saturating_sub(before)
+            };
+            self.set_baseline(DayTotals {
+                total: adjusted(self.baseline.total, before.total, after.total),
+                without_footnotes: self
+                    .baseline
+                    .without_footnotes
+                    .zip(before.without_footnotes)
+                    .zip(after.without_footnotes)
+                    .map(|((baseline, before), after)| adjusted(baseline, before, after)),
+            });
+            if before.total != after.total
+                && let Some(s) = &mut self.sprint
+            {
+                s.start = adjusted(s.start, before.total, after.total);
             }
         }
     }
 
-    fn set_baseline(&mut self, n: usize) {
+    fn set_baseline(&mut self, n: DayTotals) {
         // A new date needs its own baseline even if the word total stayed the same.
         self.baseline = n;
         let dir = self.project.root.join(".grimoire");
@@ -1840,15 +1853,16 @@ impl App {
                 return;
             }
             let mut notes_changed = false;
+            let split = self.baseline.without_footnotes.is_some();
             for i in 0..self.project.nodes.len() {
-                let before = self.project.total_words();
+                let before = DayTotals::scene(&self.project.nodes[i], split);
                 // An error is a file caught mid-write by a sync client: next time.
                 if let Ok(change) = self.project.check_disk(i, false) {
                     notes_changed |=
                         change != DiskChange::Same && !self.project.nodes[i].in_manuscript;
                     // A scene downloading isn't writing: "today" doesn't move.
                     if change == DiskChange::Available {
-                        self.keep_today(before);
+                        self.keep_today(before, DayTotals::scene(&self.project.nodes[i], split));
                     }
                     self.take_disk_change(i, change);
                 }
@@ -2331,7 +2345,7 @@ impl App {
             return;
         }
         let name = self.project.nodes[idx].title.clone();
-        let before = self.project.total_words();
+        let before = self.day_totals();
         match project::restore_with_note(&self.project.root, &path) {
             Ok((to, note)) => {
                 self.follow_paths(&path, &to);
@@ -2344,7 +2358,7 @@ impl App {
                     self.msg = format!("restored, but couldn't re-read the tree: {e}");
                     return;
                 }
-                self.keep_today(before);
+                self.keep_today(before, self.day_totals());
                 if let Some(i) = self.project.nodes.iter().position(|n| n.path == to) {
                     self.reveal(i);
                 }
@@ -4821,9 +4835,9 @@ impl App {
         permanent: bool,
         trash_entries: Option<Vec<PathBuf>>,
     ) {
-        let before = self.project.total_words();
+        let before = self.day_totals();
         self.delete_path(path, name, permanent, trash_entries);
-        self.keep_today(before);
+        self.keep_today(before, self.day_totals());
     }
 
     fn delete_path(
@@ -5141,9 +5155,9 @@ impl App {
     /// Ctrl-Z (`back`) or Ctrl-Y outside the editor: take back the last thing
     /// done in the tree, or do again the last thing taken back.
     fn tree_step(&mut self, back: bool) {
-        let before = self.project.total_words();
+        let before = self.day_totals();
         self.take_step(back);
-        self.keep_today(before);
+        self.keep_today(before, self.day_totals());
     }
 
     fn take_step(&mut self, back: bool) {
@@ -6837,25 +6851,32 @@ fn today_string() -> String {
 /// doesn't make "today" jump.
 const COUNT_RULE: u32 = 2;
 
-fn load_baseline(project: &Project, today: &str) -> Result<usize> {
+fn load_baseline(project: &Project, today: &str) -> Result<DayTotals> {
     let dir = project.root.join(".grimoire");
     let path = dir.join("progress.toml");
-    let total = project.total_words();
 
     if let Ok(s) = fs::read_to_string(&path) {
         let mut date = String::new();
-        let mut baseline = total;
+        let mut total = None;
+        let mut without_footnotes = None;
         let mut rule = 1;
         for line in s.lines() {
             if let Some(v) = line.strip_prefix("date = ") {
                 date = v.trim().trim_matches('"').to_string();
             } else if let Some(v) = line.strip_prefix("baseline = ") {
-                baseline = v.trim().parse().unwrap_or(total);
+                total = v.trim().parse().ok();
+            } else if let Some(v) = line.strip_prefix("baseline_without_footnotes = ") {
+                without_footnotes = v.trim().parse().ok();
             } else if let Some(v) = line.strip_prefix("rule = ") {
                 rule = v.trim().parse().unwrap_or(1);
             }
         }
         if date == today {
+            let mut baseline = DayTotals {
+                total: total.unwrap_or_else(|| project.total_words()),
+                without_footnotes: without_footnotes
+                    .filter(|_| total.is_some() && rule == COUNT_RULE),
+            };
             if rule < COUNT_RULE {
                 // Rule 1 counted every whitespace-separated word.
                 let before: usize = project
@@ -6864,23 +6885,28 @@ fn load_baseline(project: &Project, today: &str) -> Result<usize> {
                     .filter(|n| n.kind == Kind::Scene && n.in_manuscript)
                     .map(|n| n.body.split_whitespace().count())
                     .sum();
-                baseline = (baseline + total).saturating_sub(before);
+                baseline.total = (baseline.total + project.total_words()).saturating_sub(before);
                 write_baseline(&dir, &path, today, baseline);
             }
             return Ok(baseline);
         }
     }
 
-    write_baseline(&dir, &path, today, total);
-    Ok(total)
+    let baseline = DayTotals::project(project, true);
+    write_baseline(&dir, &path, today, baseline);
+    Ok(baseline)
 }
 
-fn write_baseline(dir: &Path, path: &Path, today: &str, total: usize) {
+fn write_baseline(dir: &Path, path: &Path, today: &str, baseline: DayTotals) {
     let _ = fs::create_dir_all(dir);
-    let _ = grimoire_core::atomic::write_text(
-        path,
-        &format!("date = \"{today}\"\nbaseline = {total}\nrule = {COUNT_RULE}\n"),
+    let mut text = format!(
+        "date = \"{today}\"\nbaseline = {}\nrule = {COUNT_RULE}\n",
+        baseline.total
     );
+    if let Some(without) = baseline.without_footnotes {
+        text.push_str(&format!("baseline_without_footnotes = {without}\n"));
+    }
+    let _ = grimoire_core::atomic::write_text(path, &text);
 }
 
 /// Hand text to whatever clipboard tool this machine has.
@@ -7021,6 +7047,19 @@ mod today_tests {
         d
     }
 
+    fn open(root: &Path) -> App {
+        App::with(
+            Project::load(root).unwrap(),
+            Setup {
+                music: music::Config::default(),
+                theme: theme::default_theme(),
+                settings: Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn a_new_counting_rule_mid_day_leaves_today_where_it_was() {
         let d = book("rule");
@@ -7035,7 +7074,8 @@ mod today_tests {
         )
         .unwrap();
         let baseline = load_baseline(&p, &today).unwrap();
-        assert_eq!(p.total_words() as i64 - baseline as i64, 3);
+        assert_eq!(p.total_words() as i64 - baseline.total as i64, 3);
+        assert_eq!(baseline.without_footnotes, None);
         // Written back under the new rule, so it isn't moved twice.
         assert_eq!(load_baseline(&p, &today).unwrap(), baseline);
         let _ = fs::remove_dir_all(&d);
@@ -7044,16 +7084,7 @@ mod today_tests {
     #[test]
     fn today_matches_the_progress_log_after_reopening_a_book_left_open_at_midnight() {
         let root = book("midnight");
-        let mut app = App::with(
-            Project::load(&root).unwrap(),
-            Setup {
-                music: music::Config::default(),
-                theme: theme::default_theme(),
-                settings: Settings::default(),
-                background: false,
-            },
-        )
-        .unwrap();
+        let mut app = open(&root);
         app.baseline_date = "2026-11-08".into();
         let dir = root.join(".grimoire");
         write_baseline(
@@ -7071,17 +7102,121 @@ mod today_tests {
         app.paste("\n\n[^note]: Two words.\n");
         assert!(app.commit_saves());
         app.note_day(true);
-        let log = grimoire_core::days::read(&root);
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].written, 3); // Native count includes the definition marker.
-        assert_eq!(app.today_words(), log[0].written);
+        assert_eq!(app.daily_progress().written, 3); // Native count includes the definition marker.
+        let path = dir.join("days.txt");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2026-11-09 14 3 11 0\n");
+
+        app.productivity.config.include_footnotes = false;
+        assert_eq!(app.daily_progress().written, 0);
+        app.note_day(true);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2026-11-09 14 3 11 0\n");
+
+        app.paste("\nTwo body words[^note].\n");
+        assert!(app.commit_saves());
+        app.note_day(true);
+        assert_eq!(app.daily_progress().written, 3);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2026-11-09 17 6 14 3\n");
+        app.productivity.config.include_footnotes = true;
+        assert_eq!(app.daily_progress().written, 6);
 
         let reopened = Project::load(&root).unwrap();
         let baseline = load_baseline(&reopened, today).unwrap();
         assert_eq!(
-            reopened.total_words() as i64 - baseline as i64,
+            baseline,
+            DayTotals {
+                total: 11,
+                without_footnotes: Some(11)
+            }
+        );
+        let log = days::read(&root);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].written(false), 3);
+        assert_eq!(
+            reopened.total_words() as i64 - baseline.total as i64,
             log[0].written
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn split_progress_files_load_with_the_rollback_readers() {
+        let root = book("rollback");
+        let mut app = open(&root);
+        let today = app.baseline_date.clone();
+        app.overlay = Overlay::None;
+        app.focus = app.editor_focus();
+        app.editor.scene_end();
+        app.paste("\n\nBody words[^note].\n\n[^note]: Two words.\n");
+        assert!(app.commit_saves());
+        app.note_day(true);
+
+        // Same-day progress.toml reader from origin/neon/base-r18 (5726a4bf).
+        let total = app.project.total_words();
+        let mut date = String::new();
+        let mut baseline = total;
+        let mut rule = 1;
+        let progress = fs::read_to_string(root.join(".grimoire/progress.toml")).unwrap();
+        for line in progress.lines() {
+            if let Some(v) = line.strip_prefix("date = ") {
+                date = v.trim().trim_matches('"').to_string();
+            } else if let Some(v) = line.strip_prefix("baseline = ") {
+                baseline = v.trim().parse().unwrap_or(total);
+            } else if let Some(v) = line.strip_prefix("rule = ") {
+                rule = v.trim().parse().unwrap_or(1);
+            }
+        }
+        assert_eq!(date, today);
+        assert_eq!(rule, 2);
+        assert_eq!(baseline, 11);
+        assert_eq!(total - baseline, 5);
+        assert!(progress.contains("baseline_without_footnotes = 11"));
+
+        // days.txt reader from the same generation, represented as tuples.
+        let text = fs::read_to_string(root.join(".grimoire/days.txt")).unwrap();
+        let mut old_days: Vec<(chrono::NaiveDate, usize, i64)> = text
+            .lines()
+            .filter_map(|line| {
+                let mut f = line.split_whitespace();
+                Some((
+                    chrono::NaiveDate::parse_from_str(f.next()?, "%Y-%m-%d").ok()?,
+                    f.next()?.parse().ok()?,
+                    f.next()?.parse().ok()?,
+                ))
+            })
+            .collect();
+        old_days.sort_by_key(|d| d.0);
+        old_days.dedup_by_key(|d| d.0);
+        let date = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap();
+        assert_eq!(old_days, [(date, 16, 5)]);
+        assert_eq!(days::read(&root)[0].written(false), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_same_day_legacy_baseline_stays_unsplit() {
+        let root = book("legacy");
+        fs::write(
+            root.join("manuscript/01-Chapter-One/01-Scene.md"),
+            "a b c d e f g h[^note]\n\n[^note]: Two words.\n",
+        )
+        .unwrap();
+        let dir = root.join(".grimoire");
+        fs::create_dir_all(&dir).unwrap();
+        let today = today_string();
+        let old = format!("date = \"{today}\"\nbaseline = 8\nrule = {COUNT_RULE}\n");
+        let path = dir.join("progress.toml");
+        fs::write(&path, &old).unwrap();
+        let mut app = open(&root);
+        assert_eq!(app.daily_progress().written, 3);
+        app.productivity.config.include_footnotes = false;
+        assert_eq!(app.daily_progress().written, 3);
+        app.note_day(true);
+        assert_eq!(fs::read_to_string(path).unwrap(), old);
+        assert_eq!(
+            fs::read_to_string(dir.join("days.txt")).unwrap(),
+            format!("{today} 11 3\n")
+        );
+        assert_eq!(days::read(&root)[0].written(false), 3);
         let _ = fs::remove_dir_all(&root);
     }
 }

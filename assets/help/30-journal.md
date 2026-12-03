@@ -8,6 +8,8 @@ Totals are the current Project cache at a clean save boundary, not a filesystem-
 
 Each fact preserves its observed time and local offset, app-open time, saved manuscript total, existing daily net count when its tracked date matches, and the manuscript delta since app open. That last delta can include external/structural changes: it is not exclusively words you typed. Gross additions/deletions, active/idle duration and drafting/revision classification are not measured here. Local facts/history are not backup.
 
+Daily net follows the footnote switch in *Tools › Progress › Edits…* for facts that saved both counts. Older facts show the count they recorded. The saved manuscript total and the since-open delta include footnotes.
+
 ## Reflection source
 
 Tab switches between facts and the source preview. Enter explicitly creates/opens notes/journal/YYYY-MM-DD.md in Secondary; e uses Primary. An already-owned source focuses its original editor. Both editors retain their save, history, undo, ownership, unavailable/conflict and recovery guards. Mapped single letters are reader commands, not a prose input box. Bracketed/clipboard paste is ignored instead of being executed as commands, and cut/undo/drag cannot mutate a hidden editor. Source bytes and raw YAML are never replaced by automatic facts.
@@ -27,6 +29,6 @@ Tab switches between facts and the source preview. Enter explicitly creates/open
 
 ## Preservation and limits
 
-Schema-v1 facts live in .grimoire/writingdeck/journal/YYYY-MM-DD.json, at most 1024 facts and 1 MiB per day. Guarded append transactions never edit existing facts; unknown, future, corrupt, conflicting and failed-I/O records remain untouched. Pending observations stay in memory until explicit retry. A normal quit refuses an unsaved journal observation; forcing exit can lose pending facts as warned. The repeated Ctrl-Q instruction applies to desktop sessions; installed WrOS intercepts Ctrl-Q. No OS lock, cross-process compare-and-swap or hostile-filesystem-race protection is claimed.
+Schema-v1 facts live in .grimoire/writingdeck/journal/YYYY-MM-DD.json, at most 1024 facts and 1 MiB per day. A footnote-free count that differs from the original is saved in a companion `.footnotes` file beside the journal, so the previous WrOS generation can still open the journal after rollback. Guarded append transactions never edit existing facts; unknown, future, corrupt, conflicting and failed-I/O records remain untouched. Pending observations stay in memory until explicit retry. A normal quit refuses an unsaved journal observation; forcing exit can lose pending facts as warned. The repeated Ctrl-Q instruction applies to desktop sessions; installed WrOS intercepts Ctrl-Q. No OS lock, cross-process compare-and-swap or hostile-filesystem-race protection is claimed.
 
 Reflections use a date-path convention, not a duplicate text store or automatic prose template. Moving one elsewhere preserves its source, but this date reader will no longer find it until its path is restored. Large-log/document CPU and power-cut durability still need qualification. Scratchpad and next-session handoff are separate original-source workflows, described in their own help topics.

@@ -14,7 +14,7 @@ Projects you start by name go in `~/Documents/Grimoire`. *Project › This proje
 - **The upper bottom bar**, with information about where you are on the left and four keycaps on the right. Click one or press Esc, move Right past Power, and press Enter or Space. Wi-Fi opens networks and the radio switch. Sound opens volume, mute and playback. Battery opens charge, brightness and Night light. The clock opens the date and month calendar.
 
 The clock icon shows squares for the hours gone, with one colour in the morning and another from noon on. Their centres fill as the seconds pass, and the dot shows the minutes in the colour of the sky. The keycaps and view tiles take their colours from your theme. The S tile lights up when cards are due.
-- **The lower bottom bar**, with the project's words against its target and today's words on the left, and messages on the right. When there is no fresh message, the playing track scrolls there.
+- **The lower bottom bar**, with the project's words against its target and today's words on the left, and messages on the right. Both counts follow the footnote switch in *Tools › Progress › Edits…*. When there is no fresh message, the playing track scrolls there.
 
 ## Getting around
 

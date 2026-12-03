@@ -153,13 +153,14 @@ impl App {
         let at = Local::now().fixed_offset();
         let daily = (self.journal.initial_words.is_some()
             && at.format("%Y-%m-%d").to_string() == self.baseline_date)
-            .then(|| self.today_words());
+            .then(|| self.day_counts());
         Observation::new(
             at,
             self.journal.opened,
             self.journal.initial_words,
-            self.project.total_words() as u64,
-            daily,
+            daily.map_or_else(|| self.project.total_words(), |(counts, _)| counts.total) as u64,
+            daily.map(|(counts, _)| counts.written),
+            daily.and_then(|(_, without)| without.map(|counts| counts.written)),
         )
     }
     /// Called only after a completely clean, successful manuscript save.
@@ -469,6 +470,7 @@ impl App {
                 f.observation.manuscript_words == o.manuscript_words
                     && f.observation.initial_manuscript_words == o.initial_manuscript_words
                     && f.observation.daily_net_words == o.daily_net_words
+                    && f.observation.daily_net_without_footnotes == o.daily_net_without_footnotes
                     && f.observation.day().ok() == o.day().ok()
             });
         if same {
@@ -559,7 +561,12 @@ impl App {
         }
     }
 }
-fn fact_rows(day: &Day, start: usize, height: usize) -> Vec<Line<'static>> {
+fn fact_rows(
+    day: &Day,
+    start: usize,
+    height: usize,
+    include_footnotes: bool,
+) -> Vec<Line<'static>> {
     if day.facts.is_empty() {
         return vec![
             Line::from("No recorded manuscript save checkpoints for this local date."),
@@ -582,7 +589,7 @@ fn fact_rows(day: &Day, start: usize, height: usize) -> Vec<Line<'static>> {
         rows.push(Line::from(format!(
             "Project {} · daily net {} · since-open delta {}",
             o.manuscript_words,
-            o.daily_net_words
+            o.daily_net(include_footnotes)
                 .map(|n| format!("{n:+}"))
                 .unwrap_or_else(|| "unavailable".into()),
             o.delta_since_open()
@@ -665,6 +672,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             &app.journal.day,
             app.journal.scroll,
             content.height as usize,
+            app.productivity.config.include_footnotes,
         )
     };
     f.render_widget(

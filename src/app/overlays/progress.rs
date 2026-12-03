@@ -13,10 +13,12 @@ const BOX_W: u16 = 64;
 pub(super) fn draw_progress(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let today = chrono::Local::now().date_naive();
     let record = days::read(&app.project.root);
-    let weeks = days::weeks(&record, today, WEEKS);
-    let pace = days::pace(&record, today);
+    let include_footnotes = app.productivity.config.include_footnotes;
+    let weeks = days::weeks(&record, today, WEEKS, include_footnotes);
+    let pace = days::pace(&record, today, include_footnotes);
     let meta = &app.project.meta;
-    let total = app.project.total_words();
+    let counts = app.daily_progress();
+    let total = counts.total;
     let goal = meta.target_words.max(1);
 
     let box_h = (weeks.len() as u16 + 12).min(area.height);
@@ -138,7 +140,7 @@ pub(super) fn draw_progress(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         ))),
     }
     lines.extend(said);
-    let written = app.today_words();
+    let written = counts.written;
     lines.push(Line::from(vec![
         Span::styled(" Today: ", dim),
         Span::styled(
