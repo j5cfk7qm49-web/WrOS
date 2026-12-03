@@ -522,6 +522,30 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertFalse(any(cmd[1] in ('--import', 'ensure', 'boot') for cmd in commands))
             self.assertFalse((root / 'media').exists())
 
+    def test_missing_names_from_the_reader_are_limited_to_the_running_table(self):
+        # The reader parses a hostile stick; if it were ever subverted, root must not report
+        # names it never asked for.
+        entries = {'rtw88': {'store_path': '/nix/store/' + 'a' * 32 + '-rtw88',
+                             'nar_size': 4096, 'nar_sha256': 'b' * 64}}
+        # lsblk -r: PATH FSTYPE LABEL TYPE RM TRAN PKNAME NAME, empty columns kept.
+        lsblk = '\n'.join([
+            ' '.join(['/dev/sdb', '', '', 'disk', '1', 'usb', '', 'sdb']),
+            ' '.join(['/dev/sdb1', 'vfat', 'WROS_LIVE', 'part', '1', '', 'sdb', 'sdb1']),
+        ]) + '\n'
+
+        def run(cmd, **kwargs):
+            if Path(cmd[0]).name == 'lsblk':
+                return subprocess.CompletedProcess(cmd, 0, lsblk, '')
+            return subprocess.CompletedProcess(
+                cmd, self.engine.STICK_READER_MISSING_EXIT, '',
+                'MISSING:rtw88,../../etc/evil,not-a-package\n')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.engine.import_stick_firmware(
+                entries, sets_dir=Path(tmp) / 'sets', run=run,
+                open_device=lambda path: os.open(os.devnull, os.O_RDONLY))
+        self.assertEqual(result, {'status': 'not-on-stick', 'packages': ['rtw88']})
+
     def test_no_stick_and_no_network_says_so(self):
         with tempfile.TemporaryDirectory(prefix='wros-device-firmware-') as tmp:
             invoke, asked, commands, _, _ = self._device_firmware(Path(tmp), offline=True)

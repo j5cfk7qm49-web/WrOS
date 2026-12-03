@@ -2669,7 +2669,8 @@ def import_stick_firmware(entries, *, media_root=DEFAULT_MEDIA_ROOT, sets_dir, r
         if result.returncode == STICK_READER_MISSING_EXIT:
             for line in (result.stderr or '').splitlines():
                 if line.startswith('MISSING:'):
-                    missing = [pkg for pkg in line[len('MISSING:'):].split(',') if pkg]
+                    # Only names root asked for: the reader parses a hostile stick.
+                    missing = [pkg for pkg in line[len('MISSING:'):].split(',') if pkg in entries]
                     if missing:
                         return {'status': 'not-on-stick', 'packages': sorted(missing)}
             return {'status': 'not-on-stick', 'packages': sorted(entries)}
