@@ -13,6 +13,10 @@
 - The Wi-Fi, sound, battery and clock controls look like keycaps you can
   click. The clock opens the date and calendar. The W r O S tiles pick up
   your theme's colours (#184).
+- While WrOS starts, the start screen shows the W r O S tiles in your
+  theme's colours. A tile fills as each step finishes, and a short bar under
+  it fills while its step runs. Sign-in shows your logo in the same colours
+  (#178).
 - **Firmware for a new device** reads the packages it needs from your WrOS
   USB stick without mounting the stick (#185).
 - The footnote switch in *Tools › Progress › Edits…* now follows through to
