@@ -14,6 +14,9 @@ pkgs.testers.runNixOSTest {
     plymouth = encryptedDisk.mkInstalledNode {
       wros.boot.plymouth.enable = true;
       wros.wayland.enable = true;
+      # bochs is already loaded in the initrd. Keep ttyS0 for the driver, but let
+      # Plymouth use DRM instead of choosing its text splash for the serial console.
+      boot.kernelParams = [ "plymouth.ignore-serial-consoles" "plymouth.force-scale=1" ];
     };
     installed = encryptedDisk.mkInstalledNode {
       # Test only: from the moment the start screen starts, record systemd's boot progress the
@@ -39,6 +42,55 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
+    import base64
+    import subprocess
+    import tempfile
+
+    def start_mark(ppm):
+        magic, size, maximum, pixels = ppm.split(b"\n", 3)
+        width, height = map(int, size.split())
+        assert magic == b"P6" and maximum == b"255" and len(pixels) == width * height * 3
+
+        def count_colour(x, y, w, h, rgb):
+            count = 0
+            for row in range(y, y + h):
+                for col in range(x, x + w):
+                    offset = 3 * (row * width + col)
+                    if all(abs(pixels[offset + k] - rgb[k]) <= 8 for k in range(3)):
+                        count += 1
+            return count
+
+        # wros.script lays out four 48 px tiles centered 80 px above the screen center.
+        tile = 48
+        x, y = width // 2 - 2 * tile, height // 2 - 80 - tile // 2
+        inks = [(0x4a, 0x76, 0xf8), (0x4a, 0xf8, 0x63), (0xf8, 0xba, 0x4a), (0xf8, 0x4a, 0x84)]
+        tiles = [count_colour(x + i * tile, y, tile, tile, ink) for i, ink in enumerate(inks)]
+        # The inset excludes the outline. Most of it is blue once W fills, even around the glyph.
+        w_fill = count_colour(x + 10, y + 10, 28, 28, inks[0])
+        # The password callback draws its label here in the default palette's text colour.
+        prompt = count_colour(width // 2 - 100, height // 2 - 20, 200, 30, (0xde, 0xdc, 0xd4))
+        return tiles, w_fill, prompt
+
+    def capture_start_frame(name, *, locked):
+        # Capture the matching frame before the handoff to greetd. The QEMU monitor also
+        # carries keys, so only start polling after sending them has finished.
+        with tempfile.TemporaryDirectory() as tmp:
+            ppm = Path(tmp) / "frame.ppm"
+            deadline = time.monotonic() + 15
+            while True:
+                plymouth.send_monitor_command(f"screendump {ppm}")
+                tiles, w_fill, prompt = start_mark(ppm.read_bytes())
+                w_is_filled = w_fill >= 28 * 28 // 2
+                prompt_is_visible = prompt >= 20
+                matched = min(tiles) >= 40 and w_is_filled != locked and prompt_is_visible == locked
+                if matched or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+            png = plymouth.out_dir / f"{name}.png"
+            with png.open("wb") as shot:
+                subprocess.run(["pnmtopng", str(ppm)], stdout=shot, check=True)
+        print(f"START-FRAME {png.name} {base64.b64encode(png.read_bytes()).decode()}")
+        assert matched, f"{name}: tile pixels {tiles}, blue W interior {w_fill}, prompt pixels {prompt}"
 
     # 1. Build the encrypted disk with wros-install-core using Colemak layout
     disk_img = build_encrypted_disk(
@@ -235,14 +287,7 @@ pkgs.testers.runNixOSTest {
         drain_console(plymouth)
         plymouth.start(allow_reboot=True)
         wait_for_plymouth_prompt(plymouth, serial_log=serial_log)
-        plymouth.screenshot("plymouth-unlock")
-
-        def show(name):
-            # The start-up mark (#178), printed for review: the log is what CI keeps.
-            import base64, os
-            with open(os.path.join(plymouth.out_dir, f"{name}.png"), "rb") as shot:
-                print(f"START-FRAME {name}.png {base64.b64encode(shot.read()).decode()}")
-        show("plymouth-unlock")
+        capture_start_frame("plymouth-unlock", locked=True)
         screen_text = plymouth.get_screen_text()
         print(f"plymouth unlock screen text: {screen_text!r}")
 
@@ -255,11 +300,8 @@ pkgs.testers.runNixOSTest {
 
         # Now send the right passphrase and confirm boot reaches greetd.
         plymouth.send_chars(ply_pass)
-        plymouth.send_key("ret")
-        # One picture once the passphrase has gone in (a burst of screendumps once lost an Enter).
-        time.sleep(2)
-        plymouth.screenshot("plymouth-opening")
-        show("plymouth-opening")
+        plymouth.send_key("ret", delay=0.15)
+        capture_start_frame("plymouth-opening", locked=False)
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
         serial_log.extend(drain_console(plymouth))

@@ -72,37 +72,50 @@ pkgs.testers.runNixOSTest {
     live.wait_until_tty_matches("1", "Start encrypted WrOS installer")
     choose(live, r"Start encrypted WrOS installer")
     live.send_key("ret")
-    live.wait_until_succeeds("pgrep -u _wros-installer wros-installer")
-    live.wait_until_succeeds("[ $(fgconsole) = 7 ]")
-    live.wait_until_tty_matches("7", "WrOS . Install")  # /dev/vcs holds a glyph code for the middle dot
-    live.wait_until_tty_matches("7", "Keyboard layout")
+    live.wait_until_succeeds("pgrep -u _wros-installer -x sway", timeout=60)
+    live.wait_until_succeeds("pgrep -u _wros-installer -x wros-installer", timeout=60)
+    live.wait_until_succeeds("[ $(fgconsole) = 7 ]", timeout=30)
+    live.wait_until_succeeds("test -f /run/wros-installer/frontend/ready", timeout=30)
 
-    # 3. Step through installer questions to the final disk-erase confirmation
+    def wait_installer_step(step):
+        live.wait_until_succeeds(
+            f"journalctl -b --no-pager --grep 'wros-installer-backend: asking step {step}$'",
+            timeout=60,
+        )
+        # As in wayland-live, let the frontend receive GO, drain typeahead and draw.
+        time.sleep(0.8)
+
+    # Step through the Wayland installer's questions to the final disk-erase confirmation.
     # Step 1: Keyboard layout (default qwerty)
+    wait_installer_step("keyboard-layout")
+    live.screenshot("installer-keyboard-layout")
     live.send_key("ret")
-    live.wait_until_tty_matches("7", "Appliance hostname")
+    wait_installer_step("hostname")
     # Step 2: Hostname (default wros)
     live.send_key("ret")
-    live.wait_until_tty_matches("7", "Writer display name")
+    wait_installer_step("display-name")
     # Step 3: Full name (default Writer)
     live.send_key("ret")
-    live.wait_until_tty_matches("7", "Writer account username")
+    wait_installer_step("username")
     # Step 4: Username (default writer)
     live.send_key("ret")
-    live.wait_until_tty_matches("7", "Writer account password")
+    wait_installer_step("user-password")
     # Step 5: Writer password
     live.send_chars("writer-live-password\n")
-    live.wait_until_tty_matches("7", "Disk encryption passphrase")
+    wait_installer_step("disk-passphrase")
     # Step 6: LUKS passphrase
     live.send_chars("luks-live-passphrase\n")
-    live.wait_until_tty_matches("7", "Erase /dev/vdb and install encrypted WrOS")
+    wait_installer_step("confirm-erase")
 
     # 4. Verify confirmation defaults to "No" (staying in the live session) and pressing Enter
     #    cancels without writing to /dev/vdb and returns cleanly to grimoire on tty1 (T7).
-    confirm_screen = live.get_tty_text("7")
-    assert "▸ No" in confirm_screen or "No" in confirm_screen, confirm_screen
+    live.screenshot("installer-confirm-erase")
     live.send_key("ret")
 
+    live.wait_until_succeeds(
+        "journalctl -b --no-pager --grep 'wros-installer-backend: cancelled at confirm-erase$'",
+        timeout=30,
+    )
     live.wait_until_succeeds("[ $(fgconsole) = 1 ]")
     live.wait_until_fails("pgrep -x wros-installer")
     live.succeed("pgrep -u wros-live grimoire")
