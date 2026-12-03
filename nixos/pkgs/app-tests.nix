@@ -64,7 +64,8 @@ in
       pkgs.pkg-config
       pkgs.wayland
       pkgs.wayland-scanner
-      pkgs.sway
+      # Headless sway without the dbus-run-session wrapper (no session bus in the sandbox).
+      pkgs.sway-unwrapped
       pkgs.foot
       pkgs.libreoffice
       pkgs.poppler-utils

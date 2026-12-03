@@ -214,10 +214,11 @@ let
   # development build), so that one path stays the uninstalled default.
   rust-driven-suite = mkRustSuite {
     pname = "wros-rust-driven-suite";
-    extraNativeBuildInputs = [ pkgs.sway pkgs.mesa ];
+    extraNativeBuildInputs = [ pkgs.sway-unwrapped pkgs.mesa ];
     pathEnv = paths.rustPathEnv // { WROS_PATH_HELPER_UPDATE = "/usr/libexec/wros-update"; };
     commands = ''
-      export WROS_TEST_SWAY="${pkgs.sway}/bin/sway"
+      # sway-unwrapped: the wrapped sway starts dbus-run-session, which the sandbox lacks.
+      export WROS_TEST_SWAY="${pkgs.sway-unwrapped}/bin/sway"
       # As the shipped grimoire (postFixup above): the colour worker starts with a clean
       # environment, so the dlopened Wayland/GL libraries come from the binary's own search path.
       export RUSTFLAGS="-C link-arg=-Wl,-rpath,${wgpuRuntimeLibs}"

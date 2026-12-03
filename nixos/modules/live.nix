@@ -111,8 +111,9 @@ in
       isoImage.prependToMenuLabel = lib.mkForce "";
       isoImage.appendToMenuLabel = lib.mkForce "";
       boot.kernelParams = [ "systemd.unit=wros-live-rescue.target" ];
-      wros.boot.plymouth.enable = false;
-      wros.wayland.enable = false;
+      # Rescue stays in text whatever the live default or a test sets.
+      wros.boot.plymouth.enable = lib.mkForce false;
+      wros.wayland.enable = lib.mkForce false;
 
       systemd.services.greetd.enable = false;
       systemd.services.wros-live-session.enable = false;
