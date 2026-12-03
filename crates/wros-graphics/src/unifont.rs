@@ -118,7 +118,10 @@ pub fn glyph(c: char) -> Option<Glyph> {
 
 /// The raster backend `SoftBackend<Unifont>` draws cells with.
 #[derive(Default)]
-pub struct Unifont;
+pub struct Unifont {
+    #[cfg(feature = "writing-bar")]
+    pub(crate) writing_bar: bool,
+}
 
 fn rgb(colour: Color, foreground: bool) -> [u8; 3] {
     match colour {
@@ -223,6 +226,17 @@ impl RasterBackend for Unifont {
             usize::from(yik) * char_height,
         );
         let span = (char_width * cells).min(pixmap.width().saturating_sub(left));
+        #[cfg(feature = "writing-bar")]
+        if self.writing_bar
+            && let Some(clock) = crate::clock::ClockCell::decode(symbol)
+        {
+            for y in 0..char_height {
+                for x in 0..span {
+                    pixmap.put_pixel(left + x, top + y, clock.pixel(x, y).unwrap_or(bg));
+                }
+            }
+            return;
+        }
         let ink = ink(symbol, span);
         let lit = lit_tile_side(symbol);
         let bold = m.contains(Modifier::BOLD);

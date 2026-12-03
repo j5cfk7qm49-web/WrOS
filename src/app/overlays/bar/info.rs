@@ -4,14 +4,15 @@
     clippy::cast_possible_wrap
 )]
 
+use super::colours::{BLACK, BarColours, Rgb, WHITE, colour, mix, rgb};
 use super::top::ranked_marks;
-use super::{App, DeskView, Theme, fit_text, paint_band};
-use crate::gauges::{self, Gauges, Item};
+use super::{App, DeskView, Overlay, Theme, bar_band, fit_text, hit, paint_band};
+use crate::gauges::{self, BarStyle, Gauges, Item};
 use crate::geometry::to_u16;
 use crate::ui::{info_separator, thousands};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{StatefulWidget, Widget};
 use std::time::{Instant, SystemTime};
@@ -20,7 +21,12 @@ pub(crate) struct InfoBar<'a> {
     text: String,
     items: Vec<(Item, String)>,
     gauges: Gauges,
-    console: bool,
+    style: BarStyle,
+    colours: Option<BarColours>,
+    pointer: Option<(u16, u16)>,
+    control: Option<gauges::Widget>,
+    #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+    clock: Option<crate::app::wros::bar_clock::Face>,
     theme: &'a Theme,
 }
 
@@ -31,63 +37,197 @@ impl<'a> InfoBar<'a> {
             .light_flash
             .is_some_and(|at| now.saturating_duration_since(at) < gauges::LIGHT_SHOWN);
         let gauges = app.deck.gauges;
-        let console = app.linux_console;
+        let colours = bar_band(theme, app.linux_console)
+            .and_then(rgb)
+            .map(|bar| BarColours::new(theme, bar));
+        let style = if colours.is_none() {
+            BarStyle::Console {
+                cue: app.console_bar_cue,
+            }
+        } else if app.tile_glyphs {
+            BarStyle::Native
+        } else {
+            BarStyle::Symbols
+        };
+        let control = match app.overlay {
+            Overlay::Bar { control, .. } => control,
+            _ => None,
+        };
         Self {
             text: info_section(app),
-            items: gauges.items(false, console, light, &app.deck.clock),
+            items: gauges.items(false, style.console(), light, &app.deck.clock),
+            style,
+            colours,
             gauges,
-            console,
+            pointer: if matches!(app.overlay, Overlay::None | Overlay::Bar { .. }) {
+                app.bar_pointer
+            } else {
+                None
+            },
+            control,
+            #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+            clock: app.deck.bar_clock.face,
             theme,
         }
     }
+
+    fn cap(
+        &self,
+        item: Item,
+        value: &str,
+        colours: &BarColours,
+        lit: bool,
+        rect: Rect,
+        buf: &mut Buffer,
+    ) {
+        let Some(control) = item.widget() else { return };
+        let ink = colours.controls[control.colour_slot()];
+        let mut icon_cap = colours.icon_cap;
+        let mut value_cap = colours.value_cap;
+        let mut icon = ink;
+        let mut text = colours.value_ink(self.theme.text);
+        let mut cue = mix(value_cap, rgb(self.theme.text).unwrap_or(text), 0.55);
+
+        let low = item == Item::Battery && self.gauges.low_battery();
+        if low {
+            value_cap = rgb(self.theme.warn).unwrap_or([185, 35, 30]);
+            icon_cap = mix(value_cap, BLACK, 0.25);
+            (icon, text, cue) = (WHITE, WHITE, WHITE);
+        } else if lit {
+            value_cap = ink;
+            icon_cap = mix(ink, BLACK, 0.22);
+            let dark = colours.hover_ink(ink);
+            (icon, text, cue) = (dark, dark, dark);
+        }
+        let mut text_style = cap_style(text, value_cap);
+        let mut cue_style = cap_style(cue, value_cap);
+        if low && lit {
+            // Keep the warning colours, with the same underline for hover and keyboard focus.
+            text_style = text_style.add_modifier(Modifier::UNDERLINED);
+            cue_style = cue_style.add_modifier(Modifier::UNDERLINED);
+        }
+
+        let icon_style = cap_style(icon, icon_cap);
+        let mut spans = vec![Span::styled("▐", cap_style(icon_cap, colours.bar))];
+        let native = matches!(self.style, BarStyle::Native);
+        let native_clock = native && item == Item::Clock;
+        if native_clock {
+            // Also gives a readable cell to TestBackend when there is no rasterizer.
+            spans.push(Span::styled("◷ ", icon_style));
+        } else if native {
+            if let Some(pair) = self.gauges.level_icon(item) {
+                spans.push(Span::styled(String::from_iter(pair), icon_style));
+            }
+        } else {
+            let symbol = self.gauges.symbol(item);
+            if let (Item::Wifi, Some(gauges::Wifi::Signal { thirds, .. }), false) =
+                (item, self.gauges.wifi, lit)
+            {
+                spans.extend(symbol.chars().enumerate().map(|(i, ch)| {
+                    let style = if i < usize::from(thirds) {
+                        icon_style
+                    } else {
+                        icon_style.fg(self.theme.dim)
+                    };
+                    Span::styled(ch.to_string(), style)
+                }));
+            } else {
+                spans.push(Span::styled(symbol, icon_style));
+            }
+        }
+        spans.extend([
+            Span::styled(" ", icon_style),
+            Span::styled("▌", cap_style(icon_cap, value_cap)),
+            Span::styled(value, text_style),
+            Span::styled(" ", cap_style(text, value_cap)),
+            Span::styled("▴", cue_style),
+            Span::styled("▌", cap_style(value_cap, colours.bar)),
+        ]);
+        Line::from(spans).render(rect, buf);
+
+        #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+        if native_clock && let Some(face) = self.clock {
+            let [moon, _, sun, _] = colours.controls;
+            let (hours, seconds) = if face.hour < 12 {
+                (sun, moon)
+            } else {
+                (moon, sun)
+            };
+            let quarter = if colours.light {
+                [0x14; 3]
+            } else {
+                [0xf2, 0xef, 0xe6]
+            };
+            let inks = if lit {
+                [icon; 4]
+            } else {
+                [hours, seconds, quarter, colours.icon_ink(face.sky)]
+            };
+            let [left, right] =
+                wros_graphics::clock::symbols(face.hour, face.minute, face.second, inks);
+            buf[(rect.x + 1, rect.y)].set_symbol(&left);
+            buf[(rect.x + 2, rect.y)].set_symbol(&right);
+        }
+    }
+}
+
+fn cap_style(ink: Rgb, ground: Rgb) -> Style {
+    Style::default().fg(colour(ink)).bg(colour(ground))
 }
 
 impl StatefulWidget for InfoBar<'_> {
     type State = Vec<(Rect, gauges::Widget)>;
 
-    fn render(self, area: Rect, buf: &mut Buffer, hits: &mut Self::State) {
+    fn render(mut self, area: Rect, buf: &mut Buffer, hits: &mut Self::State) {
         if area.is_empty() {
             return;
         }
         let t = self.theme;
-        let console = self.console;
+        let console = self.style.console();
         let width = usize::from(area.width);
         let text_width = Span::raw(self.text.as_str()).width();
         let reserved = text_width.min(width / 2);
-        let items = gauges::fit(self.items, width.saturating_sub(reserved + 1));
-        let gauge_width: usize = items.iter().map(|(_, s)| gauges::item_width(s)).sum();
-        let left = fit_text(&self.text, width.saturating_sub(gauge_width + 1), console);
+        let items = gauges::fit(
+            std::mem::take(&mut self.items),
+            width.saturating_sub(reserved + 1),
+            self.style,
+            self.gauges,
+        );
+        let item_width = |item, text: &str| gauges::item_width(item, text, self.style, self.gauges);
+        let gauge_width: usize = items
+            .iter()
+            .map(|(item, text)| item_width(*item, text))
+            .sum();
+        let left = fit_text(&self.text, width.saturating_sub(gauge_width + 2), console);
         Line::styled(format!(" {left}"), Style::default().fg(t.text)).render(area, buf);
 
         let mut x = area.right() - to_u16(gauge_width);
-        let dim = Style::default().fg(t.dim);
+        let focused = self
+            .control
+            .filter(|&control| items.iter().any(|(item, _)| item.widget() == Some(control)));
         for (item, text) in items {
-            let width = to_u16(gauges::item_width(&text) - 2);
-            let rect = Rect::new(x + 1, area.y, width, 1);
-            if let Some(widget) = item.widget() {
-                hits.push((rect, widget));
-            }
-            x += width + 2;
-            let line = match (item, self.gauges.wifi) {
-                (Item::Wifi, Some(gauges::Wifi::Bars(n))) if !console => Line::from(
-                    text.chars()
-                        .enumerate()
-                        .map(|(i, c)| {
-                            let style = if i < usize::from(n) {
-                                Style::default().fg(t.text)
-                            } else {
-                                dim
-                            };
-                            Span::styled(c.to_string(), style)
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-                (Item::Battery, _) if self.gauges.low_battery() => {
-                    Line::styled(text, Style::default().fg(t.warn))
-                }
-                _ => Line::styled(text, dim),
+            let width = to_u16(item_width(item, &text));
+            let rect = Rect::new(x, area.y, width - 1, 1);
+            x += width;
+            let Some(control) = item.widget() else {
+                Line::styled(text, Style::default().fg(t.dim)).render(rect, buf);
+                continue;
             };
-            line.render(rect, buf);
+            hits.push((rect, control));
+            let lit = focused.map_or_else(
+                || self.pointer.is_some_and(|(x, y)| hit(rect, x, y)),
+                |focus| focus == control,
+            );
+            if let Some(colours) = &self.colours {
+                self.cap(item, &text, colours, lit, rect, buf);
+            } else {
+                let mut style = Style::default().fg(t.text);
+                if lit {
+                    style = style.add_modifier(Modifier::REVERSED);
+                }
+                Line::styled(format!("[{text}{}]", self.style.console_cue()), style)
+                    .render(rect, buf);
+            }
         }
         paint_band(buf, area, t, console);
     }

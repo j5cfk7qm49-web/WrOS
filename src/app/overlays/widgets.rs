@@ -60,7 +60,7 @@ fn rows(app: &App, kind: Widget, t: &Theme) -> Vec<Row> {
         Widget::Wifi => {
             let networks = app.deck.shell.wifi_networks.as_deref();
             let on = gauges.wifi_radio.unwrap_or_else(|| {
-                matches!(gauges.wifi, Some(Wifi::Bars(_) | Wifi::Connected))
+                matches!(gauges.wifi, Some(Wifi::Signal { .. } | Wifi::Connected))
                     || networks.is_some_and(|networks| !networks.is_empty())
             });
             let mut rows: Vec<_> = networks

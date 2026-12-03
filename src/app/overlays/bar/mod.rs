@@ -11,10 +11,12 @@
 use super::*;
 use crate::app::outline::DeskView;
 use crate::app::shell::Category;
+use crate::gauges::Widget as Control;
 use crate::palette::{Side, Title};
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
+mod colours;
 mod dropdown;
 mod info;
 pub(super) mod panel;
@@ -521,6 +523,7 @@ impl App {
         self.overlay = Overlay::Bar {
             title,
             tile: None,
+            control: None,
             open,
             sel: 0,
             side: None,
@@ -544,6 +547,7 @@ impl App {
         self.overlay = Overlay::Bar {
             title,
             tile: None,
+            control: None,
             open: true,
             sel,
             side: Some((side, 0)),
@@ -554,6 +558,7 @@ impl App {
         self.overlay = Overlay::Bar {
             title: Title::File,
             tile: Some(view),
+            control: None,
             open: false,
             sel: 0,
             side: None,
@@ -563,6 +568,17 @@ impl App {
     fn activate_bar_tile(&mut self, view: DeskView) {
         self.close_bar();
         self.switch_desk_view(view);
+    }
+
+    fn select_bar_control(&mut self, control: Control) {
+        self.overlay = Overlay::Bar {
+            title: Title::Power,
+            tile: None,
+            control: Some(control),
+            open: false,
+            sel: 0,
+            side: None,
+        };
     }
 
     pub fn close_bar(&mut self) {
@@ -607,6 +623,23 @@ impl App {
     /// The highlighted row's line of explanation (or why it's dim) and its
     /// help topic: the status line shows it while a menu is open.
     pub fn bar_description(&self) -> Option<(String, &'static str)> {
+        if let Overlay::Bar {
+            control: Some(control),
+            ..
+        } = self.overlay
+            && self
+                .widget_hits()
+                .iter()
+                .any(|&(_, shown)| shown == control)
+        {
+            let says = match control {
+                Control::Wifi => "See Wi-Fi networks or turn Wi-Fi on or off.",
+                Control::Sound => "Adjust sound volume, mute or control playback.",
+                Control::Battery => "See battery charge or adjust brightness.",
+                Control::Clock => "See the date and month calendar.",
+            };
+            return Some((says.into(), "getting-started"));
+        }
         let row = self.bar_highlight()?;
         let (says, topic) = super::menu::about_row(&row.action, &self.project.meta.part_noun());
         Some((row.dim.map_or(says, str::to_string), topic))
@@ -616,6 +649,7 @@ impl App {
         let Overlay::Bar {
             title,
             tile,
+            control,
             open,
             sel,
             side,
@@ -636,6 +670,52 @@ impl App {
                 == Some(format!("F{n}"))
         {
             self.close_bar();
+            return;
+        }
+        if let Some(control) = control {
+            match key {
+                Key::Left => {
+                    if let Some(&(_, previous)) = self
+                        .widget_hits()
+                        .iter()
+                        .rfind(|&&(_, shown)| shown < control)
+                    {
+                        self.select_bar_control(previous);
+                    } else {
+                        self.open_bar(Some(Title::Power), false);
+                    }
+                }
+                Key::Right => {
+                    if let Some(&(_, next)) = self
+                        .widget_hits()
+                        .iter()
+                        .find(|&&(_, shown)| shown > control)
+                    {
+                        self.select_bar_control(next);
+                    }
+                }
+                Key::Enter | Key::Char(' ')
+                    if self
+                        .widget_hits()
+                        .iter()
+                        .any(|&(_, shown)| shown == control) =>
+                {
+                    self.open_widget(control);
+                }
+                Key::Esc => self.close_bar(),
+                Key::Char(c) => {
+                    if let Some(title) = Title::for_letter(c) {
+                        self.open_bar(Some(title), true);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if title == Title::Power && key == Key::Right {
+            if let Some(&(_, first)) = self.widget_hits().first() {
+                self.select_bar_control(first);
+            }
             return;
         }
         if let Some(view) = tile {
@@ -769,6 +849,12 @@ impl App {
     /// A click while the bar is showing. A tile switches views, a title toggles
     /// its menu, a row runs, and a click elsewhere closes an open menu.
     pub fn bar_click(&mut self, x: u16, y: u16) -> bool {
+        if matches!(self.overlay, Overlay::None | Overlay::Bar { .. })
+            && let Some(&(_, kind)) = self.widget_hits().iter().find(|&&(r, _)| hit(r, x, y))
+        {
+            self.open_widget(kind);
+            return true;
+        }
         let hit = self
             .bar_hits
             .borrow()
@@ -829,6 +915,7 @@ impl App {
     /// The pointer moving with a menu open: across the titles switches menus,
     /// over a row highlights it.
     pub fn bar_hover(&mut self, x: u16, y: u16) {
+        self.bar_pointer = Some((x, y));
         let Overlay::Bar {
             title,
             open: true,

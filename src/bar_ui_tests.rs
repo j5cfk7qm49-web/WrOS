@@ -386,6 +386,7 @@ fn esc_lights_the_bar_on_file_without_opening_it_and_esc_closes_it() {
         Overlay::Bar {
             title: Title::File,
             tile: None,
+            control: None,
             open: false,
             sel: 0,
             side: None
@@ -467,6 +468,122 @@ fn f10_opens_and_closes_the_bar() {
     assert!(d.menu_open());
     d.key(KeyCode::F(10));
     assert_eq!(d.app.overlay, Overlay::None);
+}
+
+#[test]
+fn power_leads_to_each_bottom_control_and_never_wraps_to_file() {
+    use crate::gauges::Widget;
+    let mut d = widget_desk("keyboard-keycaps");
+    d.app.deck.shell.wifi_networks = Some(Vec::new());
+    let controls = [Widget::Wifi, Widget::Sound, Widget::Battery, Widget::Clock];
+    let selected = |d: &Desk| match d.app.overlay {
+        Overlay::Bar { control, .. } => control,
+        _ => None,
+    };
+
+    for open in [false, true] {
+        d.app
+            .open_bar(Some(if open { Title::Help } else { Title::Power }), false);
+        if open {
+            d.key(KeyCode::Right);
+            assert!(matches!(
+                d.app.overlay,
+                Overlay::Bar {
+                    title: Title::Power,
+                    open: true,
+                    ..
+                }
+            ));
+        }
+        for control in controls {
+            d.key(KeyCode::Right);
+            assert_eq!(selected(&d), Some(control));
+            assert!(matches!(d.app.overlay, Overlay::Bar { open: false, .. }));
+            let text = d.app.bar_description().unwrap().0;
+            assert!(d.status().contains(&text), "{}", d.status());
+        }
+        d.key(KeyCode::Right);
+        assert_eq!(selected(&d), Some(Widget::Clock));
+        for control in controls[..3].iter().rev() {
+            d.key(KeyCode::Left);
+            assert_eq!(selected(&d), Some(*control));
+        }
+        d.key(KeyCode::Left);
+        assert!(matches!(
+            d.app.overlay,
+            Overlay::Bar {
+                title: Title::Power,
+                control: None,
+                open: false,
+                ..
+            }
+        ));
+        d.key(KeyCode::Esc);
+        assert_eq!(d.app.overlay, Overlay::None);
+    }
+    for (i, control) in controls.into_iter().enumerate() {
+        d.app.open_bar(Some(Title::Power), false);
+        for _ in 0..=i {
+            d.key(KeyCode::Right);
+        }
+        d.key(KeyCode::Enter);
+        assert!(matches!(d.app.overlay, Overlay::Widget { kind, .. } if kind == control));
+        d.key(KeyCode::Esc);
+    }
+    d.app.open_bar(Some(Title::Power), false);
+    d.key(KeyCode::Right);
+    d.key(KeyCode::Char(' '));
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Widget {
+            kind: Widget::Wifi,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn bottom_bar_keyboard_uses_the_shown_caps_and_the_same_highlight_as_hover() {
+    use crate::gauges::Widget;
+    let mut d = Desk::open(book("narrow-keyboard-keycaps", true), 29, 24);
+    d.app.deck.gauges = crate::gauges::Gauges {
+        battery: Some(76),
+        volume: Some(70),
+        wifi: Some(crate::gauges::Wifi::from_link(40.0)),
+        ..Default::default()
+    };
+    d.app.deck.clock = "14:07".into();
+    d.app.tile_glyphs = true;
+    d.draw();
+    let hits = d.app.widget_hits().to_vec();
+    assert!(!hits.is_empty());
+    assert!(!hits.iter().any(|&(_, shown)| shown == Widget::Clock));
+    let first = hits[0].0;
+    d.app.bar_hover(first.x, first.y);
+    d.draw();
+    let hovered = d.term.backend().buffer().clone();
+    d.app.bar_hover(0, 0);
+    d.app.open_bar(Some(Title::Power), false);
+    for (_, widget) in hits {
+        d.key(KeyCode::Right);
+        assert!(
+            matches!(d.app.overlay, Overlay::Bar { control: Some(kind), .. } if kind == widget)
+        );
+        if widget == d.app.widget_hits()[0].1 {
+            let buf = d.term.backend().buffer();
+            for x in first.x..first.right() {
+                assert_eq!(buf[(x, first.y)], hovered[(x, first.y)]);
+            }
+        }
+    }
+    d.key(KeyCode::Right);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            control: Some(Widget::Battery),
+            ..
+        }
+    ));
 }
 
 #[test]

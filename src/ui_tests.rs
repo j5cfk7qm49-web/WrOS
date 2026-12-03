@@ -1789,17 +1789,17 @@ fn widget_click_targets() {
     d.app.deck.gauges = crate::gauges::Gauges {
         battery: Some(76),
         volume: Some(70),
-        wifi: Some(crate::gauges::Wifi::Bars(2)),
+        wifi: Some(crate::gauges::Wifi::from_link(40.0)),
         ..Default::default()
     };
     d.app.deck.clock = "14:07".into();
     d.draw();
     let info = d.info();
     let expected = [
-        ("▂▄▆", Widget::Wifi),
-        ("♪70%", Widget::Sound),
-        ("▮76%", Widget::Battery),
-        ("14:07", Widget::Clock),
+        ("▐▂▄▆ ▌ ▴▌", Widget::Wifi),
+        ("▐♪ ▌70% ▴▌", Widget::Sound),
+        ("▐▮ ▌76% ▴▌", Widget::Battery),
+        ("▐ ▌14:07 ▴▌", Widget::Clock),
     ];
     let hits: Vec<_> = expected
         .into_iter()
@@ -1824,13 +1824,228 @@ fn widget_desk(tag: &str) -> Desk {
         battery_minutes: Some(135),
         light: Some(50),
         volume: Some(70),
-        wifi: Some(crate::gauges::Wifi::Bars(2)),
+        wifi: Some(crate::gauges::Wifi::from_link(40.0)),
         wifi_radio: Some(true),
         ..Default::default()
     };
     d.app.deck.clock = "14:07".into();
     d.draw();
     d
+}
+
+#[test]
+fn native_bar_keycaps_draw_their_edges_padding_values_and_states() {
+    use crate::gauges::Widget;
+    use ratatui::style::Color;
+
+    let mut d = widget_desk("native-keycaps");
+    d.app.tile_glyphs = true;
+    d.draw();
+    let band = d.app.theme.border;
+    let value = Color::Rgb(100, 100, 111);
+    let icon = Color::Rgb(46, 46, 55);
+    let buf = d.term.backend().buffer();
+    for (&(rect, kind), (glyphs, text)) in d.app.widget_hits().iter().zip([
+        ("\u{E148}\u{E149}", ""),
+        ("\u{E168}\u{E169}", "70%"),
+        ("\u{E15A}\u{E15B}", "76%"),
+        ("◷ ", "14:07"),
+    ]) {
+        let cell = |offset| &buf[(rect.x + offset, rect.y)];
+        let end = rect.width - 1;
+        assert_eq!(
+            (cell(0).symbol(), cell(0).fg, cell(0).bg),
+            ("▐", icon, band),
+            "{kind:?}"
+        );
+        for (offset, glyph) in [
+            (1, &glyphs.chars().next().unwrap().to_string()),
+            (2, &glyphs.chars().nth(1).unwrap().to_string()),
+        ] {
+            assert_eq!(
+                (cell(offset).symbol(), cell(offset).bg),
+                (glyph.as_str(), icon)
+            );
+        }
+        assert_eq!((cell(3).symbol(), cell(3).bg), (" ", icon));
+        assert_eq!(
+            (cell(4).symbol(), cell(4).fg, cell(4).bg),
+            ("▌", icon, value)
+        );
+        for (offset, ch) in (5..).zip(text.chars().chain([' ', '▴'])) {
+            assert_eq!(cell(offset).symbol(), ch.to_string());
+            assert_eq!(cell(offset).bg, value);
+        }
+        assert_eq!(
+            (cell(end).symbol(), cell(end).fg, cell(end).bg),
+            ("▌", value, band)
+        );
+        assert_eq!((cell(end + 1).symbol(), cell(end + 1).bg), (" ", band));
+    }
+
+    let wifi = d.app.widget_hits()[0].0;
+    let sound = d.app.widget_hits()[1].0;
+    let battery = d.app.widget_hits()[2].0;
+    let sound_ink = buf[(sound.x + 1, sound.y)].fg;
+    d.app.bar_hover(sound.x + 1, sound.y);
+    d.draw();
+    let hover = d.term.backend().buffer();
+    assert_eq!(hover[(sound.x + 5, sound.y)].bg, sound_ink);
+    assert_eq!(
+        hover[(sound.x + 1, sound.y)].fg,
+        hover[(sound.x + 5, sound.y)].fg
+    );
+    assert_eq!(
+        hover[(sound.right() - 2, sound.y)].fg,
+        hover[(sound.x + 5, sound.y)].fg
+    );
+
+    d.app.bar_hover(0, 0);
+    d.app.deck.gauges.battery = Some(12);
+    d.draw();
+    let low = d.term.backend().buffer();
+    assert_eq!(low[(battery.x + 5, battery.y)].bg, d.app.theme.warn);
+    assert_eq!(
+        low[(battery.x + 1, battery.y)].fg,
+        Color::Rgb(255, 255, 255)
+    );
+    assert_eq!(
+        low[(battery.x + 5, battery.y)].fg,
+        Color::Rgb(255, 255, 255)
+    );
+    assert_eq!(
+        low[(battery.right() - 2, battery.y)].fg,
+        Color::Rgb(255, 255, 255)
+    );
+
+    d.app.deck.gauges.charging = true;
+    d.app.deck.gauges.muted = true;
+    d.app.deck.gauges.wifi = Some(crate::gauges::Wifi::Off);
+    d.draw();
+    let buf = d.term.backend().buffer();
+    for (&(rect, kind), (expected, glyph, text)) in d.app.widget_hits().iter().zip([
+        (Widget::Wifi, "\u{E140}", " ▴"),
+        (Widget::Sound, "\u{E16A}", " ▴"),
+        (Widget::Battery, "\u{E160}", "12% ▴"),
+    ]) {
+        assert_eq!(kind, expected);
+        assert_eq!(buf[(rect.x + 1, rect.y)].symbol(), glyph);
+        assert_eq!(buf[(rect.x + 5, rect.y)].bg, value);
+        let cells: String = (rect.x + 5..rect.right() - 1)
+            .map(|x| buf[(x, rect.y)].symbol())
+            .collect();
+        assert_eq!(cells, text);
+    }
+    assert_eq!(d.app.widget_hits()[0].0.width, wifi.width);
+}
+
+#[test]
+fn console_keycaps_keep_the_words_and_reverse_only_the_lit_one() {
+    use ratatui::style::Color;
+
+    let mut d = widget_desk("console-keycaps");
+    d.app.linux_console = true;
+    d.app.deck.gauges.charging = true;
+    d.draw();
+    assert!(
+        d.info()
+            .ends_with("[Wi-Fi 2/3] [Vol 70%] [Bat 76%+] [14:07] ")
+    );
+    d.app.console_bar_cue = true;
+    d.draw();
+    let (sound, _) = d.app.widget_hits()[1];
+    d.app.bar_hover(sound.right() - 1, sound.y);
+    d.draw();
+    assert!(
+        d.info()
+            .ends_with("[Wi-Fi 2/3 ▴] [Vol 70% ▴] [Bat 76%+ ▴] [14:07 ▴] ")
+    );
+    let buf = d.term.backend().buffer();
+    for x in 0..buf.area.width {
+        let cell = &buf[(x, sound.y)];
+        assert_eq!(
+            cell.modifier.contains(Modifier::REVERSED),
+            (sound.x..sound.right()).contains(&x)
+        );
+        assert_eq!(cell.bg, Color::Reset);
+    }
+
+    d.app.linux_console = false;
+    d.app.console_bar_cue = false;
+    d.app.theme.border = Color::Blue;
+    d.draw();
+    assert!(d.info().contains("[Vol 70%] [Bat 76%+]"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", feature = "gui-drm"))]
+fn native_clock_uses_the_bar_palette_and_sky_inks() {
+    use crate::app::wros::bar_clock::Face;
+    use ratatui::style::Color;
+    use wros_graphics::clock::ClockCell;
+
+    let mut d = widget_desk("native-clock-inks");
+    d.app.tile_glyphs = true;
+    let rgb = |colour| match colour {
+        Color::Rgb(r, g, b) => [r, g, b],
+        _ => panic!("clock requires RGB"),
+    };
+    for light in [false, true] {
+        if light {
+            d.app.theme.border = Color::Rgb(222, 216, 201);
+        }
+        for (hour, minute, second) in [(9, 0, 12), (13, 10, 20)] {
+            let time = chrono::NaiveTime::from_hms_opt(hour, minute, second).unwrap();
+            d.app.deck.bar_clock.face = Some(Face::at(time, None));
+            d.app.deck.clock = time.format("%H:%M").to_string();
+            d.app.bar_hover(0, 0);
+            d.draw();
+            let [(wifi, _), _, (battery, _), (clock, _)] = d.app.widget_hits() else {
+                panic!("all controls fit")
+            };
+            let clock = *clock;
+            let buf = d.term.backend().buffer();
+            let [moon, sun] = [wifi, battery].map(|rect| rgb(buf[(rect.x + 1, rect.y)].fg));
+            let left = ClockCell::decode(buf[(clock.x + 1, clock.y)].symbol()).unwrap();
+            let right = ClockCell::decode(buf[(clock.x + 2, clock.y)].symbol()).unwrap();
+            let (hours, seconds) = if hour < 12 { (sun, moon) } else { (moon, sun) };
+            assert_eq!(right.pixel(0, 0), Some(hours));
+            assert_eq!(right.pixel(1, 1), Some(seconds));
+            assert_eq!(
+                left.pixel(7, 10),
+                Some(if light { [0x14; 3] } else { [0xf2, 0xef, 0xe6] })
+            );
+            let sky = left.pixel(7, 7).unwrap();
+            if light {
+                assert!(
+                    crate::theme::contrast(
+                        Color::Rgb(sky[0], sky[1], sky[2]),
+                        buf[(clock.x + 1, clock.y)].bg
+                    )
+                    .unwrap()
+                        >= 3.0
+                );
+            } else {
+                assert_eq!(sky, [0x2f, 0xb6, 0xff]);
+            }
+
+            d.app.bar_hover(clock.x, clock.y);
+            d.draw();
+            let buf = d.term.backend().buffer();
+            let single = rgb(buf[(clock.x + 5, clock.y)].fg);
+            let left = ClockCell::decode(buf[(clock.x + 1, clock.y)].symbol()).unwrap();
+            let right = ClockCell::decode(buf[(clock.x + 2, clock.y)].symbol()).unwrap();
+            assert_eq!(
+                [
+                    right.pixel(0, 0),
+                    right.pixel(1, 1),
+                    left.pixel(7, 10),
+                    left.pixel(7, 7)
+                ],
+                [Some(single); 4]
+            );
+        }
+    }
 }
 
 fn click_widget(d: &mut Desk, kind: crate::gauges::Widget) -> ratatui::layout::Rect {
@@ -1955,14 +2170,16 @@ fn wifi_volume_battery_and_clock_sit_at_the_right_of_the_info_bar() {
         light: Some(50),
         volume: Some(70),
         muted: false,
-        wifi: Some(crate::gauges::Wifi::Bars(2)),
+        wifi: Some(crate::gauges::Wifi::from_link(40.0)),
         ..crate::gauges::Gauges::default()
     };
     d.app.deck.clock = "14:07".into();
     d.draw();
     let status = d.info();
     assert!(
-        status.trim_end().ends_with("▂▄▆  ♪70%  ▮76%  14:07"),
+        status
+            .trim_end()
+            .ends_with("▐▂▄▆ ▌ ▴▌ ▐♪ ▌70% ▴▌ ▐▮ ▌76% ▴▌ ▐ ▌14:07 ▴▌"),
         "{status}"
     );
     assert!(!status.contains('☀'), "the light only after its key");
@@ -1989,7 +2206,7 @@ fn wifi_volume_battery_and_clock_sit_at_the_right_of_the_info_bar() {
     d.draw();
     assert!(
         d.info()
-            .contains("Wi-Fi 2/3  Vol 70%  Light 60%  Bat 76%  14:07"),
+            .contains("[Wi-Fi 2/3] [Vol 70%] Light 60% [Bat 76%] [14:07]"),
         "{}",
         d.info()
     );
@@ -2163,7 +2380,7 @@ fn narrow_screens_keep_the_message_whole_and_drop_the_clock_first() {
     d.app.deck.gauges = crate::gauges::Gauges {
         battery: Some(76),
         volume: Some(70),
-        wifi: Some(crate::gauges::Wifi::Bars(3)),
+        wifi: Some(crate::gauges::Wifi::from_link(60.0)),
         ..Default::default()
     };
     d.app.deck.clock = "14:07".into();
@@ -2237,7 +2454,7 @@ fn native_tiles_survive_opening_another_project() {
 }
 
 #[test]
-fn current_tile_is_filled_and_due_letter_is_red() {
+fn current_tile_is_filled_and_due_letter_lights_up() {
     use crate::app::outline::DeskView;
     use crate::app::overlays::BarHit;
     use grimoire_brain::bounded_store::PagedBrain;
@@ -2255,43 +2472,55 @@ fn current_tile_is_filled_and_due_letter_is_red() {
     drop(store);
 
     let mut d = Desk::open(book("tile-due", true), 170, 48);
+    d.app.tile_glyphs = true;
+    d.draw();
+    let t = &d.app.theme;
+    assert_eq!(d.term.backend().buffer()[(7, 0)].fg, t.dim);
     d.app.commonplace.set_paths(library, cache);
     d.app.switch_desk_view(DeskView::Study);
+    d.app.switch_desk_view(DeskView::Write);
+    d.app.deck.gauges.wifi = Some(crate::gauges::Wifi::from_link(40.0));
+    d.app.deck.gauges.volume = Some(70);
+    d.app.deck.gauges.battery = Some(76);
+    d.app.deck.clock = "14:07".into();
     for glyphs in [false, true] {
         d.app.switch_desk_view(DeskView::Write);
         d.app.tile_glyphs = glyphs;
         d.app.linux_console = !glyphs;
         d.draw();
         let buf = d.term.backend().buffer();
-        let theme = if glyphs {
-            d.app.theme.clone()
-        } else {
-            d.app.theme.for_console()
-        };
-        // W, the current view, is filled: the console fills its two cells, the native renderer
-        // fills the square of the lit tile glyphs with their ink.
-        for x in 1..3 {
+        let t = d.app.theme.for_console();
+        let mut study_fill = t.accent;
+        for (n, view) in DeskView::ALL.into_iter().enumerate() {
+            let x = 1 + 2 * n as u16;
+            let tile = Rect::new(x, 0, 2, 1);
+            assert!(
+                d.app
+                    .bar_hits
+                    .borrow()
+                    .contains(&(tile, BarHit::Tile(view)))
+            );
             if glyphs {
-                assert_eq!(buf[(x, 0)].fg, theme.accent);
+                let (cap, _) = d.app.widget_hits()[n];
+                assert_eq!(buf[(x, 0)].fg, buf[(cap.x + 1, cap.y)].fg);
+                assert_eq!(buf[(x + 1, 0)].fg, buf[(x, 0)].fg);
+                study_fill = buf[(x, 0)].fg;
+            } else if view == DeskView::Write {
+                assert_eq!(buf[(x, 0)].bg, t.accent);
+                assert_eq!(buf[(x + 1, 0)].bg, t.accent);
             } else {
-                assert_eq!(buf[(x, 0)].bg, theme.accent);
+                assert_eq!(
+                    buf[(x, 0)].fg,
+                    if view == DeskView::Study {
+                        t.warn
+                    } else {
+                        t.dim
+                    }
+                );
             }
         }
-        // Cards due: the whole S tile in the warning colour; r is dim.
-        assert_eq!(buf[(7, 0)].fg, theme.warn);
         if glyphs {
-            assert_eq!(buf[(8, 0)].fg, theme.warn);
-        }
-        assert_eq!(buf[(3, 0)].fg, theme.dim);
-        assert!(d.rows()[0].contains(if glyphs {
-            "\u{E126}\u{E127}│"
-        } else {
-            "S │"
-        }));
-        let hits = d.app.bar_hits.borrow().clone();
-        for (n, view) in DeskView::ALL.into_iter().enumerate() {
-            let tile = Rect::new(1 + 2 * n as u16, 0, 2, 1);
-            assert!(hits.contains(&(tile, BarHit::Tile(view))), "{view:?}");
+            assert_eq!(buf[(1, 0)].symbol(), "\u{E130}");
         }
 
         d.app.switch_desk_view(DeskView::Study);
@@ -2300,11 +2529,11 @@ fn current_tile_is_filled_and_due_letter_is_red() {
         if glyphs {
             assert_eq!(buf[(7, 0)].symbol(), "\u{E136}");
             assert_eq!(buf[(8, 0)].symbol(), "\u{E137}");
-            assert_eq!(buf[(7, 0)].fg, theme.accent);
+            assert_eq!(buf[(7, 0)].fg, study_fill);
             assert_eq!(buf[(1, 0)].symbol(), "\u{E120}");
         } else {
             for x in 7..9 {
-                assert_eq!(buf[(x, 0)].bg, theme.accent);
+                assert_eq!(buf[(x, 0)].bg, t.accent);
             }
             assert_eq!(buf[(7, 0)].fg, Color::Black);
         }

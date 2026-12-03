@@ -111,7 +111,7 @@ lto = "thin"
 # headers (libasound2-dev). Build with --no-default-features to omit it and
 # keep the other sources.
 default = ["audio", "gui-drm"]
-gui-drm = ["dep:wros-graphics", "wros-input/native", "compositor-warmth"]
+gui-drm = ["dep:wros-graphics", "wros-graphics/writing-bar", "wros-input/native", "compositor-warmth"]
 gui-wgpu = ["dep:ratatui-wgpu", "dep:wgpu", "dep:winit", "dep:futures-lite", "compositor-warmth"]
 compositor-warmth = ["dep:wayland-client", "dep:wayland-protocols-wlr"]
 pty-qa = []

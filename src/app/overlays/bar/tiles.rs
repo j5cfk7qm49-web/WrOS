@@ -4,6 +4,7 @@
     clippy::cast_possible_wrap
 )]
 
+use super::colours::{BarColours, colour, rgb};
 use super::{App, BarHit, DeskView, Theme, Title, bar_band};
 use crate::geometry::to_u16;
 use ratatui::buffer::Buffer;
@@ -82,7 +83,10 @@ impl StatefulWidget for ViewTiles<'_> {
         let (views, power_area) = self.areas(area);
         let t = self.theme;
         // On the band, give the tiles a different ground so their lines are visible.
-        let base = if bar_band(t, self.console).is_some() {
+        let colours = bar_band(t, self.console)
+            .and_then(rgb)
+            .map(|bar| BarColours::new(t, bar));
+        let base = if colours.is_some() {
             Style::default().bg(t.sel)
         } else {
             Style::default()
@@ -91,16 +95,29 @@ impl StatefulWidget for ViewTiles<'_> {
         let mut x = views.x.saturating_add(1).min(views.right());
         let shown = Self::view_count(views.width);
         // Each tile is two cells: in the native renderer a square around the letter (rc31), in text
-        // the letter and a space. The current view is filled; cards due turn the S red.
+        // the letter and a space. The current view is filled; cards due light the S.
         for (n, view) in DeskView::ALL.into_iter().take(shown).enumerate() {
             let width = 2;
             let current = view == self.current;
             let due = view == DeskView::Study && self.study_due;
-            let ink = if due { t.warn } else { t.dim };
+            let (fill, ink) =
+                colours
+                    .as_ref()
+                    .map_or((t.accent, if due { t.warn } else { t.dim }), |colours| {
+                        let fill = colour(colours.controls[n]);
+                        (
+                            fill,
+                            if view == DeskView::Study && !due {
+                                t.dim
+                            } else {
+                                fill
+                            },
+                        )
+                    });
             let selected = self.selected == Some(view);
             if self.glyphs {
                 let (pair, style) = if current {
-                    (TILES_LIT[n], base.fg(t.accent))
+                    (TILES_LIT[n], base.fg(fill))
                 } else {
                     (TILES[n], base.fg(ink))
                 };
@@ -112,7 +129,7 @@ impl StatefulWidget for ViewTiles<'_> {
                 spans.push(Span::styled(String::from_iter(pair), style));
             } else {
                 let ground = if current {
-                    Style::default().fg(Color::Black).bg(t.accent)
+                    Style::default().fg(Color::Black).bg(fill)
                 } else {
                     base.fg(ink)
                 };

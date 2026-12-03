@@ -190,6 +190,10 @@ impl App {
         self.tick_music_setup();
         let now = chrono::Local::now();
         self.deck.clock = now.format("%H:%M").to_string();
+        #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+        if self.tile_glyphs {
+            self.deck.bar_clock.tick(now);
+        }
         self.tick_timeline(Instant::now(), now);
         self.deck.backup_mark = self.read_backup_mark();
         match self.deck.shell.backup.finished.take() {

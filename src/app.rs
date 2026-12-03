@@ -275,6 +275,8 @@ pub struct App {
     pub view_hits: Vec<(Rect, Mode)>,
     /// The info bar's visible gauges and the progress bar's clickable meter.
     pub(crate) widget_hits: Vec<(Rect, crate::gauges::Widget)>,
+    pub(crate) bar_pointer: Option<(u16, u16)>,
+    pub(crate) console_bar_cue: bool,
     /// The widget panel as drawn and the index of its first visible row.
     widget_panel: std::cell::Cell<(Rect, usize)>,
     pub(crate) progress_hit: Rect,
@@ -651,11 +653,12 @@ pub enum Overlay {
         id: u64,
         buf: String,
     },
-    /// The menu bar across the top, lit on a view tile or a title. An open
+    /// The bars, lit on a view tile, a title or a bottom control. An open
     /// dropdown highlights row `sel` and can open a Tools side group beside it.
     Bar {
         title: Title,
         tile: Option<outline::DeskView>,
+        control: Option<crate::gauges::Widget>,
         open: bool,
         sel: usize,
         side: Option<(Side, usize)>,
@@ -1132,6 +1135,8 @@ impl App {
             create_hits: Vec::new(),
             view_hits: Vec::new(),
             widget_hits: Vec::new(),
+            bar_pointer: None,
+            console_bar_cue: false,
             widget_panel: std::cell::Cell::default(),
             progress_hit: Rect::default(),
             alt_menus: false,
@@ -5853,15 +5858,9 @@ impl App {
         if self.bar_click(x, y) || self.settings_click(x, y) {
             return;
         }
-        if self.overlay == Overlay::None {
-            if hit(self.progress_hit, x, y) {
-                self.run_action(Action::Progress);
-                return;
-            }
-            if let Some(&(_, kind)) = self.widget_hits().iter().find(|&&(r, _)| hit(r, x, y)) {
-                self.open_widget(kind);
-                return;
-            }
+        if self.overlay == Overlay::None && hit(self.progress_hit, x, y) {
+            self.run_action(Action::Progress);
+            return;
         }
         if self.desk_view == outline::DeskView::Outline && self.overlay == Overlay::None {
             self.commonplace.click(x, y);

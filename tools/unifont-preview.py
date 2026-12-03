@@ -29,6 +29,7 @@ BACKGROUNDS = {
     "Gruvbox Dark": "#282828",
     "Nord": "#2e3440",
     "Rainbow": "#15121f",
+    "Custom": "#fffaf0",
 }
 ANSI_NAMES = (
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "gray",
@@ -76,6 +77,11 @@ def load_glyphs():
                     int(next(source).rstrip().replace(".", "0").replace("#", "1"), 2)
                     for _ in range(CELL_HEIGHT)
                 )
+    with (FONTS.parent.parent / "crates/wros-graphics/bar-icons.hex").open(encoding="ascii") as source:
+        for line in source:
+            if not line.startswith("#"):
+                code, bits = line.split(":", 1)
+                glyphs[chr(int(code, 16))] = bytes.fromhex(bits)
     # The view tiles (rc31), as build.rs makes them: a 14x14 square in two cells around Unifont's
     # letter, raised a row, or the power symbol. E130-E139 are the lit copies.
     for n, (symbol, lift) in enumerate([("W", 1), ("r", 1), ("O", 1), ("S", 1), ("\ue114", 0)]):
@@ -332,6 +338,7 @@ def paint(frame, glyphs):
     image = Image.new("RGB", (image_width, frame["h"] * CELL_HEIGHT))
     reset_bg = (0, 0, 0) if frame["console"] else ImageColor.getrgb(BACKGROUNDS[frame["theme"]])
     widths = frame.get("widths", {})
+    clock_icons = frame.get("clock_icons", {})
 
     def width(symbol):
         if symbol in widths:
@@ -361,7 +368,11 @@ def paint(frame, glyphs):
                 # A lit tile (wros-graphics unifont.rs): its square filled with the ink, its lines black.
                 side = (1, 8) if ord(symbol) % 2 == 0 else (0, 7)
                 image.paste(fg, (left + side[0], top + 1, left + side[1], top + 15))
-            if (fg != bg or lit) and not style & HIDDEN:
+            if symbol in clock_icons:
+                for i, pixel in enumerate(clock_icons[symbol]):
+                    if pixel is not None:
+                        image.putpixel((left + i % CELL_WIDTH, top + i // CELL_WIDTH), tuple(pixel))
+            elif (fg != bg or lit) and not style & HIDDEN:
                 ink = mask(symbol, span, style & (BOLD | ITALIC | UNDERLINE | CROSSED_OUT))
                 if ink is not None:
                     image.paste((0, 0, 0) if lit else fg, box, ink)
@@ -393,14 +404,14 @@ def main():
     (args.output / "index.html").write_text(
         "<!doctype html>\n<meta charset=utf-8>\n"
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        "<title>WrOS rc30 owner preview</title>\n"
+        "<title>WrOS owner preview</title>\n"
         "<style>\n"
         "body { background: #18181a; color: #eee; font: 16px system-ui; margin: 1.5rem; }\n"
         "main { display: grid; gap: 1rem;\n"
         "  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); }\n"
         "figure { margin: 0; } img { display: block; width: 100%; height: auto; }\n"
         "figcaption { padding-top: .35rem; }\n"
-        "</style>\n<h1>WrOS rc30 owner preview</h1>\n<main>\n"
+        "</style>\n<h1>WrOS owner preview</h1>\n<main>\n"
         + "\n".join(figures) + "\n</main>\n",
         encoding="utf-8",
     )

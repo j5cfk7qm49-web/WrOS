@@ -162,8 +162,10 @@ File › Back up now to back up the open project to its configured destinations.
 The upper bottom bar shows information about the current view. In Write, with
 the outline showing, it shows scene details or the selected word count. With
 the outline hidden, it shows the project, chapter, scene and scene words. Click
-Wi-Fi, sound, battery or the clock to open a panel. They show networks; volume
-and the playing track; charge and brightness; or the date and a month calendar.
+the Wi-Fi, sound, battery or clock keycap to open its panel. You can also press
+Esc, go Right past Power, and press Enter or Space on a keycap. The panels
+show networks, volume and the playing track, charge and brightness, or the
+date and a month calendar.
 The battery panel opens the night light or Warm screen settings. Each panel links to Settings.
 Esc or a click outside closes it. Find anything opens them by name too: Wi-Fi, Sound,
 Battery and brightness, and Date and calendar.

@@ -8,6 +8,10 @@ description = "WrOS software rendering to Linux DRM/KMS"
 [lints]
 workspace = true
 
+[features]
+# Grimoire's private-use gauge icons and multi-colour clock. Early screens omit them.
+writing-bar = []
+
 [dependencies]
 ratatui = { workspace = true }
 soft_ratatui = { version = "0.2.0", default-features = false }

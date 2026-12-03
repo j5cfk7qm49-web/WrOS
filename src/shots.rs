@@ -338,6 +338,17 @@ impl Shot {
         });
         if preview {
             frame["console"] = json!(self.app.linux_console);
+            #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+            {
+                let mut clock_icons = BTreeMap::new();
+                for &symbol in &symbols {
+                    if let Some(clock) = wros_graphics::clock::ClockCell::decode(symbol) {
+                        let pixels: Vec<_> = (0..128).map(|i| clock.pixel(i % 8, i / 8)).collect();
+                        clock_icons.insert(symbol, pixels);
+                    }
+                }
+                frame["clock_icons"] = json!(clock_icons);
+            }
             // Share Ratatui's widths for both full cells and their constituent glyphs.
             let mut widths = BTreeMap::new();
             for symbol in symbols {
@@ -426,7 +437,7 @@ fn owner_preview() {
             battery_minutes: Some(135),
             light: Some(50),
             volume: Some(70),
-            wifi: Some(Wifi::Bars(2)),
+            wifi: Some(Wifi::from_link(40.0)),
             wifi_radio: Some(true),
             ..Default::default()
         };
@@ -499,6 +510,57 @@ fn owner_preview() {
         s.draw();
         assert!(s.app.focus_mode);
         frames.push(s.preview_json("focus"));
+    }
+
+    for (theme, w, h) in [
+        ("Grimoire", 80, 24),
+        ("Grimoire", 120, 35),
+        ("Nord", 80, 24),
+        ("Nord", 120, 35),
+        ("Custom", 120, 35),
+    ] {
+        let base = if theme == "Custom" { "Grimoire" } else { theme };
+        let mut s = Shot::new("bar-preview", base, w, h, false);
+        if theme == "Custom" {
+            s.app.theme = crate::theme::from_config(
+                "name = \"Custom\"\nborder = \"#ded8c9\"\nselection = \"#d9d1bf\"\ntext = \"#302a26\"\n",
+            );
+        }
+        s.app.tile_glyphs = true;
+        s.app.commonplace.set_paths(library.clone(), cache.clone());
+        s.app.switch_desk_view(DeskView::Study);
+        s.app.switch_desk_view(DeskView::Write);
+        s.app.deck.gauges = Gauges {
+            battery: Some(76),
+            volume: Some(70),
+            wifi: Some(Wifi::from_link(40.0)),
+            ..Default::default()
+        };
+        s.app.deck.clock = "14:07".into();
+        #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+        {
+            use crate::app::wros::bar_clock::Face;
+            let time = chrono::NaiveTime::from_hms_opt(14, 7, 25).unwrap();
+            s.app.deck.bar_clock.face = Some(Face::at(time, None));
+        }
+        s.key(KeyCode::Tab, KeyModifiers::NONE);
+        s.draw();
+        frames.push(s.preview_json(&format!("bar-{w}x{h}-normal")));
+        if theme != "Custom" {
+            let &(sound, _) = s
+                .app
+                .widget_hits()
+                .iter()
+                .find(|(_, kind)| *kind == Widget::Sound)
+                .unwrap();
+            s.app.bar_hover(sound.x + 1, sound.y);
+            s.draw();
+            frames.push(s.preview_json(&format!("bar-{w}x{h}-hover")));
+            s.app.bar_hover(0, 0);
+            s.app.deck.gauges.battery = Some(12);
+            s.draw();
+            frames.push(s.preview_json(&format!("bar-{w}x{h}-low-battery")));
+        }
     }
 
     fs::write(out, format!("[{}]", frames.join(",\n"))).unwrap();
@@ -862,7 +924,7 @@ fn previews() {
         light: Some(60),
         volume: Some(55),
         muted: false,
-        wifi: Some(crate::gauges::Wifi::Bars(2)),
+        wifi: Some(crate::gauges::Wifi::from_link(40.0)),
         ..Default::default()
     };
     s.app.deck.clock = "14:07".into();

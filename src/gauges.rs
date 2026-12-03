@@ -34,12 +34,18 @@ pub enum Item {
     Clock,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Widget {
     Wifi,
     Sound,
     Battery,
     Clock,
+}
+
+impl Widget {
+    pub(crate) fn colour_slot(self) -> usize {
+        self as usize
+    }
 }
 
 impl Item {
@@ -78,7 +84,7 @@ impl Gauges {
             if console {
                 format!("Bat {b}%{plus}")
             } else {
-                format!("▮{b}%{plus}")
+                format!("{b}%")
             }
         };
         if focus {
@@ -91,28 +97,26 @@ impl Gauges {
         if let Some(wifi) = self.wifi {
             out.push((
                 Item::Wifi,
-                match (wifi, console) {
-                    (Wifi::Off, true) => "Wi-Fi off".into(),
-                    (Wifi::Bars(n), true) => format!("Wi-Fi {n}/3"),
-                    (Wifi::Connected, true) => "Wi-Fi on".into(),
-                    (Wifi::Off, false) => "⊘".into(),
-                    // Connected with no signal reported: the bars, none lit (#128).
-                    (Wifi::Bars(_) | Wifi::Connected, false) => "▂▄▆".into(),
+                if console {
+                    match wifi {
+                        Wifi::Off => "Wi-Fi off".into(),
+                        Wifi::Signal { thirds, .. } => format!("Wi-Fi {thirds}/3"),
+                        Wifi::Connected => "Wi-Fi on".into(),
+                    }
+                } else {
+                    String::new()
                 },
             ));
         }
         if self.muted {
-            out.push((
-                Item::Volume,
-                if console { "Vol muted" } else { "♪×" }.into(),
-            ));
+            out.push((Item::Volume, if console { "Vol muted" } else { "" }.into()));
         } else if let Some(v) = self.volume {
             out.push((
                 Item::Volume,
                 if console {
                     format!("Vol {v}%")
                 } else {
-                    format!("♪{v}%")
+                    format!("{v}%")
                 },
             ));
         }
@@ -136,10 +140,81 @@ impl Gauges {
     }
 }
 
-/// Keep what fits in `room` cells (each item and a gap of two): the clock goes
-/// first on a narrow screen, then volume, then Wi-Fi; the battery last.
-pub fn fit(items: Vec<(Item, String)>, room: usize) -> Vec<(Item, String)> {
-    let mut keep = items;
+/// The available font fixes the amount of room that each cap takes.
+#[derive(Clone, Copy)]
+pub(crate) enum BarStyle {
+    Console { cue: bool },
+    Symbols,
+    Native,
+}
+
+impl BarStyle {
+    pub(crate) fn console(self) -> bool {
+        matches!(self, Self::Console { .. })
+    }
+
+    pub(crate) fn icon_width(self, item: Item, gauges: Gauges) -> usize {
+        match self {
+            Self::Native => 2,
+            Self::Symbols => ratatui::text::Span::raw(gauges.symbol(item)).width(),
+            Self::Console { .. } => 0,
+        }
+    }
+
+    pub(crate) fn console_cue(self) -> &'static str {
+        if matches!(self, Self::Console { cue: true }) {
+            " ▴"
+        } else {
+            ""
+        }
+    }
+}
+
+impl Gauges {
+    pub(crate) fn symbol(self, item: Item) -> &'static str {
+        match item {
+            Item::Wifi if self.wifi == Some(Wifi::Off) => "⊘",
+            Item::Wifi => "▂▄▆",
+            Item::Volume if self.muted => "♪×",
+            Item::Volume => "♪",
+            Item::Battery => "▮",
+            _ => "",
+        }
+    }
+
+    /// Two successive private-use characters hold the left and right bitmaps
+    /// in wros-graphics/bar-icons.hex.
+    pub(crate) fn level_icon(self, item: Item) -> Option<[char; 2]> {
+        let slot = match item {
+            Item::Wifi => match self.wifi? {
+                Wifi::Off => 0,
+                Wifi::Connected => 1,
+                Wifi::Signal { quarters, .. } => 1 + u32::from(quarters),
+            },
+            Item::Battery if self.charging => 16,
+            // The mock-up rounds the only half-column tie (50%) to four columns.
+            Item::Battery => 6 + (9 * u32::from(self.battery?.min(100)) + 49) / 100,
+            Item::Volume if self.muted => 21,
+            Item::Volume => match self.volume? {
+                0 => 17,
+                1..=33 => 18,
+                34..=66 => 19,
+                _ => 20,
+            },
+            _ => return None,
+        };
+        let first = 0xE140 + 2 * slot;
+        Some([char::from_u32(first)?, char::from_u32(first + 1)?])
+    }
+}
+
+/// Keep what fits in `room` cells, including the single gap after each item.
+pub(crate) fn fit(
+    mut items: Vec<(Item, String)>,
+    room: usize,
+    style: BarStyle,
+    gauges: Gauges,
+) -> Vec<(Item, String)> {
     for drop in [
         Item::Clock,
         Item::Light,
@@ -147,16 +222,27 @@ pub fn fit(items: Vec<(Item, String)>, room: usize) -> Vec<(Item, String)> {
         Item::Wifi,
         Item::Battery,
     ] {
-        if keep.iter().map(|(_, text)| item_width(text)).sum::<usize>() <= room {
+        if items
+            .iter()
+            .map(|(item, text)| item_width(*item, text, style, gauges))
+            .sum::<usize>()
+            <= room
+        {
             break;
         }
-        keep.retain(|(item, _)| *item != drop);
+        items.retain(|(item, _)| *item != drop);
     }
-    keep
+    items
 }
 
-pub(crate) fn item_width(text: &str) -> usize {
-    ratatui::text::Span::raw(text).width() + 2
+pub(crate) fn item_width(item: Item, text: &str, style: BarStyle, gauges: Gauges) -> usize {
+    let extra = match (item, style) {
+        (Item::Light, _) => 0,
+        (_, BarStyle::Console { cue }) => 2 + 2 * usize::from(cue),
+        // Leading half block, icon, padding, join, value, padding, cue, trailing half block.
+        _ => style.icon_width(item, gauges) + 6,
+    };
+    ratatui::text::Span::raw(text).width() + extra + 1
 }
 
 /// The gauges now. Battery and light come from the kernel's status files; the
@@ -292,12 +378,12 @@ mod tests {
             light: Some(50),
             volume: Some(70),
             muted: false,
-            wifi: Some(Wifi::Bars(2)),
+            wifi: Some(Wifi::from_link(40.0)),
             ..Gauges::default()
         };
         assert_eq!(
             texts(gauges.items(false, false, false, "14:07")),
-            ["▂▄▆", "♪70%", "▮76%+", "14:07"]
+            ["", "70%", "76%", "14:07"]
         );
         assert_eq!(
             texts(gauges.items(false, true, false, "14:07")),
@@ -309,10 +395,7 @@ mod tests {
             wifi: Some(Wifi::Off),
             ..gauges
         };
-        assert_eq!(
-            texts(muted.items(false, false, false, "")),
-            ["⊘", "♪×", "▮76%"]
-        );
+        assert_eq!(texts(muted.items(false, false, false, "")), ["", "", "76%"]);
         assert!(Gauges::default().items(false, false, false, "").is_empty());
     }
 
@@ -323,11 +406,8 @@ mod tests {
             battery: Some(90),
             ..Gauges::default()
         };
-        assert_eq!(texts(gauges.items(false, false, false, "")), ["▮90%"]);
-        assert_eq!(
-            texts(gauges.items(false, false, true, "")),
-            ["☀40%", "▮90%"]
-        );
+        assert_eq!(texts(gauges.items(false, false, false, "")), ["90%"]);
+        assert_eq!(texts(gauges.items(false, false, true, "")), ["☀40%", "90%"]);
     }
 
     #[test]
@@ -335,20 +415,141 @@ mod tests {
         let gauges = Gauges {
             battery: Some(76),
             volume: Some(70),
-            wifi: Some(Wifi::Bars(3)),
+            wifi: Some(Wifi::from_link(60.0)),
             ..Gauges::default()
         };
         let all = gauges.items(false, false, false, "14:07");
-        let order =
-            |room| -> Vec<Item> { fit(all.clone(), room).into_iter().map(|(i, _)| i).collect() };
+        let order = |room| -> Vec<Item> {
+            fit(all.clone(), room, BarStyle::Native, gauges)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect()
+        };
         assert_eq!(
             order(100),
             [Item::Wifi, Item::Volume, Item::Battery, Item::Clock]
         );
-        assert_eq!(order(21), [Item::Wifi, Item::Volume, Item::Battery]);
-        assert_eq!(order(14), [Item::Wifi, Item::Battery]);
-        assert_eq!(order(8), [Item::Battery]);
+        assert_eq!(order(33), [Item::Wifi, Item::Volume, Item::Battery]);
+        assert_eq!(order(21), [Item::Wifi, Item::Battery]);
+        assert_eq!(order(12), [Item::Battery]);
         assert_eq!(order(2), Vec::<Item>::new());
+    }
+
+    #[test]
+    fn level_icons_change_at_the_gauge_boundaries() {
+        let slot = |gauges: Gauges, item| {
+            let [left, right] = gauges.level_icon(item).unwrap();
+            assert_eq!(right as u32, left as u32 + 1);
+            (left as u32 - 0xE140) / 2
+        };
+        for (link, expected) in [
+            (0.0, 0),
+            (0.01, 2),
+            (17.49, 2),
+            (17.5, 3),
+            (34.99, 3),
+            (35.0, 4),
+            (52.49, 4),
+            (52.5, 5),
+            (70.0, 5),
+        ] {
+            assert_eq!(
+                slot(
+                    Gauges {
+                        wifi: Some(Wifi::from_link(link)),
+                        ..Gauges::default()
+                    },
+                    Item::Wifi
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            slot(
+                Gauges {
+                    wifi: Some(Wifi::Connected),
+                    ..Gauges::default()
+                },
+                Item::Wifi
+            ),
+            1
+        );
+
+        for (level, cols) in [
+            (0, 0),
+            (5, 0),
+            (6, 1),
+            (12, 1),
+            (39, 4),
+            (49, 4),
+            (50, 4),
+            (51, 5),
+            (72, 6),
+            (100, 9),
+        ] {
+            assert_eq!(
+                slot(
+                    Gauges {
+                        battery: Some(level),
+                        ..Gauges::default()
+                    },
+                    Item::Battery
+                ),
+                6 + cols
+            );
+        }
+        for (cols, threshold) in (1..=9).zip([6, 17, 28, 39, 51, 62, 73, 84, 95]) {
+            for (level, expected) in [(threshold - 1, cols - 1), (threshold, cols)] {
+                let gauges = Gauges {
+                    battery: Some(level),
+                    ..Gauges::default()
+                };
+                assert_eq!(slot(gauges, Item::Battery), 6 + expected);
+            }
+        }
+        assert_eq!(
+            slot(
+                Gauges {
+                    battery: Some(72),
+                    charging: true,
+                    ..Gauges::default()
+                },
+                Item::Battery
+            ),
+            16
+        );
+
+        for (level, expected) in [
+            (0, 17),
+            (1, 18),
+            (33, 18),
+            (34, 19),
+            (66, 19),
+            (67, 20),
+            (100, 20),
+        ] {
+            assert_eq!(
+                slot(
+                    Gauges {
+                        volume: Some(level),
+                        ..Gauges::default()
+                    },
+                    Item::Volume
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            slot(
+                Gauges {
+                    volume: Some(70),
+                    muted: true,
+                    ..Gauges::default()
+                },
+                Item::Volume
+            ),
+            21
+        );
     }
 
     #[test]
@@ -372,7 +573,7 @@ mod tests {
             light: Some(50),
             ..Gauges::default()
         };
-        assert_eq!(texts(low.items(true, false, false, "14:07")), ["▮12%"]);
+        assert_eq!(texts(low.items(true, false, false, "14:07")), ["12%"]);
         assert_eq!(texts(low.items(true, true, false, "14:07")), ["Bat 12%"]);
         assert!(
             Gauges {

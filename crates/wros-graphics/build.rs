@@ -75,6 +75,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    #[cfg(feature = "writing-bar")]
+    {
+        // Each level icon is a pair of one-cell bitmaps, like the view tiles.
+        const BAR_ICONS: &str = "bar-icons.hex";
+        println!("cargo:rerun-if-changed={BAR_ICONS}");
+        for line in fs::read_to_string(BAR_ICONS)?
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            let (cp, bits) = line
+                .split_once(':')
+                .ok_or("bar icon without a code point")?;
+            assert_eq!(bits.len(), 32, "bar icon half must be one cell wide");
+            glyphs.insert(u32::from_str_radix(cp, 16)?, decode(bits)?);
+        }
+    }
+
     let mut index = Vec::with_capacity(glyphs.len() * 8);
     let mut blob = Vec::new();
     for (cp, rows) in &glyphs {

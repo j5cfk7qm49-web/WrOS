@@ -361,6 +361,7 @@ fn main() -> Result<()> {
     // once so login/splash text cannot survive in cells absent from frame one.
     terminal.clear().context("clearing the writing console")?;
     app.linux_console &= !display::graphical(&terminal);
+    app.console_bar_cue = app.linux_console && display::console_has_bar_cue();
     app.tile_glyphs = display::graphical(&terminal) && !display::windowed(&terminal);
     if session::native() && !display::graphical(&terminal) {
         app.deck.graphical_session = false;
@@ -1181,6 +1182,7 @@ fn dispatch_event(app: &mut App, ev: Event, confirm_quit: &mut bool) -> bool {
     }
 
     if matches!(ev, Event::FocusLost) {
+        app.bar_pointer = None;
         app.pause_productivity_activity();
         return false;
     }

@@ -7,8 +7,8 @@
 pub enum Wifi {
     /// No wireless interface, the radio off, or not connected.
     Off,
-    /// Connected, with one to three bars of signal.
-    Bars(u8),
+    /// Connected, with the same link quality quantized for both displays.
+    Signal { thirds: u8, quarters: u8 },
     /// Connected, but the kernel doesn't report the signal (no `/proc/net/wireless`).
     Connected,
 }
@@ -30,11 +30,25 @@ pub fn parse(text: &str) -> Wifi {
         .get(1)
         .and_then(|f| f.trim_end_matches('.').parse::<f32>().ok())
         .unwrap_or(0.0);
-    match link / FULL {
-        q if q <= 0.0 => Wifi::Off,
-        q if q < 1.0 / 3.0 => Wifi::Bars(1),
-        q if q < 2.0 / 3.0 => Wifi::Bars(2),
-        _ => Wifi::Bars(3),
+    Wifi::from_link(link)
+}
+
+impl Wifi {
+    pub(crate) fn from_link(link: f32) -> Self {
+        let quality = link / FULL;
+        if !quality.is_finite() || quality <= 0.0 {
+            return Self::Off;
+        }
+        let level = |divisions: u8| {
+            1 + (1..divisions)
+                .filter(|&step| quality >= f32::from(step) / f32::from(divisions))
+                .map(|_| 1u8)
+                .sum::<u8>()
+        };
+        Self::Signal {
+            thirds: level(3),
+            quarters: level(4),
+        }
     }
 }
 
@@ -80,10 +94,34 @@ mod tests {
                 "{HEAD} wlan0: 0000   {link}  -56.  -256        0      0      0      0     35        0\n"
             ))
         };
-        assert_eq!(at("70."), Wifi::Bars(3));
-        assert_eq!(at("54."), Wifi::Bars(3));
-        assert_eq!(at("40."), Wifi::Bars(2));
-        assert_eq!(at("12."), Wifi::Bars(1));
+        assert_eq!(
+            at("70."),
+            Wifi::Signal {
+                thirds: 3,
+                quarters: 4
+            }
+        );
+        assert_eq!(
+            at("54."),
+            Wifi::Signal {
+                thirds: 3,
+                quarters: 4
+            }
+        );
+        assert_eq!(
+            at("40."),
+            Wifi::Signal {
+                thirds: 2,
+                quarters: 3
+            }
+        );
+        assert_eq!(
+            at("12."),
+            Wifi::Signal {
+                thirds: 1,
+                quarters: 1
+            }
+        );
         assert_eq!(at("0."), Wifi::Off, "an interface that isn't connected");
     }
 

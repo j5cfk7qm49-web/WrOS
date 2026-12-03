@@ -73,7 +73,10 @@ impl TextSize {
                 unifont::CELL_HEIGHT * usize::from(rows),
             ),
             always_redraw_list: rustc_hash::FxHashSet::default(),
-            raster_backend: unifont::Unifont,
+            raster_backend: unifont::Unifont {
+                #[cfg(feature = "writing-bar")]
+                writing_bar: matches!(self, Self::Writing),
+            },
             rendered_cursor: None,
         };
         let _ = pixels.clear();
@@ -85,6 +88,8 @@ impl TextSize {
 /// The software raster every graphical screen draws into.
 pub type Pixels = soft_ratatui::SoftBackend<unifont::Unifont>;
 
+#[cfg(feature = "writing-bar")]
+pub mod clock;
 pub mod unifont;
 
 #[cfg(any(target_os = "linux", test))]

@@ -28,6 +28,9 @@ impl<'a> TopBar<'a> {
             Overlay::Bar {
                 tile: Some(view), ..
             } => (None, Some(*view)),
+            Overlay::Bar {
+                control: Some(_), ..
+            } => (None, None),
             Overlay::Bar { title, .. } => (Some(*title), None),
             Overlay::Palette {
                 under_bar: true, ..

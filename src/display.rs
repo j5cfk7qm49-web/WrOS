@@ -37,6 +37,48 @@ pub fn windowed(terminal: &Terminal) -> bool {
     terminal.backend().windowed()
 }
 
+/// The console's Unicode map says whether the small disclosure triangle can be drawn.
+pub(crate) fn console_has_bar_cue() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Pair {
+            unicode: u16,
+            font_pos: u16,
+        }
+        #[repr(C)]
+        struct Map {
+            count: u16,
+            entries: *mut Pair,
+        }
+        let Ok(tty) = std::fs::File::open("/dev/tty") else {
+            return false;
+        };
+        const GIO_UNIMAP: libc::c_ulong = 0x4B66;
+        let mut pairs = vec![
+            Pair {
+                unicode: 0,
+                font_pos: 0
+            };
+            usize::from(u16::MAX)
+        ];
+        let mut map = Map {
+            count: u16::MAX,
+            entries: pairs.as_mut_ptr(),
+        };
+        // GIO_UNIMAP fills the C descriptor and at most count entries in the supplied buffer.
+        let ok = unsafe { libc::ioctl(tty.as_raw_fd(), GIO_UNIMAP, &mut map) } == 0;
+        ok && pairs[..usize::from(map.count)]
+            .iter()
+            .any(|pair| pair.unicode == 0x25B4)
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 #[cfg(target_os = "linux")]
 pub fn start_input(terminal: &mut Terminal) -> std::io::Result<Option<wros_input::Input>> {
     if windowed(terminal) {
