@@ -157,7 +157,16 @@ pkgs.testers.runNixOSTest {
         time.sleep(0.5)
         capture_screen(live, "wayland-installer-08-progress")
 
-        live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=900)
+        # The backend then shows a last note ("Encrypted WrOS installation complete") and waits
+        # for Enter before the installer exits.
+        live.wait_until_succeeds(
+            "journalctl -b --no-pager --grep 'wros-installer-backend: installation complete$'",
+            timeout=900,
+        )
+        time.sleep(1)
+        capture_screen(live, "wayland-installer-09-complete")
+        live.send_key("ret")
+        live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=120)
         live.wait_until_fails("pgrep -u _wros-installer -x sway", timeout=60)
         live.wait_until_succeeds("test -f /run/wros-installer/outcome.json", timeout=60)
 
