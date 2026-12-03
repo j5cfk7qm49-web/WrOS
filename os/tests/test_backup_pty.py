@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import tempfile
 import subprocess
-import time
 import unittest
 
 from test_journal_pty import fixture
@@ -158,15 +157,15 @@ class NativeBackupPTY(unittest.TestCase):
             try:
                 terminal.shows('The Brass Key')
                 self.open_google_drive(terminal)
+                # The form cannot open until the page's status request finishes.
+                terminal.until(lambda: terminal.output.endswith(b'\x1b[?25l')
+                               and 'Reading the backup status' not in terminal.screen.text,
+                               'local Google account status refresh finished')
                 choose(terminal, 'Connect Google Drive')
-                # Opening the page asks the backup helper for its status; a form waits for it.
-                for _ in range(10):
-                    if 'Paste authorization JSON' in terminal.screen.text:
-                        break
-                    time.sleep(0.5)
-                    if any(row.startswith('│▸ Connect Google Drive') for row in inside_box(terminal.screen.text.splitlines())):
-                        terminal.send(b'\r')
-                terminal.screen_shows('Paste authorization JSON')
+                terminal.until(lambda: terminal.output.endswith(b'\x1b[?25l')
+                               and any('▸ Paste authorization JSON (hidden):' in row
+                                       for row in inside_box(terminal.screen.text.splitlines())),
+                               'Google authorization field is selected')
                 terminal.paste('{"access_token":"PRIVATE_ACCESS_FIXTURE","refresh_token":"PRIVATE_REFRESH_FIXTURE"}')
                 terminal.screen_shows('[hidden]')
                 self.assertNotIn(b'PRIVATE_ACCESS_FIXTURE', terminal.output)
