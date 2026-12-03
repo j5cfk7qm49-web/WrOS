@@ -102,7 +102,9 @@ pkgs.testers.runNixOSTest {
         time.sleep(1)
         live.send_key("ctrl-c")
         live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=30)
-        live.wait_until_succeeds("test -f /run/wros-installer/outcome.json", timeout=30)
+        # The worker writes outcome.json first; root's cleanup adds "host_cleanup" after the
+        # worker exits. Wait for that part, or the record is read half-done.
+        live.wait_until_succeeds("grep -q '\"host_cleanup\":' /run/wros-installer/outcome.json", timeout=30)
         cancel_outcome = json.loads(live.succeed("cat /run/wros-installer/outcome.json"))
         assert cancel_outcome.get("outcome") == "cancelled", cancel_outcome
         assert cancel_outcome.get("host_cleanup_verified") is True, cancel_outcome
@@ -210,7 +212,9 @@ pkgs.testers.runNixOSTest {
         live.send_key("ret")
         live.wait_until_fails("pgrep -u _wros-installer -x wros-installer", timeout=120)
         live.wait_until_fails("pgrep -u _wros-installer -x sway", timeout=60)
-        live.wait_until_succeeds("test -f /run/wros-installer/outcome.json", timeout=60)
+        # The worker writes outcome.json first; root's cleanup adds "host_cleanup" after the
+        # worker exits. Wait for that part, or the record is read half-done.
+        live.wait_until_succeeds("grep -q '\"host_cleanup\":' /run/wros-installer/outcome.json", timeout=60)
 
         # Verify journal recorded completion and never logged any secret.
         inst_log = live.succeed("journalctl -b --no-pager --grep 'wros-installer-backend:'")
