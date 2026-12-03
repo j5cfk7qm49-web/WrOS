@@ -22,6 +22,8 @@ A project is an ordinary folder you can open, copy and back up without WrOS. *Pr
 
 Folders are containers, at any depth, and `.md` files are scenes or notes. A leading number like `01-` sets the order and is hidden in the outline.
 
+The writing journal keeps its saved facts and companion footnote counts in `.grimoire/writingdeck/journal/`.
+
 Before rc22, `.grimoire/project-id` was `.grimoire/book-id`, and `Project-Format.md` was `Novel-Format.md`. WrOS still reads the old names and renames the files when it opens the project. The guide is titled *Project Format* in new projects.
 
 ## Two files made on request

@@ -8,7 +8,7 @@ The local ledger observes actual text replacements in both source editors. Keybo
 
 Word policy v1 counts whitespace-delimited source units containing alphanumeric characters, excluding private notes/TKs and Markdown footnote labels. Code and link destinations can count. A surviving character preserves a unit's identity while you grow a word. Full selection replacement removes and adds units, even when the final word count stays the same. Formatting markers do not re-author the inner prose. The ledger tracks footnote additions, deletions and reclassification separately.
 
-Footnotes start on. Press `f` in Edits to switch them off or on for ledger goals, today's words in the bar, the Progress page and daily net in the writing journal. The daily record uses the native whitespace count and skips footnote references and definitions when you switch footnotes off. Earlier days and journal facts with only one count keep that number. See *Sprints & targets*.
+Footnotes start on. Press `f` in Edits to switch them off or on for ledger goals, the project total and today's words in the lower bar, the Progress page and daily net in the writing journal. The daily record uses the native whitespace count and skips footnote references and definitions when you switch footnotes off. Earlier days and journal facts with only one count keep that number. See *Sprints & targets*.
 
 Gross input additions/deletions exclude undo, redo and historical restoration. Recorded editor net includes their signed changes and footnote transfers, but not file creation/import/promotion/reordering or external changes. Paste is included in input-addition goals and excluded from keyboard-only goals. A change of source or mode never invents an interval of writing.
 

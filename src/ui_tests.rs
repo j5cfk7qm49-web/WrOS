@@ -9541,23 +9541,37 @@ fn journal_manuscript_save(d: &mut Desk, text: &str) {
 }
 
 #[test]
-fn wros_footnote_switch_updates_today_progress_and_saved_journal_counts() {
+fn wros_footnote_switch_updates_bar_progress_and_saved_journal_counts() {
     let (mut d, _) = secondary_book("footnote-days", 120, 40, false);
     journal_manuscript_save(&mut d, "\n\nBody words[^note].\n\n[^note]: Two words.\n\n");
     let day = journal_day(&d);
     assert_eq!(day.facts[0].observation.daily_net(true), Some(5));
     assert_eq!(day.facts[0].observation.daily_net(false), Some(2));
+    let native_total = d.app.project.total_words();
+    let inclusive = crate::ui::thousands(native_total);
+    let exclusive = crate::ui::thousands(native_total - 3);
+    let goal = crate::ui::thousands(d.app.project.meta.target_words);
+    d.app.msg.clear();
+    d.draw();
     assert!(d.shows("today 5"));
+    assert!(d.shows(&format!(" {inclusive} / {goal} ")));
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    assert!(d.shows(&format!(" {inclusive} of {goal} words")));
+    d.key(KeyCode::Esc);
 
     d.app.run_action(palette::Action::Productivity);
     d.key(KeyCode::Char('f'));
     d.key(KeyCode::Esc);
+    d.app.msg.clear();
+    d.draw();
     assert!(d.shows("today 2"));
+    assert!(d.shows(&format!(" {exclusive} / {goal} ")));
     d.app.run_action(palette::Action::Progress);
     d.draw();
     assert!(d.shows("Today: 2 words"));
-    let progress_total = crate::ui::thousands(d.app.project.total_words() - 3);
-    assert!(d.shows(&format!("{progress_total} of")));
+    assert!(d.shows(&format!(" {exclusive} of {goal} words")));
+    assert_eq!(d.app.project.total_words(), native_total);
     d.app.run_action(palette::Action::Journal);
     d.draw();
     assert!(d.shows("daily net +2"));

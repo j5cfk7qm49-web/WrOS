@@ -10,12 +10,12 @@
 
 They're kept in the project's `project.toml`, so you can change them there too:
 
-- **The project**: `target_words` in `project.toml` (80,000 to begin with). The status bar shows the project's words against it, with a progress bar.
+- **The project**: `target_words` in `project.toml` (80,000 to begin with). The status bar shows the same project count against this target as the Progress page. Both follow the footnote switch in *Tools › Progress › Edits…*.
 - **Each day**: `daily_target` in `project.toml`. *today* in the status bar is what the project has grown by since midnight. Press `f` in *Tools › Progress › Edits…* to include or leave out footnotes. The count goes below zero after a day of cutting, and turns to the accent colour once you reach the day's target.
 - **A scene**: `target:` in its frontmatter. The page's title then shows the scene's progress, like `Scene One · 812 / 1,500`, and the corkboard shows it on the card.
 
 Notes and TKs never count.
-The outline, scene counts and the status bar's project total always include footnotes.
+The outline and scene counts always include footnotes.
 
 ## Progress
 
@@ -29,8 +29,8 @@ The outline, scene counts and the status bar's project total always include foot
 These counts follow the footnote switch. Switch it any time to see today's
 words, the recent weeks and your pace with or without footnotes. Days recorded
 before WrOS started keeping both counts show their original numbers. If you
-upgrade during a writing day, Today and the project bar on this page stay on
-the original count until the next day.
+upgrade during a writing day, the project total and today's words keep the
+original count until the next day, both in the status bar and on this page.
 
 It's there to encourage, never to nag. There are no streaks and no days in a row, and a quiet week is just a short bar. WrOS starts keeping the record the first time you write with this version, one line a day in the project's hidden `.grimoire` folder, so the weeks fill in as you go.
 

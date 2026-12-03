@@ -4,6 +4,7 @@ use crate::sync::{Fingerprint, SaveOutcome};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, SecondsFormat};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
@@ -58,8 +59,9 @@ pub struct Observation {
     /// Existing daily tracker, not gross additions, exclusive typing or time.
     /// None when the tracker's date doesn't match this observation's date.
     pub daily_net_words: Option<i64>,
-    /// Absent when the day's baseline does not have a footnote split.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Kept beside the journal so schema-v1 readers can still open the day.
+    /// Accept the inline field from builds that wrote it before the split.
+    #[serde(default, skip_serializing)]
     pub daily_net_without_footnotes: Option<i64>,
 }
 impl Observation {
@@ -77,7 +79,7 @@ impl Observation {
             initial_manuscript_words: initial,
             manuscript_words: total,
             daily_net_words: daily,
-            daily_net_without_footnotes: daily_without_footnotes,
+            daily_net_without_footnotes: daily_without_footnotes.filter(|&n| Some(n) != daily),
         };
         o.validate()?;
         Ok(o)
@@ -185,7 +187,33 @@ pub struct Store {
     day: Day,
     root: PathBuf,
     seen: Option<Fingerprint>,
+    inline_splits: Vec<usize>,
 }
+
+fn split_path(root: &Path, day: &str, fact: &Fact) -> Result<PathBuf> {
+    // IDs alone can be reused after a conflicting append or a restored copy.
+    let hash = Sha256::digest(serde_json::to_vec(fact)?);
+    let relative =
+        Store::path(Path::new(""), day)?.with_extension(format!("{}-{hash:x}.footnotes", fact.id));
+    safe_path(root, &relative)
+}
+
+fn read_split(root: &Path, day: &str, fact: &Fact) -> Option<i64> {
+    fact.observation.daily_net_words?;
+    let path = split_path(root, day, fact).ok()?;
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(32)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() == 32 {
+        return None;
+    }
+    let count: i64 = text.strip_suffix('\n')?.parse().ok()?;
+    (count.unsigned_abs() <= MAX_WORDS).then_some(count)
+}
+
 impl Store {
     pub fn path(root: &Path, day: &str) -> Result<PathBuf> {
         date(day)?;
@@ -201,7 +229,7 @@ impl Store {
     pub fn load(root: &Path, day: &str) -> Result<Self> {
         let root = fs::canonicalize(root)?;
         let path = Self::checked_path(&root, day)?;
-        let (record, seen) = match fs::File::open(path) {
+        let (mut record, seen) = match fs::File::open(path) {
             Ok(file) => {
                 let mut text = String::new();
                 file.take((MAX_BYTES + 1) as u64)
@@ -220,10 +248,19 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Day::empty(day)?, None),
             Err(e) => return Err(e.into()),
         };
+        let mut inline_splits = Vec::new();
+        for (i, fact) in record.facts.iter_mut().enumerate() {
+            if fact.observation.daily_net_without_footnotes.is_some() {
+                inline_splits.push(i);
+            } else {
+                fact.observation.daily_net_without_footnotes = read_split(&root, day, fact);
+            }
+        }
         Ok(Self {
             day: record,
             root,
             seen,
+            inline_splits,
         })
     }
     pub fn day(&self) -> &Day {
@@ -258,10 +295,31 @@ impl Store {
         }
         let path = Self::checked_path(&self.root, &next.date)?;
         fs::create_dir_all(path.parent().context("missing journal directory")?)?;
+        // Stage each split before publishing its fact. An interrupted or
+        // conflicting append can leave a split that no saved fact refers to.
+        for fact in self
+            .inline_splits
+            .iter()
+            .map(|&i| &next.facts[i])
+            .chain(next.facts.last())
+        {
+            if let Some(count) = fact.observation.daily_net_without_footnotes {
+                let split = split_path(&self.root, &next.date, fact)?;
+                let text = format!("{count}\n");
+                match crate::sync::save_guarded(&split, &text, None)? {
+                    SaveOutcome::Written => {}
+                    SaveOutcome::Conflict { on_disk } if on_disk == text => {}
+                    SaveOutcome::Conflict { .. } => {
+                        bail!("journal footnote count changed externally; original preserved")
+                    }
+                }
+            }
+        }
         match crate::sync::save_guarded(&path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));
                 self.day = next;
+                self.inline_splits.clear();
                 Ok(id)
             }
             SaveOutcome::Conflict { .. } => bail!(
@@ -390,6 +448,98 @@ mod tests {
         assert!(!String::from_utf8(bytes).unwrap().contains("reflection"));
         fs::remove_dir_all(r).unwrap();
     }
+
+    #[test]
+    fn split_journal_loads_with_the_rollback_schema() {
+        // Schema v1 at origin/neon/base-r18 (5726a4bf), including its strict
+        // observation reader. Using today's Observation would miss the regression.
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct OldObservation {
+            at: String,
+            app_opened_at: String,
+            initial_manuscript_words: Option<u64>,
+            manuscript_words: u64,
+            daily_net_words: Option<i64>,
+        }
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct OldFact {
+            id: u64,
+            kind: Kind,
+            observation: OldObservation,
+        }
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct OldDay {
+            version: u32,
+            date: String,
+            next_id: u64,
+            facts: Vec<OldFact>,
+        }
+
+        let r = root("rollback");
+        let date = "2026-10-24";
+        let mut store = Store::load(&r, date).unwrap();
+        let mut checkpoint = observation("2026-10-24T09:00:00-07:00");
+        checkpoint.daily_net_without_footnotes = Some(2);
+        store
+            .append(Kind::SavedCheckpoint, checkpoint.clone())
+            .unwrap();
+        let path = Store::path(&r, date).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldDay>(&text).unwrap(),
+            OldDay {
+                version: 1,
+                date: date.into(),
+                next_id: 2,
+                facts: vec![OldFact {
+                    id: 1,
+                    kind: Kind::SavedCheckpoint,
+                    observation: OldObservation {
+                        at: checkpoint.at.clone(),
+                        app_opened_at: checkpoint.app_opened_at.clone(),
+                        initial_manuscript_words: Some(100),
+                        manuscript_words: 93,
+                        daily_net_words: Some(-7),
+                    },
+                }],
+            }
+        );
+        assert_eq!(validate_existing(&r).unwrap(), 1);
+        assert_eq!(Store::load(&r, date).unwrap().day(), store.day());
+
+        // A checkout that ran the earlier footnote commit can still open and
+        // append to a day with inline counts. Appending restores rollback compatibility.
+        let split = split_path(&r, date, &store.day().facts[0]).unwrap();
+        fs::remove_file(split).unwrap();
+        let mut inline: serde_json::Value = serde_json::from_str(&text).unwrap();
+        inline["facts"][0]["observation"]["daily_net_without_footnotes"] = serde_json::json!(2);
+        fs::write(&path, inline.to_string()).unwrap();
+        assert!(serde_json::from_str::<OldDay>(&inline.to_string()).is_err());
+        let mut migrated = Store::load(&r, date).unwrap();
+        assert_eq!(migrated.day(), store.day());
+        migrated
+            .append(
+                Kind::ExitRequested,
+                observation("2026-10-24T09:10:00-07:00"),
+            )
+            .unwrap();
+        let old: OldDay = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(old.facts.len(), 2);
+        let reopened = Store::load(&r, date).unwrap();
+        assert_eq!(reopened.day(), migrated.day());
+        assert_eq!(
+            reopened.day().facts[0].observation.daily_net(false),
+            Some(2)
+        );
+        assert_eq!(
+            reopened.day().facts[1].observation.daily_net(false),
+            Some(-7)
+        );
+        fs::remove_dir_all(r).unwrap();
+    }
     #[test]
     fn journal_counts_are_net_not_gross_or_active_time_and_keep_clock_offsets() {
         let r = root("clock");
@@ -483,15 +633,17 @@ mod tests {
         .unwrap();
         let path = Store::path(&r, "2026-10-24").unwrap();
         let bytes = fs::read(&path).unwrap();
-        assert!(
-            b.append(
-                Kind::SavedCheckpoint,
-                observation("2026-10-24T11:00:00-07:00")
-            )
-            .is_err()
-        );
+        let mut split = observation("2026-10-24T11:00:00-07:00");
+        split.daily_net_without_footnotes = Some(2);
+        assert!(b.append(Kind::SavedCheckpoint, split.clone()).is_err());
         assert!(b.day.facts.is_empty());
         assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut b = Store::load(&r, "2026-10-24").unwrap();
+        assert_eq!(b.day, a.day); // The staged split for a competing fact with ID 1 is ignored.
+        assert_eq!(b.append(Kind::SavedCheckpoint, split).unwrap(), 2);
+        let reopened = Store::load(&r, "2026-10-24").unwrap();
+        assert_eq!(reopened.day, b.day);
+        a = reopened;
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         let before = a.day.clone();

@@ -1764,13 +1764,6 @@ impl App {
         }
     }
 
-    /// The day's net change in words: below zero after cutting more than has
-    /// been written, so every word typed still moves it. Cut and paste
-    /// elsewhere in the book comes out even.
-    pub fn today_words(&self) -> i64 {
-        self.daily_progress().written
-    }
-
     pub(crate) fn today_is_rest_day(&self) -> bool {
         self.productivity
             .config
@@ -7110,22 +7103,22 @@ mod today_tests {
         app.paste("\n\n[^note]: Two words.\n");
         assert!(app.commit_saves());
         app.note_day(true);
-        assert_eq!(app.today_words(), 3); // Native count includes the definition marker.
+        assert_eq!(app.daily_progress().written, 3); // Native count includes the definition marker.
         let path = dir.join("days.txt");
         assert_eq!(fs::read_to_string(&path).unwrap(), "2026-11-09 14 3 11 0\n");
 
         app.productivity.config.include_footnotes = false;
-        assert_eq!(app.today_words(), 0);
+        assert_eq!(app.daily_progress().written, 0);
         app.note_day(true);
         assert_eq!(fs::read_to_string(&path).unwrap(), "2026-11-09 14 3 11 0\n");
 
         app.paste("\nTwo body words[^note].\n");
         assert!(app.commit_saves());
         app.note_day(true);
-        assert_eq!(app.today_words(), 3);
+        assert_eq!(app.daily_progress().written, 3);
         assert_eq!(fs::read_to_string(&path).unwrap(), "2026-11-09 17 6 14 3\n");
         app.productivity.config.include_footnotes = true;
-        assert_eq!(app.today_words(), 6);
+        assert_eq!(app.daily_progress().written, 6);
 
         let reopened = Project::load(&root).unwrap();
         let baseline = load_baseline(&reopened, today).unwrap();
@@ -7147,6 +7140,60 @@ mod today_tests {
     }
 
     #[test]
+    fn split_progress_files_load_with_the_rollback_readers() {
+        let root = book("rollback");
+        let mut app = open(&root);
+        let today = app.baseline_date.clone();
+        app.overlay = Overlay::None;
+        app.focus = app.editor_focus();
+        app.editor.scene_end();
+        app.paste("\n\nBody words[^note].\n\n[^note]: Two words.\n");
+        assert!(app.commit_saves());
+        app.note_day(true);
+
+        // Same-day progress.toml reader from origin/neon/base-r18 (5726a4bf).
+        let total = app.project.total_words();
+        let mut date = String::new();
+        let mut baseline = total;
+        let mut rule = 1;
+        let progress = fs::read_to_string(root.join(".grimoire/progress.toml")).unwrap();
+        for line in progress.lines() {
+            if let Some(v) = line.strip_prefix("date = ") {
+                date = v.trim().trim_matches('"').to_string();
+            } else if let Some(v) = line.strip_prefix("baseline = ") {
+                baseline = v.trim().parse().unwrap_or(total);
+            } else if let Some(v) = line.strip_prefix("rule = ") {
+                rule = v.trim().parse().unwrap_or(1);
+            }
+        }
+        assert_eq!(date, today);
+        assert_eq!(rule, 2);
+        assert_eq!(baseline, 11);
+        assert_eq!(total - baseline, 5);
+        assert!(progress.contains("baseline_without_footnotes = 11"));
+
+        // days.txt reader from the same generation, represented as tuples.
+        let text = fs::read_to_string(root.join(".grimoire/days.txt")).unwrap();
+        let mut old_days: Vec<(chrono::NaiveDate, usize, i64)> = text
+            .lines()
+            .filter_map(|line| {
+                let mut f = line.split_whitespace();
+                Some((
+                    chrono::NaiveDate::parse_from_str(f.next()?, "%Y-%m-%d").ok()?,
+                    f.next()?.parse().ok()?,
+                    f.next()?.parse().ok()?,
+                ))
+            })
+            .collect();
+        old_days.sort_by_key(|d| d.0);
+        old_days.dedup_by_key(|d| d.0);
+        let date = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap();
+        assert_eq!(old_days, [(date, 16, 5)]);
+        assert_eq!(days::read(&root)[0].written(false), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_same_day_legacy_baseline_stays_unsplit() {
         let root = book("legacy");
         fs::write(
@@ -7161,9 +7208,9 @@ mod today_tests {
         let path = dir.join("progress.toml");
         fs::write(&path, &old).unwrap();
         let mut app = open(&root);
-        assert_eq!(app.today_words(), 3);
+        assert_eq!(app.daily_progress().written, 3);
         app.productivity.config.include_footnotes = false;
-        assert_eq!(app.today_words(), 3);
+        assert_eq!(app.daily_progress().written, 3);
         app.note_day(true);
         assert_eq!(fs::read_to_string(path).unwrap(), old);
         assert_eq!(

@@ -6,6 +6,8 @@ Every project lives in a folder of its own, and you can have as many as you like
 
 A project is a folder of plain text files. Each scene and note is its own file, so you can read it in another editor and keep its history. Projects you start by name go in `~/Documents`, beside the first project, `Grimoire`.
 
+The writing journal keeps saved checkpoints and their footnote counts in `.grimoire/writingdeck/journal/` inside the project. See *Writing journal*.
+
 *Project › This project › Where this project is kept…* shows the folder, the number and size of its files, and whether the project is synced or local. It shows the last backup when WrOS has that information, otherwise it shows when you last saved a ZIP copy.
 
 - `o` opens the project folder in your file manager.
