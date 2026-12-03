@@ -175,7 +175,25 @@ fun display_normal_callback() {
     }
 }
 
+# The prompt came back (a wrong passphrase): the disk is not unlocked after all, so W and the
+# bars return to the start.
+fun back_to_unlock() {
+    if (global.step != 1) {
+        return;
+    }
+    fill[0].SetOpacity(0);
+    glyph[0].SetOpacity(1);
+    lit_glyph[0].SetOpacity(0);
+    for (i = 0; i < 2; i++) {
+        global.shown[i] = 0;
+        bar[i].SetOpacity(0);
+    }
+    global.step = 0;
+    global.words = "";
+}
+
 fun display_password_callback(prompt, bullets) {
+    back_to_unlock();
     global.asked = 1;
     global.waiting = 1;
     p_img = Image.Text("Unlock the disk", text.r, text.g, text.b, 1, "Unifont 14");

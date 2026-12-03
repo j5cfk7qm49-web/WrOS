@@ -69,7 +69,9 @@ pkgs.testers.runNixOSTest {
         w_fill = count_colour(x + 10, y + 10, 28, 28, inks[0])
         # The password callback draws its label here in the default palette's text colour.
         prompt = count_colour(width // 2 - 100, height // 2 - 20, 200, 30, (0xde, 0xdc, 0xd4))
-        return tiles, w_fill, prompt
+        # The step's words ("Opening the disk") in the default palette's dim colour.
+        words = count_colour(width // 2 - 100, height // 2 + 40, 200, 30, (0x6c, 0x6c, 0x7a))
+        return tiles, w_fill, prompt, words
 
     def capture_start_frame(name, *, locked):
         # Capture the matching frame before the handoff to greetd. The QEMU monitor also
@@ -79,10 +81,11 @@ pkgs.testers.runNixOSTest {
             deadline = time.monotonic() + 15
             while True:
                 plymouth.send_monitor_command(f"screendump {ppm}")
-                tiles, w_fill, prompt = start_mark(ppm.read_bytes())
+                tiles, w_fill, prompt, words = start_mark(ppm.read_bytes())
                 w_is_filled = w_fill >= 28 * 28 // 2
                 prompt_is_visible = prompt >= 20
-                matched = min(tiles) >= 40 and w_is_filled != locked and prompt_is_visible == locked
+                matched = (min(tiles) >= 40 and w_is_filled != locked and prompt_is_visible == locked
+                           and (locked or words >= 20))
                 if matched or time.monotonic() >= deadline:
                     break
                 time.sleep(0.1)
@@ -90,7 +93,8 @@ pkgs.testers.runNixOSTest {
             with png.open("wb") as shot:
                 subprocess.run(["pnmtopng", str(ppm)], stdout=shot, check=True)
         print(f"START-FRAME {png.name} {base64.b64encode(png.read_bytes()).decode()}")
-        assert matched, f"{name}: tile pixels {tiles}, blue W interior {w_fill}, prompt pixels {prompt}"
+        assert matched, (f"{name}: tile pixels {tiles}, blue W interior {w_fill}, prompt pixels {prompt},"
+                         f" words pixels {words}")
 
     # 1. Build the encrypted disk with wros-install-core using Colemak layout
     disk_img = build_encrypted_disk(
@@ -297,6 +301,8 @@ pkgs.testers.runNixOSTest {
         time.sleep(5)
         after_wrong = plymouth.get_screen_text()
         assert wrong_pass not in after_wrong.lower(), "wrong passphrase echoed on screen"
+        # Back at the prompt, W is outlined again: a wrong passphrase unlocks nothing (#178).
+        capture_start_frame("plymouth-retry", locked=True)
 
         # Now send the right passphrase and confirm boot reaches greetd.
         plymouth.send_chars(ply_pass)
