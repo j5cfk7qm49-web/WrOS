@@ -51,6 +51,11 @@ in
       pkgs.restic
       pkgs.rclone
       pkgs.e2fsprogs
+      pkgs.dosfstools
+      pkgs.mtools
+      pkgs.libarchive
+      pkgs.squashfsTools
+      pkgs.xorriso
       pkgs.util-linux
       pkgs.procps
       pkgs.which

@@ -24,6 +24,9 @@ let
     pkgs.rclone
     pkgs.e2fsprogs
     pkgs.dosfstools
+    pkgs.mtools
+    pkgs.libarchive
+    pkgs.squashfsTools
     pkgs.cryptsetup
     pkgs.lvm2
     pkgs.gptfdisk
@@ -227,6 +230,14 @@ pkgs.stdenv.mkDerivation {
       --replace-fail "/usr/bin/lsblk" "${pkgs.util-linux}/bin/lsblk" \
       --replace-fail "/usr/bin/mount" "${pkgs.util-linux}/bin/mount" \
       --replace-fail "/usr/bin/systemctl" "${pkgs.systemd}/bin/systemctl"
+
+    install -m 755 nixos/scripts/wros-stick-reader "$out/libexec/wros-stick-reader"
+    substituteInPlace "$out/libexec/wros-stick-reader" \
+      --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
+      --replace-fail "/usr/bin/mcopy" "${pkgs.mtools}/bin/mcopy" \
+      --replace-fail "/usr/bin/bsdtar" "${pkgs.libarchive}/bin/bsdtar" \
+      --replace-fail "/usr/sbin/debugfs" "${pkgs.e2fsprogs}/bin/debugfs" \
+      --replace-fail "/usr/bin/unsquashfs" "${pkgs.squashfsTools}/bin/unsquashfs"
 
     install -m 644 nixos/scripts/wros-update-engine.py "$out/lib/wros-update/engine.py"
     substituteInPlace "$out/lib/wros-update/engine.py" \

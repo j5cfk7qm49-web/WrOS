@@ -56,6 +56,12 @@ let
       pkgs.nix
       pkgs.systemd
       pkgs.util-linux
+      pkgs.mtools
+      pkgs.libarchive
+      pkgs.squashfsTools
+      pkgs.dosfstools
+      pkgs.xorriso
+      pkgs.e2fsprogs
       pkgs.stdenv.cc
       pkgs.kbd
       pkgs.console-setup

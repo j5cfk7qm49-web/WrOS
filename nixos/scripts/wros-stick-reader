@@ -1,0 +1,496 @@
+#!/usr/bin/python3 -I
+"""Unprivileged, bounded userspace reader for WrOS firmware USB sticks.
+
+Reads /nix-store.squashfs from an already-opened read-only block device on stdin (fd 0)
+without mounting any filesystem, validates requested firmware store packages against strict
+path, type, link, and size limits, and streams canonical Nix Archives (NAR) on stdout.
+
+Protocol:
+  - stdin (fd 0): read-only file descriptor to the USB stick device/image.
+  - stdout (fd 1): for each --spec in argument order, little-endian uint64 NAR byte length
+    followed by the exact NAR bytes.
+  - stderr (fd 2): diagnostics; exit code 3 with a line "MISSING:<comma-separated-names>"
+    when one or more requested packages are not present in nix-store.squashfs.
+"""
+import argparse
+import os
+import posixpath
+import re
+import resource
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MCOPY = '/usr/bin/mcopy'
+BSDTAR = '/usr/bin/bsdtar'
+DEBUGFS = '/usr/sbin/debugfs'
+UNSQUASHFS = '/usr/bin/unsquashfs'
+
+SUPPORTED_FILESYSTEMS = ('vfat', 'iso9660', 'ext4')
+ARCHIVE_LIMIT = 1536 * 1024 * 1024
+COPY_CHUNK = 64 * 1024
+EXIT_MISSING = 3
+
+NAME_RE = re.compile(r'^[A-Za-z0-9._-]+$')
+BASENAME_RE = re.compile(r'^[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+?=-]+$')
+SQUASHFS_MAGICS = (b'hsqs', b'sqsh')
+
+
+class ReaderError(ValueError):
+    pass
+
+
+def _tool(path):
+    if os.path.isabs(path) and os.path.exists(path):
+        return path
+    found = shutil.which(os.path.basename(path))
+    if found:
+        return found
+    return path
+
+
+def _safe_env(extra=None):
+    env = {'LC_ALL': 'C', 'LANG': 'C'}
+    if 'PATH' in os.environ:
+        env['PATH'] = os.environ['PATH']
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _parse_specs(raw_specs):
+    if not raw_specs:
+        raise ReaderError('no firmware packages requested')
+    specs = []
+    seen_names = set()
+    total_nar = 0
+    for raw in raw_specs:
+        name, sep1, rest = raw.partition('=')
+        basename, sep2, raw_size = rest.partition(':')
+        if not sep1 or not sep2:
+            raise ReaderError(f'invalid firmware spec: {raw}')
+        if NAME_RE.fullmatch(name) is None or name in seen_names:
+            raise ReaderError(f'invalid firmware package name: {name}')
+        if BASENAME_RE.fullmatch(basename) is None:
+            raise ReaderError(f'invalid firmware store path name: {basename}')
+        try:
+            size = int(raw_size)
+        except ValueError as exc:
+            raise ReaderError(f'invalid firmware size for {name}') from exc
+        if not 0 < size <= ARCHIVE_LIMIT:
+            raise ReaderError(f'firmware size out of bounds for {name}: {size}')
+        total_nar += size
+        if total_nar > ARCHIVE_LIMIT:
+            raise ReaderError('total requested firmware size exceeds limit')
+        seen_names.add(name)
+        specs.append((name, basename, size))
+    return specs
+
+
+def _stream_stdout_capped(cmd, dest_path, max_bytes, *, env=None, stdin=0, label='nix-store.squashfs'):
+    if stdin == 0:
+        try:
+            os.lseek(0, 0, os.SEEK_SET)
+        except OSError:
+            pass
+    proc = subprocess.Popen(
+        cmd,
+        stdin=stdin,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    total = 0
+    try:
+        with open(dest_path, 'wb') as out:
+            while True:
+                chunk = proc.stdout.read(COPY_CHUNK)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    proc.kill()
+                    proc.wait()
+                    raise ReaderError(f'{label} exceeds maximum allowed size ({max_bytes} bytes)')
+                out.write(chunk)
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        raise
+    stderr = proc.stderr.read().decode('utf-8', errors='replace').strip()
+    proc.stdout.close()
+    proc.stderr.close()
+    rc = proc.wait()
+    if rc != 0:
+        detail = stderr.splitlines()[-1] if stderr else f'exit status {rc}'
+        raise ReaderError(f'could not read {label} from the WrOS USB stick: {detail}')
+    if total == 0:
+        raise ReaderError(f'{label} on the WrOS USB stick is empty or missing')
+    return total
+
+
+def extract_squashfs_from_fd0(fstype, sqfs_path, max_bytes):
+    dev = '/proc/self/fd/0'
+    if fstype == 'vfat':
+        _stream_stdout_capped(
+            [_tool(MCOPY), '-n', '-i', dev, '::/nix-store.squashfs', '-'],
+            sqfs_path,
+            max_bytes,
+            env=_safe_env({'MTOOLS_SKIP_CHECK': '1'}),
+        )
+    elif fstype == 'iso9660':
+        try:
+            os.lseek(0, 0, os.SEEK_SET)
+        except OSError:
+            pass
+        listing = subprocess.run(
+            [_tool(BSDTAR), '-tvf', dev, 'nix-store.squashfs'],
+            check=False,
+            stdin=0,
+            capture_output=True,
+            text=True,
+            env=_safe_env(),
+            )
+        lines = [line for line in listing.stdout.splitlines() if line.strip()]
+        if listing.returncode != 0 or len(lines) != 1:
+            detail = (listing.stderr.strip().splitlines() or ['missing nix-store.squashfs'])[-1]
+            raise ReaderError(f'could not inspect nix-store.squashfs on ISO 9660 stick: {detail}')
+        entry_line = lines[0]
+        if not entry_line.startswith('-') or ' -> ' in entry_line or ' link to ' in entry_line:
+            raise ReaderError('nix-store.squashfs on the WrOS USB stick has the wrong type')
+        _stream_stdout_capped(
+            [_tool(BSDTAR), '-xOf', dev, 'nix-store.squashfs'],
+            sqfs_path,
+            max_bytes,
+            env=_safe_env(),
+        )
+    elif fstype == 'ext4':
+        try:
+            os.lseek(0, 0, os.SEEK_SET)
+        except OSError:
+            pass
+        stat_proc = subprocess.run(
+            [_tool(DEBUGFS), '-R', 'stat /nix-store.squashfs', dev],
+            check=False,
+            stdin=0,
+            capture_output=True,
+            text=True,
+            env=_safe_env(),
+            )
+        stat_out = stat_proc.stdout
+        if stat_proc.returncode != 0 or 'Type: regular' not in stat_out:
+            if 'Type:' in stat_out:
+                raise ReaderError('nix-store.squashfs on the WrOS USB stick has the wrong type')
+            raise ReaderError('could not find regular nix-store.squashfs on ext4 stick')
+        size_match = re.search(r'\bSize:\s+(\d+)\b', stat_out)
+        if not size_match:
+            raise ReaderError('could not determine nix-store.squashfs size on ext4 stick')
+        claimed_size = int(size_match.group(1))
+        if not 0 < claimed_size <= max_bytes:
+            raise ReaderError(f'nix-store.squashfs exceeds maximum allowed size ({max_bytes} bytes)')
+        try:
+            os.lseek(0, 0, os.SEEK_SET)
+        except OSError:
+            pass
+        dump_proc = subprocess.run(
+            [_tool(DEBUGFS), '-R', f'dump /nix-store.squashfs {sqfs_path}', dev],
+            check=False,
+            stdin=0,
+            capture_output=True,
+            text=True,
+            env=_safe_env(),
+        )
+        if dump_proc.returncode != 0 or not sqfs_path.exists():
+            detail = (dump_proc.stderr.strip().splitlines() or [f'exit status {dump_proc.returncode}'])[-1]
+            raise ReaderError(f'could not read nix-store.squashfs from ext4 stick: {detail}')
+    else:
+        raise ReaderError(
+            f'unsupported filesystem on the WrOS USB stick: {fstype} '
+            f'(supported: {", ".join(SUPPORTED_FILESYSTEMS)})'
+        )
+
+    info = os.lstat(sqfs_path)
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= max_bytes:
+        raise ReaderError('extracted nix-store.squashfs failed type or size check')
+    with open(sqfs_path, 'rb') as fh:
+        magic = fh.read(4)
+    if magic not in SQUASHFS_MAGICS:
+        raise ReaderError('nix-store.squashfs on the WrOS USB stick is not a valid SquashFS image')
+
+
+def _validate_rel_symlink(rel_entry_path, target):
+    if not target or '\x00' in target:
+        raise ReaderError(f'invalid symlink target in firmware package: {rel_entry_path}')
+    if target.startswith('/'):
+        raise ReaderError(f'absolute symlink not allowed in firmware package: {rel_entry_path}')
+    parent_dir = posixpath.dirname(rel_entry_path)
+    resolved = posixpath.normpath(posixpath.join(parent_dir, target))
+    if resolved == '..' or resolved.startswith(('../', '/')):
+        raise ReaderError(f'escaping symlink not allowed in firmware package: {rel_entry_path}')
+
+
+def inspect_squashfs_entries(sqfs_path, specs):
+    basenames = [basename for _, basename, _ in specs]
+    proc = subprocess.run(
+        [_tool(UNSQUASHFS), '-lls', str(sqfs_path), *basenames],
+        check=False,
+            stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=_safe_env(),
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr.strip().splitlines() or [f'exit status {proc.returncode}'])[-1]
+        raise ReaderError(f'could not inspect nix-store.squashfs contents: {detail}')
+
+    spec_by_base = {basename: (name, size) for name, basename, size in specs}
+    seen_roots = {}
+    reg_bytes = {basename: 0 for basename in spec_by_base}
+
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        # Format: "<mode> <owner/group> <size-or-maj,min> <YYYY-MM-DD> <HH:MM> <path>[ -> <target>]"
+        # Note: device nodes have "<major>, <minor>" with an extra space, so parse mode first.
+        mode = line.split(None, 1)[0]
+        if not mode:
+            continue
+        kind = mode[0]
+        if kind not in ('d', '-', 'l'):
+            raise ReaderError(f'disallowed file type in firmware package ({kind}): {line}')
+        match = re.match(
+            r'^[d\-l]\S+\s+\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+(.*)$',
+            line,
+        )
+        if not match:
+            raise ReaderError(f'unrecognized squashfs listing entry: {line}')
+        size = int(match.group(1))
+        rest = match.group(2)
+        if kind == 'l':
+            if ' -> ' not in rest:
+                raise ReaderError(f'malformed symlink entry in squashfs: {line}')
+            raw_path, target = rest.split(' -> ', 1)
+        else:
+            raw_path, target = rest, None
+
+        if raw_path == 'squashfs-root':
+            continue
+        if not raw_path.startswith('squashfs-root/'):
+            raise ReaderError(f'unexpected squashfs path outside root: {raw_path}')
+        rel = raw_path[len('squashfs-root/'):]
+        parts = rel.split('/')
+        if any(part in ('', '.', '..') or '\x00' in part for part in parts):
+            raise ReaderError(f'unsafe path in firmware package: {rel}')
+        pkg_base = parts[0]
+        if pkg_base not in spec_by_base:
+            continue
+        if len(parts) == 1:
+            if kind != 'd':
+                raise ReaderError(f'wrong type: {pkg_base}')
+            seen_roots[pkg_base] = True
+            continue
+        inner_rel = '/'.join(parts[1:])
+        if kind == 'l':
+            _validate_rel_symlink(inner_rel, target)
+        elif kind == '-':
+            reg_bytes[pkg_base] += size
+            expected_nar = spec_by_base[pkg_base][1]
+            if reg_bytes[pkg_base] > expected_nar:
+                raise ReaderError(
+                    f'firmware on the WrOS USB stick failed SHA-256 or size check: {pkg_base}'
+                )
+
+    missing = sorted(name for name, basename, _ in specs if basename not in seen_roots)
+    return missing
+
+
+class _BoundedNarBuffer:
+    def __init__(self, limit, pkg_base):
+        self.limit = limit
+        self.pkg_base = pkg_base
+        self.chunks = []
+        self.total = 0
+
+    def write(self, data):
+        self.total += len(data)
+        if self.total > self.limit:
+            raise ReaderError(
+                f'firmware on the WrOS USB stick failed SHA-256 or size check: {self.pkg_base}'
+            )
+        self.chunks.append(data)
+
+    def write_str(self, data):
+        if isinstance(data, str):
+            data = data.encode('ascii')
+        pad = -len(data) % 8
+        self.write(struct.pack('<Q', len(data)))
+        if data:
+            self.write(data)
+        if pad:
+            self.write(b'\0' * pad)
+
+    def getvalue(self):
+        return b''.join(self.chunks)
+
+
+def _dump_nar_node(buf, path, rel_path, pkg_base):
+    st = os.lstat(path)
+    mode = st.st_mode
+    buf.write_str(b'(')
+    buf.write_str(b'type')
+    if stat.S_ISDIR(mode):
+        buf.write_str(b'directory')
+        entries = []
+        with os.scandir(path) as it:
+            for entry in it:
+                name = entry.name
+                if name in ('', '.', '..') or '/' in name or '\x00' in name:
+                    raise ReaderError(f'unsafe entry name in firmware package: {name!r}')
+                entries.append((os.fsencode(name), name))
+        entries.sort(key=lambda item: item[0])
+        for name_bytes, name in entries:
+            child_rel = f'{rel_path}/{name}' if rel_path else name
+            buf.write_str(b'entry')
+            buf.write_str(b'(')
+            buf.write_str(b'name')
+            buf.write_str(name_bytes)
+            buf.write_str(b'node')
+            _dump_nar_node(buf, os.path.join(path, name), child_rel, pkg_base)
+            buf.write_str(b')')
+    elif stat.S_ISREG(mode):
+        if st.st_nlink != 1:
+            raise ReaderError(f'hard link not allowed in firmware package: {rel_path}')
+        buf.write_str(b'regular')
+        if mode & 0o111:
+            buf.write_str(b'executable')
+            buf.write_str(b'')
+        buf.write_str(b'contents')
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode) or fst.st_nlink != 1:
+                raise ReaderError(f'unsafe file in firmware package: {rel_path}')
+            size = fst.st_size
+            buf.write(struct.pack('<Q', size))
+            remaining = size
+            while remaining > 0:
+                chunk = os.read(fd, min(COPY_CHUNK, remaining))
+                if not chunk:
+                    raise ReaderError(f'unexpected EOF reading firmware file: {rel_path}')
+                buf.write(chunk)
+                remaining -= len(chunk)
+            if os.read(fd, 1):
+                raise ReaderError(f'firmware file grew during read: {rel_path}')
+            pad = -size % 8
+            if pad:
+                buf.write(b'\0' * pad)
+        finally:
+            os.close(fd)
+    elif stat.S_ISLNK(mode):
+        if st.st_nlink != 1:
+            raise ReaderError(f'hard link not allowed in firmware package: {rel_path}')
+        target = os.readlink(path)
+        _validate_rel_symlink(rel_path, target)
+        buf.write_str(b'symlink')
+        buf.write_str(b'target')
+        buf.write_str(os.fsencode(target))
+    else:
+        raise ReaderError(f'disallowed file type in firmware package: {rel_path}')
+    buf.write_str(b')')
+
+
+def serialize_validated_nar(pkg_dir, pkg_base, expected_size):
+    st = os.lstat(pkg_dir)
+    if not stat.S_ISDIR(st.st_mode):
+        raise ReaderError(f'wrong type: {pkg_base}')
+    buf = _BoundedNarBuffer(expected_size, pkg_base)
+    buf.write_str(b'nix-archive-1')
+    _dump_nar_node(buf, str(pkg_dir), '', pkg_base)
+    if buf.total != expected_size:
+        raise ReaderError(
+            f'firmware on the WrOS USB stick failed SHA-256 or size check: {pkg_base}'
+        )
+    return buf.getvalue()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Read verified WrOS firmware packages from USB stick fd 0')
+    parser.add_argument('--fstype', required=True)
+    parser.add_argument('--max-squashfs-bytes', type=int, default=ARCHIVE_LIMIT)
+    parser.add_argument('--spec', action='append', default=[], dest='specs')
+    args = parser.parse_args(argv)
+
+    if args.fstype not in SUPPORTED_FILESYSTEMS:
+        raise ReaderError(
+            f'unsupported filesystem on the WrOS USB stick: {args.fstype} '
+            f'(supported: {", ".join(SUPPORTED_FILESYSTEMS)})'
+        )
+    if not 0 < args.max_squashfs_bytes <= ARCHIVE_LIMIT:
+        raise ReaderError(f'invalid squashfs byte limit: {args.max_squashfs_bytes}')
+
+    specs = _parse_specs(args.specs)
+    os.umask(0o077)
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        fsize_cap = max(args.max_squashfs_bytes, sum(s for _, _, s in specs) + 8 * len(specs))
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        target = fsize_cap if hard == resource.RLIM_INFINITY else min(fsize_cap, hard)
+        if soft == resource.RLIM_INFINITY or target < soft:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (target, target))
+    except (OSError, ValueError):
+        pass
+    base_dir = os.environ.get('CACHE_DIRECTORY') or tempfile.gettempdir()
+    with tempfile.TemporaryDirectory(prefix='wros-stick-', dir=base_dir) as tmp:
+        work = Path(tmp)
+        sqfs_path = work / 'nix-store.squashfs'
+        extract_squashfs_from_fd0(args.fstype, sqfs_path, args.max_squashfs_bytes)
+
+        missing = inspect_squashfs_entries(sqfs_path, specs)
+        if missing:
+            sys.stderr.write(f'MISSING:{",".join(missing)}\n')
+            sys.stderr.flush()
+            return EXIT_MISSING
+
+        store_dir = work / 'store'
+        basenames = [basename for _, basename, _ in specs]
+        proc = subprocess.run(
+            [
+                _tool(UNSQUASHFS),
+                '-processors', '2',
+                '-no-xattrs',
+                '-n',
+                '-d', str(store_dir),
+                str(sqfs_path),
+                *basenames,
+            ],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=_safe_env(),
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr.strip().splitlines() or [f'exit status {proc.returncode}'])[-1]
+            raise ReaderError(f'could not extract firmware from nix-store.squashfs: {detail}')
+
+        out = sys.stdout.buffer
+        for _, basename, expected_size in specs:
+            nar = serialize_validated_nar(store_dir / basename, basename, expected_size)
+            out.write(struct.pack('<Q', len(nar)))
+            out.write(nar)
+        out.flush()
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except ReaderError as exc:
+        sys.stderr.write(f'{exc}\n')
+        sys.stderr.flush()
+        sys.exit(1)
