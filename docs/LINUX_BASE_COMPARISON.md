@@ -27,7 +27,7 @@ installation independent of a network package resolver.
 ## Concrete package evaluation
 
 [base.nix](../nixos/modules/base.nix) includes Grimoire, the native greeter and
-startup program, patched Cage, Foot, keymaps, the prose-tools runtime and helpers.
+startup program, sway, Foot, keymaps, the prose-tools runtime and helpers.
 It also includes tools used by the writing workflows, such as Git, restic,
 rclone, WordNet and eSpeak NG. The Python runtime is built by
 [prose-runtime.nix](../nixos/pkgs/prose-runtime.nix) from the shared lock.

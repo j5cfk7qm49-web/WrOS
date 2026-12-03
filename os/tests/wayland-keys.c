@@ -1,4 +1,4 @@
-/* Test-only physical keys, through cage's virtual keyboard and an XKB Colemak map.
+/* Test-only physical keys, through the virtual keyboard protocol and an XKB Colemak map.
  * Compile with wayland-scanner's bindings for protocols/virtual-keyboard-unstable-v1.xml.
  * Nothing from this helper is installed in WrOS. */
 #define _GNU_SOURCE
@@ -44,7 +44,7 @@ int main(void) {
     assert(fd >= 0 && write(fd, text, size) == (ssize_t)size);
     struct zwp_virtual_keyboard_v1 *keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(manager, seat);
     zwp_virtual_keyboard_v1_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, size);
-    /* Headless cage creates its keyboard seat on the first key. Prime it with
+    /* Prime the virtual keyboard with
      * Shift so the window receives focus before the first writing character. */
     zwp_virtual_keyboard_v1_key(keyboard, 0, 42, WL_KEYBOARD_KEY_STATE_PRESSED);
     zwp_virtual_keyboard_v1_key(keyboard, 1, 42, WL_KEYBOARD_KEY_STATE_RELEASED);

@@ -1,6 +1,6 @@
 # The menu bar, menu by menu
 
-The top bar starts with **W r O S**, the tiles for Write, read, Outline and Study. Then come **File, Edit, View, Project, Tools, Settings, Help** and **Power** at the right. On the native graphical screen, the view letters and ⏻ appear in square tiles. In the text layout, look for plain W r O S and Power.
+The top bar starts with **W r O S**, the tiles for Write, read, Outline and Study. Then come **File, Edit, View, Project, Tools, Settings, Help** and **Power** at the right. On the graphical screen, the view letters and ⏻ appear in square tiles. In the text layout, look for plain W r O S and Power.
 
 `Esc` lights the bar on the menu you used last; `←` `→` move along it, and `↓` or `Enter` opens the lit one. `←` from File reaches the view tiles; choose one and press `Enter` to switch. A menu's underlined letter opens it straight away, so *Esc, then P* opens Project and *Esc, then W* opens Power. In the graphical session, press `Alt-P` for Project or `Alt` with another menu's letter. `F10` opens the bar too. A tap of the `Super` key opens **Find anything** just under the bar; `←` or `→` from there goes into the menus.
 

@@ -122,7 +122,6 @@ in
     wrosPkgs.wros-boot
     wrosPkgs.wros-console-reset
     wrosPkgs.wros-display-hw
-    wrosPkgs.wros-cage
     wrosPkgs.wros-keymaps
     wrosPkgs.wros-prose-runtime
     wrosPkgs.wros-helpers

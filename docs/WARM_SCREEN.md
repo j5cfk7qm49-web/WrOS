@@ -1,6 +1,6 @@
 # Warm screen / blue-light filter
 
-Open **WrOS Settings → System → Display → Warm screen**. Check display support,
+In the console or native DRM diagnostic, open **Settings › System › Display › Warm screen**. Check display support,
 turn the filter on, choose **1000–6500 K** and **0–100% strength**, then select
 **Preview**. Lower temperatures look warmer; the initial choice is **2200 K**.
 Choose **Keep** within the remaining preview time, or **Cancel / Esc** to restore
@@ -15,71 +15,25 @@ legibility. On the native display and console it scales captured calibration
 instead of replacing it with a linear ramp. Adjustments start from that calibration.
 6500 K, zero strength and Off preserve its exact sample values.
 
-## Under cage (foot and the OpenGL window)
+## Night light under sway
 
-Both compositor sessions offer the same Warm screen page. The writing executable
-includes a small private colour worker. Its entry point runs before project or
-input setup. It binds only display outputs and the gamma-control protocol; it never
-binds a keyboard, pointer or surface. A bounded pipe carries only status, preview,
-Keep and Cancel. The worker has no project path or password terminal.
+Choose **Settings › System › Display › Night light and automatic brightness**.
+Night light follows sunrise and sunset using the saved time zone. It uses
+07:00 to 19:00 local time for daytime if it cannot calculate the schedule.
+Fresh settings have a neutral day and a warmer night. Set **Day temperature**
+and the night temperature alike for warmth all day.
 
-Before cage starts, the authorized display helper stops the native boot colour
-service and restores any verified native baseline. A failed handoff disables
-compositor warmth while writing still opens. Once cage exits, the launcher queues
-the existing native service again, including before a console fallback. The two
-colour paths therefore do not try to own an active compositor's display together.
+Preview a choice and keep it within 15 seconds. Esc cancels the preview.
+Night light applies to the outputs, including the lock screen. For physical
+checks after resume and HDMI hotplug, see the [hardware checklist](HARDWARE_CHECKLIST.md).
 
-The colour worker requests bounded curves through cage. Its own poll deadline
-reverts an unconfirmed preview after 15 seconds even if the writing process is
-stopped. Closing the request pipe ends the worker; losing its Wayland connection
-or destroying the controls returns outputs to the compositor's original curves.
-Off, zero strength and 6500 K release the controls instead of writing identity
-curves. Any failed output releases all controls. Hotplug invalidates the session's
-colour controls; reopen writing to check support again. Colour-worker failure
-leaves the writing app usable and makes warmth unavailable.
+Automatic brightness starts off. It uses the screen contents to adjust a
+supported laptop backlight when enabled. Manual changes pause it until you
+resume it or sign in again. Camera access has its own opt-in.
 
-This protocol supplies curve sizes and failure events, **no calibration readback
-or presentation acknowledgement**. Warmth uses linear curves while on and may
-change calibrated colours. Off restores the compositor's original curves. A
-successful reply means the compositor accepted the request, not that WrOS read
-back a physical display. The page labels this as an accepted session preference.
-The [protocol](https://gitlab.freedesktop.org/wlroots/wlr-protocols/-/blob/master/unstable/wlr-gamma-control-unstable-v1.xml)
-defines exclusive controls and restoration on destruction;
-[cage 0.2](https://github.com/cage-kiosk/cage/blob/v0.2.0/cage.c) exports that interface.
-
-Debian's stock Cage 0.2.0-2 gamma bug is historical. Current NixOS WrOS builds
-patched Cage from `os/vendor/cage` and gives the launcher its Nix store executable
-path. Gamma changes and control destruction schedule output commits, and driver
-refusal reaches the colour worker. Saved settings are retained. Source and changes:
-[the Cage source record](../os/vendor/cage/WROS-SOURCE.md).
-[Debian Cage output code](https://sources.debian.org/src/cage/0.2.0-2/output.c/) · [Debian wlroots gamma control](https://sources.debian.org/src/wlroots/0.18.2-3/types/wlr_gamma_control_v1.c)
-
-The Debian-era patched compositor passed a headless regression with a test gamma
-driver: it committed the requested curves, restored on release, and reported a
-rejected commit. Stock Cage failed that same check. These historical results do
-not qualify NixOS or the HP Stream's physical colour and wake behavior.
-
-Keep persists only bounded preferences through the existing polkit helper. The
-root helper never opens a Wayland socket. It checks the reviewed configuration
-hash, rejects native transaction state and preserves unknown settings. The
-fsynced generation is the commit receipt, including when a reply is lost. Keep
-must reach the colour worker before expiry; a failed save restores the previous
-confirmed choice. Saved compositor choices are applied at the next login.
-
-The protocol fixture exercises two outputs, malformed/missing/oversized support,
-partial failure, disconnect, hotplug and Off restoration. A separate-process test
-stops a disposable parent while the real worker expires its preview, checks that
-the worker has no input devices or tty, then closes its pipe and verifies exit.
-The real cage/OpenGL app test checks the headless driver's honest refusal while
-retaining physical Colemak, compose and saved Unicode text. These are protocol
-and software tests, not positive HP Stream gamma or calibration qualification.
-
-The historical Debian [rc10 colour checkpoint](evidence/rc10-compositor-warmth.json) records the
-source identity, every focused software check and all three installed VM runs.
-The [foot VM screen](evidence/rc10-compositor-warmth.png) shows the honest
-unsupported-driver result. Both compositor VMs also passed two locks, suspend/wake,
-password scans and colour-worker crash isolation; the same executable passed the
-native input, lock, suspend and reader-crash regression.
+The launcher restores native gamma before sway starts and allows the native
+owner to resume after sway exits. The separate **Warm screen** control is
+available in the console and native DRM diagnostic.
 
 ## Native service and security boundary
 

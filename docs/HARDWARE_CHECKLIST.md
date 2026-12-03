@@ -169,67 +169,33 @@ silences the speakers.
    progress and login logos. Repeat with a custom theme.
 6. Choose **Start screen: plain text**, wait for preparation, and restart.
 
-**Pass when:** only the WrOS logo and the loading bar show; the password prompt
-shows under the logo with one dot per key; the Colemak password unlocks and a
-wrong one asks again; Esc and text start reach systemd-cryptsetup's text prompt;
-the progress screen ends before the login and its logo sits above the complete
-form. The chosen colours reach all three logos. Plain text restores
-systemd-cryptsetup's text prompt.
-Record the restart and unlock times on the Celeron. If the Colemak password is
-refused at the WrOS prompt, press Esc and type it at the text prompt, then report it.
+**Pass when:** Plymouth shows the disk prompt and startup progress. A wrong
+passphrase asks again. Esc, text start and the saved plain-text choice bring
+up systemd's text prompt. Watch for blank flashes from GRUB through sign-in.
+Note cold and warm boot times, unlock time and the handoff to the desk.
 
-## 11. Native graphical defaults
+## 11. Wayland writing and display
 
-On the HP Stream, check that disk unlock, loading, login and writing all use the
-GNU Unifont bitmap cells and the chosen colours. A clean or updated system should
-do this without enabling a preview. Retest Colemak, accented letters and compose in
-writing; wrong and correct disk/login passwords; Esc at disk unlock; and the
-**WrOS (text start)** entry, which should keep every stage in text.
-
-While writing a disposable scene, switch to tty2 and back with Ctrl-Alt-F2/F1.
-The other VT should appear promptly and the writing page should redraw on return.
-Lock and unlock twice, then lock and sleep, wake and unlock. Pass when the same
-scene returns, lock keystrokes never enter the project, and the display stays usable.
-Check the warm-screen control before and after these handoffs. Record cold-start
-time, unlock-to-login time, memory and battery use on the Celeron; VM results do
-not establish those hardware measurements.
-
-For the compositor comparison, use [GRAPHICAL_TRIAL](GRAPHICAL_TRIAL.md) and
-`tools/graphical-trial.sh` with a disposable demo project. Record the HP Stream's
-startup, memory, typing delay and power use for foot and OpenGL, then repeat
-Colemak, compose, two locks and suspend/wake in each chosen session. Finish with
-a day of writing. Native input now uses libinput/XKB; check touchpad click, drag,
-two-finger scroll, key repeat, live layout changes and compose after VT switches,
-two locks and wake. No held modifier, drag or compose prefix should survive a
-handoff. The current chroot/VM measurements are recorded separately in that document.
-
-Check that the login clock shows the laptop's local time and that the full
-account, password and session choices fit beside the logo. On the lock screen,
-**Locked at** should show when locking began and stay still. Try a wrong password,
-then the right one; the clock must never overwrite the password prompt. Repeat
-after sleep and with **WrOS (text start)**. Both fonts should show complete digits.
-Leave login idle across a minute change: the full form should stay visible
-without blank flashes. Check writing redraws for flashes or tearing too.
-
-For the [RC9 black lock report](https://github.com/j5cfk7qm49-web/WrOS/issues/107),
-boot the release candidate being checked with the saved Warm screen choice and
-take the first lock before visiting tty2. Check the lock screen, the password prompt after Enter, and the
-writing screen after unlock. Repeat with Warm screen Off, then repeat with
-warmth on using Lock and suspend. Pass when each screen appears on its own,
-warmth remains visible when enabled, and authentication blocks VT switching.
-If a screen goes black, record which of these steps triggered it, the selected
-session, and whether switching VTs restored the picture after unlocking.
-The [VM comparison](evidence/rc10-lock-visibility.md) covers visible pixels on
-the emulated display. The HP Stream is needed for the warmed case.
-
-In both foot and OpenGL, open Warm screen and check support. If supported, preview
-2200 K at full strength: the screen should visibly warm. Cancel, then preview and
-Keep; Off should restore the original colours. Let another preview expire without
-pressing Keep, then repeat an adjustment to check that warmth does not multiply.
-Retest after a console switch, two locks and suspend/wake, and after the next login.
-Pass when the saved choice returns or support is honestly unavailable, with no
-black screen, stranded preview or words lost. Warm colours can change calibrated
-colours while on; the compositor does not provide physical colour readback.
+1. Sign in and open a disposable project. Try the touchpad, scrolling, compose,
+   key repeat, Super and Super+1 through Super+4, Esc and F10. Check that the
+   letters stay crisp. Record typing delay and idle and peak memory (RSS and PSS).
+2. At sign-in preview a keyboard layout and let it revert after 15 seconds.
+   Sign in once using **Console session**, then sign in normally. Check the
+   login clock and the Power menu. Shut down and check the screen as it closes.
+3. Use **Power › Lock**. Check the theme, keyboard-layout and Caps Lock
+   indicators. Type a wrong password and then the right one. Confirm that
+   lock keystrokes never reach the project. Try lid close and wake. Leave the
+   laptop idle and check screen-off, lock and wake with a key.
+4. In **Settings › System › Display**, verify a neutral day on a fresh
+   profile. Preview a warmer day temperature, let it revert, then try Keep.
+   Check warmth at the desk, while locked, after waking and after reconnecting
+   an HDMI display. Check that automatic brightness starts off and the
+   brightness keys still work.
+5. On a disposable test account, force one graphical startup failure and sign
+   in again. After a second failed start the text desk should stay selected.
+   Check the draft and try enabling the graphical session again in Settings.
+6. On the installed release, check an offline and an online update, then
+   **Go back** to rc33. See [After an update](#8-after-an-update).
 
 ## 12. Brightness, volume and music keys
 

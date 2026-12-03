@@ -27,7 +27,7 @@ SWAYLOCK_UNWRAPPED = '/usr/lib/wros/swaylock-unwrapped'
 SWAYLOCK = '/usr/bin/swaylock'
 # openvt -w reports every child's ending as a success (NixOS's kbd: exit 3, SIGKILL and SIGSEGV
 # all give 0), so its status proves nothing. An unlock is proven by this root-only file instead,
-# which the worker creates empty. WrOS's lock screen, which runs as the writer, opens it while
+# which the worker creates empty. WrOS's text lock screen opens it while
 # still root and writes UNLOCKED into it only after PAM accepted the password; a writer's
 # program can neither open the file nor reach the lock screen's handle (it is not dumpable), so
 # killing the lock screen can only fail the lock. vlock-main runs under a fixed root shell that
@@ -190,33 +190,6 @@ def caller_session(parent):
         libc.free(pointer)
 
 
-def trusted_compositor(parent, uid, proc_root=Path('/proc'), cage=None, session_lookup=caller_session):
-    """Cage changes logind's Type to wayland. Require its packaged ancestor too."""
-    try:
-        candidates = (cage,) if cage is not None else (Path('/usr/lib/wros/cage'), Path('/usr/bin/cage'))
-        compositors = []
-        for candidate in candidates:
-            if not candidate.exists():
-                continue
-            trusted_file(candidate, True)
-            compositors.append(candidate)
-        session, pid = session_lookup(parent), parent
-        for _ in range(16):
-            if pid <= 1:
-                return False
-            path = proc_root / str(pid)
-            status = path.joinpath('status').read_text()
-            users = next(line.split()[1:] for line in status.splitlines() if line.startswith('Uid:'))
-            if users != [str(uid)] * 4:
-                return False
-            if any(os.path.samefile(path / 'exe', candidate) for candidate in compositors):
-                return session_lookup(pid) == session
-            pid = int(next(line.split()[1] for line in status.splitlines() if line.startswith('PPid:')))
-    except (OSError, ValueError, StopIteration):
-        return False
-    return False
-
-
 def validate_caller():
     require(os.geteuid() == 0 and sys.argv[1:] in ([], ['--suspend']))
     value = os.environ.get('PKEXEC_UID', '')
@@ -238,7 +211,7 @@ def validate_caller():
         '-p', 'User', '-p', 'Active', '-p', 'Remote', '-p', 'TTY', '-p', 'VTNr',
         '-p', 'Seat', '-p', 'Type', '-p', 'Class'])
     values = dict(line.split('=', 1) for line in fields.splitlines())
-    require(session_allowed(values, uid, values.get('Type') == 'wayland' and trusted_compositor(parent, uid)))
+    require(session_allowed(values, uid))
     passwd = Path('/etc/passwd').read_bytes()
     require(len(passwd) <= 1024 * 1024)
     username = account_name(uid, passwd.decode('utf-8'))
@@ -592,8 +565,8 @@ def worker(uid, parent, started, sleep=False):
             '-p', 'User', '-p', 'Active', '-p', 'Remote', '-p', 'TTY', '-p', 'VTNr',
             '-p', 'Seat', '-p', 'Type', '-p', 'Class'])
         values = dict(line.split('=', 1) for line in fields.splitlines())
-        require(session_allowed(values, uid, values.get('Type') == 'wayland' and trusted_compositor(parent, uid)),
-                'the active local tty1 session or compositor could not be verified')
+        require(session_allowed(values, uid),
+                'the active local tty1 session could not be verified')
         stage = 'checking the account and PAM policy'
         username = account_name(uid, Path('/etc/passwd').read_text())
         require(query(['/usr/bin/passwd', '-S', username]).split()[1] == 'P')

@@ -1,4 +1,4 @@
-//! `wros-lock-screen --user NAME`: the writing session's lock screen (#158).
+//! `wros-lock-screen --user NAME`: the console writing session's lock screen (#158).
 //!
 //! wros-lock's root worker starts it where it used to start vlock-main
 //! (`openvt -c 8 -s -w -- wros-lock-screen --user NAME`), and it keeps vlock-main's contract:
@@ -6,7 +6,7 @@
 //! exits 0 only once PAM's `vlock` stack has accepted the writer's password. Any other ending
 //! (an error, a crash, a kill) is a failed lock, which closes the writing session safely.
 //!
-//! As root it only disables SysRq, opens tty8 and the display (taking DRM master and the VT),
+//! As root it disables SysRq, opens the unlock proof and holds tty8,
 //! then gives up root for good and runs as the writer: the theme, the keys and the password are
 //! handled without privilege, and pam_unix checks the password through its setuid
 //! `unix_chkpwd`, which only checks the caller's own. It draws the login screen's logo, clock
@@ -225,25 +225,18 @@ mod linux {
             return Err(c"standard input is not tty8");
         }
         // As root: SysRq off (vlock's nosysrq; the worker puts it back after), then the
-        // display and the VT.
+        // unlock proof and the VT.
         std::fs::write("/proc/sys/kernel/sysrq", "0").map_err(|_| c"could not disable SysRq")?;
         let mut proof = open_proof()?;
-        let mut terminal = wros_graphics::init(true).map_err(|_| c"terminal setup failed")?;
-        let graphical = terminal.backend_mut().hold_for_lock();
-        if !graphical {
-            hold_text_vt()?;
-        }
+        let terminal = wros_graphics::init(false).map_err(|_| c"terminal setup failed")?;
+        hold_text_vt()?;
         become_writer(&account)?;
         harden()?;
         // From here on, the writer.
         let palette = std::fs::read_to_string("/etc/wros/boot-theme.toml")
             .map(|text| wros_shell::grimoire_theme::from_config(&text))
-            .unwrap_or_else(|_| wros_shell::grimoire_theme::default_theme());
-        let palette = if graphical {
-            palette
-        } else {
-            palette.for_console()
-        };
+            .unwrap_or_else(|_| wros_shell::grimoire_theme::default_theme())
+            .for_console();
         // Keys typed before the screen was up are dropped.
         unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
         let (views, shown) = mpsc::channel::<View>();
@@ -304,10 +297,10 @@ mod linux {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             let time = wros_greeter::local_time();
-            if dirty || time != drawn || terminal.backend().vt_switch_pending() {
+            if dirty || time != drawn {
                 form.password.set(if view.typed { "*" } else { "" });
-                // A panic while drawing is a drawing failure like any other: the terminal, which
-                // holds the VT and DRM master, must outlive it until the lock ends.
+                // A panic while drawing is a drawing failure like any other: the VT must
+                // stay held until the lock ends.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     terminal
                         .draw(|frame| {

@@ -33,11 +33,11 @@ nix --extra-experimental-features "nix-command flakes" flake check --no-build
 
 ## Step 3: Build individual WrOS packages & run `helpers-no-fhs`
 
-Build the Rust binaries, C helpers, patched Cage compositor, compiled console keymaps, prose runtime, and helper scripts, and run the `helpers-no-fhs` gate (`H1`):
+Build the Rust binaries, C helpers, compiled console keymaps, prose runtime, and helper scripts, and run the `helpers-no-fhs` gate (`H1`):
 
 ```sh
 nix build .#grimoire .#wros-greeter .#wros-boot .#wros-installer
-nix build .#wros-console-reset .#wros-display-hw .#wros-cage .#wros-keymaps .#wros-helpers .#wros-licenses
+nix build .#wros-console-reset .#wros-display-hw .#wros-keymaps .#wros-helpers .#wros-licenses
 nix build .#checks.x86_64-linux.helpers-no-fhs
 ```
 

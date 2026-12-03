@@ -1,4 +1,4 @@
-{ pkgs, lib, version, src, rustPlatform, paths, wros-cage, wros-prose-runtime }:
+{ pkgs, lib, version, src, rustPlatform, paths, wros-prose-runtime }:
 let
   rustSrc = lib.fileset.toSource {
     root = src;
@@ -31,16 +31,15 @@ let
     WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
   });
 
-  wlroots = import ./wlroots-0.18.nix { inherit pkgs; };
   python = pkgs.python3.withPackages (ps: [ ps.pillow ps.qrcode ]);
 in
 {
   inherit app-test-binary;
 
   # Every Python test in os/tests except the Debian-only ones tools/nix-python-suite.py lists.
-  # runCommandCC: the display-bridge, console-reset and Cage gamma tests compile small C programs.
+  # runCommandCC: the display-bridge and console-reset tests compile small C programs.
   app-suite = pkgs.runCommandCC "wros-app-suite" {
-    buildInputs = [ pkgs.libdrm pkgs.wayland wlroots pkgs.pixman pkgs.libxkbcommon ];
+    buildInputs = [ pkgs.libdrm pkgs.wayland pkgs.pixman pkgs.libxkbcommon ];
     nativeBuildInputs = [
       python
       pkgs.git
@@ -65,8 +64,7 @@ in
       pkgs.pkg-config
       pkgs.wayland
       pkgs.wayland-scanner
-      wlroots
-      wros-cage
+      pkgs.sway
       pkgs.foot
       pkgs.libreoffice
       pkgs.poppler-utils
@@ -110,7 +108,6 @@ in
     export WROS_TOOLS_PYTHON=${wros-prose-runtime}/bin/python3
     export WROS_WORDNET_DIR=${pkgs.wordnet}/dict
     export WROS_TEST_ZONEINFO="${pkgs.tzdata}/share/zoneinfo"
-    export WROS_CAGE=${wros-cage}/bin/cage
     export WROS_INSTALLER_BINARY=${app-test-binary}/bin/wros-installer
     export WROS_EPUBCHECK=${pkgs.epubcheck}/bin/epubcheck
     # As the Rust suites (rust-packages.nix): flushes to disk do nothing during the tests.

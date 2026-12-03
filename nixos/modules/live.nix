@@ -16,9 +16,13 @@ in
     ./guards.nix
     ./polkit.nix
     ./sway.nix
+    ./plymouth.nix
     ./recovery.nix
     ./updates.nix
   ];
+
+  wros.boot.plymouth.enable = lib.mkDefault true;
+  wros.wayland.enable = lib.mkDefault true;
 
   hardware.firmware = firmwarePackages;
 
@@ -107,6 +111,8 @@ in
       isoImage.prependToMenuLabel = lib.mkForce "";
       isoImage.appendToMenuLabel = lib.mkForce "";
       boot.kernelParams = [ "systemd.unit=wros-live-rescue.target" ];
+      wros.boot.plymouth.enable = false;
+      wros.wayland.enable = false;
 
       systemd.services.greetd.enable = false;
       systemd.services.wros-live-session.enable = false;

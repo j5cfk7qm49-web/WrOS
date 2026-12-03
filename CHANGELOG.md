@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.1.0~rc34 · From startup to the writing desk
+
+- WrOS has a new Plymouth start screen. Unlock the encrypted disk there, then
+  sign in and write in the full-screen Wayland desk under sway. The live USB
+  and its installer also use Wayland.
+- **Power › Lock** hides the page behind a lock screen in your theme. Your
+  chosen keyboard layout works at disk unlock, sign-in, the lock and the desk.
+- **Night light** follows sunrise and sunset. Give **Day temperature** a
+  warmer setting for warmth all day, including while locked. Optional
+  automatic brightness starts off, and camera access has its own switch.
+- The Wi-Fi, sound, battery and clock controls look like keycaps you can
+  click. The clock opens the date and calendar. The W r O S tiles pick up
+  your theme's colours (#184).
+- **Firmware for a new device** reads the packages it needs from your WrOS
+  USB stick without mounting the stick (#185).
+- The footnote switch in *Tools › Progress › Edits…* now follows through to
+  today's words and the daily writing record.
+- Choose **Console session** at sign-in for the text desk, or **WrOS (text
+  start)** at boot. The text desk also opens if the graphical desk fails
+  to start.
+- If applying an update fails, WrOS carries on into the current version.
+  **Go back** keeps each version with its own firmware.
+
+**Please check on your laptop**
+
+- On installed rc34, try a cold start and a restart. Try QWERTY and Colemak,
+  a wrong disk password followed by the right one, Esc to the text prompt,
+  and **WrOS (text start)**. Note timings and any flashes.
+- At sign-in, preview a layout and let it revert. Try **Console session** and
+  the Power menu. Shut down and check the screen as it closes.
+- Open a practice project. Try typing, scrolling, clicks, the Super shortcuts,
+  Esc and F10, and the media and brightness keys. Note typing delay and
+  memory at rest and during use.
+- Lock from Power. Check the colours, layout indicator and hidden page.
+  Close and open the lid, then check the lock before unlocking. Leave it
+  idle and check that the display goes off and wakes to the lock screen.
+- Try a warmer **Day temperature**. Check preview and revert, then check the
+  warmth while locked, after a lid wake and after reconnecting HDMI. Check
+  that automatic brightness starts off and the brightness keys still work.
+- In a practice account, check that one failed graphical start opens the
+  text desk and two keep it there. Check your draft, then turn the graphical
+  session back on. Try offline and online updates and **Go back** to rc33.
+
 ## 0.1.0~rc33 · Firmware for your laptop
 
 - WrOS picks the firmware your laptop needs when you install from a WrOS USB

@@ -149,7 +149,7 @@ fn enter_moves_through_the_form_and_signs_in_from_the_password() {
     assert_eq!(form.session(), Session::Console);
     press(&mut form, KeyCode::Left);
     assert_eq!(form.session(), Session::Usual);
-    // Without cage and foot there is nothing to switch.
+    // Without the session command there is nothing to switch.
     let mut form = Form::new(vec![], false);
     press(&mut form, KeyCode::BackTab);
     assert_eq!(

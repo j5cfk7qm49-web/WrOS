@@ -208,16 +208,16 @@ let
     pname = "wros-rust-suite-no-audio";
     commands = workspaceCommands "--no-default-features";
   };
-  # The app in a terminal and in an OpenGL window under headless Cage (tests/driven.rs), and the
+  # The app in a terminal and in an OpenGL window under headless sway (tests/driven.rs), and the
   # lock action's readiness check; both need the test-only test-driver feature.
   # Its Settings snapshots record an app whose update helper is not installed (as in a
   # development build), so that one path stays the uninstalled default.
-  rust-driven-suite = let cage = import ./cage.nix { inherit pkgs lib src; }; in mkRustSuite {
+  rust-driven-suite = mkRustSuite {
     pname = "wros-rust-driven-suite";
-    extraNativeBuildInputs = [ cage pkgs.mesa ];
+    extraNativeBuildInputs = [ pkgs.sway pkgs.mesa ];
     pathEnv = paths.rustPathEnv // { WROS_PATH_HELPER_UPDATE = "/usr/libexec/wros-update"; };
     commands = ''
-      export WROS_CAGE="${cage}/bin/cage"
+      export WROS_TEST_SWAY="${pkgs.sway}/bin/sway"
       # As the shipped grimoire (postFixup above): the colour worker starts with a clean
       # environment, so the dlopened Wayland/GL libraries come from the binary's own search path.
       export RUSTFLAGS="-C link-arg=-Wl,-rpath,${wgpuRuntimeLibs}"

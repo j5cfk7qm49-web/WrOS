@@ -1,6 +1,6 @@
 """The login session launcher (os/scripts/wros-session): console or graphical, and the fallback.
 
-Nothing here starts cage, foot or grimoire: running and exec'ing go through recording fakes.
+Nothing here starts sway, Foot or Grimoire: running and exec'ing go through recording fakes.
 """
 import importlib.machinery
 import json
@@ -19,7 +19,7 @@ class Exec(Exception):
 class Machine:
     """A writer's home, /run and /etc under one temporary folder, with recording fakes."""
 
-    def __init__(self, temp, *, installed=True, choice='graphical', draws=True):
+    def __init__(self, temp, *, installed=True, choice=None, draws=True):
         self.temp = Path(temp)
         self.home = self.temp / 'home'
         self.runtime = self.temp / 'run/user/1000'
@@ -32,7 +32,7 @@ class Machine:
         self.installed, self.draws = installed, draws
         self.runs, self.execs = [], []
         if choice:
-            self.write(self.home / '.config/wros/session.json', {'version': 1, 'session': choice, 'backend': 'foot'})
+            self.write(self.home / '.config/wros/session.json', {'version': 1, 'session': choice})
 
     @staticmethod
     def write(path, value):
@@ -40,7 +40,7 @@ class Machine:
         path.write_text(json.dumps(value) if not isinstance(value, str) else value)
 
     def exists(self, path):
-        if path in (session.CAGE, session.FOOT, session.WAYLAND_EGL):
+        if path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.FOOT, session.WAYLAND_EGL):
             return self.installed
         return Path(path).exists()
 
@@ -75,72 +75,11 @@ class Machine:
 
 
 class Launcher(unittest.TestCase):
-    def test_the_packaged_compositor_takes_precedence_over_stock_cage(self):
-        import subprocess
-        m = self.machine()
-        original = m.exists
-        m.exists = lambda path: path in (session.PACKAGED_CAGE, session.DISPLAY) or original(path)
-        seen = []
-        def run(argv, **kwargs):
-            seen.append(argv)
-            if argv[0] == session.PKEXEC:
-                return subprocess.CompletedProcess(argv, 0)
-            self.assertEqual(argv[0], session.PACKAGED_CAGE)
-            self.assertEqual(kwargs['env']['WROS_COMPOSITOR_WARMTH'], 'ready')
-            Path(kwargs['env']['WROS_READY_FILE']).touch()
-            return subprocess.CompletedProcess(argv, 0)
-        m.run = run
-        self.assertEqual(m.start(), 0)
-        self.assertFalse(any(argv[0] == session.DPKG_QUERY for argv in seen))
-
-    def test_native_warmth_is_released_before_cage_and_failure_only_disables_warmth(self):
-        import subprocess
-        for success, cage_status, warmth in (
-            (True, b'installed\t0.2.0-2', 'unsupported-cage'),
-            (True, b'installed\t0.3.0-1', 'ready'),
-            (False, b'', 'unavailable'),
-        ):
-            m = self.machine()
-            effects = []
-            original_exists = m.exists
-            m.exists = lambda path: path == '/usr/libexec/wros-display' or original_exists(path)
-            cage_call = 3 if success else 2
-            def run(argv, **kwargs):
-                effects.append(argv)
-                if argv[0] == session.PKEXEC:
-                    verb = 'prepare-compositor' if len(effects) == 1 else 'finish-compositor'
-                    self.assertEqual(argv, [session.PKEXEC, '--disable-internal-agent',
-                                           '/usr/libexec/wros-display', verb])
-                    self.assertEqual(kwargs['timeout'], 12)
-                    return subprocess.CompletedProcess(argv, 0 if success else 1)
-                if argv[0] == session.DPKG_QUERY:
-                    self.assertTrue(success)
-                    self.assertEqual(len(effects), 2)
-                    self.assertEqual(argv[1:], ['-W', '-f=${db:Status-Status}\\t${Version}', 'cage'])
-                    return subprocess.CompletedProcess(argv, 0, stdout=cage_status)
-                self.assertEqual(len(effects), cage_call)
-                self.assertEqual(kwargs['env'].get('WROS_COMPOSITOR_WARMTH'), warmth)
-                Path(kwargs['env']['WROS_READY_FILE']).touch()
-            m.run = run
-            self.assertEqual(m.start(), 0)
-            self.assertEqual(len(effects), cage_call + 1)
-
-    def test_wgpu_runs_directly_under_cage_without_foot(self):
-        m = self.machine()
-        m.write(m.home / '.config/wros/session.json', {'session': 'graphical', 'backend': 'wgpu'})
-        m.write(m.etc / 'wros/keyboard.json', {'layout': 'colemak', 'generation': 'chosen'})
-        m.exists = lambda path: path in (session.CAGE, session.WAYLAND_EGL) or (path != session.FOOT and Path(path).exists())
-        self.assertEqual(m.start(), 0)
-        argv, env = m.runs[-1]
-        self.assertEqual(argv, [session.CAGE, '-s', '--', session.GRIMOIRE])
-        self.assertEqual(env['WROS_SESSION'], 'wgpu')
-        self.assertEqual(env['XKB_DEFAULT_VARIANT'], 'colemak')
-
     def test_wgpu_without_wayland_egl_opens_the_native_session_and_says_why(self):
         # rc12 shipped without libwayland-egl1: the window panicked before its first screen.
         m = self.machine()
         m.write(m.home / '.config/wros/session.json', {'session': 'graphical', 'backend': 'wgpu'})
-        m.exists = lambda path: path == session.CAGE or (path not in (session.FOOT, session.WAYLAND_EGL) and Path(path).exists())
+        m.exists = lambda path: path == session.SWAY or (path not in (session.FOOT, session.WAYLAND_EGL) and Path(path).exists())
         self.assertEqual(m.start(), 'exec')
         path, _, env = m.execs[-1]
         self.assertEqual(path, session.GRIMOIRE)
@@ -174,21 +113,45 @@ class Launcher(unittest.TestCase):
                 self.assertEqual((env['TERM'], env['WROS_SESSION'], env['WROS_OS']), ('linux', 'console', '1'))
                 self.assertIsNone(m.notice())
 
-    def test_a_new_home_defaults_to_native_graphics(self):
-        m = self.machine(choice=None, installed=False)
-        self.assertEqual(m.start(), 'exec')
-        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'drm')
+    def test_fresh_and_upgraded_writers_start_wayland(self):
+        for backend in (None, 'drm'):
+            for live in (False, True):
+                with self.subTest(backend=backend, live=live):
+                    m = self.machine(choice=None)
+                    original_exists = m.exists
+                    m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or original_exists(path)
+                    if backend is not None:
+                        m.write(m.home / '.config/wros/session.json',
+                                {'version': 1, 'session': 'graphical', 'backend': backend})
+                    self.assertEqual(m.start({'WROS_LIVE_SESSION': '1'} if live else None), 0)
+                    self.assertEqual(m.execs, [])
+                    self.assertEqual(m.runs[-1][0][0], session.SWAY)
+                    self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wayland')
 
-    def test_the_graphical_session_runs_cage_foot_and_the_app(self):
+    def test_explicit_backends_keep_their_renderer(self):
+        for backend, expected in (('console', 'console'), ('drm-native', 'drm'),
+                                  ('foot', 'foot'), ('wgpu', 'wgpu')):
+            with self.subTest(backend=backend):
+                m = self.machine(choice=None)
+                original_exists = m.exists
+                m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or original_exists(path)
+                m.write(m.home / '.config/wros/session.json',
+                        {'version': 1, 'backend': backend})
+                self.assertEqual(m.start(), 'exec' if backend in ('console', 'drm-native') else 0)
+                env = m.execs[-1][2] if m.execs else m.runs[-1][1]
+                self.assertEqual(env['WROS_SESSION'], expected)
+                if m.runs:
+                    self.assertEqual(m.runs[-1][0][0], session.SWAY)
+
+    def test_the_graphical_session_runs_sway(self):
         m = self.machine()
         self.assertEqual(m.start(), 0)
         self.assertEqual(m.execs, [])
         argv, env = m.runs[0]
-        self.assertEqual(argv, ['/usr/bin/cage', '-s', '--', '/usr/bin/foot',
-                                '--config=/usr/share/wros/foot.ini', '--', '/usr/bin/grimoire'])
-        self.assertEqual(env['WROS_SESSION'], 'graphical')
+        self.assertEqual(argv, [session.SWAY, '--unsupported-gpu', '--config', session.SWAY_WRITING_CONFIG])
+        self.assertEqual(env['WROS_SESSION'], 'wayland')
         self.assertEqual(env['WROS_READY_FILE'], str(m.runtime / 'wros-session-ready'))
-        self.assertNotIn('TERM', env)  # foot sets its own
+        self.assertNotIn('TERM', env)
         self.assertEqual(m.failures(), 0)
 
     def test_text_start_forces_text_writing_even_without_a_saved_session_choice(self):
@@ -227,7 +190,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual(m.start(), 'exec')
         self.assertEqual(m.failures(), 1)
 
-    def test_cage_that_cannot_start_falls_back_too(self):
+    def test_sway_that_cannot_start_falls_back_too(self):
         m = self.machine()
 
         def broken(argv, **kwargs):
@@ -258,13 +221,6 @@ class Launcher(unittest.TestCase):
         self.assertEqual((m.runs, m.notice(), m.failures()), ([], None, 0))
         # The writer's own choice is unchanged, so the next login is graphical again.
         self.assertEqual(m.start(), 0)
-
-    def test_the_live_session_uses_native_graphics_without_a_compositor(self):
-        m = self.machine()
-        self.assertEqual(m.start({'HOME': str(m.home), 'WROS_LIVE_SESSION': '1'}), 'exec')
-        self.assertEqual(m.runs, [])
-        self.assertEqual(m.execs[-1][2]['WROS_LIVE_SESSION'], '1')
-        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'drm')
 
     def test_no_runtime_folder_means_the_console(self):
         m = self.machine()
@@ -388,11 +344,11 @@ class Launcher(unittest.TestCase):
         self.assertEqual(env['WROS_SESSION'], 'wayland')
         self.assertEqual(env['WROS_LIVE_SESSION'], '1')
 
-    def test_live_session_stays_drm_when_wayland_flag_is_off(self):
+    def test_live_session_uses_console_when_wayland_is_unavailable(self):
         m = self.machine(choice=None, installed=False)
         self.assertEqual(m.start({'HOME': str(m.home), 'PATH': '/usr/bin', 'WROS_LIVE_SESSION': '1'}), 'exec')
         self.assertEqual(m.runs, [])
-        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'drm')
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'console')
         self.assertEqual(m.execs[-1][2]['WROS_LIVE_SESSION'], '1')
 
     def test_wayland_mid_session_crash_after_ready_returns_to_greetd_without_second_editor(self):
@@ -428,7 +384,7 @@ class Keyboard(unittest.TestCase):
                 d.write_text(debian)
             return session.xkb_environment(k, d)
 
-    def test_the_layout_chosen_in_wros_is_the_one_cage_uses(self):
+    def test_the_layout_chosen_in_wros_is_the_one_sway_uses(self):
         for layout, variant in (('colemak', 'colemak'), ('colemak-dh-ansi', 'colemak_dh'),
                                 ('colemak-dh-iso', 'colemak_dh_iso')):
             env = self.xkb({'version': 1, 'layout': layout, 'generation': 'abc'})

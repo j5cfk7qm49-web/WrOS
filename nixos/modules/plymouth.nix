@@ -35,8 +35,10 @@ in
     # Prepare validated keyboard layout and numeric palette script before plymouthd and cryptsetup.
     boot.initrd.systemd.services.wros-plymouth-prepare = {
       description = "Validate WrOS stage-1 layout and Plymouth palette";
-      wantedBy = [ "initrd.target" "plymouth-start.service" "systemd-cryptsetup@wros_crypt.service" ];
-      before = [ "plymouth-start.service" "systemd-cryptsetup@wros_crypt.service" "initrd-switch-root.target" ];
+      wantedBy = [ "initrd.target" "plymouth-start.service" ]
+        ++ lib.optional (config.boot.initrd.luks.devices ? wros_crypt) "systemd-cryptsetup@wros_crypt.service";
+      before = [ "plymouth-start.service" "initrd-switch-root.target" ]
+        ++ lib.optional (config.boot.initrd.luks.devices ? wros_crypt) "systemd-cryptsetup@wros_crypt.service";
       after = [ "systemd-modules-load.service" "systemd-udev-settle.service" ];
       wants = [ "systemd-udev-settle.service" ];
       unitConfig.DefaultDependencies = "no";
@@ -46,8 +48,10 @@ in
       };
       script = ''
         note() { echo "<6>wros-plymouth-prepare: $*" > /dev/kmsg 2>/dev/null || true; }
-        mkdir -p /etc/wros /run/wros-boot-esp /run/plymouth
+        mkdir -p /etc/wros /run/plymouth
 
+        ${lib.optionalString (config.boot.initrd.luks.devices ? wros_crypt) ''
+        mkdir -p /run/wros-boot-esp
         udevadm wait --timeout=15 /dev/disk/by-label/WROS-ESP 2>/dev/null || note "WROS-ESP did not appear"
         if mount -t vfat -o ro,nodev,nosuid,noexec /dev/disk/by-label/WROS-ESP /run/wros-boot-esp 2>/dev/null; then
           for name in keyboard.json boot-screen; do
@@ -58,6 +62,7 @@ in
           done
           umount /run/wros-boot-esp 2>/dev/null || true
         fi
+        ''}
 
         plan=$(/bin/wros-plymouth-plan \
           --template /etc/plymouth/wros/wros.script.in \

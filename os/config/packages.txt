@@ -43,7 +43,6 @@ playerctl
 espeak-ng
 libgcc-s1
 libdrm2
-cage
 foot
 libegl1
 libgl1-mesa-dri

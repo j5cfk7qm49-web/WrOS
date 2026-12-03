@@ -13,6 +13,7 @@ pkgs.testers.runNixOSTest {
     plymouthInstaller = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.plymouth.system.build.toplevel) ]; };
     plymouth = encryptedDisk.mkInstalledNode {
       wros.boot.plymouth.enable = true;
+      wros.wayland.enable = true;
     };
     installed = encryptedDisk.mkInstalledNode {
       # Test only: from the moment the start screen starts, record systemd's boot progress the

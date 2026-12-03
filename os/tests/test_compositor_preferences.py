@@ -71,7 +71,7 @@ class CompositorPreferences(unittest.TestCase):
                 self.manager.compositor_save(*arguments)
             self.assertFalse(self.manager.config.exists())
 
-    def test_prepare_restores_the_native_baseline_before_cage_can_start(self):
+    def test_prepare_restores_the_native_baseline_before_the_compositor_can_start(self):
         from test_display_manager import FakeHardware
         events = []
         hardware = FakeHardware(events)

@@ -2,7 +2,6 @@
 , wros-helpers
 , wros-display-hw
 , wros-console-reset
-, wros-cage
 , wros-keymaps
 , wros-prose-runtime
 , wros-media-key
@@ -103,7 +102,6 @@ let
     chvt = "${pkgs.kbd}/bin/chvt";
     loadkeys = "${pkgs.kbd}/bin/loadkeys";
     vlockMain = "${pkgs.vlock}/sbin/vlock-main";
-    cage = "${wros-cage}/bin/cage";
     foot = "${pkgs.foot}/bin/foot";
     grimoire = "/run/current-system/sw/bin/grimoire";
     wrosGreeter = "/run/current-system/sw/bin/wros-greeter";
@@ -120,8 +118,8 @@ let
     suspendLockDropin = "/etc/systemd/system/systemd-suspend.service.d/overrides.conf";
   };
 
-  # Per-binary path environments (H6): wros-boot and wros-installer do not depend on wros-helpers,
-  # wros-cage, or wros-prose-runtime, keeping the initrd closure small and avoiding unneeded rebuilds.
+  # Per-binary path environments (H6): wros-boot and wros-installer do not depend on wros-helpers
+  # or wros-prose-runtime, keeping the initrd closure small and avoiding unneeded rebuilds.
   bootPathEnv = {
     WROS_PATH_SAFE_PATH = minimalPath;
     WROS_PATH_MINIMAL_PATH = minimalPath;
@@ -176,7 +174,6 @@ let
     WROS_PATH_CHVT = toolPaths.chvt;
     WROS_PATH_UNSHARE = toolPaths.unshare;
     WROS_PATH_VLOCK_MAIN = toolPaths.vlockMain;
-    WROS_PATH_CAGE = toolPaths.cage;
     WROS_PATH_FOOT = toolPaths.foot;
     WROS_PATH_GRIMOIRE = toolPaths.grimoire;
     WROS_PATH_WROS_INSTALLER = toolPaths.wrosInstaller;

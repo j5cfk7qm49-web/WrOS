@@ -16,11 +16,13 @@ system tasks, including the lid choice, battery warnings, and merge practice.
 
 ## Startup and recovery
 
-WrOS defaults to graphical disk unlock, loading, login, and writing. Press
-`Esc` at the graphical disk password prompt for systemd-cryptsetup's plain
-prompt. The boot menu offers **WrOS (text start)** and **WrOS recovery**. On an installed
-system, `Ctrl+Alt+F2` opens an authenticated maintenance console. The writing
-session hands lock authentication to vlock and PAM.
+WrOS starts with Plymouth on an installed system or live USB. The installed
+disk unlocks at the start screen. Press `Esc` there for the text password
+prompt. The boot menu offers **WrOS (text start)** and **WrOS recovery**.
+Sign-in, writing and the live installer use Wayland under sway. **Power › Lock**
+opens a lock screen in your theme. Choose **Console session** at sign-in for
+the text desk, which also opens if the graphical desk cannot start. On an
+installed system, `Ctrl+Alt+F2` opens an authenticated maintenance console.
 [Graphical screens](docs/GRAPHICAL_SESSION.md) · [Recovery guide](docs/RC_RESCUE.md)
 
 ## Installing and updating

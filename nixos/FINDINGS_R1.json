@@ -60,7 +60,6 @@
     "where": [
       "nixos/pkgs/rust-packages.nix",
       "nixos/pkgs/c-helpers.nix",
-      "nixos/pkgs/cage.nix",
       "nixos/pkgs/keymaps.nix",
       "nixos/pkgs/prose-runtime.nix",
       "nixos/pkgs/licenses.nix",
@@ -167,7 +166,7 @@
       "nixos/pkgs/rust-packages.nix"
     ],
     "evidence": "bootPathEnv = {",
-    "note": "Split WROS_PATH_* into per-binary attribute sets (bootPathEnv, installerPathEnv, greeterPathEnv, rustPathEnv) so wros-boot, wros-installer, and wros-greeter do not depend on wros-helpers, wros-cage, or wros-prose-runtime."
+    "note": "Split WROS_PATH_* into per-binary attribute sets (bootPathEnv, installerPathEnv, greeterPathEnv, rustPathEnv) so wros-boot, wros-installer, and wros-greeter do not depend on wros-helpers or wros-prose-runtime."
   },
   "H7": {
     "status": "fixed",

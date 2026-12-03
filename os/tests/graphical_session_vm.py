@@ -1,7 +1,7 @@
 """Graphical input, lock and suspend in a no-NIC disposable installed VM.
 
 The read-only fixture image (WROS-TRIAL) contains a debug gui-drm/gui-wgpu/
-test-driver grimoire, Debian's cached debs/ and apt lists/. --source-tree supplies
+test-driver grimoire. --source-tree supplies
 the exact session and lock helpers under test. The private driver is injected
 only into this disposable VM; neither a release binary nor an owner book is used.
 """
@@ -117,21 +117,7 @@ def trial(ctx):
     g.run('mkdir -p /mnt/trial && mount -o ro,nodev,nosuid LABEL=WROS-TRIAL /mnt/trial')
     _, installed = g.run("dpkg-query -W -f='${binary:Package} ${Version}\\n'")
     (ctx.dir / 'installed-packages.txt').write_text(installed)
-    g.shell.put('/tmp/trial-sources.list', 'deb https://deb.debian.org/debian trixie main\n')
-    # These packages stay on the read-only fixture. Recopying the entire cache
-    # into every overlay adds gigabytes of unrelated I/O before each test.
-    g.run('mkdir -p /var/cache/wros-trial/archives/partial && ln -sf /mnt/trial/debs/*.deb /var/cache/wros-trial/archives/', 90)
-    rc, _ = g.run('apt-get -y --no-download --no-install-recommends -o Debug::NoLocking=1 '
-          '-o Dir::Etc::sourcelist=/tmp/trial-sources.list -o Dir::Etc::sourceparts=- '
-          '-o Dir::Cache::archives=/var/cache/wros-trial/archives -o Dir::State::lists=/mnt/trial/lists '
-          'install cage foot libegl1 libgl1-mesa-dri libwayland-egl1 libgles2 fonts-dejavu-mono > /tmp/trial-apt.log 2>&1', 240, check=False)
-    if rc:
-        raise phases.Failure(g.run('tail -35 /tmp/trial-apt.log')[1])
     g.run('install -m755 /mnt/trial/grimoire /usr/bin/grimoire')
-    rc, _ = g.run('test -x /mnt/trial/cage', check=False)
-    if rc == 0:
-        g.run('install -m755 /mnt/trial/cage /usr/lib/wros/cage')
-        ctx.result['cage_sha256'] = g.run('sha256sum /usr/lib/wros/cage')[1].split()[0]
     if ctx.args.test_clock:
         g.run('install -m755 /mnt/trial/wros-greeter /usr/lib/wros/wros-greeter && '
               'install -m755 /mnt/trial/wros-greeter /usr/bin/wros-greeter && systemctl restart greetd')
@@ -189,7 +175,7 @@ def trial(ctx):
     home = '/home/' + user
     g.run('rm -f ' + home + '/.local/state/wros/session.json')
     g.run('install -d -m700 -o ' + user + ' -g ' + user + ' ' + home + '/.config/wros')
-    g.shell.put(home + '/.config/wros/session.json', json.dumps({'session': 'graphical', 'backend': backend}))
+    g.shell.put(home + '/.config/wros/session.json', json.dumps({'session': 'graphical', 'backend': 'drm-native'}))
     g.run('chown ' + user + ':' + user + ' ' + home + '/.config/wros/session.json')
     if ctx.args.test_phone_link:
         install_phone_fixture(ctx, g)
@@ -234,15 +220,6 @@ def trial(ctx):
     tree = drive()
     if backend == 'drm':
         ctx.check('the native session uses the device reader', 'evdev' in tree)
-    rc, _ = g.run('pgrep -x cage', check=False)
-    if rc and backend != 'drm':
-        _, detail = g.run('tail -80 /run/user/1000/trial-window.log; journalctl -b --no-pager -t wros-session -n30; cat /proc/cmdline; '
-                         'ls -l /run/wros-session /run/user/1000; '
-                         'pid=$(pgrep -xo grimoire); tr "\\0" "\\n" < /proc/$pid/environ | '
-                         'grep -E "^(HOME|WROS_SESSION|XDG_RUNTIME_DIR|WROS_LIVE_SESSION)="', check=False)
-        (ctx.dir / 'compositor-startup.log').write_text(detail)
-        raise phases.Failure(detail[-6000:])
-    ctx.check('the graphical backend is running', rc == 0 or backend == 'drm')
     editor_pid = g.run('pgrep -xo grimoire')[1].strip()
     if ctx.args.test_phone_link:
         check_phone_link(ctx, g, drive, home)
@@ -273,36 +250,6 @@ def trial(ctx):
                 return tree
             time.sleep(.1)
         raise phases.Failure('the warm-screen support query did not finish')
-    if backend != 'drm':
-        colour_pid = g.run('pgrep -x wros-colours')[1].strip()
-        ctx.check('compositor colours have a separate process', bool(colour_pid) and colour_pid != editor_pid)
-        _, descriptors = g.run('for fd in /proc/' + colour_pid + '/fd/*; do readlink "$fd"; done')
-        ctx.check('the colour process has no keyboard devices or password terminal',
-                  '/dev/input/' not in descriptors and '/dev/tty' not in descriptors)
-        tree = warmth_page()
-        supported = 'Display support: available' in tree
-        ctx.result['compositor_warmth_supported'] = supported
-        cage_version = g.run("dpkg-query -W -f='${Version}' cage")[1].strip()
-        reason = ("Debian 13's Cage cannot apply screen warmth" if cage_version == '0.2.0-2' and 'cage_sha256' not in ctx.result
-                  else 'this display cannot accept screen warmth')
-        # Stock Cage must refuse before attempting gamma. With a different
-        # build, the emulated output itself currently refuses gamma controls.
-        ctx.check('the session reports why compositor warmth is unavailable', not supported and reason in tree)
-        before = g.run('if test -f /etc/wros/display.json; then sha256sum /etc/wros/display.json; else echo missing; fi')[1]
-        drive({'choose': 'Filter: off'})
-        drive({'choose': 'Preview choice'})
-        deadline = time.monotonic() + 25
-        while time.monotonic() < deadline:
-            tree = drive({'kind': 'key', 'key': 'f24'})
-            if reason in tree and not system_busy(tree):
-                break
-            time.sleep(.1)
-        ctx.check('the unsupported compositor refuses the preview', reason in tree and not system_busy(tree))
-        after = g.run('if test -f /etc/wros/display.json; then sha256sum /etc/wros/display.json; else echo missing; fi')[1]
-        ctx.check('an unsupported compositor preview preserves the saved preference', before == after)
-        ctx.check('the compositor never starts a native display preview',
-                  g.run('test ! -e /run/wros-display/preview.json', check=False)[0] == 0)
-        m.shot('compositor-warmth-unavailable')
     def native_devices(pid='$(pgrep -xo wros-input)'):
         return g.run('for fd in /proc/' + pid + '/fd/*; do readlink "$fd"; done')[1]
     if backend == 'drm':
@@ -525,7 +472,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('install-run', 'base-disk', 'fixture', 'source-tree'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--backend', choices=['drm', 'foot', 'wgpu'], required=True)
+    parser.add_argument('--backend', choices=['drm'], required=True)
     parser.add_argument('--test-suspend', action='store_true')
     parser.add_argument('--test-slow-suspend', action='store_true',
                         help='delay the guarded sleep unit beyond the former keyboard timeout')

@@ -347,18 +347,18 @@ class SignedUpdateTests(unittest.TestCase):
         installed = {
             'wros': {'version': '0.1.0~rc11', 'held': False, 'provides': []},
             'xserver-common': {'version': '2:21.1.16-1.3+deb13u4', 'held': False, 'provides': []},
-            'cage': {'version': '0.2.0-2', 'held': False, 'provides': []},
+            'foot': {'version': '0.2.0-2', 'held': False, 'provides': []},
         }
         packages = [
             {'name': 'wros', 'version': '0.1.0~rc12',
-             'depends': [[('xserver-common', '>=', '2:21.1.16-1.3+deb13u3')], [('cage', None, None)]]},
+             'depends': [[('xserver-common', '>=', '2:21.1.16-1.3+deb13u3')], [('foot', None, None)]]},
             {'name': 'xserver-common', 'version': '2:21.1.16-1.3+deb13u3',
              'depends': [[('never-installed', None, None)]]},
-            {'name': 'cage', 'version': '0.2.0-2'},
+            {'name': 'foot', 'version': '0.2.0-2'},
         ]
         actions = update.evaluate_bundle_against_installed(packages, installed)
-        self.assertEqual(actions, {'wros': 'upgrade', 'xserver-common': 'keep', 'cage': 'reinstall'})
-        self.assertEqual([p['name'] for p in update.to_install(packages, actions)], ['wros', 'cage'])
+        self.assertEqual(actions, {'wros': 'upgrade', 'xserver-common': 'keep', 'foot': 'reinstall'})
+        self.assertEqual([p['name'] for p in update.to_install(packages, actions)], ['wros', 'foot'])
         # A dependency that needs the bundled (older) version is still unsatisfied.
         strict = [dict(packages[0], depends=[[('xserver-common', '=', '2:21.1.16-1.3+deb13u3')]]), packages[1]]
         with self.assertRaisesRegex(ValueError, 'unsatisfied dependency'):
@@ -378,7 +378,7 @@ class SignedUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='wros-kept-') as tmp:
             tree = Path(tmp) / 'previous'
             tree.mkdir(mode=0o700)
-            packages = [{'name': 'cage', 'version': '0.2.0-2'}, {'name': 'wros', 'version': '0.1.0~rc11'},
+            packages = [{'name': 'foot', 'version': '0.2.0-2'}, {'name': 'wros', 'version': '0.1.0~rc11'},
                         {'name': 'foot', 'version': '1.21.0-2'}]
             (tree / 'manifest.json').write_text(__import__('json').dumps({'packages': packages}))
             os.chmod(tree / 'manifest.json', 0o600)

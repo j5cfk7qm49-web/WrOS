@@ -194,7 +194,7 @@ class Manager:
         return hashlib.sha256(read_file(self.config, 4096)).hexdigest()
 
     def prepare_compositor(self):
-        """Return native colour ownership before cage starts; keep saved choices."""
+        """Return native colour ownership before the compositor starts; keep saved choices."""
         self.saved(share_with_compositor=True)
         if self.pending.exists() or self.pending.is_symlink():
             self.rollback()
@@ -399,7 +399,7 @@ def main():
                        timeout=8, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
     if verb == 'finish-compositor':
-        # cage has exited and released DRM. Reapply the saved native choice
+        # the compositor has exited and released DRM. Reapply the saved native choice
         # through the existing unit, including before a console fallback.
         subprocess.run(['/usr/bin/systemctl', '--no-block', 'start', 'wros-display.service'],
                        check=True, timeout=8, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

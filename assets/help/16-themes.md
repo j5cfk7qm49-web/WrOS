@@ -5,7 +5,7 @@
 - `↑` `↓` (or `j` `k`) **preview each theme live** as you move, so you choose by looking.
 - `Enter` keeps it; `Esc` puts back what you had.
 
-Every built-in theme is dark. The default WrOS graphical session draws directly on the display; terminal sessions use the terminal's background.
+Every built-in theme is dark. The graphical writing desk, sign-in and lock screen use WrOS colours. The console uses its own text palette.
 
 ## Rainbow
 

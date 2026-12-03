@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure isolated graphical sessions. Never opens the writer's book or settings.
 
-Headless cage measures software rendering, not the laptop's graphics chip. The
+Headless sway measures software rendering, not the laptop's graphics chip. The
 optional key test measures a virtual key to a changed screenshot, including the
 capture overhead. Native DRM needs an active tty1 and separate hardware latency
 measurement. No passwords, privileged helpers or persistent display choices.
@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shlex
 import signal
 import statistics
 import struct
@@ -36,14 +37,14 @@ def environment(directory, headless, backend):
     runtime.mkdir(mode=0o700)
     env = {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'),
            'XDG_DATA_HOME': str(home / '.local/share'), 'XDG_STATE_HOME': str(home / '.local/state'),
-           'XDG_RUNTIME_DIR': str(runtime), 'PATH': '/usr/local/bin:/usr/bin:/bin',
+           'XDG_RUNTIME_DIR': str(runtime), 'PATH': os.defpath + ':/run/current-system/sw/bin',
            'LANG': 'C.UTF-8', 'WROS_SESSION': backend, 'WROS_READY_FILE': str(directory / 'ready'),
            'XKB_DEFAULT_LAYOUT': 'us', 'XKB_DEFAULT_VARIANT': 'colemak',
            'XKB_DEFAULT_OPTIONS': 'compose:ralt'}
     if headless:
         env.update(WLR_BACKENDS='headless', WLR_RENDERER='pixman',
                    WLR_LIBINPUT_NO_DEVICES='1', LIBGL_ALWAYS_SOFTWARE='1')
-        if backend in ('graphical', 'wgpu'):
+        if backend in ('foot', 'wgpu'):
             # This private fixture has no native colour owner to hand off. A real
             # tty1 trial still refuses warmth unless the session launcher prepared it.
             env['WROS_COMPOSITOR_WARMTH'] = 'ready'
@@ -55,13 +56,18 @@ def environment(directory, headless, backend):
     return env
 
 
-def command(backend, binary, book):
+def command(backend, binary, book, directory):
     if backend == 'drm':
         return [str(binary), str(book)]
     client = [str(binary), str(book)]
     if backend == 'foot':
         client = ['foot', '--config=' + str(ROOT / 'os/config/foot.ini'), '--', *client]
-    return ['cage', '-s', '--', *client]
+    config = directory / 'sway.conf'
+    config.write_text('xwayland disable\ninput type:keyboard xkb_layout us\n'
+                      'input type:keyboard xkb_variant colemak\n'
+                      'input type:keyboard xkb_options compose:ralt\n'
+                      f'exec {shlex.join(client)}\n')
+    return ['sway', '--unsupported-gpu', '--config', str(config)]
 
 
 def process_members(pid, proc=Path('/proc')):
@@ -105,7 +111,7 @@ def process_memory(pid, proc=Path('/proc')):
 
 def stop(child, private_group=True):
     # start_new_session below makes the child's pid its private process-group id.
-    # foot's child owns another session. Retain pidfds before stopping cage so
+    # foot's child owns another session. Retain pidfds before stopping sway so
     # its editor cannot outlive the disposable home or signal a reused PID.
     readers = []
     for pid, *_ in process_members(child.pid):
@@ -229,7 +235,7 @@ def key_latency(directory, env, samples):
 
 
 def measure(backend, binary, directory, args):
-    env = environment(directory, args.headless, 'graphical' if backend == 'foot' else backend)
+    env = environment(directory, args.headless, backend)
     book = directory / 'book'
     subprocess.run([str(binary), 'wros', 'tutorial-demo', str(book)], env=env,
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
@@ -237,7 +243,7 @@ def measure(backend, binary, directory, args):
         started = time.monotonic()
         # Native output needs the authenticated controlling tty. It shares the
         # caller's foreground group; stop() signals only its captured process tree.
-        child = subprocess.Popen(command(backend, binary, book), env=env, start_new_session=backend != 'drm',
+        child = subprocess.Popen(command(backend, binary, book, directory), env=env, start_new_session=backend != 'drm',
                                  stdin=None if backend == 'drm' else subprocess.DEVNULL,
                                  stdout=log, stderr=log)
         try:
@@ -278,7 +284,7 @@ def main():
     if not 1 <= args.runs <= 20 or not 0 <= args.latency <= 100 or not 0 <= args.settle <= 60:
         parser.error('use 1..20 runs, 0..100 key samples, and 0..60 seconds to settle')
     if args.headless and 'drm' in args.backend:
-        parser.error('native DRM needs tty1; headless cage cannot measure it')
+        parser.error('native DRM needs tty1; headless sway cannot measure it')
     if not args.headless and (not os.isatty(0) or os.ttyname(0) != '/dev/tty1'):
         parser.error('screen trials need an authenticated tty1; use --headless in the chroot')
     args.output = args.output.resolve()

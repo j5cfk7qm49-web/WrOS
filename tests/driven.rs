@@ -603,8 +603,17 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
     let socket = home.dir.join("window.sock");
     let ready = home.dir.join("ready");
     let log = home.dir.join("window.log");
-    // WROS_CAGE names a packaged Cage (Nix); the GL loader settings a Nix build sets pass through.
-    let cage = std::env::var_os("WROS_CAGE").unwrap_or_else(|| "cage".into());
+    // WROS_TEST_SWAY names a packaged sway (Nix); the GL loader settings a Nix build sets pass through.
+    let sway = std::env::var_os("WROS_TEST_SWAY").unwrap_or_else(|| "sway".into());
+    let config = home.dir.join("sway.conf");
+    std::fs::write(
+        &config,
+        format!(
+            "xwayland disable\ninput type:keyboard xkb_layout us\ninput type:keyboard xkb_variant colemak\nexec {BINARY:?} {:?}\n",
+            home.dir.join("book")
+        ),
+    )
+    .unwrap();
     let passed: Vec<(&str, std::ffi::OsString)> = [
         "LD_LIBRARY_PATH",
         "LIBGL_DRIVERS_PATH",
@@ -613,9 +622,9 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
     .into_iter()
     .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
     .collect();
-    let child = Command::new(cage)
-        .args(["-s", "--", BINARY])
-        .arg(home.dir.join("book"))
+    let child = Command::new(sway)
+        .args(["--unsupported-gpu", "--config"])
+        .arg(config)
         .env_clear()
         .envs(Home::env(&home.dir))
         .envs(passed)
@@ -649,7 +658,7 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
                     std::fs::read_to_string(&self.1).unwrap_or_default()
                 );
             }
-            // Cage and its writing client share this fixture's private process group.
+            // Sway and its writing client share this fixture's private process group.
             unsafe { libc::killpg(self.0.id() as libc::pid_t, libc::SIGKILL) };
             let _ = self.0.wait();
         }
@@ -671,7 +680,7 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
     driver.input(serde_json::json!({"kind":"text", "text":"Window Café Ω. "}));
     driver.input(serde_json::json!({"kind":"key", "key":"ctrl+s"}));
 
-    // These keys go through cage, XKB and winit, rather than the private driver.
+    // These keys go through sway, XKB and winit, rather than the private driver.
     // Physical C ; U K M A N spells "colemak"; right Alt, apostrophe, K composes é.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let protocol = root.join("os/tests/protocols/virtual-keyboard-unstable-v1.xml");
@@ -710,7 +719,7 @@ fn the_opengl_window_draws_and_saves_unicode_without_a_terminal_reader() {
             n.to_str()
                 .is_some_and(|n| n.starts_with("wayland-") && !n.ends_with(".lock"))
         })
-        .expect("cage's socket");
+        .expect("sway's socket");
     let mut keys = Command::new(helper)
         .env("XDG_RUNTIME_DIR", &runtime)
         .env("WAYLAND_DISPLAY", wayland)

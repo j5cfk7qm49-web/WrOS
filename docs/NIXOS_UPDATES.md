@@ -157,6 +157,20 @@ Use the [hardware checklist](HARDWARE_CHECKLIST.md#8-after-an-update) to verify
 Wi-Fi, display and sound after an update and after going back. For hardware
 plugged in later, open **Settings › Updates and recovery › Updates › Firmware for
 a new device**. WrOS uses the signed channel or, if it cannot reach the site,
-checks a WrOS USB stick. The stick's package must match the store path, NAR
+checks a WrOS USB stick. As of rc34 the reader opens the stick's filesystem
+in a sandbox in userspace. The stick's package must match the store path, NAR
 SHA-256 and size in the running system's firmware table. If the channel names
 a different store path for a needed package, update WrOS first.
+
+
+## 7. Start screen and rollback (rc34 and later)
+
+Plymouth uses the latest saved boot palette for every compatible installed
+generation. GRUB loads the palette in its own archive after the firmware
+archive. Each generation keeps its own firmware set. Changing the start screen
+or theme in Settings updates the boot files locally.
+
+At the Plymouth password prompt, press Esc to unlock in text. Use **WrOS
+(text start)** in GRUB for text through sign-in and writing. **Go back** in
+recovery still selects the previous generation, including its own firmware
+and the start screen that generation supports.

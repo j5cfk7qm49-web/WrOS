@@ -3,7 +3,6 @@
 , version
 , src
 , wros-display-hw
-, wros-cage
 , wros-keymaps
 , wros-prose-runtime
 }:
@@ -135,11 +134,7 @@ pkgs.stdenv.mkDerivation {
 
     substituteInPlace "$out/libexec/wros-session" \
       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \
-      --replace-fail "/usr/bin/cage" "${wros-cage}/bin/cage" \
-      --replace-fail "/usr/lib/wros/cage" "${wros-cage}/bin/cage" \
-      --replace-fail "/usr/bin/dpkg-query" "${pkgs.coreutils}/bin/false" \
       --replace-fail "/usr/bin/foot" "${pkgs.foot}/bin/foot" \
-      --replace-fail "/usr/share/wros/foot.ini" "$out/share/wros/foot.ini" \
       --replace-fail "/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1" "${pkgs.wayland}/lib/libwayland-egl.so.1" \
       --replace-fail "/usr/bin/logger" "${pkgs.util-linux}/bin/logger" \
       --replace-fail "/usr/bin/pkexec" "${wrapperDir}/pkexec" \
@@ -172,8 +167,6 @@ pkgs.stdenv.mkDerivation {
                      "/run/current-system/sw/bin/wros-lock-screen" \
       --replace-fail "/usr/bin/openvt" "${pkgs.kbd}/bin/openvt" \
       --replace-fail "/usr/sbin/vlock-main" "${pkgs.vlock}/sbin/vlock-main" \
-      --replace-fail "/usr/lib/wros/cage" "${wros-cage}/bin/cage" \
-      --replace-fail "/usr/bin/cage" "${wros-cage}/bin/cage" \
       --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
       --replace-fail "/usr/lib/wros/swaylock-unwrapped" "${pkgs.swaylock}/bin/.swaylock-wrapped" \
       --replace-fail "/usr/lib/wros/sway-unwrapped" "${pkgs.sway-unwrapped}/bin/sway" \

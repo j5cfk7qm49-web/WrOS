@@ -19,6 +19,9 @@ in
     ./updates.nix
   ];
 
+  wros.boot.plymouth.enable = lib.mkDefault true;
+  wros.wayland.enable = lib.mkDefault true;
+
   boot.kernelParams = [ "firmware_class.path=/wros-firmware" ];
 
   system.activationScripts.wrosFirmware = lib.stringAfter [ "udevd" ] ''

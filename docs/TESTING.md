@@ -114,7 +114,7 @@ Word citations, real footnotes, the PDF's embedded font and running heads, and
 the preservation of older output when a source key is missing. Use the HP Stream
 to measure Typst's installed closure, peak memory and export time. Open the
 result in Word and visually check the MLA fixture against the published samples.
-Exercise the offline picker in DRM and Cage, then check Drive conflicts and
+Exercise the offline picker in DRM and sway, then check Drive conflicts and
 source-only timeline restore with disposable projects. [RC24 design](superpowers/specs/2026-11-21-rc24-essays-mla-zotero-design.md)
 
 ## One command for a release candidate (#13)
@@ -132,7 +132,7 @@ The rc10 gates also build the native input reader and compositor warmth. The
 colour tests use a private two-output Wayland server, never the host display.
 `cargo test --no-default-features --features gui-drm --test colour_process`
 stops a disposable parent to verify that preview expiry belongs to the separate
-colour process. Cage/OpenGL driven tests exercise the actual headless driver's
+colour process. Sway/OpenGL driven tests exercise the actual headless driver's
 unsupported-colour reply. The installed graphical VM harness records that reply,
 lock/suspend behaviour and colour-worker crash isolation separately from positive
 physical display qualification.
@@ -158,13 +158,13 @@ the real locker and the visible password prompt. [RC10 evidence](evidence/rc10-t
 cargo test --no-default-features --features test-driver,pty-qa --test driven
 ```
 
-Adding `gui-wgpu` runs the real writing window under headless cage with Mesa
+Adding `gui-wgpu` runs the real writing window under headless sway with Mesa
 OpenGL. A test-only Wayland keyboard sends physical Colemak keys and a compose
-sequence, then saves and checks the disposable project. It needs `cage`, `foot`,
+sequence, then saves and checks the disposable project. It needs `sway`,
 `libxkbcommon-dev`, `libwayland-dev`, `libegl1-mesa-dev` and Mesa's runtime drivers.
 The retained Debian CI installs these packages and runs this test; a missing
 renderer is a failure. Nix CI runs it as the `rust-driven-suite` check, with the
-packaged Cage and Mesa's software renderer.
+packaged sway and Mesa's software renderer.
 
 After a deliberate screen change, review new snapshots with `cargo insta review`
 or rerun with `INSTA_UPDATE=always` and read the diff before committing.

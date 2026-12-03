@@ -65,9 +65,7 @@ pkgs.testers.runNixOSTest {
     choose(installed, r"^Lock writing session$")
     installed.send_key("ret")
 
-    # 5. wros-lock switches to tty8 and starts WrOS's lock screen in vlock-main's place (#158):
-    #    it runs as the writer (root only opened tty8 and the display), SysRq is off, the
-    #    screen is drawn (DRM, so read it with a screendump and OCR), and VT switches are refused.
+    # 5. The text locker owns tty8, runs as the writer, disables SysRq and refuses VT switches.
     installed.wait_until_succeeds("[ $(fgconsole) = 8 ]")
     installed.wait_until_succeeds("pgrep -f '^[^ ]*wros-lock-screen --user'")
     installed.fail("pgrep -x vlock-main")
@@ -80,17 +78,8 @@ pkgs.testers.runNixOSTest {
         expected = writer if line.startswith("Uid") else installed.succeed("id -g writer").strip()
         assert values == [expected] * 4, f"the lock screen is not running as the writer: {line}"
     installed.succeed("[ $(cat /proc/sys/kernel/sysrq) = 0 ]")
-    time.sleep(3)
-    # The lock screen draws through DRM in Unifont, which OCR reads poorly: keep a picture for
-    # the record and check the screen is drawn (neither black nor the text console's few lines).
+    installed.wait_until_tty_matches("8", "press Enter to unlock")
     installed.screenshot("lock-screen")
-    dump = os.path.join(installed.out_dir, "lock-screen.ppm")
-    installed.send_monitor_command(f"screendump {dump}")
-    parts = open(dump, "rb").read().split(maxsplit=4)
-    w, h, rgb = int(parts[1]), int(parts[2]), parts[4]
-    lit = sum(1 for i in range(0, len(rgb), 21) if max(rgb[i:i + 3]) > 24) / (w * h / 7)
-    print(f"lock screen: {w}x{h}, {lit:.4f} of the screen lit")
-    assert lit > 0.02, f"the lock screen is not drawn ({lit:.4f} lit)"
     installed.send_key("ctrl-alt-f1")
     installed.send_key("ctrl-alt-f2")
     time.sleep(1)
@@ -128,10 +117,9 @@ pkgs.testers.runNixOSTest {
     installed.wait_until_succeeds("pgrep -x wros-greeter", timeout=60)
     installed.fail("pgrep -f '^[^ ]*wros-lock-screen --user'")
 
-    # 10. The writer's usual session draws through DRM (the steps above used the console session
-    #     so the editor's text can be read). There the app gives the card up while locked, the
-    #     lock screen holds DRM master throughout, and the app, unprivileged, must get the card
-    #     back. Locked and unlocked blind: Ctrl-K, "lock", Enter in the command palette.
+
+    # 10. The explicit native DRM diagnostic gives up the display for the text locker
+    #     and restores its picture when the writer unlocks.
     def lit(name):
         dump = os.path.join(installed.out_dir, f"{name}.ppm")
         installed.send_monitor_command(f"screendump {dump}")
@@ -140,7 +128,10 @@ pkgs.testers.runNixOSTest {
         share = sum(1 for i in range(0, len(rgb), 21) if max(rgb[i:i + 3]) > 24) / (w * h / 7)
         print(f"{name}: {share:.4f} lit")
         return share, rgb
-    installed.succeed("rm -f /home/writer/.config/wros/session.json")
+    installed.succeed(
+        "printf '%s' '{\"version\":1,\"session\":\"graphical\",\"backend\":\"drm-native\"}' "
+        "> /home/writer/.config/wros/session.json"
+    )
     log_in(installed, "writer", "writer-secret-password", colemak=False)
     app = installed.succeed("pgrep -u writer -x grimoire -o").strip()
     assert "WROS_SESSION=drm" in installed.succeed(f"tr '\\0' '\\n' < /proc/{app}/environ")
@@ -177,25 +168,13 @@ pkgs.testers.runNixOSTest {
         print(installed.succeed("journalctl -b --no-pager -t wros-lock -t pkexec | tail -20"))
         raise
     installed.wait_until_succeeds("pgrep -f '^[^ ]*wros-lock-screen --user'")
-    time.sleep(3)
-    lock_lit, lock_rgb = lit("drm-lock-screen")
-    assert lock_lit > 0.02, f"the lock screen is not drawn ({lock_lit:.4f})"
-    # #175 (rc30): a wrong password leaves the same lock screen drawn the whole time. On the HP
-    # Stream on rc29 the screen went black for about 5 s before the lock screen came back.
-    # Sampled after typing (a screendump while keys are being sent once lost an Enter).
+    installed.wait_until_tty_matches("8", "press Enter to unlock")
+    _, lock_rgb = lit("drm-diagnostic-text-lock")
     locker = installed.succeed("pgrep -f '^[^ ]*wros-lock-screen --user'").strip()
     installed.send_chars("wrong-lock-password\n")
-    time.sleep(0.3)
-    samples = []
-    end = time.time() + 8
-    while time.time() < end:
-        share, _ = lit(f"drm-wrong-{len(samples):02d}")
-        samples.append(share)
-        time.sleep(0.2)
-    print("after a wrong password, lit:", " ".join(f"{s:.3f}" for s in samples))
+    installed.wait_until_tty_matches("8", "didn.t work")
     installed.succeed("[ $(fgconsole) = 8 ]")
     assert installed.succeed("pgrep -f '^[^ ]*wros-lock-screen --user'").strip() == locker
-    assert min(samples) > 0.02, f"the lock screen went dark after a wrong password: {samples}"
     installed.send_chars("writer-secret-password\n")
     installed.wait_until_succeeds("[ $(fgconsole) = 1 ]")
     installed.wait_until_fails("pgrep -f '^[^ ]*wros-lock-screen --user'")

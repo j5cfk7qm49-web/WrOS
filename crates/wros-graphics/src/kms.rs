@@ -520,13 +520,6 @@ impl Display {
         replaced.unwrap_or(false)
     }
 
-    /// Locks this VT for the lock screen: switches away are refused and DRM master, held since
-    /// the open, is never let go. Call it straight after opening, before the first frame.
-    pub fn hold_for_lock(&mut self) {
-        self.refuse_switches = true;
-        self.keep_master = true;
-    }
-
     /// A VT switch is waiting for this screen's answer, given by the next [`Self::present`].
     pub fn vt_switch_pending(&self) -> bool {
         self.release.load(Ordering::Relaxed) || self.acquire.load(Ordering::Relaxed)

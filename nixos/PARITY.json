@@ -709,13 +709,6 @@
         "nixos/scripts/wros-update-engine.py"
       ]
     },
-    "file:/usr/lib/wros/cage": {
-      "disposition": "ported",
-      "evidence": "pname = \"wros-cage\"",
-      "where": [
-        "nixos/pkgs/cage.nix"
-      ]
-    },
     "file:/usr/lib/wros/keys/wros-keys.conf": {
       "disposition": "ported",
       "evidence": "os/config/wros-keys-triggers.conf",
@@ -1106,13 +1099,6 @@
       "evidence": "pkgs.cacert",
       "where": [
         "nixos/modules/base.nix"
-      ]
-    },
-    "package:cage": {
-      "disposition": "ported",
-      "evidence": "pname = \"wros-cage\"",
-      "where": [
-        "nixos/pkgs/cage.nix"
       ]
     },
     "package:console-setup": {
@@ -1722,13 +1708,6 @@
     "path:/usr/bin/busctl": {
       "disposition": "ported",
       "evidence": "\"/usr/bin/busctl\"",
-      "where": [
-        "crates/wros-sys/src/paths.rs"
-      ]
-    },
-    "path:/usr/bin/cage": {
-      "disposition": "ported",
-      "evidence": "\"/usr/bin/cage\"",
       "where": [
         "crates/wros-sys/src/paths.rs"
       ]
@@ -2435,12 +2414,6 @@
         "nixos/scripts/wros-rescue"
       ]
     },
-    "source:os/vendor/cage/": {
-      "disposition": "kept",
-      "where": [
-        "os/vendor/cage/LICENSE"
-      ]
-    },
     "source:packaging/fixture-fingerprints.txt": {
       "disposition": "retired",
       "note": "Replaced by Nix store hash verification and nixos/PARITY.json."
@@ -2486,13 +2459,6 @@
       "disposition": "kept",
       "where": [
         "tools/audit-writing-checks-assets.py"
-      ]
-    },
-    "source:tools/build-cage.py": {
-      "disposition": "ported",
-      "evidence": "os/vendor/cage",
-      "where": [
-        "nixos/pkgs/cage.nix"
       ]
     },
     "source:tools/build-live-installer-pool.py": {
@@ -2684,18 +2650,6 @@
       "evidence": "wros-boot-unlock-login",
       "where": [
         "nixos/tests/boot-unlock-login.nix"
-      ]
-    },
-    "test:os/tests/cage-gamma-client.c": {
-      "disposition": "kept",
-      "where": [
-        "os/tests/cage-gamma-client.c"
-      ]
-    },
-    "test:os/tests/cage-gamma-driver.c": {
-      "disposition": "kept",
-      "where": [
-        "os/tests/cage-gamma-driver.c"
       ]
     },
     "test:os/tests/cdebconf_protocol.py": {
@@ -2958,12 +2912,6 @@
       "disposition": "kept",
       "where": [
         "os/tests/test_boot_unlock.py"
-      ]
-    },
-    "test:os/tests/test_cage_gamma.py": {
-      "disposition": "kept",
-      "where": [
-        "os/tests/test_cage_gamma.py"
       ]
     },
     "test:os/tests/test_check_wros.py": {

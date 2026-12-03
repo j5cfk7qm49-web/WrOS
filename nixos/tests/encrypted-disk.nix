@@ -20,6 +20,10 @@ rec {
       installedModule
       extraModule
     ];
+    # Most existing fixtures exercise the native boot and greeter explicitly. The Wayland
+    # fixtures and the Plymouth case of boot-unlock-login override these test defaults.
+    wros.boot.plymouth.enable = lib.mkOverride 900 false;
+    wros.wayland.enable = lib.mkOverride 900 false;
     virtualisation = {
       memorySize = 2560;  # was 4096: a 4 GiB guest starves the 16 GB qualification host
       cores = 2;

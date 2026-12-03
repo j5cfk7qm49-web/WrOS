@@ -309,7 +309,6 @@
           hp-measure
           wros-console-reset
           wros-display-hw
-          wros-cage
           wros-keymaps
           wros-prose-runtime
           wros-helpers

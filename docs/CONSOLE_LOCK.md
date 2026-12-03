@@ -10,7 +10,10 @@ Current NixOS coverage is defined in [nixos/tests/console-lock.nix](../nixos/tes
 reserved units, wrong/right authentication, and input/password isolation. This
 does not claim a new pass result or NixOS suspend/wake qualification.
 
-## WrOS lock screen (rc19)
+The rc34 graphical session uses swaylock. This page describes the separate
+text lock on tty8 used by the console and native DRM diagnostic.
+
+## WrOS text lock screen
 
 `openvt` allocates unused tty8, switches to it and waits for the locker. By
 default it starts `wros-lock-screen` with the writer's account name. The screen
@@ -76,17 +79,6 @@ After unlock, the editor flushes typeahead, restores its display and starts a fr
 acknowledged input reader. The same in-memory editor retains its writing context.
 Failure leaves the proof unconsumed and closes the writing session through the
 existing save/rescue path.
-
-**Debian qualification history, rc13 and earlier.** The rc10 cage sessions use
-the same independent locker. Foot retires its PTY
-reader; the OpenGL window clears its frame, disables composition and discards
-all pending window input. It pumps Wayland without dispatching keys during
-authentication. The helper gets fixed tty1 descriptors. Logind's Wayland type
-is accepted only with the packaged cage executable as an ancestor, matching
-UIDs and the same logind session; all active/local seat0, VT1, tty1 and user-class
-checks still apply. Both compositor modes passed repeated lock and actual
-suspend/wake VM checks, including password isolation; see
-[the graphical trial](GRAPHICAL_TRIAL.md).
 
 After validating the caller, the helper uses `systemd-run --wait --collect` to
 place the fixed worker, `openvt` and the locker in a system service cgroup.

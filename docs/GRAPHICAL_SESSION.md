@@ -1,43 +1,16 @@
 # Graphical screens
 
-Graphical rendering is the default for disk unlock, loading, login and writing,
-as requested by the owner on 2026-11-07. The installed build includes `gui-drm`.
-`soft_ratatui` draws the shared Ratatui screens with GNU Unifont's 8×16 bitmaps
-and sends pixels directly to a DRM/KMS dumb buffer. It needs neither a compositor
-nor Vulkan drivers. Disk unlock, loading and login keep their console input path.
-The native writing session uses libinput devices and xkbcommon in its disposable
-input process. It reads the system's `/etc/default/keyboard` configuration,
-watches layout changes, and supports compose, key repeat and a cell-based
-mouse/touchpad with a visible cursor.
-Startup, login and writing share 8×16-pixel cells. A 1366×768 display fits
-170 columns and 48 rows.
-Only root-owned XKB and Compose data are loaded. PTYs and unavailable native
-devices retain terminal input.
+Plymouth shows boot progress and the installed disk-unlock prompt. The login
+screen, writing desk and live installer run full-screen under sway. Grimoire
+and the login and installer screens share the Wayland presenter in
+`crates/wros-wayland`. It draws Ratatui with Unifont's 8×16 bitmaps and uses
+Wayland keyboard, compose and pointer events. Sway loads the keyboard layout
+selected in WrOS and has no desktop shortcuts or launcher.
 
-Native redraw copies each visible row over its previous pixels, then clears
-padding and unused rows. It no longer blacks out the live scanout before each
-copy (#106). This still uses one scanout buffer; physical tearing and timing
-remain hardware checks.
-
-The writing session starts with `WROS_SESSION=drm`. Missing session settings mean
-native graphics; an explicit `session: "console"` retains text. Settings › System
-› Display › Graphical session changes the next login. The login form also offers
-a console choice for one login. Live sessions default to native graphics too.
-
-The Cage/Foot trial is available by setting
-`{"version":1,"session":"graphical","backend":"foot"}` in
-`~/.config/wros/session.json`. Set `backend` to `wgpu` for the OpenGL window.
-Current NixOS images include patched Cage, Foot and both writing renderers;
-no package installation or optional-feature rebuild is needed. Each compositor
-backend keeps its first-frame marker and two-failure fallback. Native DRM
-remains the default.
-
-The window sends logical keys, compose/IME commits and cell-based pointer events
-through the editor's existing event dispatch. It keeps the compositor's keyboard
-layout. A real cage headless test types Colemak and composed é through Wayland,
-saves the scene, and checks that the private test-driver tree contains no prose.
-Run `cargo test --no-default-features --features test-driver,gui-wgpu,pty-qa --test driven`
-with cage, Mesa, Wayland/XKB development packages and a writable `/dev/shm`.
+Writing uses Wayland when there is no session file and when an earlier version
+saved `"backend":"drm"`. **Settings › System › Display › Graphical session**
+changes the next login. **Console session** at sign-in applies for one login.
+See [Graphical renderer trial](GRAPHICAL_TRIAL.md) for diagnostic backends.
 
 ## Font (rc13)
 
@@ -57,26 +30,11 @@ their height and are squeezed. Details and sources:
 (1:1 and 2x screens, and `one-cell-sheet.png`: each one-cell drawing beside
 Unifont's own and the earlier squeezed drawing). The Foot session keeps DejaVu Sans Mono for now.
 
-## Lock, sleep and screen colour
+## Native DRM diagnostic
 
-The native writer stays in its authenticated tty1 session. Before starting the
-independent console locker, it retires its input process and releases the native
-display, restores the old scanout, and returns the VT to text mode. After the
-maintained locker authenticates, it flushes input, creates a fresh display and
-starts a new input process. Authentication continues to belong to vlock/PAM;
-Grimoire never receives lock credentials. The same handoff is used for suspend
-and the live installer.
-
-Login has a large local-time clock beside the shared logo. It shares header
-space so the password form still fits on a 25-line screen. The lock has a large
-**Locked at HH:MM** clock. This is the lock-start time, prepared once before
-vlock starts; the message does not redraw while PAM reads a password. A missing,
-failed or slow message renderer falls back to the original lock message.
-
-On release, the native renderer returns its VT to automatic console switching.
-It does not replay a preceding renderer's process-controlled mode: that ioctl
-would assign ownership to the writer while the writer waits for the locker,
-stranding the handoff. The installed clock regression exposed this as #104.
+The native renderer uses DRM/KMS and a separate libinput/XKB reader on tty1.
+It restores the VT to text and retires the input reader before handing off
+to the text locker. After unlock it opens a fresh reader and redraws the page.
 
 Native devices are delegated through logind on the existing local tty1/seat0
 session. The writer receives no input-group membership. Before lock, the child
@@ -89,54 +47,34 @@ acquisition and relinquishes them when handing back the console.
 For an ordinary VT switch, the renderer acknowledges release, restores the
 console and releases DRM master. It redraws on acquisition. Between modesets it
 does not hold DRM master, so the existing narrow warm-screen helper can set
-gamma. Compositor sessions can redirect the independent lock helper to the
-authenticated, active tty1. The window clears its frame, retires queued input and
-composition, and pumps Wayland without dispatching keys until authentication has
-finished. The root helper accepts logind's Wayland type only when the packaged
-cage executable is an ancestor with the same UID and session. It still requires
-the active local tty1, seat0, VT1, user class, trusted writer and independent
-vlock/PAM authentication.
+gamma.
 
-Foot and OpenGL use a separate, unprivileged colour process for cage's gamma
-controls. It has no project path, input devices or password terminal. Its preview
-deadline runs even while the writing process is stopped; losing the process
-releases the compositor's original curves. The native colour service restores
-its baseline before cage starts and resumes after cage exits. Keep saves bounded
-preferences through the existing helper, which never connects to Wayland.
-The protocol offers no calibration readback or presentation acknowledgement:
-warmth may change calibrated colours while on, and the page reports protocol
-acceptance. Unsupported outputs are shown honestly. See [Warm screen](WARM_SCREEN.md).
+## Lock, sleep and screen colour
+
+The installed Wayland session uses themed swaylock. Sway hides the writing
+desk and directs input to the locker. If the lock client crashes, sway keeps
+the session locked while WrOS retries. Repeated failure closes the session so
+the writer can sign in again. Before suspend, the session waits for swaylock
+to confirm that it has acquired the lock. The [console lock](CONSOLE_LOCK.md)
+uses a separate text screen on tty8.
+
+Night light uses sway's output controls, so its warmth also reaches the
+lock screen. See [Warm screen](WARM_SCREEN.md).
 
 ## Recovery and packaging
 
-**WrOS (text start)** selects systemd's text disk-unlock prompt and text rendering
-for loading, login and writing. Recovery's console override also disables graphics. Missing
-or inaccessible DRM devices fall back to the console automatically.
+**WrOS (text start)** selects systemd's text disk-unlock prompt and opens the
+text login and writing desk. Esc at the graphical disk prompt also opens the
+text prompt. If sway cannot start, WrOS opens the console. Two failed writing
+session starts keep it on the console until you re-enable it in Display. If
+sway stops mid-session, Grimoire flushes its recovery journal and returns to
+sign-in.
 
-NixOS packages the writing, startup and greeter executables and console-reset
-helper. The base module gives the locked `_greetd` account video access. The
-boot module includes the unlock program in the systemd initrd and retains
-systemd's text password fallback. Start-screen changes synchronize settings to
-`/boot/wros-boot` without rebuilding the initramfs.
+Changing the boot palette updates boot files without rebuilding the main
+initrd. See [Start screen and rollback](NIXOS_UPDATES.md#7-start-screen-and-rollback-rc34-and-later).
 
-Ordinary terminal builds with `--no-default-features` omit native graphics.
-NixOS release Grimoire includes `gui-drm`, `gui-wgpu` and `audio`. Terminal
-launches keep terminal output unless the launcher requests a renderer. Build the
-packaged compositor with `nix build .#wros-cage`; its inputs are declared in
-`nixos/pkgs/cage.nix`.
-
-Native console restoration retries brief DRM-master contention from the colour
-helper. Restoration errors propagate before the maintained locker starts;
-switching to text mode after a failed framebuffer restoration is no longer
-treated as a successful handoff.
-
-The NixOS Rust package declares libdrm, libinput, systemd, seatd and libxkbcommon
-build inputs. XKB and Compose data use the store paths in `nixos/pkgs/paths.nix`.
-
-`grimoire --wros-renderers` reports the compiled renderer features as JSON without
-opening a project. `gui-wgpu` belongs only to the writing executable, so enabling the
-trial does not pull its window/graphics dependencies into the unlock or login
-executables.
+The NixOS package includes `gui-drm`, `gui-wgpu` and `audio`.
+`grimoire --wros-renderers` reports compiled renderer features as JSON.
 
 ## Debian qualification history (rc10–rc13)
 

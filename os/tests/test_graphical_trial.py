@@ -35,10 +35,10 @@ class Trial(unittest.TestCase):
         self.assertEqual(measured['frame_pixels'], [16, 48])
 
     def test_only_the_headless_compositor_fixture_can_skip_the_native_colour_handoff(self):
-        for headless, backend in ((True, 'wgpu'), (True, 'graphical'), (False, 'wgpu'), (False, 'drm')):
+        for headless, backend in ((True, 'wgpu'), (True, 'foot'), (False, 'wgpu'), (False, 'drm')):
             with self.subTest(headless=headless, backend=backend), tempfile.TemporaryDirectory() as temp:
                 env = trial.environment(Path(temp), headless, backend)
-                if headless and backend in ('wgpu', 'graphical'):
+                if headless and backend in ('wgpu', 'foot'):
                     self.assertEqual(env.get('WROS_COMPOSITOR_WARMTH'), 'ready')
                 else:
                     self.assertNotIn('WROS_COMPOSITOR_WARMTH', env)
@@ -54,11 +54,17 @@ class Trial(unittest.TestCase):
             self.assertNotIn('WROS_TEST_DRIVER_SOCKET', env)
             self.assertNotIn('WROS_OS', env)
 
-    def test_compositor_commands_do_not_need_a_shell(self):
+    def test_the_private_sway_config_quotes_client_paths(self):
         binary, book = Path('/trial app/grimoire'), Path('/trial book')
-        self.assertEqual(trial.command('wgpu', binary, book), ['cage', '-s', '--', str(binary), str(book)])
-        self.assertEqual(trial.command('drm', binary, book), [str(binary), str(book)])
-        self.assertIn('--config=' + str(ROOT / 'os/config/foot.ini'), trial.command('foot', binary, book))
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config = directory / 'sway.conf'
+            self.assertEqual(trial.command('wgpu', binary, book, directory),
+                             ['sway', '--unsupported-gpu', '--config', str(config)])
+            self.assertIn("exec '/trial app/grimoire' '/trial book'", config.read_text())
+            self.assertEqual(trial.command('drm', binary, book, directory), [str(binary), str(book)])
+            trial.command('foot', binary, book, directory)
+            self.assertIn('--config=' + str(ROOT / 'os/config/foot.ini'), config.read_text())
 
     def test_memory_excludes_another_writing_sessions_process_group(self):
         with tempfile.TemporaryDirectory() as temp:

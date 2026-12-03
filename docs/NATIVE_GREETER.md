@@ -21,7 +21,7 @@ account field pick a local account; F1 opens the power menu and F2 the
 keyboard layout picker.
 
 The switcher offers the usual session and a console session; it does not depend
-on Cage or Foot. **Usual session** starts the packaged `wros-session` helper at
+on a compositor or Foot. **Usual session** starts the packaged `wros-session` helper at
 its compiled Nix store path and follows the writer's choice in Settings
 (graphical or console). **Console session** starts it with `--console`: the
 console for this login only, without changing the setting.

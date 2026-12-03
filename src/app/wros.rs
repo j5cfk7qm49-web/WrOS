@@ -112,7 +112,7 @@ pub struct Deck {
     pub power_wait: Option<PendingPower>,
     pub lock_available: bool,
     pub installer_available: bool,
-    /// Running with native pixels or the cage/foot trial.
+    /// Running with native pixels or a Wayland compositor.
     pub graphical_session: bool,
     /// Where the writer's session choice is kept, when the choice can be offered:
     /// an installed, non-live WrOS with a graphical renderer available.

@@ -1,6 +1,6 @@
 # Settings
 
-Open **Settings › System › Display** in the Wayland writing session and
+Open **Settings › System › Display** in the graphical writing session and
 choose **Night light and automatic brightness**. Night light starts with a neutral day (6500 K)
 and a warmer night. Lower either temperature for warmer light, or set both
 temperatures to the same value to stay warm all day. Your saved Warm screen
@@ -14,9 +14,13 @@ also covers the lock screen.
 Choose **Preview choice** after adjusting night light. Choose **Keep these
 display settings** within 15 seconds, or press Esc to restore the previous
 colors. Unconfirmed changes revert even if the writing app closes. To turn
-night light off, change the switch, preview it and keep it. Console sessions
-and older graphical sessions use **Warm screen** with one temperature and
-strength and the same Keep/Cancel preview.
+night light off, change the switch, preview it and keep it. The console's **Warm screen**
+has one temperature and strength, with the same preview.
+
+**Start screen** lets you choose the WrOS picture or plain text at startup.
+**Graphical session** changes how the writing desk opens at your next sign-in.
+If the desk falls back to the console twice, turn this on when you want to
+try the graphical desk again.
 
 **Automatic brightness** is experimental and starts off. Turn it on to let
 WrOS use the screen contents to adjust a supported laptop backlight. A

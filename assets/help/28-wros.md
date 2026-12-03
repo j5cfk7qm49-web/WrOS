@@ -2,6 +2,17 @@
 
 WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.05 writing appliance built around Grimoire. It is an independent project, not endorsed by NaNoWriMo. This is a development foundation, not a complete production OS.
 
+## Starting WrOS
+
+WrOS shows the start screen while it opens. On an installed laptop, enter your
+disk password there. Press Esc at that prompt for the plain text prompt. You
+can also choose **WrOS (text start)** in the boot menu.
+
+At sign-in, use your local account password. Choose **Console session** for
+one sign-in at the text desk. WrOS opens the console desk if the graphical
+desk cannot start. After two failed starts, open **Settings › System › Display**
+and turn **Graphical session** on to try again.
+
 ## The writing desk
 
 WrOS opens your selected workspace. Press `Esc` for the menu bar or `Ctrl-K`
@@ -125,14 +136,17 @@ Battery and power also offers Restart the writing app. It saves, then starts
 the writing app again in place; you stay signed in and nothing else restarts.
 It waits while a system request or backup is still running.
 
-Battery and power offers Lock writing session on an installed local console
-with the locker configured. It saves both documents first; resolve source
-conflicts or unavailable storage before retrying. Linux then opens a separate
-protected console for your local account password. After successful unlock,
-the same writing context returns. If the locker cannot start or fails, the
-writing session closes through its save/recovery path and requires a new login.
-The passwordless VM demo and desktop/SSH sessions do not offer this action.
-On the Wayland screen, leaving the laptop alone turns the display off after 5 minutes and locks the session after 10 minutes. Press any key to wake the display and enter your password to unlock. If a system task is still running when you ask to lock, wait a moment and try again.
+Choose **Power › Lock** on an installed laptop. **Lock writing session** is also
+in **Settings › System › Battery and power**. WrOS saves first. If saving needs
+your attention, finish that and try again. The lock screen hides your work
+and uses your colours and keyboard layout. Enter your local account password
+to get back to the same place. In the console session, a separate text screen
+asks for your password. If the locker keeps failing, sign in again to reopen
+your work.
+
+In the graphical session, five minutes away turns the display off. After ten
+minutes WrOS locks it too. Press a key to wake the display. If a system task
+is still running when you ask to lock, wait a moment and try again.
 
 ## Interactive tutorial
 
@@ -151,7 +165,7 @@ You can install offline.
 
 The W r O S tiles switch between Write, read, Outline and Study. Click a tile,
 or press Super+1 through Super+4. From the menus, Left from File reaches the
-tiles. Power at the right (⏻ on the native graphical screen) holds Lock, Sleep,
+tiles. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
 Lock saves and locks right away. Unlock to return to where you were writing.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›

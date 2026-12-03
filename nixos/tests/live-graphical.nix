@@ -4,7 +4,7 @@ let
     inherit pkgs lib version wrosPackages installedModule liveModule;
   };
 in
-# The live medium's default session is the native graphical one (no session setting). #129: its
+# The diagnostic native session used to fail off a live image (#129). Its
 # input reader took longer than the 2-second startup allowance off the live image, the writing
 # app exited, and the medium came up black. The app must still be running, in that session,
 # well after it starts.
@@ -13,6 +13,11 @@ pkgs.testers.runNixOSTest {
 
   nodes.live = { config, pkgs, ... }: {
     imports = [ liveModule ];
+    systemd.tmpfiles.rules = [
+      "d /home/wros-live/.config 0700 wros-live wros-live -"
+      "d /home/wros-live/.config/wros 0700 wros-live wros-live -"
+      "f+ /home/wros-live/.config/wros/session.json 0600 wros-live wros-live - {\"version\":1,\"session\":\"graphical\",\"backend\":\"drm-native\"}"
+    ];
     virtualisation = {
       memorySize = 2560;  # a 4 GiB guest starves the 16 GB qualification host
       cores = 2;
@@ -25,7 +30,6 @@ pkgs.testers.runNixOSTest {
     live.start()
     live.wait_for_unit("multi-user.target")
     live.wait_for_unit("greetd.service")
-    live.fail("test -e /home/wros-live/.config/wros/session.json")
     live.wait_until_succeeds("pgrep -u wros-live -x grimoire", timeout=120)
     first = live.succeed("pgrep -u wros-live -x grimoire -o").strip()
     environ = live.succeed(f"tr '\\0' '\\n' < /proc/{first}/environ")

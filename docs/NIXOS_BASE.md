@@ -73,7 +73,7 @@ At the Round 2 baseline (`e7319a1`), `nix path-info -S` on the built `nixosConfi
 | `mbrola-voices` | `645 MiB` | Pulled in by default `pkgs.espeak-ng` (`mbrolaSupport = true` in nixpkgs); Debian `rc13` never shipped MBROLA diphone voice databases |
 | `llvm-lib` | `540 MiB` | Pulled in by `pkgs.mesa` (shader compiler backend for DRI/Vulkan drivers) |
 | `wros-firmware` | `355 MiB` | Included the entire `linux-firmware/lib/firmware/intel` directory alongside `i915` and Wi-Fi directories |
-| `mesa` | `264 MiB` | OpenGL/EGL/GBM/Vulkan drivers used by `wros-cage` and `grimoire` |
+| `mesa` | `264 MiB` | OpenGL/EGL/GBM/Vulkan drivers used by `sway` and `grimoire` |
 | `wros-prose-runtime` | `155 MiB` | Python virtualenv with `spacy`, `en_core_web_sm`, `proselint`, `nabokov`, `numpy` |
 | Linux kernel modules | `144 MiB` | `pkgs.linuxPackages` kernel modules |
 | `python3` | `128 MiB` | System Python 3 runtime used by helpers and prose runtime |
@@ -98,7 +98,7 @@ Because Nix cannot be executed inside the authoring container, the new post-trim
    - **Feature impact**: Cellular WWAN/LTE modems are not managed by NetworkManager; Wi-Fi (`wpa_supplicant`, `nmcli`) and Ethernet are unaffected.
 3. **Disable default desktop font packs (`fonts.enableDefaultPackages = false; fonts.packages = [ pkgs.dejavu_fonts ];` in `nixos/modules/base.nix`)**:
    - **Expected saving**: **`62 MiB`** (`noto-fonts-cjk-sans` and default desktop font packs).
-   - **Feature impact**: The console session uses its embedded Unifont glyph atlas (`crates/wros-graphics`), and the graphical Wayland session (`foot` / `grimoire` under `wros-cage`) uses `DejaVu Sans Mono`. Only non-Latin CJK fallback fonts in external Wayland apps are omitted.
+   - **Feature impact**: Grimoire uses its embedded Unifont glyph atlas. The Foot diagnostic uses `DejaVu Sans Mono`. Only non-Latin CJK fallback fonts in external Wayland apps are omitted.
 4. **Remove `linux-firmware/lib/firmware/intel` from `wrosFirmware` (`nixos/modules/hardware.nix`)**:
    - **Expected saving**: Removes the `intel/` subdirectory (Intel Bluetooth `ibt-*`, IPU6 camera, Ice Lake/Xeon server NIC, and DSP audio blobs) from the `355 MiB` `wros-firmware` package while retaining `i915/` (Intel UHD 600 GuC/HuC/DMC display firmware), `iwlwifi*`, `rtlwifi`, `rtw88` (Realtek RTL8822BE on the HP Stream 11), `rtw89`, `ath9k_htc`, `ath10k`, `ath11k`, `brcm`, `mediatek`, `wireless-regdb`, and `sof-firmware`.
    - **Feature impact**: Intel Bluetooth and Intel IPU6 webcams lack firmware blobs; Wi-Fi (`iwlwifi`, Realtek, Atheros, Broadcom, MediaTek), Intel `i915` graphics, and SOF audio are unaffected.
@@ -122,9 +122,8 @@ Because Nix cannot be executed inside the authoring container, the new post-trim
      and `sign-thin.sh` refuses a bundle with a file over GitHub Pages' 100 MB limit.
 5. **Disable XDG desktop sound/icon/menu/mime/autostart generators (`xdg.{sounds,icons,menus,mime,autostart}.enable = false;` in `nixos/modules/base.nix`) and drop the unused `pythonWithQr` (`qrcode` + `pillow`) wrapper in `nixos/pkgs/helpers.nix`**:
    - **Expected saving**: Removes `freedesktop` sound/icon themes and the duplicate `python3.withPackages (ps: [ ps.qrcode ps.pillow ])` environment (since `os/scripts/wros-link.py` renders QR codes in pure Python stdlib).
-   - **Feature impact**: WrOS defaults to Grimoire's native DRM renderer. Cage remains available for explicitly selected compositor trials. Neither requires a desktop application menu or XDG icon theme.
+   - **Feature impact**: WrOS defaults to a fullscreen writing session under sway. Its kiosk configuration needs no desktop application menu or XDG icon theme.
 
 ## 7. Retired Debian helpers on NixOS (`H1`)
 
 - **`wros-name-migrate` (retired on NixOS)**: On Debian, `os/scripts/wros-name-migrate.py` migrated `0.1.0~rc3` installations from the WritingDeck name to `wros` in place. Every NixOS installation starts at `0.1.0~rc14+` with the `wros` group and its `writingdeck` compatibility group created declaratively in `nixos/modules/base.nix`, so `wros-name-migrate` has no purpose on NixOS and is not installed into `wros-helpers`.
-- **`dpkg-query` in `wros-session` (`H1`)**: `os/scripts/wros-session` calls `dpkg-query` only inside ` debian_session_note()` as a fallback diagnostic string when `wros-cage` fails to start. On NixOS (`nixos/pkgs/helpers.nix`), `/usr/bin/dpkg-query` is replaced with `${pkgs.coreutils}/bin/false`, which `debian_session_note()` handles cleanly.

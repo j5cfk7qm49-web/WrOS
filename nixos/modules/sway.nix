@@ -55,12 +55,19 @@ let
       before-sleep '${wrosSessionLock}/libexec/wros-session-lock --suspend'
     ''}after-resume '${wrosOutputsOn}/libexec/wros-outputs-on'
   '';
+  writingClient = pkgs.writeShellScript "wros-writing-client" ''
+    case "$WROS_SESSION" in
+      foot) ${lib.getExe pkgs.foot} --app-id=wros.grimoire --config=${wrosPkgs.wros-helpers}/share/wros/foot.ini -- /run/current-system/sw/bin/grimoire ;;
+      *) /run/current-system/sw/bin/grimoire ;;
+    esac
+    exec ${pkgs.sway}/bin/swaymsg exit
+  '';
   swayWritingConf = ''
     include /etc/wros/sway-base.conf
     for_window [app_id="wros.grimoire"] fullscreen enable
     exec "${pkgs.swayidle}/bin/swayidle -w -C /etc/wros/swayidle-writing.conf"
     exec "WROS_SUNSETR=${lib.getExe pkgs.sunsetr} WROS_WLUMA=${lib.getExe pkgs.wluma} ${wrosPkgs.paths.helperPaths.nightLight}"
-    exec "/run/current-system/sw/bin/grimoire; ${pkgs.sway}/bin/swaymsg exit"
+    exec ${writingClient}
   '';
   wrosGreeterSession = pkgs.runCommand "wros-greeter-session" { } ''
     mkdir -p "$out/libexec"

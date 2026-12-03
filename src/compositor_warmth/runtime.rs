@@ -240,9 +240,6 @@ fn serve(requests: Receiver<Message>, mut wake: UnixStream) {
     let opened = (|| -> Result<_> {
         match std::env::var("WROS_COMPOSITOR_WARMTH").as_deref() {
             Ok("ready") => (),
-            Ok("unsupported-cage") => bail!(
-                "Debian 13's Cage cannot apply screen warmth. Display warmth is available in the native DRM session on supported hardware."
-            ),
             _ => bail!("screen warmth could not take over safely; writing is available"),
         }
         let saved = Saved::read()?;

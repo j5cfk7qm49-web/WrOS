@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """Starts the writing app after a PAM login on tty1. Runs as the writer, never root.
 
-Native graphical output is the default, including on live media. An explicit
-console choice or the text-start boot entry keeps the text path. The optional
-cage/foot trial retains its failure counter and immediate console fallback.
+Wayland is the default, including on live media. An explicit console choice
+or the text-start boot entry keeps the text path. A failed Wayland start also
+opens the console.
 Exit returns to login rather than exposing an authenticated shell.
 """
 import fcntl
@@ -16,13 +16,9 @@ import syslog
 import time
 
 GRIMOIRE = '/usr/bin/grimoire'
-CAGE = '/usr/bin/cage'
-PACKAGED_CAGE = '/usr/lib/wros/cage'
 SWAY = '/run/current-system/sw/bin/sway'
 SWAY_WRITING_CONFIG = '/etc/wros/sway-writing.conf'
-DPKG_QUERY = '/usr/bin/dpkg-query'
 FOOT = '/usr/bin/foot'
-FOOT_CONFIG = '/usr/share/wros/foot.ini'
 # The windowed (wgpu) renderer loads this at start; rc12 images lacked it.
 WAYLAND_EGL = '/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1'
 LOGGER = '/usr/bin/logger'
@@ -106,10 +102,10 @@ def debian_xkb(path):
 
 
 def xkb_environment(keyboard=KEYBOARD, debian=DEBIAN_KEYBOARD):
-    """The XKB_DEFAULT_* variables that give cage the layout the console uses.
+    """The XKB_DEFAULT_* variables that give sway the layout the console uses.
 
     A layout chosen in WrOS (the committed keyboard.json) wins. Before the writer
-    chooses one, the console keeps Debian's installer layout, so cage reads that too.
+    chooses one, the console keeps Debian's installer layout, so sway reads that too.
     """
     saved = read_json(keyboard)
     layout = saved.get('layout') if saved else None
@@ -149,14 +145,14 @@ class Launcher:
     def state_path(self):
         return self.home / '.local/state/wros/session.json'
 
-    def failures(self, backend='graphical'):
+    def failures(self, backend='wayland'):
         state = read_json(self.state_path) or {}
         if state.get('backend', 'graphical') != backend:
             return 0
         count = state.get('failures')
         return count if isinstance(count, int) and 0 <= count <= 100 else 0
 
-    def set_failures(self, count, backend='graphical'):
+    def set_failures(self, count, backend='wayland'):
         write_json(self.state_path, {'version': 1, 'backend': backend, 'failures': count})
 
     def live(self):
@@ -174,32 +170,23 @@ class Launcher:
     def choice(self):
         """('graphical', None) or ('console', the notice the app shows, or None)."""
         settings = read_json(self.settings_path)
-        if self.settings_path.exists() and (settings is None or settings.get('session') not in ('console', 'graphical')):
+        if self.settings_path.exists() and settings is None:
             return 'console', None
         settings = settings or {}
-        if settings.get('session') == 'console' or self.login_console:
+        if settings.get('session', 'graphical') != 'graphical' or self.login_console:
             return 'console', None
         if self.console_asked():
             return 'console', RECOVERY_CHOSE
         backend = settings.get('backend')
-        if backend == 'drm-native':
-            return 'drm', None
-        if (backend == 'wayland'
-                or (backend is None
-                    and self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG))):
-            if not (self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG) and self.runtime_dir):
-                return 'console', None
-            if self.failures('wayland') >= MAX_FAILURES:
-                return 'console', FAILED_TWICE
-            return 'wayland', None
-        if backend not in ('foot', 'wgpu') or self.live():
-            return 'drm', None
+        if backend in ('console', 'drm-native'):
+            return backend, None
         if backend == 'wgpu' and not self.exists(WAYLAND_EGL):
-            return 'drm', WINDOW_UNAVAILABLE
-        kind = 'wgpu' if backend == 'wgpu' else 'graphical'
-        if not ((self.exists(PACKAGED_CAGE) or self.exists(CAGE))
-                and (backend != 'foot' or self.exists(FOOT)) and self.runtime_dir):
+            return 'drm-native', WINDOW_UNAVAILABLE
+        if not (self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG) and self.runtime_dir):
             return 'console', None
+        if backend == 'foot' and not self.exists(FOOT):
+            return 'console', None
+        kind = backend if backend in ('foot', 'wgpu') else 'wayland'
         if self.failures(kind) >= MAX_FAILURES:
             return 'console', FAILED_TWICE
         return kind, None
@@ -219,8 +206,8 @@ class Launcher:
             env['WROS_SESSION_NOTICE'] = notice
         self.execve(GRIMOIRE, [GRIMOIRE], env)
 
-    def graphical(self, kind='graphical'):
-        """Runs cage until it ends. True when the app had drawn its first screen."""
+    def graphical(self, kind):
+        """Runs sway until it ends. True when the app had drawn its first screen."""
         ready = self.runtime_dir / 'wros-session-ready'
         try:
             ready.unlink()
@@ -234,24 +221,17 @@ class Launcher:
         env.update({'WROS_SESSION': kind, 'WROS_READY_FILE': str(ready)})
         # Release any native gamma state before the compositor takes the display.
         prepared = self.display_handoff('prepare-compositor')
-        if kind == 'wayland':
-            env.pop('WROS_COMPOSITOR_WARMTH', None)
-            env.update({
-                'XDG_SESSION_TYPE': 'wayland',
-                'XDG_CURRENT_DESKTOP': 'sway',
-                'WLR_NO_HARDWARE_CURSORS': '1',
-                'WROS_NIGHT_LIGHT_HANDOFF': 'ready' if prepared else 'unavailable',
-            })
-            command = [SWAY, '--unsupported-gpu', '--config', SWAY_WRITING_CONFIG]
-        else:
-            env['WROS_COMPOSITOR_WARMTH'] = 'unavailable'
-            if prepared:
-                env['WROS_COMPOSITOR_WARMTH'] = 'unsupported-cage' if self.stock_cage_without_gamma() else 'ready'
-            client = [GRIMOIRE] if kind == 'wgpu' else [FOOT, '--config=' + FOOT_CONFIG, '--', GRIMOIRE]
-            cage = PACKAGED_CAGE if self.exists(PACKAGED_CAGE) else CAGE
-            command = [cage, '-s', '--', *client]
+        env.pop('WROS_COMPOSITOR_WARMTH', None)
+        env.update({
+            'XDG_SESSION_TYPE': 'wayland',
+            'XDG_CURRENT_DESKTOP': 'sway',
+            'WROS_SWAY_SESSION': '1',
+            'WLR_NO_HARDWARE_CURSORS': '1',
+            'WROS_NIGHT_LIGHT_HANDOFF': 'ready' if prepared else 'unavailable',
+        })
+        command = [SWAY, '--unsupported-gpu', '--config', SWAY_WRITING_CONFIG]
         try:
-            if kind == 'wayland' and (self.popen is not None or self.run is subprocess.run):
+            if self.popen is not None or self.run is subprocess.run:
                 return self._run_bounded_compositor(command, env, ready)
             self.run(command, env=env, stdin=subprocess.DEVNULL, check=False)
         except OSError:
@@ -296,20 +276,6 @@ class Launcher:
             return True
         return False
 
-    def stock_cage_without_gamma(self):
-        if self.exists(PACKAGED_CAGE):
-            return False  # This package carries the wlroots 0.18 gamma commit integration.
-        # Debian 13's Cage creates the gamma manager but never handles its
-        # set_gamma event. The protocol alone cannot detect that false success.
-        try:
-            result = self.run([DPKG_QUERY, '-W', '-f=${db:Status-Status}\\t${Version}', 'cage'],
-                              env={'LC_ALL': 'C'}, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              check=False, timeout=2)
-            return result.returncode == 0 and result.stdout.strip() == b'installed\t0.2.0-2'
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-
     def display_handoff(self, verb):
         if self.exists(DISPLAY):
             try:
@@ -333,14 +299,14 @@ class Launcher:
 
     def start(self):
         kind, notice = self.choice()
-        if kind == 'drm':
+        if kind == 'drm-native':
             env = self.base_environment()
             env.update({'TERM': 'linux', 'WROS_SESSION': 'drm'})
             if notice:
                 env['WROS_SESSION_NOTICE'] = notice
             self.execve(GRIMOIRE, [GRIMOIRE], env)
             return 1
-        if kind in ('graphical', 'wgpu', 'wayland'):
+        if kind in ('foot', 'wgpu', 'wayland'):
             if self.graphical(kind):
                 self.set_failures(0, kind)
                 return 0

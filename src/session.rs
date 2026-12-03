@@ -7,36 +7,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CAGE: &str = wros_sys::paths::CAGE;
-const FOOT: &str = wros_sys::paths::FOOT;
-
 /// True inside a native or compositor-backed graphical session.
 pub fn graphical() -> bool {
     std::env::var_os("WROS_SESSION").is_some_and(|kind| {
         matches!(
             kind.to_str(),
-            Some("graphical" | "drm" | "wgpu" | "wayland")
+            Some("foot" | "drm" | "drm-native" | "wgpu" | "wayland")
         )
     })
 }
 
 pub fn native() -> bool {
-    std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "drm")
+    std::env::var_os("WROS_SESSION")
+        .is_some_and(|kind| matches!(kind.to_str(), Some("drm" | "drm-native")))
 }
 
 pub fn wayland() -> bool {
-    std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "wayland")
+    std::env::var_os("WROS_SESSION").is_some_and(|kind| {
+        kind == "wayland"
+            || (matches!(kind.to_str(), Some("foot" | "wgpu"))
+                && std::env::var_os("WROS_SWAY_SESSION").is_some_and(|value| value == "1"))
+    })
 }
 
 pub fn composited() -> bool {
     std::env::var_os("WROS_SESSION")
-        .is_some_and(|kind| matches!(kind.to_str(), Some("graphical" | "wgpu" | "wayland")))
+        .is_some_and(|kind| matches!(kind.to_str(), Some("foot" | "wgpu" | "wayland")))
 }
 
-/// Native output is compiled in; the foot trial also needs its Debian packages.
+/// The packaged sway session is available to try at the next login.
 pub fn graphical_installed() -> bool {
-    cfg!(all(target_os = "linux", feature = "gui-drm"))
-        || (Path::new(CAGE).is_file() && Path::new(FOOT).is_file())
+    Path::new("/run/current-system/sw/bin/sway").is_file()
+        && Path::new("/etc/wros/sway-writing.conf").is_file()
 }
 
 /// The writer's choice: `~/.config/wros/session.json`.
@@ -55,7 +57,11 @@ pub fn graphical_chosen(settings: &Path) -> bool {
         .ok()
         .filter(|bytes| bytes.len() <= 65536)
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|value| value["session"] == "graphical")
+        .is_some_and(|value| {
+            value.is_object()
+                && value["backend"] != "console"
+                && (value["session"] == "graphical" || value.get("session").is_none())
+        })
 }
 
 /// Records the writer's choice. Turning the graphical session on again also
@@ -64,7 +70,7 @@ pub fn choose(settings: &Path, graphical: bool) -> io::Result<()> {
     let kind = if graphical { "graphical" } else { "console" };
     write_private(
         settings,
-        &serde_json::json!({ "version": 1, "session": kind, "backend": "drm" }),
+        &serde_json::json!({ "version": 1, "session": kind }),
     )?;
     if graphical && let Some(state) = state_path(settings) {
         write_private(&state, &serde_json::json!({ "version": 1, "failures": 0 }))?;

@@ -283,7 +283,7 @@ pub struct App {
     /// The widget panel as drawn and the index of its first visible row.
     widget_panel: std::cell::Cell<(Rect, usize)>,
     pub(crate) progress_hit: Rect,
-    /// In a graphical session (native or under Cage), where Alt and a menu's
+    /// In a graphical session (native or under sway), where Alt and a menu's
     /// letter opens that menu; a terminal keeps Alt-b and Alt-f for words.
     pub alt_menus: bool,
     /// Where the Settings box and its rows were drawn, for the mouse.
