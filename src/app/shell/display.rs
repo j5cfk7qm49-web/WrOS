@@ -210,15 +210,6 @@ fn night_light_rows(app: &App) -> Vec<Entry> {
                 "Automatic brightness: off · backlight unavailable",
             ));
         }
-        if status.automatic && status.paused {
-            rows.push(Entry::new(
-                "Paused after manual brightness · resume automatic adjustment",
-                Choice::Read(Request::AutomaticBrightness {
-                    enabled: true,
-                    webcam: status.webcam,
-                }),
-            ));
-        }
         rows.push(
             if status.automatic && (status.brightness_available || status.webcam) {
                 Entry::new(

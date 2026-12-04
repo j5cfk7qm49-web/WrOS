@@ -23,13 +23,13 @@ has one temperature and strength, with the same preview.
 If the desk falls back to the console twice, turn this on when you want to
 try the graphical desk again.
 
-**Automatic brightness** is experimental and starts off. Turn it on to let
-WrOS use the screen contents to adjust a supported laptop backlight. A
-manual brightness change pauses automatic adjustment for this sign-in. Use
-**Resume automatic adjustment** to start it again. **Webcam for room light**
-is a separate switch, off until you allow camera access. Turn that switch
-off to stop using the camera. Turning automatic brightness off also turns
-the webcam off.
+**Automatic brightness** starts off. Turn it on and WrOS adjusts a supported
+laptop backlight as the screen gets brighter or darker. Set the brightness
+by hand whenever you like. WrOS uses your adjustment as a new starting point.
+**Webcam for room light** is a separate switch, off until you allow camera
+access. It uses room light to learn from your brightness adjustments. WrOS
+uses screen contents again if the camera is unavailable. Turning automatic
+brightness off also turns the webcam off.
 
 The *Settings* menu opens Settings on one of its six groups, in a box over the page: Writing, Look and keyboard, System, Backups and accounts, Updates and recovery, and Music. `Esc` steps back a page, and closes it from the first. Switches stay on screen to show their new state, and each row says what it does while it's highlighted. The mouse works here too: click a row, or click outside the box to close it. These rows from older versions now live in Settings' pages:
 

@@ -19,6 +19,7 @@ import time
 from zoneinfo import ZoneInfo
 
 BRIGHTNESSCTL = '@brightnessctl@'
+GRIM = '@grim@'
 ZONES = Path('@zone_table@')
 BACKLIGHTS = Path('/sys/class/backlight')
 DEFAULT = {'enabled': True, 'day_kelvin': 6500, 'night_kelvin': 3300, 'strength': 100}
@@ -186,11 +187,39 @@ def sunsetr_config(choice, daytime):
             'day_gamma': 100, 'night_gamma': 100}
 
 
-def wluma_config(output, path, webcam):
-    als = ('[als.webcam]\nvideo = 0\nthresholds = { 0 = "dark", 20 = "dim", 50 = "normal", 80 = "bright" }'
-           if webcam else '[als.none]')
-    return (f'{als}\n\n[[output.backlight]]\nname = {json.dumps(output)}\n'
-            f'path = {json.dumps(str(path))}\ncapturer = "wayland"\nmin_brightness = 1\n')
+def wluma_config(output, path, video):
+    return (f'[als.webcam]\nvideo = {video}\n'
+            'thresholds = { 0 = "dark", 20 = "dim", 50 = "normal", 80 = "bright" }\n'
+            f'\n[[output.backlight]]\nname = {json.dumps(output)}\n'
+            f'path = {json.dumps(str(path))}\ncapturer = "none"\nmin_brightness = 1\n')
+
+
+def webcam_index():
+    # USB webcams can also expose a metadata node; index0 is the video stream.
+    cameras = sorted(Path('/dev/v4l/by-path').glob('*-video-index0'))
+    for camera in (*cameras, Path('/dev/video0')):
+        device = camera.resolve().name
+        match = re.fullmatch(r'video([0-9]+)', device)
+        if match and os.access(camera, os.R_OK | os.W_OK):
+            return int(match[1])
+    return None
+
+
+def frame_luma(frame):
+    magic, dimensions, maximum, pixels = frame.split(b'\n', 3)
+    width, height = map(int, dimensions.split())
+    if magic != b'P6' or maximum != b'255' or not pixels or len(pixels) != width * height * 3:
+        raise ValueError('Invalid screen sample.')
+    red, green, blue = (sum(pixels[channel::3]) for channel in range(3))
+    return (299 * red + 587 * green + 114 * blue) / (1000 * 255 * width * height)
+
+
+def screen_luma(output):
+    # Small RGB sample through shared memory. No screenshot is written to disk.
+    result = subprocess.run([GRIM, '-o', output, '-s', '0.125', '-t', 'ppm', '-'],
+                            check=True, timeout=1, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return frame_luma(result.stdout)
 
 
 class Backlight:
@@ -208,35 +237,49 @@ class Backlight:
         if self.maximum < 1:
             raise ValueError('Invalid backlight range.')
         self.expected = int(self.real.read_text())
+        self.reference = self.expected
         proxy.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.requested.write_text(f'{self.expected}\n')
+        self.publish()
         (proxy / 'max_brightness').write_text(f'{self.maximum}\n')
         actual = proxy / 'actual_brightness'
         if not actual.is_symlink():
             actual.symlink_to('brightness')
+
+    def publish(self):
+        self.requested.write_text(f'{self.expected}\n')
         self.last_request = self.expected
 
-    def apply(self):
-        """False when a manual or firmware change should stop the automatic client."""
-        if int(self.real.read_text()) != self.expected:
+    def mirror_manual(self):
+        level = int(self.real.read_text())
+        if level == self.expected:
             return False
+        self.reference = self.expected = level
+        self.publish()
+        return True
+
+    def write(self, requested):
+        if self.mirror_manual():
+            return
+        lowest = (self.maximum + 19) // 20  # Same 5% floor as the hardware keys.
+        target = min(self.maximum, max(lowest, requested))
+        if target != self.expected:
+            self.real.write_text(f'{target}\n')
+            self.expected = target
+
+    def apply(self):
         try:
             requested = int(self.requested.read_text())
         except ValueError:
-            return True  # wluma may be in the middle of writing the file.
+            return  # wluma may be in the middle of writing the file.
         if requested != self.last_request:
-            if int(self.real.read_text()) != self.expected:
-                return False
-            lowest = (self.maximum + 19) // 20  # Same 5% floor as the hardware keys.
-            self.expected = min(self.maximum, max(lowest, requested))
-            self.real.write_text(f'{self.expected}\n')
             self.last_request = requested
-        return True
+            self.write(requested)
 
 
 class Display:
     def __init__(self, config, legacy, localtime, *, start, stop, clock, brightness, backlight,
                  proxy, table=ZONES, can_color=True, reset_gamma=lambda: None,
+                 sample=screen_luma, camera=webcam_index,
                  wall_clock=lambda: datetime.now(timezone.utc)):
         self.config, self.proxy = config, proxy
         self.schedule = Schedule(localtime, table)
@@ -244,9 +287,12 @@ class Display:
         self.brightness, self.backlight = brightness, backlight
         self.can_color = can_color
         self.reset_gamma = reset_gamma
+        self.sample, self.camera = sample, camera
         self.previewing = None
-        self.paused = False
         self.auto_backlight = None
+        self.next_sample = 0
+        self.reference_luma = None
+        self.camera_failed = False
         self.outputs = ()
         self.children = {}
         self.failed = set()
@@ -312,7 +358,7 @@ class Display:
             self.stop_night_light()
         else:
             self.process('sunsetr', config, changed or resumed)
-        self.tick_brightness(resumed)
+        self.tick_brightness(changed or resumed)
 
     def stop_night_light(self):
         if 'sunsetr' in self.children:
@@ -323,35 +369,69 @@ class Display:
         self.process('wluma', None)
         self.stop_night_light()
 
-    def tick_brightness(self, resumed):
-        target = self.backlight() if self.auto and not self.paused and not self.problem else None
+    def tick_brightness(self, refresh):
+        target = self.backlight() if self.auto and not self.problem else None
         if target is None:
             self.process('wluma', None)
             self.auto_backlight = None
             return
         output, device = target
+        if not dict(self.outputs).get(output):
+            self.process('wluma', None)
+            return
         current = self.auto_backlight
         try:
             if current is None or (current.output, current.device) != target:
                 self.process('wluma', None)
                 current = self.auto_backlight = Backlight(output, device, self.proxy)
-            elif not current.apply():
-                self.pause()
-                return
-            self.process('wluma', wluma_config(output, self.proxy, self.webcam), resumed)
-        except (OSError, ValueError):
+                self.reference_luma, self.next_sample = None, 0
+            manual = current.mirror_manual()
+            if refresh:
+                self.camera_failed = False
+            video = self.camera() if self.webcam and not self.camera_failed else None
+            if video is not None:
+                config = wluma_config(output, self.proxy, video)
+                previous, _ = self.children.get('wluma', (None, None))
+                if refresh or previous != config:
+                    self.process('wluma', None)
+                    current.publish()
+                    self.process('wluma', config)
+                if 'wluma' not in self.failed:
+                    if not manual:
+                        current.apply()
+                    self.failed.discard('screen')
+                    return
+                self.camera_failed = True
             self.process('wluma', None)
-            self.failed.add('wluma')
+            if manual:
+                # Teach the screen adjustment what the writer wants for this page.
+                self.reference_luma, self.next_sample = None, 0
+            now = self.clock()
+            if now < self.next_sample:
+                return
+            self.next_sample = now + 4
+            level = self.sample(output)
+            if self.reference_luma is None:
+                self.reference_luma = level
+            else:
+                # Relative to a manual setting, with at most a 30% change.
+                current.write(round(current.reference * (1 + 0.3 * (level - self.reference_luma))))
+            self.failed.discard('screen')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.process('wluma', None)
+            self.failed.add('screen')
 
     def status(self):
         _, schedule = self.schedule.current(self.wall_clock())
         message = self.problem or ('Native display handoff failed. ' if not self.can_color else '') + schedule
         if 'sunsetr' in self.failed:
             message += ' This display did not accept the night light.'
-        if 'wluma' in self.failed:
-            message += ' Automatic brightness could not start.'
+        if self.auto and self.webcam and (self.camera_failed or self.camera() is None):
+            message += ' Webcam unavailable. Using screen contents for brightness.'
+        if self.auto and 'screen' in self.failed:
+            message += ' Automatic brightness could not read the screen or backlight.'
         return {'night': self.night, 'available': self.can_color and not self.problem,
-                'automatic': self.auto, 'webcam': self.webcam, 'paused': self.paused,
+                'automatic': self.auto, 'webcam': self.webcam, 'paused': False,
                 'brightness_available': self.backlight() is not None and not self.problem,
                 'message': message}
 
@@ -393,23 +473,19 @@ class Display:
             raise ValueError('Invalid automatic brightness preference.')
         if enabled and self.backlight() is None and (not self.auto or webcam):
             raise ValueError('No supported laptop backlight is available.')
-        paused = self.paused and enabled and webcam != self.webcam
+        if (enabled, webcam) != (self.auto, self.webcam):
+            self.camera_failed = False
+            self.auto_backlight = None
         self.save(self.night, enabled, webcam)
-        self.paused = paused
         self.tick()
         return self.status()
-
-    def pause(self):
-        if self.auto and not self.paused:
-            self.paused = True
-            self.process('wluma', None)
-            self.auto_backlight = None
 
     def manual(self, target):
         if not isinstance(target, str) or not re.fullmatch(r'(?:[1-9][0-9]?|100)%', target):
             raise ValueError('Brightness must be 1–100%.')
-        self.pause()
         self.brightness(target)
+        if self.auto:
+            self.tick_brightness(False)
         return {}
 
     def request(self, request):

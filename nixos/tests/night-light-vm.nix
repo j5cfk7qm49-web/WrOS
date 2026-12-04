@@ -17,8 +17,8 @@
           command += " > ~/.config/wros/night-light.json"
           machine.succeed(f"su -s /bin/sh writer -c {shlex.quote(command)}")
       if fake_backlight:
-          # A virtio display has no laptop backlight. Give real wluma a writable
-          # brightness file and the VM's output name, just for this measurement.
+          # A virtio display has no laptop backlight. Give the display helper a
+          # writable brightness file and the VM's output name.
           machine.succeed(
               "install -d -o writer /run/test-backlight/vm"
               " && echo 50 >/run/test-backlight/vm/brightness"
@@ -35,7 +35,8 @@
       else:
           local = script
       machine.succeed(
-          f"sed '\\|/libexec/wros-night-light\"$|{{s|^exec \"|exec \"WAYLAND_DEBUG=1 |;"
+          f"sed -e '1i swaybg_command ${pkgs.swaybg}/bin/swaybg' "
+          f"-e '\\|/libexec/wros-night-light\"$|{{s|^exec \"|exec \"WAYLAND_DEBUG=1 |;"
           f"s|{script}\"$|{local} 2>>/run/user/1000/test-night-light.log\"|;}}' "
           f"{config} >/run/wros-test-writing.conf && mount --bind /run/wros-test-writing.conf {config}"
       )

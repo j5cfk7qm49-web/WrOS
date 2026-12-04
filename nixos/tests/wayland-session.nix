@@ -109,16 +109,21 @@ pkgs.testers.runNixOSTest {
         assert not night_light(wayland, "status")["night"]["enabled"]
         kms_gamma("after disabling Night light")
 
-    with subtest("Opt-in wluma process memory with a fixture backlight"):
+    with subtest("Camera-free automatic brightness responds to screen contents"):
+        def writer_sway(command):
+            ipc = "SWAYSOCK=$(echo /run/user/1000/sway-ipc.*.sock) swaymsg " + shlex.quote(command)
+            wayland.succeed("su -s /bin/sh writer -c " + shlex.quote(ipc))
+
+        writer_sway("workspace 2; output * bg #000000 solid_color")
+        time.sleep(2)
         status = night_light(wayland, "automatic", True, False)
         assert status["automatic"] and not status["webcam"], status
-        wayland.succeed("grep -Fx 'capturer = \"wayland\"' /run/user/1000/wros-night-light-*.d/wluma/config.toml")
-        wayland.fail("grep -F '[als.webcam]' /run/user/1000/wros-night-light-*.d/wluma/config.toml")
-        pid = wayland.wait_until_succeeds(WLUMA_PROCESS, timeout=15).strip()
-        rss = wayland.succeed(f"ps -p {pid} -o rss=").strip()
-        print(f"wluma RSS on the guest: {rss} KiB")
-        night_light(wayland, "automatic", False, False)
+        wayland.succeed("grep -Eq 'zwlr_screencopy_manager_v1.*capture_output' /run/user/1000/test-night-light.log")
+        writer_sway("output * bg #ffffff solid_color")
+        wayland.wait_until_succeeds("test \"$(cat /run/test-backlight/vm/brightness)\" -gt 50", timeout=20)
         wayland.fail(WLUMA_PROCESS)
+        night_light(wayland, "automatic", False, False)
+        writer_sway("workspace 1")
 
     with subtest("Kiosk sway blocks default bindings while Grimoire stays fullscreen"):
         sway_pid = wayland.succeed("pgrep -u writer -x sway | head -1").strip()

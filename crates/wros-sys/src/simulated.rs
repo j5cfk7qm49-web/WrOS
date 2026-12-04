@@ -296,7 +296,6 @@ impl Backend for Simulated {
                     bail!("brightness must be 1..100");
                 }
                 self.snapshot.brightness_percent = Some(p);
-                self.night.paused = self.night.automatic;
                 Ok(Reply::Snapshot(self.snapshot.clone()))
             }
             Request::KeyboardPreview(layout) => {

@@ -32,6 +32,7 @@ class WaylandDisplayTests(unittest.TestCase):
         self.table = self.root / 'zone.tab'
         self.table.write_text('US\t+340308-1181434\tAmerica/Los_Angeles\n')
         self.now = 100.0
+        self.luma, self.video = 0.0, 3
         self.events = []
         self.active = {}
 
@@ -51,11 +52,16 @@ class WaylandDisplayTests(unittest.TestCase):
         self.display = self.open_display()
 
     def open_display(self):
+        def brightness(target):
+            self.events.append(('brightness', target))
+            (self.device / 'brightness').write_text(target.removesuffix('%') + '\n')
+
         return self.night.Display(
             self.config, self.legacy, self.localtime, start=self.start, stop=self.stop,
-            clock=lambda: self.now, brightness=lambda target: self.events.append(('brightness', target)),
+            clock=lambda: self.now, brightness=brightness,
             backlight=lambda: ('eDP-1', self.device), proxy=self.proxy,
             reset_gamma=lambda: self.events.append(('identity',)),
+            sample=lambda output: self.luma, camera=lambda: self.video,
             table=self.table, wall_clock=lambda: datetime(2026, 1, 1, 23, tzinfo=timezone.utc),
         )
 
@@ -145,28 +151,35 @@ class WaylandDisplayTests(unittest.TestCase):
         self.display.tick(outputs=(('eDP-1', True),))
         self.assertNotIn('wluma', self.active)
         self.display.automatic(enabled=True, webcam=False)
-        self.assertNotIn('webcam', self.events[-1][2])
-        self.assertIn('capturer = "wayland"', self.events[-1][2])
-        self.assertIn(str(self.proxy).replace('\\', '\\\\'), self.events[-1][2])
+        self.assertNotIn('wluma', self.active)
         self.display.automatic(enabled=True, webcam=True)
-        self.assertIn('webcam', self.events[-1][2])
+        config = self.events[-1][2]
+        self.assertIn('[als.webcam]\nvideo = 3', config)
+        self.assertIn('capturer = "none"', config)
+        self.assertIn(str(self.proxy).replace('\\', '\\\\'), config)
         self.display.automatic(enabled=True, webcam=False)
-        self.assertNotIn('webcam', self.events[-1][2])
+        self.assertNotIn('wluma', self.active)
         self.display.automatic(enabled=False, webcam=False)
         self.assertNotIn('wluma', self.active)
 
-    def test_manual_brightness_wins_even_after_resume_and_hotplug(self):
+    def test_screen_content_works_without_training_or_a_camera(self):
         self.display.tick(outputs=(('eDP-1', True),))
+        self.video = None
         self.display.automatic(enabled=True, webcam=False)
+        brightness = self.device / 'brightness'
+        self.luma, self.now = 1.0, 105.0
+        self.display.tick()
+        self.assertEqual(int(brightness.read_text()), 65)
         self.display.manual('55%')
-        self.assertEqual(self.events[-2:], [('stop', 'wluma'), ('brightness', '55%')])
-        self.display.tick(outputs=(('eDP-1', True), ('HDMI-A-1', True)), resumed=True)
+        self.assertEqual(int(brightness.read_text()), 55)
+        self.luma, self.now = 0.0, 110.0
+        self.display.tick()
+        self.assertEqual(int(brightness.read_text()), 38)
         self.assertNotIn('wluma', self.active)
-        self.assertTrue(self.display.status()['paused'])
 
-    def test_external_brightness_change_wins_over_a_pending_wluma_write(self):
+    def test_manual_brightness_is_mirrored_for_wluma_and_wins_over_pending_writes(self):
         self.display.tick(outputs=(('eDP-1', True),))
-        self.display.automatic(enabled=True, webcam=False)
+        self.display.automatic(enabled=True, webcam=True)
         brightness = self.device / 'brightness'
         proposed = self.proxy / 'brightness'
         proposed.write_text('60\n')
@@ -176,8 +189,35 @@ class WaylandDisplayTests(unittest.TestCase):
         proposed.write_text('35\n')
         self.display.tick()
         self.assertEqual(int(brightness.read_text()), 70)
+        self.assertEqual(int(proposed.read_text()), 70)
+        self.display.manual('55%')
+        self.assertEqual(int(proposed.read_text()), 55)
+        self.assertIn('wluma', self.active)
+        proposed.write_text('1\n')
+        self.display.tick()
+        self.assertEqual(int(brightness.read_text()), 5)
+
+    def test_webcam_failure_falls_back_to_screen_and_resume_can_retry_camera(self):
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.display.automatic(enabled=True, webcam=True)
+        self.display.failed.add('wluma')
+        self.display.tick()
         self.assertNotIn('wluma', self.active)
-        self.assertTrue(self.display.status()['paused'])
+        self.assertIn('Webcam unavailable', self.display.status()['message'])
+        self.luma, self.now = 1.0, 105
+        self.display.tick()
+        self.assertEqual(int((self.device / 'brightness').read_text()), 65)
+        self.display.tick(resumed=True)
+        self.assertIn('wluma', self.active)
+        self.assertEqual(int((self.proxy / 'brightness').read_text()), 65)
+        self.assertNotIn('Webcam unavailable', self.display.status()['message'])
+
+    def test_small_rgb_sample_reads_only_pixel_luminance(self):
+        self.assertEqual(self.night.frame_luma(b'P6\n1 1\n255\n\xff\xff\xff'), 1.0)
+        self.assertEqual(self.night.frame_luma(b'P6\n1 1\n255\n\0\0\0'), 0.0)
+        self.assertAlmostEqual(self.night.frame_luma(b'P6\n1 1\n255\n\xff\0\0'), 0.299)
+        with self.assertRaises(ValueError):
+            self.night.frame_luma(b'P6\n2 1\n255\n\0\0\0')
 
 
 def snapshot():

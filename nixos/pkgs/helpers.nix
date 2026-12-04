@@ -93,6 +93,7 @@ pkgs.stdenv.mkDerivation {
 
     substituteInPlace "$out/libexec/wros-night-light" \
       --replace-fail "@brightnessctl@" "${lib.getExe pkgs.brightnessctl}" \
+      --replace-fail "@grim@" "${lib.getExe pkgs.grim}" \
       --replace-fail "@zone_table@" "${pkgs.tzdata}/share/zoneinfo/zone.tab"
 
     substituteInPlace "$out/libexec/wros-boot-settings" \
