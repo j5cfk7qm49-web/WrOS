@@ -55,7 +55,7 @@ let
       (src + "/crates/wros-shell")
       (src + "/crates/wros-graphics")
       (src + "/crates/crossterm-upstream")
-      (src + "/assets/fonts/unifont-18.0.01.hex.gz")
+      (src + "/assets/fonts/unifont-18.0.02.hex.gz")
       (src + "/assets/fonts/wros-narrow.txt")
     ] ++ map (member: src + "/crates/${member}/Cargo.toml") otherMembers);
   };

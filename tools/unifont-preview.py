@@ -64,7 +64,7 @@ def colour(value, reset):
 
 
 def load_glyphs():
-    with gzip.open(FONTS / "unifont-18.0.01.hex.gz", "rt", encoding="ascii") as source:
+    with gzip.open(FONTS / "unifont-18.0.02.hex.gz", "rt", encoding="ascii") as source:
         glyphs = {
             chr(int(code, 16)): bytes.fromhex(bits)
             for code, bits in (line.split(":", 1) for line in source)

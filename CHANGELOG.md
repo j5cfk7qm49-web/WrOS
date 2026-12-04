@@ -5,6 +5,7 @@
 - WrOS moves to NixOS 26.11, which is supported until mid-2027.
 - WrOS brings newer Linux and device firmware. The update also includes a
   YouTube playback fix for a change on YouTube's side.
+- The graphical desk corrects the shapes of nine Chinese characters.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
