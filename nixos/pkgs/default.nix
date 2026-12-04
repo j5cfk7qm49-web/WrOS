@@ -1,6 +1,6 @@
 { pkgs, lib, version, src }:
 let
-  rustToolchain = pkgs.rust-bin.stable."1.100.0".default;
+  rustToolchain = pkgs.rust-bin.stable."1.100.1".default;
   rustPlatform = pkgs.makeRustPlatform {
     cargo = rustToolchain;
     rustc = rustToolchain;
