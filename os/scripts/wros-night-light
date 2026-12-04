@@ -26,6 +26,8 @@ DEFAULT = {'enabled': True, 'day_kelvin': 6500, 'night_kelvin': 3300, 'strength'
 FALLBACK = (wall_time(7), wall_time(19))
 PREVIEW_SECONDS = 15
 MAX_REQUEST = 4096
+FINISH_TIMEOUT = 2
+FINISH_ACK = b'{}\n'
 
 
 def read_json(path):
@@ -595,7 +597,7 @@ def serve(server, display, sway):
                 if request == ['finish']:
                     display.close()
                     try:
-                        connection.sendall(b'{}\n')
+                        connection.sendall(FINISH_ACK)
                     except OSError:
                         pass
                     return
@@ -608,6 +610,24 @@ def serve(server, display, sway):
                 pass
 
 
+def finish_session(address):
+    deadline = time.monotonic() + FINISH_TIMEOUT
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(FINISH_TIMEOUT)
+        connection.connect(str(address))
+        connection.settimeout(max(0, deadline - time.monotonic()))
+        connection.sendall(b'["finish"]\n')
+        reply = bytearray()
+        while len(reply) < len(FINISH_ACK):
+            connection.settimeout(max(0, deadline - time.monotonic()))
+            chunk = connection.recv(len(FINISH_ACK) - len(reply))
+            if not chunk:
+                break
+            reply.extend(chunk)
+        if reply != FINISH_ACK:
+            raise OSError('the display service did not acknowledge cleanup')
+
+
 def main():
     output = os.environ.get('WAYLAND_DISPLAY', '')
     sway = os.environ.get('SWAYSOCK')
@@ -618,13 +638,10 @@ def main():
     address = runtime / f'wros-night-light-{output}.sock'
     if sys.argv[1:] == ['--finish']:
         try:
-            with socket.socket(socket.AF_UNIX) as connection:
-                connection.settimeout(5)
-                connection.connect(str(address))
-                connection.sendall(b'["finish"]\n')
-                connection.recv(MAX_REQUEST)
-        except OSError:
-            pass  # Sway can exit if the helper is already gone.
+            finish_session(address)
+        except OSError as error:
+            print(f'wros-night-light: could not confirm gamma restore at sign-out: {error}',
+                  file=sys.stderr)
         return 0
     if not all(Path(os.environ.get(key, '')).is_absolute()
                for key in ('WROS_SUNSETR', 'WROS_WLUMA', 'WROS_GAMMA_RESET')):

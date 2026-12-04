@@ -15,8 +15,10 @@ Choose **Preview choice** after adjusting night light. Choose **Keep these
 display settings** within 15 seconds, or press Esc to restore the previous
 colors. Unconfirmed changes revert even if the writing app closes. To turn
 night light off, change the switch, preview it and keep it. Turning it off
-or returning to sign-in restores the display's standard colors. The console's **Warm screen**
-has one temperature and strength, with the same preview.
+restores the display's standard colors. When you leave the graphical desk,
+WrOS tries to restore standard colors and returns to sign-in even if the
+display takes too long to answer. The console's **Warm screen** has one
+temperature and strength, with the same preview.
 
 **Start screen** lets you choose the WrOS picture or plain text at startup.
 **Graphical session** changes how the writing desk opens at your next sign-in.

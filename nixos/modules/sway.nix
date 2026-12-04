@@ -60,7 +60,10 @@ let
       foot) ${lib.getExe pkgs.foot} --app-id=wros.grimoire --config=${wrosPkgs.wros-helpers}/share/wros/foot.ini -- /run/current-system/sw/bin/grimoire ;;
       *) /run/current-system/sw/bin/grimoire ;;
     esac
-    ${wrosPkgs.paths.helperPaths.nightLight} --finish
+    # Give the display service time to restore gamma, then exit even if the client stalls.
+    if ! ${pkgs.coreutils}/bin/timeout --signal=KILL 3s ${wrosPkgs.paths.helperPaths.nightLight} --finish; then
+      echo 'wros-writing-client: night-light cleanup failed or timed out. Signing out.' >&2
+    fi
     exec ${pkgs.sway}/bin/swaymsg exit
   '';
   swayWritingConf = ''

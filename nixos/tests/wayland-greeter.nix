@@ -116,12 +116,15 @@ pkgs.testers.runNixOSTest {
             wayland.send_key("ret")
             wayland.wait_until_succeeds("loginctl list-sessions --no-legend | grep -w writer", timeout=30)
             wayland.wait_until_succeeds("pgrep -u writer -x sway && pgrep -u writer -x grimoire", timeout=120)
+            # Exiting before the first frame opens the fallback console instead of signing out.
+            wayland.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=60)
         except Exception:
             wayland.screenshot("wayland-colemak-sign-in-failed")
             print(f"Colemak sign-in screen: {wayland.get_screen_text()!r}")
             print(wayland.succeed("journalctl -b -u greetd --no-pager"))
             raise
         wayland.succeed("pkill -TERM -u writer -x grimoire")
+        wayland.wait_until_fails("pgrep -u writer -x sway", timeout=15)
         wait_for_greeter(wayland)
 
     with subtest("Live QWERTY preview and 15-second revert to Colemak via sway IPC"):

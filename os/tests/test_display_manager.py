@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -146,6 +148,27 @@ class WaylandDisplayTests(unittest.TestCase):
         self.assertEqual(self.events[-2:], [('stop', 'sunsetr'), ('identity',)])
         self.display.close()
         self.assertEqual(self.events.count(('identity',)), 2)
+
+    def test_finish_returns_promptly_when_the_display_service_does_not_reply(self):
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.root / 'wros-night-light-wayland-1.sock'))
+            server.listen(1)
+            server.settimeout(3)
+            env = dict(os.environ, XDG_RUNTIME_DIR=str(self.root), WAYLAND_DISPLAY='wayland-1',
+                       SWAYSOCK=str(self.root / 'sway.sock'))
+            with subprocess.Popen([sys.executable, '-I', str(ROOT / 'os/scripts/wros-night-light'),
+                                   '--finish'], env=env, stderr=subprocess.PIPE, text=True) as client:
+                try:
+                    connection, _ = server.accept()
+                    with connection, connection.makefile('rb') as request:
+                        connection.settimeout(1)
+                        self.assertEqual(request.readline(), b'["finish"]\n')
+                        # The service may be stalled in a request to the compositor.
+                        _, log = client.communicate(timeout=3)
+                finally:
+                    client.kill()
+            self.assertEqual(client.returncode, 0)
+            self.assertIn('could not confirm gamma restore at sign-out: timed out', log)
 
     def test_wluma_off_by_default_and_webcam_requires_its_own_control(self):
         self.display.tick(outputs=(('eDP-1', True),))

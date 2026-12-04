@@ -10,6 +10,8 @@
 - **Night light** follows sunrise and sunset. Give **Day temperature** a
   warmer setting for warmth all day, including while locked. Optional
   automatic brightness starts off, and camera access has its own switch.
+- Closing the graphical desk returns you to sign-in even if Night light
+  takes too long to restore the display's standard colours.
 - The Wi-Fi, sound, battery and clock controls look like keycaps you can
   click. The clock opens the date and calendar. The W r O S tiles pick up
   your theme's colours (#184).
