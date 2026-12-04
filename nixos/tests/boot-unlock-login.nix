@@ -179,9 +179,9 @@ pkgs.testers.runNixOSTest {
 
     # 3. Verify encrypted root mount, non-empty grubenv with cleared wros_boot_pending (B3),
     #    and initrd emergency shell disabled (B5).
-    installed.succeed("mount | grep -q '/dev/mapper/wros_crypt on / type ext4'")
+    installed.succeed("mount | grep '/dev/mapper/wros_crypt on / type ext4' >/dev/null")
     installed.succeed("test -s /boot/grub/grubenv")
-    installed.fail("grub-editenv /boot/grub/grubenv list | grep -q '^wros_boot_pending=1$'")
+    installed.fail("grub-editenv /boot/grub/grubenv list | grep '^wros_boot_pending=1$' >/dev/null")
 
     # 4. Log in through wros-greeter on tty1 as writer and verify the session is not root (T1).
     #    First rerun the console setup the way the boot can (NixOS's reload unit, or udev when a
@@ -207,7 +207,7 @@ pkgs.testers.runNixOSTest {
     session_users = installed.succeed("ps -o user= -C grimoire").strip().splitlines()
     assert session_users and all(u == "writer" for u in session_users), session_users
     assert installed.succeed("su - writer -c 'id -u'").strip() == "1000"
-    installed.succeed("loginctl list-sessions --no-legend | grep -q 'writer'")
+    installed.succeed("loginctl list-sessions --no-legend | grep 'writer' >/dev/null")
 
     # 4a. rc15: the writer administers the laptop with sudo behind their own password (#142)
     #     and root stays locked; the writer's session joins Wi-Fi without a password prompt
