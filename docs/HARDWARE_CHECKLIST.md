@@ -115,6 +115,10 @@ passwords, both choices work, and the normal login and project open afterwards.
 
 ## 8. After an update
 
+While updating, watch for download progress and verification in Settings.
+Check that the restart names the boot entry setup step. If the download slows
+down, collect the [per-file timings](NIXOS_UPDATES.md#streaming-downloads-with-bounded-memory-u8).
+
 Right after a release candidate installs on the laptop:
 
 - Your settings carried over: warm screen, keyboard layout (Colemak at the

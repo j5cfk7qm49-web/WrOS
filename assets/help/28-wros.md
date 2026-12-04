@@ -90,11 +90,16 @@ or create a verified backup. Local manuscript history is not a separate backup.
 Open Settings › System › Storage › Mounted filesystems. It shows mount paths
 and capacity. Open Settings › Updates and recovery › Updates.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
-update bundle by path** for an offline NixOS update bundle. If the download stops
+update bundle by path** for an offline NixOS update bundle. Settings shows how
+much has downloaded and when WrOS is checking the files. If the download stops
 partway, choose **Check for WrOS updates** again to carry on where it stopped.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
-laptop's devices need while preparing the update. The HP Stream uses its built-in
+laptop's devices need while preparing the update. Settings shows when WrOS is
+unpacking the update or preparing firmware. Any checks or unpacking left after
+you restart appear on the start screen, followed by **Setting up the boot
+entry**. These steps name the work in progress without guessing how long it
+will take. The HP Stream uses its built-in
 Gemini Lake graphics firmware. Other laptops using the same driver may need the
 full Intel graphics firmware. An online update can download
 extra firmware then. If staging stops because that download was interrupted,

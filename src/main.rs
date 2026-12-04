@@ -398,8 +398,9 @@ fn main() -> Result<()> {
         cfg!(target_os = "macos") && (display::windowed(&terminal) || cmd_is_reachable());
 
     shutdown::install();
+    let mut sync_after_close = false;
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(&mut terminal, &mut app)
+        run(&mut terminal, &mut app, &mut sync_after_close)
     }));
     let res = match res {
         Ok(r) => r,
@@ -427,6 +428,11 @@ fn main() -> Result<()> {
     let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     let _ = display::suspend(&mut terminal);
     ratatui::restore();
+    if sync_after_close {
+        drop(terminal);
+        // Give the closed desk the same upper bound as a waiting power action.
+        app.finish_sync_after_close(Instant::now() + Duration::from_secs(10 * 60));
+    }
     // Queued work needs to drain before the process exits, after the UI closes.
     if let Some(timeline) = app.timeline.take() {
         timeline.finish();
@@ -771,7 +777,7 @@ fn draw_frame(
     drawn.and(ended)
 }
 
-fn run(terminal: &mut display::Terminal, app: &mut App) -> Result<()> {
+fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut bool) -> Result<()> {
     let mut confirm_quit = false;
     let mut last_frame = Instant::now();
     let mut first_screen = true;
@@ -1031,7 +1037,11 @@ fn run(terminal: &mut display::Terminal, app: &mut App) -> Result<()> {
                 return Err(e.into());
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                save_or_rescue(app);
+                if app.deck.power_pending {
+                    save_or_rescue(app);
+                } else {
+                    *sync_after_close = app.prepare_sync_after_close();
+                }
                 return Ok(());
             }
         };
@@ -1708,7 +1718,7 @@ fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
     if *armed || app.try_quit() {
         return true;
     }
-    if app.deck.shell.backup.sync.job.is_some()
+    if app.deck.shell.backup.sync.has_work()
         || app.deck.shell.backup.shelved_sync_running().is_some()
     {
         return false;

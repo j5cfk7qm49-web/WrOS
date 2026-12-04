@@ -78,7 +78,10 @@
 
   def gamma_owner(machine):
       log = "/run/user/1000/test-night-light.log"
-      machine.wait_until_succeeds(f"grep -Eq 'zwlr_gamma_control_manager_v1.*get_gamma_control' {log}", timeout=15)
+      # The trace is append-only, and sunsetr can write a line in several calls.
+      complete = f'head -n "$(wc -l < {log})" {log}'
+      request = "zwlr_gamma_control_manager_v1.*get_gamma_control"
+      machine.wait_until_succeeds(f"{complete} | grep -E '{request}' >/dev/null", timeout=15)
       pids = machine.succeed("pgrep -x sunsetr || true").splitlines()
       assert len(pids) <= 1, f"multiple sunsetr clients: {pids}"
       if pids:
@@ -86,12 +89,11 @@
           rss = machine.succeed(f"ps -p {pids[0]} -o rss=").strip()
           print(f"sunsetr PID {pids[0]}, RSS on the guest: {rss} KiB")
       else:
-          machine.succeed(f"grep -Eq 'zwlr_gamma_control_v1.*failed' {log}")
+          machine.succeed(f"{complete} | grep -E 'zwlr_gamma_control_v1.*failed' >/dev/null")
           print("QEMU rejected the gamma table. The Wayland gamma handshake is visible.")
       machine.fail("pgrep -u writer -f -- '^[^ ]*/grimoire --wros-colour-worker'")
       trace = machine.succeed(
-          "grep -E 'zwlr_gamma_control_manager_v1.*get_gamma_control|"
-          f"zwlr_gamma_control_v1.*(destroy|failed)' {log}"
+          f"{complete} | grep -E '{request}|zwlr_gamma_control_v1.*(destroy|failed)'"
       )
       assert_single_gamma_control(trace)
       return pids
