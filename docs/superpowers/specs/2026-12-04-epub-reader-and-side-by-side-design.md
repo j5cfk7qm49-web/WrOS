@@ -4,7 +4,7 @@
 
 Open a book from **read** and keep reading offline. Add an EPUB from this laptop, a USB stick
 or the `WrOS` folder in Google Drive. WrOS attaches its copy to an edition and files it under
-`~/Documents/Commonplace/Books/Rao, Mira/Along the Estuary.epub`, for example. Correct the
+`~/Documents/Commonplace/Books/Rao_Mira/Along_the_Estuary.epub`, for example. Correct the
 edition details to rename the file without losing your place. An identical EPUB is recognised
 even if you give it another name. The Drive copy of Commonplace is an encrypted backup.
 
@@ -80,28 +80,34 @@ remain the Write view, including its editable second document and its layout slo
   map keyed by hash in the filing edition's existing bibliography JSON. Preserve it when
   editing the edition and omit it from CSL exports and project source snapshots. Use the path
   for opens and SHA-256 for reading places, bookmarks and deduplication.
-- File under the first usable credited author's sort name. Prefer the explicit sort name
-  accompanying the confirmed author, then structured names as `Family, Given`. Keep a
-  literal name as entered if the writer or EPUB supplies one string. Keep all names in credit
-  order in the edition. Use `Unknown author` for the folder when there is no usable author.
-  Use the writer's confirmed title, with `Untitled` as the filename fallback after cleaning.
-- Normalize each component to Unicode NFC. Replace runs of `/`, `\`, `<`, `>`, `:`, `"`, `|`,
-  `?` and `*` with a space, strip control and bidi formatting characters, and collapse
-  whitespace. Trim leading and trailing dots and spaces. Prefix `_` to Windows device names
-  such as `CON`, `NUL` and `COM1`, including with an extension or superscript device digit.
-  Preserve readable Unicode. Limit the author folder to 80 UTF-8 bytes and the filename to
-  112 bytes including its suffix and `.epub`, for at most 199 relative bytes under Commonplace.
-  Truncate the stem at a grapheme boundary before adding the suffix. Use the fallback if the
-  cleaned or truncated component is empty. These limits leave room for ordinary filesystem
-  and Drive path handling. The full title and author credits remain in the catalogue.
+- File under the first usable credited author's surname first, then given names, joined by
+  underscores, such as `Books/Rao_Mira/Along_the_Estuary.epub`. Prefer the explicit sort name
+  accompanying the confirmed author, then structured names as surname followed by given names.
+  Keep a literal name as entered if the writer or EPUB supplies one string, cleaned with the
+  same rules. When there are several authors, append `_et_al` to the first author
+  (`Rao_Mira_et_al`). Keep all names in credit order in the edition. Use `Unknown_author` for
+  the folder when there is no usable author. Use the writer's confirmed title with words joined
+  by underscores, and `Untitled` as the filename fallback if empty after cleaning.
+- Normalize each name to Unicode NFC. Keep letters in other scripts as written (for example
+  `村上_春樹`), not romanised. Remove punctuation, control and bidi formatting characters, and
+  every character in ``~ ! @ # $ % ^ & * ( ) ` ; < > , : \ / ? " | ' [ ] { } =``, so a period
+  appears only before `.epub`. Keep hyphens inside words. Join words with underscores, collapse
+  repeated underscores, and trim leading and trailing underscores and dots. Prefix `_` to
+  Windows device names such as `CON`, `NUL` and `COM1`, including with an extension or
+  superscript device digit. Limit each name (author folder and title stem) to at most 80
+  characters, cutting on a character boundary and never inside a grapheme, while leaving room
+  for any collision suffix before `.epub`. Use `Unknown_author` or `Untitled` if the cleaned or
+  truncated name is empty. These rules keep paths portable across filesystems and Drive. The
+  full title and author credits remain in the catalogue.
 - Treat Unicode case-folded, compatibility-normalized names as collisions, including names
   that differ only by combining forms. Reuse a single equivalent existing author directory
-  after checking it is a real directory. Suffix the author name with a counter when that
-  path is ambiguous or occupied by something else. Try `Title.epub`, `Title (Year).epub`, then
-  `Title (Year, Edition).epub` or `Title (Edition).epub` using an actual year and a meaningful
-  edition label when available. If those candidates are exhausted, append a short hash prefix,
-  lengthening it or adding a counter until a free path is found. Check on-disk neighbours as
-  well as the catalogue. Use directory-relative operations on verified directories and atomic
+  after checking it is a real directory. Suffix the author folder with a short number when that
+  path is ambiguous or occupied by something else. For a colliding book title, try
+  `<Title>.epub`, then add the year (`Along_the_Estuary_2019.epub`), then add the edition
+  label (`Along_the_Estuary_2019_2nd_ed.epub` or `Along_the_Estuary_2nd_ed.epub`) when
+  available, and finally a short number (`Along_the_Estuary_2.epub` or
+  `Along_the_Estuary_2019_2.epub`) if that is still taken. Check on-disk neighbours as well as
+  the catalogue. Use directory-relative operations on verified directories and atomic
   no-clobber publication as the final guard. Leave unrelated files and symlinks untouched.
 - Stage, hash and preflight the exact bytes before attaching them. Keep 512 MiB free on the
   destination filesystem. Reuse the archive validation and the hash and no-clobber primitives
@@ -503,7 +509,7 @@ The reader's local state and per-project layouts use additive files.
 
 | Check | What to prove |
 |---|---|
-| Filing and recovery | Check NFC and caseless collisions, forbidden and reserved names, grapheme truncation and suffix budgets, multiple or missing authors, year and edition suffixes, and a manual file occupying a target. Check concurrent duplicate imports, verification before reuse, opening legacy EPUBs, shared references and same- or cross-author-directory renames. Inject failure after each publication step, including between rename and catalogue commit, and reopen to verify the winning path, edition, hash, bookmark and unchanged fallback hard link. Verify low disk, cancelled or interrupted local/USB/mock Drive imports, wrong hashes, and successful reattachment. |
+| Filing and recovery | Check removal of punctuation, control and bidi characters, and every character in ``~ ! @ # $ % ^ & * ( ) ` ; < > , : \ / ? " | ' [ ] { } =``, keeping hyphens inside words, collapsing repeated underscores, trimming leading and trailing underscores and dots, and leaving a period only before `.epub`. Check 80-character truncation on a grapheme boundary (never inside a grapheme) and suffix budgets. Check `_et_al` for several authors, `Unknown_author` for a missing author, `Untitled` when empty after cleaning, Windows reserved names, and a CJK name kept in Unicode NFC (`村上_春樹`). Check collisions with a year (`Along_the_Estuary_2019.epub`), without a year (edition or short number), NFC and caseless collisions, and a manual file occupying a target. Check atomic rename after correcting a book's details (within the same author folder and across author folders), concurrent duplicate imports, verification before reuse, opening legacy EPUBs and shared references. Inject failure after each publication step, including between rename and catalogue commit, and reopen to verify the winning path, edition, hash, bookmark and unchanged fallback hard link. Verify low disk, cancelled or interrupted local/USB/mock Drive imports, wrong hashes, and successful reattachment. |
 | EPUB structure and anchors | Use synthetic EPUB 2/3 fixtures for NCX/nav, mixed spine order, notes and return links, tables, whitespace-sensitive verse, nested lists, book CSS ignored and each fixed-page outcome. Include UTF-8/UTF-16, mixed RTL and Latin/digits, CJK and combining marks. Exercise book-wide search and cancellation, anchor recovery and non-unique anchors, resize and reopen at a text or figure anchor. Assert bookmarks and last place survive a rename and are absent in a fresh device profile after a Commonplace restore. |
 | Picture safety and pixels | Use tiny local JPEG, PNG, animated GIF and WebP fixtures with known pixels. Verify the GIF first frame, aspect ratio, clipping, alpha, fixed-page fitting, menus above the image, text fallback, and that a resized or hidden view cannot receive an outdated bitmap. Use an instrumented decoder for offscreen and console zero-decode checks, cache accounting and eviction, job cancellation and timeout/reaping. Exercise malformed headers, huge dimensions, ZIP and codec expansion, oversized output, invalid stride and optional SVG resource or complexity refusal. |
 | Other refusal cases | Cover DRM and obfuscated fonts, malformed ZIP/XML, truncation, CRC failure, duplicate normalized and traversal names, hostile control text, link schemes and scripts, deep XML, oversized entries and aggregate expansion, broken chapter recovery and boundary values. Fakes for Drive and IPC use local data only. |
@@ -646,11 +652,16 @@ The grip at the bottom of Outline moves the horizontal divider. Study has focus.
 
 ## Decisions
 
-1. **Filing.** File each import readably under `Books/<Author>/<Title>.epub` in Commonplace,
-   attached to its edition. Verify and deduplicate by catalogue SHA-256. Edition corrections
-   rename the file atomically. Go back to rc35 keeps the existing catalogue and backup usable.
-   Drive remains a one-book copy from `WrOS`. The Commonplace copy on Drive is an encrypted
-   backup. Rc37 keeps the drop folder, metadata work and renaming for other media.
+1. **Filing.** File each import readably under `Books/<Author>/<Title>.epub` in Commonplace
+   (for example `Books/Rao_Mira/Along_the_Estuary.epub`), attached to its edition. Join words
+   with underscores, keep hyphens inside words, strip punctuation and reserved characters, keep
+   non-Latin scripts in Unicode NFC (such as `村上_春樹`), cap each name at 80 characters on a
+   grapheme boundary, use `_et_al`, `Unknown_author` and `Untitled` fallbacks, and resolve
+   collisions with year, edition or a short number. Verify and deduplicate by catalogue
+   SHA-256. Edition corrections rename the file atomically. Go back to rc35 keeps the existing
+   catalogue and backup usable. Drive remains a one-book copy from `WrOS`. The Commonplace copy
+   on Drive is an encrypted backup. Rc37 keeps the drop folder, metadata work and renaming for
+   other media.
 2. **Reading places.** Last place and named bookmarks stay on this laptop in rc36.
 3. **Pictures.** Draw visible JPEG, PNG, GIF first frames and WebP at display size under sway,
    with an 8 MiB bitmap cache. Use SVG only if a small permissively licensed rasteriser
