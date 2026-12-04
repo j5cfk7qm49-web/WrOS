@@ -71,6 +71,10 @@ pipe hides the exit code.
 
 ## In WrOS
 
+@AGENTS.md
+
+AGENTS.md holds the routine for each RC.
+
 This checkout is WrOS, a fork of Grimoire. Everything above holds, with these differences
 (details in `docs/UPSTREAM.md`):
 

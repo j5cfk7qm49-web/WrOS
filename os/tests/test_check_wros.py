@@ -30,6 +30,38 @@ class DocumentationGate(unittest.TestCase):
         count = len(json.loads(TUTORIAL.read_bytes()))
         self.assertIn(f'{count} lessons', stdout)
 
+    def test_agents_md_holds_the_routine_and_links_resolve(self):
+        agents = ROOT / 'AGENTS.md'
+        self.assertTrue(agents.is_file(), 'missing AGENTS.md')
+        text = agents.read_text(encoding='utf-8')
+        self.assertEqual([line for line in text.splitlines() if line.startswith('## ')], [
+            '## The routine for each RC',
+            '## Sharing the work',
+            '## Later',
+        ])
+        self.assertEqual([line for line in text.splitlines() if line.startswith('### ')], [
+            '### At the start of an RC',
+            '### For every change',
+            '### At release',
+            '### Clean up after the release',
+        ])
+        for name in ('tools/rc-upstream-report.py', 'tools/rc-nixpkgs-report.py',
+                     'docs/RELEASE_CHECKLIST.md', 'docs/UPSTREAM.md', 'neon/prompts'):
+            self.assertIn(name, text)
+        self.assertNotIn('\u2014', text)
+        self.assertIn('@AGENTS.md', (ROOT / 'CLAUDE.md').read_text(encoding='utf-8').splitlines())
+
+        read_text = Path.read_text
+
+        def read(path, *args, **kwargs):
+            content = read_text(path, *args, **kwargs)
+            return content + '\n[broken link](missing-rc-doc.md)\n' if path == agents else content
+
+        with patch.object(Path, 'read_text', read):
+            status, _, stderr = self.run_gate()
+        self.assertEqual(status, 1)
+        self.assertIn('AGENTS.md: broken link missing-rc-doc.md', stderr)
+
     def test_missing_current_document_is_rejected(self):
         is_file = Path.is_file
         removed = ROOT / 'docs/INSTALLATION.md'

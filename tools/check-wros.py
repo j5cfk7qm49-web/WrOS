@@ -13,6 +13,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT/'docs'
 REQUIRED = 'README FEATURE_MATRIX ARCHITECTURE INSTALLATION LINUX_SYSTEM_INTEGRATION COLEMAK WORKSPACES KEYBOARD_SHORTCUTS WRITING_TOOLS CHALLENGE_LIBRARY CONTENT_LICENSES STORY_SPARK DAILY_CHALLENGES WRITING_CHECKS SYNC_AND_BACKUP TUTORIAL TESTING'.split()
+REQUIRED_DOCS = [ROOT/'AGENTS.md', *(DOCS/(name+'.md') for name in REQUIRED)]
 ERRORS = []
 
 def check(ok, message):
@@ -76,13 +77,15 @@ def main():
     parser.add_argument('--require-current-evidence', action='store_true', help='also reject stale-source or failed software/VM evidence')
     args=parser.parse_args()
     ERRORS.extend(line_ending_errors(ROOT))
-    for name in REQUIRED:
-        check((DOCS/(name+'.md')).is_file(), f'missing {name}.md')
+    for path in REQUIRED_DOCS:
+        check(path.is_file(), f'missing {path.name}')
     project_help = ROOT/'assets/help/26-your-projects.md'
     check(project_help.is_file() and
           project_help.read_text(encoding='utf-8').startswith('# Your projects\n'),
           'missing or mistitled help page: assets/help/26-your-projects.md')
-    for path in DOCS.glob('*.md'):
+    for path in [ROOT/'AGENTS.md', *DOCS.glob('*.md')]:
+        if not path.is_file():
+            continue
         text = path.read_text(encoding='utf-8')
         for target in re.findall(r'!?\[[^\]]*\]\(([^\s)]+)(?:\s+[^)]*)?\)', text):
             target = unquote(target).split('#')[0].split('?')[0]
@@ -144,7 +147,7 @@ def main():
     if ERRORS:
         print('\n'.join('ERROR: '+e for e in ERRORS), file=sys.stderr)
         return 1
-    print(f'PASS: {len(REQUIRED)} required docs, local links, {len(features)} capability rows, {len(lessons)} lessons, content/dictionary hashes, notices, offline printable reference')
+    print(f'PASS: {len(REQUIRED_DOCS)} required docs, local links, {len(features)} capability rows, {len(lessons)} lessons, content/dictionary hashes, notices, offline printable reference')
     if args.require_current_evidence:
         print('PASS: software and VM evidence fingerprints match the current source; this is NOT physical hardware verification')
     print(f'RELEASE GATE: {len(software.get("missing_root_notice_files_requiring_review", []))} all-platform Rust packages lack root-level notice files; {len(software.get("selected_build", {}).get("missing_root_notice_files", []))} used by the Linux no-audio build. No legal/hardware/production clearance implied.')
