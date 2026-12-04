@@ -102,7 +102,6 @@ pkgs.testers.runNixOSTest {
         assert status["night"]["day_kelvin"] == 2200, status
         wayland.succeed("grep -Fx 'day_temp = 2200' /run/user/1000/wros-night-light-*.d/sunsetr/sunsetr.toml")
         wayland.fail(WLUMA_PROCESS)
-        wayland.fail("grep -q 'zwlr_screencopy_manager_v1.*capture_output' /run/user/1000/test-night-light.log")
         token = night_light(wayland, "preview", {**status["night"], "enabled": False})["token"]
         night_light(wayland, "keep", token)
         wayland.fail("pgrep -x sunsetr")
@@ -116,11 +115,16 @@ pkgs.testers.runNixOSTest {
 
         writer_sway("workspace 2; output * bg #000000 solid_color")
         time.sleep(2)
+        backlight = "/run/test-backlight/vm/brightness"
         status = night_light(wayland, "automatic", True, False)
-        assert status["automatic"] and not status["webcam"], status
-        wayland.succeed("grep -Eq 'zwlr_screencopy_manager_v1.*capture_output' /run/user/1000/test-night-light.log")
+        assert status["automatic"] and status["brightness_available"] and not status["webcam"], status
+        # The black sample sets the baseline. A white frame adds 30%, and
+        # returning to black restores it. grim sends its PPM sample over stdout.
+        wayland.succeed(f"grep -Fxq 50 {backlight}")
         writer_sway("output * bg #ffffff solid_color")
-        wayland.wait_until_succeeds("test \"$(cat /run/test-backlight/vm/brightness)\" -gt 50", timeout=20)
+        wayland.wait_until_succeeds(f"grep -Fxq 65 {backlight}", timeout=20)
+        writer_sway("output * bg #000000 solid_color")
+        wayland.wait_until_succeeds(f"grep -Fxq 50 {backlight}", timeout=20)
         wayland.fail(WLUMA_PROCESS)
         night_light(wayland, "automatic", False, False)
         writer_sway("workspace 1")
