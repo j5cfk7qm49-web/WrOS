@@ -362,7 +362,7 @@ fn main() -> Result<()> {
     terminal.clear().context("clearing the writing console")?;
     app.linux_console &= !display::graphical(&terminal);
     app.console_bar_cue = app.linux_console && display::console_has_bar_cue();
-    app.tile_glyphs = display::graphical(&terminal) && !display::windowed(&terminal);
+    app.tile_glyphs = display::writing_bar_glyphs(&terminal);
     if session::native() && !display::graphical(&terminal) {
         app.deck.graphical_session = false;
         app.msg = "Graphical display unavailable. WrOS opened in plain text.".into();

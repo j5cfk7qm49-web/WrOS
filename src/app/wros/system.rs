@@ -190,7 +190,7 @@ impl App {
         self.tick_music_setup();
         let now = chrono::Local::now();
         self.deck.clock = now.format("%H:%M").to_string();
-        #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+        #[cfg(target_os = "linux")]
         if self.tile_glyphs {
             self.deck.bar_clock.tick(now);
         }

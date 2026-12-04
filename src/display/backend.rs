@@ -255,6 +255,14 @@ impl Backend {
         }
     }
 
+    pub fn writing_bar_glyphs(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::Wayland(_)) {
+            return true;
+        }
+        self.graphical() && !self.windowed()
+    }
+
     pub fn suspend(&mut self) -> io::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
@@ -395,5 +403,70 @@ mod tests {
         let result = wait_for_wayland_input(Duration::ZERO, |_| polls.next().unwrap());
         assert_eq!(result, Err(RecvTimeoutError::Timeout));
         assert_eq!(polls.next(), None);
+    }
+
+    #[test]
+    fn wayland_frame_matches_native_tiles_and_clock() {
+        use ratatui::style::Color;
+        use wros_graphics::{
+            TextSize, clock,
+            unifont::{CELL_HEIGHT, CELL_WIDTH, TILES, TILES_LIT},
+        };
+        use wros_wayland::{PixelSize, WindowConfig, shm::buffer_bytes, surface::SurfaceTable};
+
+        let inks = [
+            [201, 169, 86],
+            [40, 62, 90],
+            [240, 239, 230],
+            [110, 160, 230],
+        ];
+        let symbols = TILES[1]
+            .into_iter()
+            .chain(TILES_LIT[0])
+            .map(|ch| ch.to_string());
+        let cells: Vec<_> = symbols
+            .chain(clock::symbols(9, 43, 20, inks))
+            .map(|symbol| {
+                let mut cell = Cell::default();
+                cell.set_symbol(&symbol);
+                cell.fg = Color::Rgb(190, 152, 50);
+                cell.bg = Color::Rgb(20, 22, 30);
+                cell
+            })
+            .collect();
+        let draw_cells = || (0u16..).zip(&cells).map(|(x, cell)| (x, 0, cell));
+        let columns = u16::try_from(cells.len()).unwrap();
+        let size = PixelSize {
+            width: u32::try_from(usize::from(columns) * CELL_WIDTH).unwrap(),
+            height: u32::try_from(CELL_HEIGHT).unwrap(),
+        };
+
+        let mut native = TextSize::Writing.raster(columns, 1);
+        native.draw(draw_cells()).unwrap();
+        native.flush().unwrap();
+        let native_pixels: Vec<_> = native
+            .rgb_pixmap
+            .data()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [b, g, r, 0xff])
+            .collect();
+
+        let mut surfaces = SurfaceTable::new();
+        let window = surfaces
+            .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
+            .unwrap();
+        let raster = &mut surfaces.window_mut(window).unwrap().raster;
+        raster.draw(draw_cells()).unwrap();
+        raster.flush().unwrap();
+        let mut frame = vec![0; buffer_bytes(size).unwrap()];
+        assert_eq!(
+            surfaces.render_into_slot(window, &mut frame).unwrap(),
+            Some(0)
+        );
+        assert_eq!(frame, native_pixels);
+        let [r, g, b] = inks[3];
+        assert!(frame.as_chunks::<4>().0.contains(&[b, g, r, 0xff]));
     }
 }

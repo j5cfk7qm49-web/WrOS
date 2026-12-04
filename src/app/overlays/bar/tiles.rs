@@ -12,24 +12,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, StatefulWidget, Widget};
-
-// The native renderer's two-cell tiles (wros-graphics `unifont::TILES`, `TILES_LIT` and
-// `TILE_POWER`). Keep the same code points available to TestBackend in builds without
-// wros-graphics.
-const TILES: [[char; 2]; 4] = [
-    ['\u{E120}', '\u{E121}'],
-    ['\u{E122}', '\u{E123}'],
-    ['\u{E124}', '\u{E125}'],
-    ['\u{E126}', '\u{E127}'],
-];
-const TILES_LIT: [[char; 2]; 4] = [
-    ['\u{E130}', '\u{E131}'],
-    ['\u{E132}', '\u{E133}'],
-    ['\u{E134}', '\u{E135}'],
-    ['\u{E136}', '\u{E137}'],
-];
-const TILE_POWER: [char; 2] = ['\u{E128}', '\u{E129}'];
-const TILE_POWER_LIT: [char; 2] = ['\u{E138}', '\u{E139}'];
+use wros_graphics::unifont::{TILE_POWER, TILE_POWER_LIT, TILES, TILES_LIT};
 
 pub(super) struct ViewTiles<'a> {
     current: DeskView,

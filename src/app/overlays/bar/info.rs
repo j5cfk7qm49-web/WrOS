@@ -25,7 +25,7 @@ pub(crate) struct InfoBar<'a> {
     colours: Option<BarColours>,
     pointer: Option<(u16, u16)>,
     control: Option<gauges::Widget>,
-    #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+    #[cfg(target_os = "linux")]
     clock: Option<crate::app::wros::bar_clock::Face>,
     theme: &'a Theme,
 }
@@ -65,7 +65,7 @@ impl<'a> InfoBar<'a> {
                 None
             },
             control,
-            #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+            #[cfg(target_os = "linux")]
             clock: app.deck.bar_clock.face,
             theme,
         }
@@ -145,7 +145,7 @@ impl<'a> InfoBar<'a> {
         ]);
         Line::from(spans).render(rect, buf);
 
-        #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+        #[cfg(target_os = "linux")]
         if native_clock && let Some(face) = self.clock {
             let [moon, _, sun, _] = colours.controls;
             let (hours, seconds) = if face.hour < 12 {

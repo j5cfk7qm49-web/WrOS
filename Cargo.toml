@@ -24,6 +24,7 @@ grimoire-brain = { path = "crates/grimoire-brain", features = ["runtime"] }
 grimoire-core = { path = "crates/grimoire-core", version = "0.9" }
 wros-sys = { path = "crates/wros-sys" }
 wros-shell = { path = "crates/wros-shell" }
+wros-graphics = { path = "crates/wros-graphics", features = ["writing-bar"] }
 anyhow = "1.0.104"
 chrono = "0.4.45"
 # Same cpal that rodio already pulls in; used directly for loopback capture.
@@ -51,7 +52,6 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 wros-input = { path = "crates/wros-input" }
 wros-wayland = { path = "crates/wros-wayland" }
-wros-graphics = { path = "crates/wros-graphics", optional = true }
 ratatui-wgpu = { version = "0.6.0", default-features = false, optional = true }
 wgpu = { version = "30.0.0", optional = true }
 winit = { version = "0.30.13", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"], optional = true }
@@ -111,7 +111,7 @@ lto = "thin"
 # headers (libasound2-dev). Build with --no-default-features to omit it and
 # keep the other sources.
 default = ["audio", "gui-drm"]
-gui-drm = ["dep:wros-graphics", "wros-graphics/writing-bar", "wros-input/native", "compositor-warmth"]
+gui-drm = ["wros-input/native", "compositor-warmth"]
 gui-wgpu = ["dep:ratatui-wgpu", "dep:wgpu", "dep:winit", "dep:futures-lite", "compositor-warmth"]
 compositor-warmth = ["dep:wayland-client", "dep:wayland-protocols-wlr"]
 pty-qa = []

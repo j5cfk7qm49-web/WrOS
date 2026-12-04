@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use wros_sys::{PowerAction, Snapshot, keyboard::Layout as KeyboardLayout, shortcuts::Shortcuts};
 
-#[cfg(all(target_os = "linux", feature = "gui-drm"))]
+#[cfg(target_os = "linux")]
 pub(crate) mod bar_clock;
 mod draw;
 mod input;
@@ -138,7 +138,7 @@ pub struct Deck {
     pub light_flash: Option<std::time::Instant>,
     /// "14:07", worked out on the tick so drawing never reads the time zone.
     pub clock: String,
-    #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+    #[cfg(target_os = "linux")]
     pub(crate) bar_clock: bar_clock::Clock,
     /// The book's backup, for the bar's line, also worked out on the tick.
     pub backup_mark: Option<BackupMark>,
@@ -293,7 +293,7 @@ impl Deck {
             widget_wifi_scan_pending: false,
             light_flash: None,
             clock: String::new(),
-            #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+            #[cfg(target_os = "linux")]
             bar_clock: bar_clock::Clock::default(),
             backup_mark: None,
             battery: crate::battery::Watch::default(),

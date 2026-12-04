@@ -37,6 +37,10 @@ pub fn windowed(terminal: &Terminal) -> bool {
     terminal.backend().windowed()
 }
 
+pub fn writing_bar_glyphs(terminal: &Terminal) -> bool {
+    terminal.backend().writing_bar_glyphs()
+}
+
 /// The console's Unicode map says whether the small disclosure triangle can be drawn.
 pub(crate) fn console_has_bar_cue() -> bool {
     #[cfg(target_os = "linux")]
