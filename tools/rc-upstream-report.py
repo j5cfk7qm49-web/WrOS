@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from fnmatch import fnmatchcase
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -58,7 +59,7 @@ SENSITIVE: dict[str, list[str]] = {
                               'Cargo.toml', 'Cargo.lock'],
 }
 
-CHECK_ERRORS = (OSError, ValueError, KeyError, subprocess.SubprocessError)
+CHECK_ERRORS = (OSError, ValueError, KeyError, HTTPException, subprocess.SubprocessError)
 
 
 def read(root: Path, path: str) -> str:
@@ -204,10 +205,14 @@ def manual_report(source: dict, root: Path) -> str:
         watched = {name for name, pin in exact.items()
                    if (pin if isinstance(pin, str) else pin.get('version', '')).startswith('=')}
         watched.update(asset['package'] for asset in json.loads(read(root, 'docs/model-licenses.json'))['assets'])
+        watched.add('blanket')  # Patched for deterministic builds in nixos/pkgs/rust-packages.nix.
         lines = [f'  {len(external)} external package versions are in {source["path"]}.',
                  '  Use tools/upstream-crates.py to check protected versions and list WrOS-only crates.']
-        lines += [f'  {pkg["name"]}: {pkg["version"]}; check by hand'
-                  for pkg in external if pkg['name'] in watched]
+        for pkg in external:
+            name = pkg['name']
+            if name in watched:
+                mark = ' (patched)' if name == 'blanket' else ''
+                lines.append(f'  {name}{mark}: {pkg["version"]}; check by hand')
         bench = tomllib.loads(read(root, source['bench']))['package']
         hayro = next(pkg['version'] for pkg in bench if pkg['name'] == 'hayro')
         lines.append(f'  hayro: {hayro} in {source["bench"]}; check by hand')
