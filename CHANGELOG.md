@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0~rc36 · Dependency updates
+
+- WrOS brings newer Linux and device firmware. The update also includes a
+  YouTube playback fix for a change on YouTube's side.
+
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
 - The writing desk stays quick under sway and keeps taking keys after you

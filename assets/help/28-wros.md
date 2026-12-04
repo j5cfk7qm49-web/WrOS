@@ -94,7 +94,8 @@ update bundle by path** for an offline NixOS update bundle. If the download stop
 partway, choose **Check for WrOS updates** again to carry on where it stopped.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
-laptop's devices need while preparing the update. The HP Stream uses its built-in
+laptop's devices need while preparing the update. WrOS rc36 brings newer
+firmware for supported devices. The HP Stream uses its built-in
 Gemini Lake graphics firmware. Other laptops using the same driver may need the
 full Intel graphics firmware. An online update can download
 extra firmware then. If staging stops because that download was interrupted,
