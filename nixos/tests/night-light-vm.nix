@@ -81,7 +81,7 @@
       # The trace is append-only, and sunsetr can write a line in several calls.
       complete = f'head -n "$(wc -l < {log})" {log}'
       request = "zwlr_gamma_control_manager_v1.*get_gamma_control"
-      machine.wait_until_succeeds(f"{complete} | grep -Eq '{request}'", timeout=15)
+      machine.wait_until_succeeds(f"{complete} | grep -E '{request}' >/dev/null", timeout=15)
       pids = machine.succeed("pgrep -x sunsetr || true").splitlines()
       assert len(pids) <= 1, f"multiple sunsetr clients: {pids}"
       if pids:
@@ -89,7 +89,7 @@
           rss = machine.succeed(f"ps -p {pids[0]} -o rss=").strip()
           print(f"sunsetr PID {pids[0]}, RSS on the guest: {rss} KiB")
       else:
-          machine.succeed(f"{complete} | grep -Eq 'zwlr_gamma_control_v1.*failed'")
+          machine.succeed(f"{complete} | grep -E 'zwlr_gamma_control_v1.*failed' >/dev/null")
           print("QEMU rejected the gamma table. The Wayland gamma handshake is visible.")
       machine.fail("pgrep -u writer -f -- '^[^ ]*/grimoire --wros-colour-worker'")
       trace = machine.succeed(
