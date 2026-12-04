@@ -7,6 +7,8 @@ name: nix-ci
 # (docs/NIXOS_QUALIFICATION.md). Every job pulls from the public `wros` Cachix cache.
 # Keep CACHIX_AUTH_TOKEN only in the cachix-write environment. Its deployment branch rules
 # must allow trusted branch refs only, so a PR that edits this workflow cannot get the token.
+# Only main and development ask for it (other branches would fail the environment's rule) and
+# push to the cache; every other run only reads.
 
 on:
   push:
@@ -19,7 +21,7 @@ permissions:
 
 env:
   CACHIX_WRITE: >-
-    ${{ github.repository == 'j5cfk7qm49-web/WrOS' && github.ref_type == 'branch' &&
+    ${{ github.repository == 'j5cfk7qm49-web/WrOS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') &&
         (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 
 jobs:
@@ -27,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     environment: &cachix-environment >-
-      ${{ github.repository == 'j5cfk7qm49-web/WrOS' && github.ref_type == 'branch' &&
+      ${{ github.repository == 'j5cfk7qm49-web/WrOS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           'cachix-write' || 'cachix-read' }}
     steps:

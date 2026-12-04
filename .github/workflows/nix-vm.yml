@@ -40,7 +40,7 @@ concurrency:
 env:
   DEFAULT_CHECKS: wayland-greeter
   CACHIX_WRITE: >-
-    ${{ github.repository == 'j5cfk7qm49-web/WrOS' && github.ref_type == 'branch' &&
+    ${{ github.repository == 'j5cfk7qm49-web/WrOS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') &&
         (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 
 jobs:
@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 120
     environment: &cachix-environment >-
       ${{ inputs.cache != 'false' && github.repository == 'j5cfk7qm49-web/WrOS' &&
-          github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           'cachix-write' || 'cachix-read' }}
     outputs:
       checks: ${{ steps.plan.outputs.checks }}
