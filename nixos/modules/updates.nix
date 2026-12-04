@@ -67,7 +67,8 @@ in
       wantedBy = [ "system-update.target" ];
       serviceConfig = {
         Type = "oneshot";
-        Environment = "WROS_SYSTEMD_OFFLINE_UPDATE=1";
+        Environment = [ "WROS_SYSTEMD_OFFLINE_UPDATE=1" ]
+          ++ lib.optional config.boot.plymouth.enable "WROS_UPDATE_PLYMOUTH=${pkgs.plymouth}/bin/plymouth";
         ExecStart = "${wrosPkgs.paths.helperPaths.update} run-offline-boot";
         # A successful update queues reboot, which stops this unit with SIGTERM; treat that
         # as clean completion so OnFailure never races with the reboot.

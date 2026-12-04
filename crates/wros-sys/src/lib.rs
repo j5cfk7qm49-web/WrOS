@@ -19,7 +19,9 @@ pub mod timezone;
 #[cfg(test)]
 mod update_tests;
 
-pub use progress::{FETCH_PROGRESS_PATH, FetchProgress, elapsed_label};
+pub use progress::{
+    APPLY_PROGRESS_PATH, FETCH_PROGRESS_PATH, FetchProgress, STAGE_PROGRESS_PATH, elapsed_label,
+};
 pub use simulated::Simulated;
 
 use anyhow::Result;

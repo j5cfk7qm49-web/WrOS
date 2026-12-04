@@ -1498,7 +1498,7 @@ fn settings_says_what_a_running_system_request_does() {
     );
     desk.draw();
     assert!(
-        desk.shows_wrapped("Downloading WrOS 0.1.0~rc20: 34 of 72 MB · 0:42"),
+        desk.shows_wrapped("Downloading WrOS 0.1.0~rc20: 34 of 72 MB (47%) · 0:42"),
         "{:#?}",
         desk.rows()
     );

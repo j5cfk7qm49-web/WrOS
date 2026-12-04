@@ -93,7 +93,7 @@ unusable by this opener.
 
 ### Current fetch restriction
 
-The engine uses `_NoRedirect`. Every online channel file must be available directly from
+The engine refuses redirects for metadata and streamed files. Every online channel file must be available directly from
 Pages. The [publishing workflow](../.github/workflows/release-updates.yml) checks the complete
 offline-signed channel, rejects files matching `find -size +99M`, and deploys
 `nixos-updates/` and the static pages together. It selects the thin release asset
@@ -111,7 +111,31 @@ unless a release is signed again offline before then.
 
 ### Streaming downloads with bounded memory (`U8`)
 
-Because the target laptop has 4 GB of RAM, `http_stream_to_file(url, dest_path, expected_size, expected_sha256, opener=None, timeout=120)` in [`nixos/scripts/wros-update-engine.py`](../nixos/scripts/wros-update-engine.py) streams every `.narinfo` and `.nar.zst` response body directly to disk in **64 KiB chunks** while incrementally updating `hashlib.sha256()`, enforcing the exact byte size and SHA-256 from `closure-manifest.json` before moving the temporary file into `/var/cache/wros-update/online/`. No `.nar.zst` archive is ever buffered in memory.
+The engine downloads up to four signed cache files at once. Each worker reuses
+HTTP connections to the same origin and streams response bodies to disk in
+chunks of up to 64 KiB. A short transfer is retried, asking for the bytes after
+the saved `.part` file. A complete file is published only after its size and
+SHA-256 match `closure-manifest.json`. A terminal failure stops the other
+workers and keeps verified files and partial downloads for the next try.
+
+Settings shows download bytes and percent. Verification, store import,
+firmware preparation and boot setup show the operation in progress. When apply
+runs during a restart, the offline update service also reports its steps on the
+boot console and on the WrOS start screen when Plymouth is active.
+
+The old serial fetch could look slow during one large archive with low
+throughput, a run of small files paying for a connection per request, or a
+response with slow first bytes. To find out which happened, read the download
+records from a maintenance console with journal access:
+
+```sh
+journalctl --grep 'wros-update-download'
+```
+
+Each request attempt logs the update version, file, host, expected size, resume
+offset, bytes received, HTTP status, time to the first body bytes and elapsed
+time in seconds. The outcome shows whether the attempt verified, was short,
+failed or was cancelled.
 
 ## 6. Per-machine firmware sets (rc33 and later)
 

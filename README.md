@@ -29,7 +29,8 @@ installed system, `Ctrl+Alt+F2` opens an authenticated maintenance console.
 
 The installation guide covers the UEFI live session, encrypted install, and
 disposable VM profile. On an existing installation, open **Settings › Updates
-and recovery › Updates** to review a signed update and stage it for restart.
+and recovery › Updates** to review a signed update, see its progress and stage it
+for restart.
 rc14 and rc15 cannot install updates from Settings; follow
 [Update an installed system](docs/INSTALLATION.md#update-an-installed-system).
 Debian rc13 and earlier require backup, a fresh NixOS install, and restore.
