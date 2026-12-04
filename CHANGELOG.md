@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.1.0~rc35 · Fixes from the rc34 trial
+
+- The writing desk stays quick under sway and keeps taking keys after you
+  lock and unlock (#199).
+- The clock and the W r O S tiles are back on the bar (#197).
+- Sign-in and the text console on tty2 use your saved keyboard layout, such
+  as Colemak (#195).
+- Night light puts the display's standard colours back when it stops, so
+  sign-in and the next session no longer look blue (#201, #196).
+- Automatic brightness follows what's on the screen without the camera. A
+  brightness you set by hand becomes its new starting point. The camera is
+  used only if you choose it (#202).
+- Closing the graphical desk returns you to sign-in even if Night light
+  takes too long to restore the display's standard colours.
+
+**Please check on your laptop**
+
+- Update from rc34, or from rc33 if that's what you booted. After the
+  restart, sign in with Colemak and check tty2 (Ctrl-Alt-F2) types Colemak
+  too.
+- Write for a while, then lock and unlock. Check that typing stays quick and
+  keys still work afterwards, and that the clock and tiles show on the bar.
+- With Night light on, sign out and back in. Check that black stays black at
+  sign-in and in the desk.
+- Turn on automatic brightness without the camera. Open a bright page and a
+  dark one and check that the brightness follows. Set it by hand with the
+  keys and check that it stays near your choice.
+- Try **Go back** to rc34.
+
 ## 0.1.0~rc34 · From startup to the writing desk
 
 - WrOS has a new Plymouth start screen. Unlock the encrypted disk there, then
@@ -10,8 +39,6 @@
 - **Night light** follows sunrise and sunset. Give **Day temperature** a
   warmer setting for warmth all day, including while locked. Optional
   automatic brightness starts off, and camera access has its own switch.
-- Closing the graphical desk returns you to sign-in even if Night light
-  takes too long to restore the display's standard colours.
 - The Wi-Fi, sound, battery and clock controls look like keycaps you can
   click. The clock opens the date and calendar. The W r O S tiles pick up
   your theme's colours (#184).
