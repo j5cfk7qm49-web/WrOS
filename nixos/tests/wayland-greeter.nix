@@ -103,13 +103,17 @@ pkgs.testers.runNixOSTest {
         # Linux keytables are shared by the VTs. The physical E key is F in Colemak.
         wayland.succeed(r"dumpkeys --console=/dev/tty2 --keys-only | grep -E '^keycode +18 += +\+?f( |$)'")
 
-        # QEMU holds each injected key for 100 ms by default. Let it release
-        # the key before typing another, especially the repeated password key.
-        wayland.send_chars(colemak_keys("writer"), delay=0.15)
-        wayland.send_key("ret", delay=0.15)
-        wayland.send_chars(colemak_keys("writer-secret-password"), delay=0.15)
-        wayland.send_key("ret")
         try:
+            wait_for_greeter(wayland)
+            # The kiosk binding probe sends Super+Enter, which can advance the form.
+            # Escape clears pending input and puts the cursor back in Local account.
+            wayland.send_key("esc", delay=1)
+            # QEMU holds each injected key for 100 ms by default. Let it release
+            # the key before typing another, especially the repeated password key.
+            wayland.send_chars(colemak_keys("writer"), delay=0.15)
+            wayland.send_key("ret", delay=1)
+            wayland.send_chars(colemak_keys("writer-secret-password"), delay=0.15)
+            wayland.send_key("ret")
             wayland.wait_until_succeeds("loginctl list-sessions --no-legend | grep -w writer", timeout=30)
             wayland.wait_until_succeeds("pgrep -u writer -x sway && pgrep -u writer -x grimoire", timeout=120)
         except Exception:
