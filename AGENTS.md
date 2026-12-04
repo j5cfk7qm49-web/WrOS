@@ -4,19 +4,23 @@
 
 ### At the start of an RC
 
-1. Run `python3 -I tools/rc-upstream-report.py` for sources WrOS takes directly.
+1. Read [docs/ROADMAP.md](docs/ROADMAP.md). The RC takes its row there, with the
+   issues carried over from earlier RCs. Before changing the roadmap, such as
+   moving, splitting or renumbering an RC, show the change to the owner and wait.
+   Update the roadmap in the same change.
+2. Run `python3 -I tools/rc-upstream-report.py` for sources WrOS takes directly.
    Merge an upstream change yourself only if it merges cleanly and leaves behaviour
    unchanged. For Grimoire, follow [docs/UPSTREAM.md](docs/UPSTREAM.md).
    Report to the owner and wait if there are conflicts, local changes in the same
    place, or changes a writer would notice, such as keys, saving, file formats,
    sync, the lock or updates.
-2. Run `python3 -I tools/rc-nixpkgs-report.py` in NixOS-WSL. Keep the crates
+3. Run `python3 -I tools/rc-nixpkgs-report.py` in NixOS-WSL. Keep the crates
    Grimoire locks at Grimoire's versions. Bring everything else to the newest
    compatible version on the NixOS branch. Say what you would update, what must
    stay pinned and why. The owner decides a branch move.
-3. Confirm the version on the owner's laptop. Cut the update from that version.
-   Confirm which issues this RC takes.
-4. Open the standing pull request from `development` into `main`. Keep
+4. Confirm the version on the owner's laptop. Cut the update from that version.
+   Confirm with the owner which issues this RC takes, starting from its roadmap row.
+5. Open the standing pull request from `development` into `main`. Keep
    re-review on push on so CodeRabbit and Strix review every push.
 
 ### For every change
@@ -38,8 +42,9 @@
 
 ### At release
 
-Follow [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) to qualify, sign,
-check from every version laptops run, and publish. Note when the update site's
+Mark the RC released in [docs/ROADMAP.md](docs/ROADMAP.md). Follow
+[docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) to qualify, sign, check
+from every version laptops run, and publish. Note when the update site's
 signature expires (30 days). Land the next RC or re-sign before then. End the
 release notes with the owner's laptop checklist.
 
