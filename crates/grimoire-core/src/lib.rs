@@ -20,6 +20,7 @@ pub mod days;
 pub mod diagnostics;
 pub mod documents;
 pub mod editor;
+pub mod epub_names;
 pub mod export;
 pub mod export_print;
 pub mod history;
