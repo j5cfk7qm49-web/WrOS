@@ -22,6 +22,9 @@ pkgs.testers.runNixOSTest {
     ${encryptedDisk.pythonPreamble}
     ${import ./night-light-vm.nix { inherit pkgs; }}
 
+    import subprocess
+    import tempfile
+
     ASSERT_SUSPEND = "systemd-run --wait --pipe --quiet --collect /run/current-system/sw/libexec/wros-lock assert-suspend"
 
     def wait_or_dump(machine, label, action):
@@ -66,6 +69,34 @@ pkgs.testers.runNixOSTest {
             f"{command}"
         )
         return machine.succeed(f"su -s /bin/sh writer -c {shlex.quote(inner)}")
+
+    def click_file_menu(machine):
+        # ViewTiles reserves a leading space, two cells for each of four tiles, and
+        # a divider. TopBar starts File there, with a space before its label.
+        cell_width, cell_height = 8, 16
+        file_start = 1 + 4 * 2 + 1
+        file_column = file_start + 1 + len("File") // 2
+        x = file_column * cell_width + cell_width // 2
+        y = cell_height // 2
+        run_in_sway(machine, f"swaymsg 'seat seat0 cursor set {x} {y}; seat seat0 cursor press button1; seat seat0 cursor release button1'")
+
+        # Full-screen OCR can drop the dropdown against the rest of the desk. Read
+        # its first few unselected rows directly below the title.
+        crop = f"{30 * cell_width}x{4 * cell_height}+{file_start * cell_width}+{2 * cell_height}"
+        with tempfile.TemporaryDirectory() as tmp:
+            frame = Path(tmp) / "file-menu.ppm"
+            for _ in range(5):
+                time.sleep(0.2)
+                machine.send_monitor_command(f"screendump {frame}")
+                menu = subprocess.check_output([
+                    "magick", str(frame), "-crop", crop, "+repage", "-scale", "300%", "ppm:-",
+                ])
+                text = subprocess.check_output(
+                    ["tesseract", "stdin", "stdout", "--psm", "6"], input=menu,
+                ).decode()
+                if "open another project" in " ".join(text.lower().split()):
+                    return
+        raise AssertionError(f"File menu did not open: {text!r}")
 
     with subtest("Boot into kiosk sway writing session and verify lock and idle plumbing"):
         disk_img = build_encrypted_disk(
@@ -144,6 +175,16 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Grimoire locks with themed swaylock, blocks input, rejects wrong password, unlocks on right password"):
         grimoire_pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
+
+        # Use the same writable scene for the click before locking and after unlocking.
+        wayland.send_key("ctrl-k")
+        time.sleep(0.5)
+        wayland.send_chars("Scene One")
+        time.sleep(0.5)
+        wayland.send_key("ret")
+        wait_or_dump(wayland, "click-before-lock", lambda: click_file_menu(wayland))
+        wayland.send_key("esc")
+
         wayland.send_key("ctrl-k")
         time.sleep(1)
         wayland.send_chars("lock")
@@ -173,28 +214,12 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "locker-exit", lambda: wayland.wait_until_fails("pgrep -u writer -f '/libexec/wros-session-lock( |$)'", timeout=30))
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
 
-        # Go from the first-launch guide to a writable scene using real seat input.
-        wayland.send_key("ctrl-k")
-        time.sleep(0.5)
-        wayland.send_chars("Scene One")
-        wayland.send_key("ret")
-        time.sleep(0.5)
         wayland.send_chars("AFTERUNLOCKMARKER")
         wait_or_dump(wayland, "typing-after-unlock", lambda: wayland.wait_until_succeeds(
             "grep -rF 'AFTERUNLOCKMARKER' /home/writer/Documents/Grimoire/manuscript", timeout=15,
         ))
 
-        # File starts at cell 10 on the 8x16 graphical grid. Click it through sway's seat.
-        run_in_sway(wayland, "swaymsg 'seat seat0 cursor set 100 8; seat seat0 cursor press button1; seat seat0 cursor release button1'")
-        def assert_file_menu_open():
-            for _ in range(5):
-                text = " ".join(wayland.get_screen_text().lower().split())
-                if "open another project" in text:
-                    return
-                time.sleep(0.2)
-            raise AssertionError(f"File menu did not open after unlock: {text!r}")
-
-        wait_or_dump(wayland, "click-after-unlock", assert_file_menu_open)
+        wait_or_dump(wayland, "click-after-unlock", lambda: click_file_menu(wayland))
         wayland.send_key("esc")
         gamma_unlocked = gamma_owner(wayland)
         assert gamma_unlocked == gamma_before_lock, f"sunsetr changed during unlock: {gamma_before_lock} -> {gamma_unlocked}"
