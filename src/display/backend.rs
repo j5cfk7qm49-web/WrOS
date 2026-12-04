@@ -1,9 +1,16 @@
+#[cfg(target_os = "linux")]
+use ratatui::backend::Backend as _;
 use ratatui::{
     backend::{ClearType, WindowSize},
     buffer::Cell,
     layout::{Position, Size},
 };
 use std::io;
+#[cfg(target_os = "linux")]
+use std::{
+    sync::mpsc::RecvTimeoutError,
+    time::{Duration, Instant},
+};
 
 #[cfg(all(target_os = "linux", feature = "gui-drm"))]
 type Tty = wros_graphics::Screen<io::Stdout>;
@@ -15,6 +22,7 @@ pub struct WaylandState {
     presenter: wros_wayland::Presenter,
     queued: std::collections::VecDeque<ratatui::crossterm::event::Event>,
     ready_marked: bool,
+    frame_changed: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -27,7 +35,41 @@ impl WaylandState {
             presenter,
             queued: std::collections::VecDeque::new(),
             ready_marked: false,
+            frame_changed: true,
         })
+    }
+
+    fn draw<'a, I>(&mut self, cells: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let mut cells = cells.peekable();
+        self.frame_changed |= cells.peek().is_some();
+        self.presenter.draw(cells)
+    }
+
+    fn clear_region(&mut self, kind: ClearType) -> io::Result<()> {
+        self.frame_changed = true;
+        self.presenter.clear_region(kind)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let Some(id) = self.presenter.primary_window() else {
+            return Ok(());
+        };
+        if let Some(slot) = self.presenter.window_mut(id) {
+            // Even with an empty Ratatui diff, a cursor or blinking cell may have changed.
+            let cursor = slot.raster.rendered_cursor;
+            slot.raster.flush().map_err(io::Error::other)?;
+            self.frame_changed |=
+                cursor != slot.raster.rendered_cursor || !slot.raster.always_redraw_list.is_empty();
+        }
+        if self.frame_changed {
+            let _ = self.presenter.present(id)?;
+            self.frame_changed = false;
+        }
+        self.maybe_mark_ready();
+        Ok(())
     }
 
     fn maybe_mark_ready(&mut self) {
@@ -44,13 +86,25 @@ impl WaylandState {
 
     fn receive(
         &mut self,
-        wait: std::time::Duration,
-    ) -> Result<io::Result<ratatui::crossterm::event::Event>, std::sync::mpsc::RecvTimeoutError>
-    {
+        wait: Duration,
+    ) -> Result<io::Result<ratatui::crossterm::event::Event>, RecvTimeoutError> {
+        wait_for_wayland_input(wait, |remaining| self.receive_once(remaining))
+    }
+
+    fn receive_once(
+        &mut self,
+        wait: Duration,
+    ) -> Result<io::Result<ratatui::crossterm::event::Event>, RecvTimeoutError> {
         if let Some(ev) = self.queued.pop_front() {
             return Ok(Ok(ev));
         }
-        match self.presenter.poll_events(wait) {
+        // poll(2) uses whole milliseconds. A positive sub-millisecond wait still blocks.
+        let timeout = if wait.is_zero() {
+            wait
+        } else {
+            wait.max(Duration::from_millis(1))
+        };
+        match self.presenter.poll_events(timeout) {
             Ok(events) => {
                 for ev in &events {
                     match ev {
@@ -79,6 +133,28 @@ impl WaylandState {
                     Ok(Err(err))
                 }
             }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_wayland_input<T>(
+    wait: Duration,
+    mut receive: impl FnMut(Duration) -> Result<T, RecvTimeoutError>,
+) -> Result<T, RecvTimeoutError> {
+    let start = Instant::now();
+    let mut remaining = wait;
+    loop {
+        match receive(remaining) {
+            // Frame callbacks and buffer releases can wake the socket without producing
+            // any input. Keep the original tick deadline across those wakeups.
+            Err(RecvTimeoutError::Timeout) => {
+                remaining = wait.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Err(RecvTimeoutError::Timeout);
+                }
+            }
+            result => return result,
         }
     }
 }
@@ -259,6 +335,10 @@ impl ratatui::backend::Backend for Backend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(wl) = self {
+            return wl.draw(cells);
+        }
         delegate!(self, draw, cells)
     }
     fn hide_cursor(&mut self) -> io::Result<()> {
@@ -277,6 +357,10 @@ impl ratatui::backend::Backend for Backend {
         delegate!(self, clear)
     }
     fn clear_region(&mut self, kind: ClearType) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(wl) = self {
+            return wl.clear_region(kind);
+        }
         delegate!(self, clear_region, kind)
     }
     fn size(&self) -> io::Result<Size> {
@@ -286,11 +370,30 @@ impl ratatui::backend::Backend for Backend {
         delegate!(self, window_size)
     }
     fn flush(&mut self) -> io::Result<()> {
-        let res = delegate!(self, flush);
         #[cfg(target_os = "linux")]
         if let Self::Wayland(wl) = self {
-            wl.maybe_mark_ready();
+            return wl.flush();
         }
-        res
+        delegate!(self, flush)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_housekeeping_keeps_waiting_for_input() {
+        let mut events = [Err(RecvTimeoutError::Timeout), Ok('x')].into_iter();
+        let result = wait_for_wayland_input(Duration::from_secs(1), |_| events.next().unwrap());
+        assert_eq!(result, Ok('x'));
+    }
+
+    #[test]
+    fn wayland_nonblocking_wait_polls_once() {
+        let mut polls = [Err::<(), _>(RecvTimeoutError::Timeout)].into_iter();
+        let result = wait_for_wayland_input(Duration::ZERO, |_| polls.next().unwrap());
+        assert_eq!(result, Err(RecvTimeoutError::Timeout));
+        assert_eq!(polls.next(), None);
     }
 }

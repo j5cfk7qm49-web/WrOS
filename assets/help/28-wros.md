@@ -146,9 +146,9 @@ Choose **Power › Lock** on an installed laptop. **Lock writing session** is al
 in **Settings › System › Battery and power**. WrOS saves first. If saving needs
 your attention, finish that and try again. The lock screen hides your work
 and uses your colours and keyboard layout. Enter your local account password
-to get back to the same place. In the console session, a separate text screen
-asks for your password. If the locker keeps failing, sign in again to reopen
-your work.
+to get back to the same place, ready to type or click. In the console session,
+a separate text screen asks for your password. If the locker keeps failing,
+sign in again to reopen your work.
 
 In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. If a system task

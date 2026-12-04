@@ -170,7 +170,32 @@ pkgs.testers.runNixOSTest {
         # Right password unlocks and returns to the same Grimoire process.
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swaylock-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=30))
+        wait_or_dump(wayland, "locker-exit", lambda: wayland.wait_until_fails("pgrep -u writer -f '/libexec/wros-session-lock( |$)'", timeout=30))
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
+
+        # Go from the first-launch guide to a writable scene using real seat input.
+        wayland.send_key("ctrl-k")
+        time.sleep(0.5)
+        wayland.send_chars("Scene One")
+        wayland.send_key("ret")
+        time.sleep(0.5)
+        wayland.send_chars("AFTERUNLOCKMARKER")
+        wait_or_dump(wayland, "typing-after-unlock", lambda: wayland.wait_until_succeeds(
+            "grep -rF 'AFTERUNLOCKMARKER' /home/writer/Documents/Grimoire/manuscript", timeout=15,
+        ))
+
+        # File starts at cell 10 on the 8x16 graphical grid. Click it through sway's seat.
+        run_in_sway(wayland, "swaymsg 'seat seat0 cursor set 100 8; seat seat0 cursor press button1; seat seat0 cursor release button1'")
+        def assert_file_menu_open():
+            for _ in range(5):
+                text = " ".join(wayland.get_screen_text().lower().split())
+                if "open another project" in text:
+                    return
+                time.sleep(0.2)
+            raise AssertionError(f"File menu did not open after unlock: {text!r}")
+
+        wait_or_dump(wayland, "click-after-unlock", assert_file_menu_open)
+        wayland.send_key("esc")
         gamma_unlocked = gamma_owner(wayland)
         assert gamma_unlocked == gamma_before_lock, f"sunsetr changed during unlock: {gamma_before_lock} -> {gamma_unlocked}"
         wayland.fail(ASSERT_SUSPEND)

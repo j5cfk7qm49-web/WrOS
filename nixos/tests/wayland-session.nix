@@ -67,6 +67,20 @@ pkgs.testers.runNixOSTest {
         print(f"wayland session OCR: {screen_text!r}")
         assert len(screen_text.strip()) > 0, "writing session screen is blank"
 
+    with subtest("Grimoire uses less than one CPU second over 20 seconds idle"):
+        # Read utime and stime after the first writing frame, in guest clock ticks.
+        def cpu_ticks():
+            stat = wayland.succeed(f"cat /proc/{pid}/stat")
+            fields = stat.rsplit(")", 1)[1].split()
+            return int(fields[11]) + int(fields[12])
+
+        ticks_per_second = int(wayland.succeed("getconf CLK_TCK"))
+        before = cpu_ticks()
+        wayland.succeed("sleep 20")
+        idle_cpu = (cpu_ticks() - before) / ticks_per_second
+        print(f"Grimoire CPU over 20 s idle: {idle_cpu:.2f} s")
+        assert idle_cpu < 1, f"Grimoire used {idle_cpu:.2f} CPU seconds while idle"
+
     with subtest("Night light owns gamma and stopping it releases the only client"):
         gamma_owner(wayland)
         status = night_light(wayland, "status")
