@@ -21,6 +21,9 @@ and turn **Graphical session** on to try again.
 
 ## The writing desk
 
+The graphical desk uses GNU Unifont 18.0.02, which corrects the shapes of
+nine Chinese characters.
+
 WrOS opens your selected workspace. Press `Esc` for the menu bar or `Ctrl-K`
 to find an action or document. Open **Tools › Progress** for goals, calendar,
 sprints, edits, collection and challenges. The upper bottom bar shows where
