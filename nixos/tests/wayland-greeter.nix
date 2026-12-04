@@ -21,6 +21,16 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
+
+    def greeter_sway():
+        pid = wayland.succeed("pgrep -u _greetd -x sway").strip()
+        socket = wayland.succeed(
+            f"find /run/user /tmp -type s -name 'sway-ipc.*.{pid}.sock' -print -quit"
+        ).strip()
+        assert socket, f"greeter sway IPC socket not found for PID {pid}"
+        ipc = f"SWAYSOCK={shlex.quote(socket)} swaymsg -r -t get_inputs"
+        return pid, "su -s /bin/sh _greetd -c " + shlex.quote(ipc)
+
     with subtest("Plymouth to sway greeter hand-off and rendered login frame"):
         disk_img = build_encrypted_disk(
             installer,
@@ -75,12 +85,38 @@ pkgs.testers.runNixOSTest {
         assert wayland.succeed("pgrep -u _greetd -x wros-greeter").strip() == greeter_pid
 
     with subtest("Colemak install uses the saved layout on tty2 and at graphical sign-in"):
+        sway_pid, get_inputs = greeter_sway()
+        keyboard_config = "/run/wros/sway-keyboard.conf"
+        print(wayland.succeed(f"stat -c '%n modified %y' {keyboard_config}"))
+        print(wayland.succeed(f"ps -p {sway_pid} -o pid,lstart,args"))
+        config = wayland.succeed(f"cat {keyboard_config}")
+        print(f"{keyboard_config}:\n{config}")
+        assert 'xkb_variant "colemak"' in config, config
+        inputs = json.loads(wayland.succeed(get_inputs))
+        print(f"greeter sway inputs at startup: {inputs!r}")
+        keyboards = [device for device in inputs if device["type"] == "keyboard"]
+        assert keyboards and all(
+            "colemak" in device["xkb_active_layout_name"].lower() for device in keyboards
+        ), inputs
+
         wayland.succeed("systemctl restart systemd-vconsole-setup.service")
         # Linux keytables are shared by the VTs. The physical E key is F in Colemak.
         wayland.succeed(r"dumpkeys --console=/dev/tty2 --keys-only | grep -E '^keycode +18 += +\+?f( |$)'")
-        wayland.succeed('grep -q \'xkb_variant "colemak"\' /run/wros/sway-keyboard.conf')
-        log_in(wayland, "writer", "writer-secret-password", colemak=True)
-        wayland.wait_until_succeeds("pgrep -u writer -x sway")
+
+        # QEMU holds each injected key for 100 ms by default. Let it release
+        # the key before typing another, especially the repeated password key.
+        wayland.send_chars(colemak_keys("writer"), delay=0.15)
+        wayland.send_key("ret", delay=0.15)
+        wayland.send_chars(colemak_keys("writer-secret-password"), delay=0.15)
+        wayland.send_key("ret")
+        try:
+            wayland.wait_until_succeeds("loginctl list-sessions --no-legend | grep -w writer", timeout=30)
+            wayland.wait_until_succeeds("pgrep -u writer -x sway && pgrep -u writer -x grimoire", timeout=120)
+        except Exception:
+            wayland.screenshot("wayland-colemak-sign-in-failed")
+            print(f"Colemak sign-in screen: {wayland.get_screen_text()!r}")
+            print(wayland.succeed("journalctl -b -u greetd --no-pager"))
+            raise
         wayland.succeed("pkill -TERM -u writer -x grimoire")
         wait_for_greeter(wayland)
 
@@ -89,10 +125,9 @@ pkgs.testers.runNixOSTest {
         wayland.succeed(f"{kb_helper} preview qwerty")
         wayland.succeed('grep -q \'xkb_variant ""\' /run/wros/sway-keyboard.conf')
         # Greeter picks up the published config and applies it to its own sway via swaymsg.
-        swaysock = wayland.succeed("find /run/user /tmp -name 'sway-ipc.*.sock' 2>/dev/null | head -1").strip()
-        assert swaysock, "greeter sway IPC socket not found"
+        _, get_inputs = greeter_sway()
         wayland.wait_until_succeeds(
-            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && ! printf '%s' \"$inputs\" | grep -qi colemak",
+            f"inputs=$({get_inputs}) && ! printf '%s' \"$inputs\" | grep -qi colemak",
             timeout=15,
         )
         # Wait past the 15-second safety timer and confirm revert to Colemak via successful IPC.
@@ -101,7 +136,7 @@ pkgs.testers.runNixOSTest {
             timeout=30,
         )
         wayland.wait_until_succeeds(
-            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && printf '%s' \"$inputs\" | grep -qi colemak",
+            f"inputs=$({get_inputs}) && printf '%s' \"$inputs\" | grep -qi colemak",
             timeout=15,
         )
 
