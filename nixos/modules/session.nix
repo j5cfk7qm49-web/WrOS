@@ -33,6 +33,13 @@ in
     keyMap = "us";
   };
 
+  # The initrd keeps its QWERTY fallback. After switch-root wros-keyboard owns
+  # the kernel keymap, including when udev restarts vconsole to set the font.
+  environment.etc."vconsole.conf".source = lib.mkForce (pkgs.writeText "wros-vconsole.conf" ''
+    KEYMAP=@kernel
+    ${lib.optionalString (config.console.font != null) "FONT=${config.console.font}"}
+  '');
+
   environment.etc."greetd/config.toml".text = defaultGreetdConfig;
 
   services.greetd = {
@@ -103,13 +110,8 @@ in
   systemd.services.wros-keyboard = {
     description = "Apply the committed WrOS console layout";
     after = [ "systemd-vconsole-setup.service" ];
-    before = [ "getty@tty1.service" "greetd.service" ];
+    before = [ "getty@tty1.service" "getty@tty2.service" "greetd.service" ];
     wantedBy = [ "multi-user.target" ];
-    # systemd-vconsole-setup runs again later in the boot (NixOS's reload unit, udev when a console
-    # appears) and loads console.keyMap ("us") over the writer's layout, so a Colemak password
-    # typed at the login screen arrived as QWERTY. Restarted with it, this applies the layout
-    # after it every time.
-    partOf = [ "systemd-vconsole-setup.service" ];
     unitConfig.ConditionPathExists = "${wrosPkgs.wros-keymaps}/share/wros/keymaps/qwerty.map";
     serviceConfig = {
       Type = "oneshot";
@@ -119,6 +121,7 @@ in
       ProtectSystem = "strict";
       ReadWritePaths = [ "/run/wros" "/etc/wros" "/boot" ];
       RuntimeDirectory = "wros";
+      RuntimeDirectoryPreserve = true;
       NoNewPrivileges = true;
     };
   };

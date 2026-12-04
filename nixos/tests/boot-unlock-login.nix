@@ -185,8 +185,7 @@ pkgs.testers.runNixOSTest {
 
     # 4. Log in through wros-greeter on tty1 as writer and verify the session is not root (T1).
     #    First rerun the console setup the way the boot can (NixOS's reload unit, or udev when a
-    #    console appears): it loads the configured "us" keymap, and the writer's Colemak must
-    #    still be the layout the login screen reads.
+    #    console appears). It must leave the writer's Colemak keymap in place.
     installed.succeed("systemctl restart systemd-vconsole-setup.service")
     installed.wait_until_succeeds("systemctl is-active --quiet wros-keyboard.service")
     # #175 (rc30): a wrong password first. The same greeter asks again, with the name kept and

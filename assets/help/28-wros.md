@@ -124,7 +124,7 @@ If WrOS asks you to update first, the system update brings the firmware.
 If you started an older version from the boot menu, start the default version
 before adding firmware.
 
-Keyboard layout selects QWERTY, Colemak or Colemak-DH ANSI/ISO on appliance tty1. WrOS uses your saved layout when you type the disk passphrase at startup. A root-owned helper previews for 15 seconds with an independent systemd rollback timer. Type in the preview field; Enter keeps it, Escape reverts. The test field never changes a manuscript. Desktop and SSH sessions must use their own OS layout configuration.
+Keyboard layout selects QWERTY, Colemak or Colemak-DH ANSI/ISO. WrOS uses your saved layout at disk unlock, at sign-in and on the maintenance console. A root-owned helper previews for 15 seconds with an independent systemd rollback timer. Type in the preview field; Enter keeps it, Escape reverts. The test field never changes a manuscript. Desktop and SSH sessions must use their own OS layout configuration.
 
 Low-power mode reduces redraws and disables the visualizer; requesting an OS power profile can fail independently.
 

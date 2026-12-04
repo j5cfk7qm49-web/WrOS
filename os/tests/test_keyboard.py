@@ -80,6 +80,17 @@ class KeyboardSafety(unittest.TestCase):
         self.manager.command("boot")
         self.assertEqual(self.commands[-1][-1], str(self.maps / "colemak-dh-ansi.map"))
 
+    def test_boot_publishes_saved_sway_layout_even_if_the_console_cannot_load_it(self):
+        module.atomic_json(self.manager.config, {"version": 1, "layout": "colemak", "generation": "installed"})
+
+        def failing_console(args):
+            raise OSError("console unavailable")
+
+        self.manager.run = failing_console
+        with self.assertRaisesRegex(OSError, "console unavailable"):
+            self.manager.command("boot")
+        self.assertIn('xkb_variant "colemak"', self.manager.sway_config.read_text())
+
     def test_cancel_restores_previously_committed_layout(self):
         self.manager.command("confirm", self.preview("colemak"))
         token = self.preview("colemak-dh-iso")

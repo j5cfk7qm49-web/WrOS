@@ -200,13 +200,16 @@ class KeyboardManager:
         except (OSError, ValueError) as exc:
             print(f"wros-keyboard: warning: could not publish sway keyboard config: {exc}", file=sys.stderr)
 
-    def load(self, layout):
+    def load_console(self, layout):
         if layout not in LAYOUTS:
             raise ValueError("unregistered layout")
         path = self.maps / (layout + ".map")
         if not path.is_file() or path.is_symlink():
             raise ValueError("missing or unsafe root-owned keymap")
         self.run([LOADKEYS, "--unicode", "--console=/dev/tty1", str(path)])
+
+    def load(self, layout):
+        self.load_console(layout)
         self._try_write_sway_config(layout)
 
     def timer(self, verb):
@@ -239,7 +242,10 @@ class KeyboardManager:
             if not self.adopt_installer():
                 return {"status": "preserved-system-layout", "preview_available": False}
             saved = self.saved()
-            self.load(saved["layout"])
+            # Sway uses XKB independently of the kernel console. Publish the
+            # committed layout even if the console ioctl fails during boot.
+            self._try_write_sway_config(saved["layout"])
+            self.load_console(saved["layout"])
             self.sync_boot(saved)
             return {"status": "applied"}
         if verb == "rollback":

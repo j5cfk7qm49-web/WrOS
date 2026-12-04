@@ -24,7 +24,7 @@ pkgs.testers.runNixOSTest {
     with subtest("Plymouth to sway greeter hand-off and rendered login frame"):
         disk_img = build_encrypted_disk(
             installer,
-            keyboard_layout="qwerty",
+            keyboard_layout="colemak",
             luks_passphrase="wayland-disk-passphrase",
             username="writer",
             user_password="writer-secret-password",
@@ -34,7 +34,7 @@ pkgs.testers.runNixOSTest {
         drain_console(wayland)
         wayland.start(allow_reboot=True)
         wait_for_plymouth_prompt(wayland)
-        wayland.send_chars("wayland-disk-passphrase")
+        wayland.send_chars(colemak_keys("wayland-disk-passphrase"))
         wayland.send_key("ret")
 
         wayland.wait_for_unit("multi-user.target", timeout=180)
@@ -74,24 +74,34 @@ pkgs.testers.runNixOSTest {
         assert wayland.succeed("pgrep -u _greetd -x sway").strip() == sway_pid
         assert wayland.succeed("pgrep -u _greetd -x wros-greeter").strip() == greeter_pid
 
-    with subtest("Live Colemak preview and 15-second revert via sway IPC"):
-        kb_helper = "/run/current-system/sw/libexec/wros-keyboard"
-        wayland.succeed(f"{kb_helper} preview colemak")
+    with subtest("Colemak install uses the saved layout on tty2 and at graphical sign-in"):
+        wayland.succeed("systemctl restart systemd-vconsole-setup.service")
+        # Linux keytables are shared by the VTs. The physical E key is F in Colemak.
+        wayland.succeed(r"dumpkeys --console=/dev/tty2 --keys-only | grep -E '^keycode +18 += +\+?f( |$)'")
         wayland.succeed('grep -q \'xkb_variant "colemak"\' /run/wros/sway-keyboard.conf')
+        log_in(wayland, "writer", "writer-secret-password", colemak=True)
+        wayland.wait_until_succeeds("pgrep -u writer -x sway")
+        wayland.succeed("pkill -TERM -u writer -x grimoire")
+        wait_for_greeter(wayland)
+
+    with subtest("Live QWERTY preview and 15-second revert to Colemak via sway IPC"):
+        kb_helper = "/run/current-system/sw/libexec/wros-keyboard"
+        wayland.succeed(f"{kb_helper} preview qwerty")
+        wayland.succeed('grep -q \'xkb_variant ""\' /run/wros/sway-keyboard.conf')
         # Greeter picks up the published config and applies it to its own sway via swaymsg.
         swaysock = wayland.succeed("find /run/user /tmp -name 'sway-ipc.*.sock' 2>/dev/null | head -1").strip()
         assert swaysock, "greeter sway IPC socket not found"
         wayland.wait_until_succeeds(
-            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && printf '%s' \"$inputs\" | grep -qi colemak",
+            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && ! printf '%s' \"$inputs\" | grep -qi colemak",
             timeout=15,
         )
-        # Wait past the 15-second safety timer and confirm revert to QWERTY via successful IPC.
+        # Wait past the 15-second safety timer and confirm revert to Colemak via successful IPC.
         wayland.wait_until_succeeds(
-            'grep -q \'xkb_variant ""\' /run/wros/sway-keyboard.conf',
+            'grep -q \'xkb_variant "colemak"\' /run/wros/sway-keyboard.conf',
             timeout=30,
         )
         wayland.wait_until_succeeds(
-            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && ! printf '%s' \"$inputs\" | grep -qi colemak",
+            f"inputs=$(su -s /bin/sh _greetd -c 'SWAYSOCK={swaysock} swaymsg -t get_inputs') && printf '%s' \"$inputs\" | grep -qi colemak",
             timeout=15,
         )
 
