@@ -35,11 +35,14 @@ Per project, opt-in: Settings › Backups and accounts › Backups › **Sync th
 The project's Markdown files are copied, unencrypted, to `WrOS/<project>/` in the connected
 Drive, and edits made there come back. The app syncs when the project opens, 90 seconds
 after the last save or edit and every 5 minutes while it is open, never with unsaved
-words. Closing the project or shutting down through the app requests a final sync
-after saving; retry the action once it finishes. Sleep starts a final sync without
-delaying the lock. Offline attempts do not
-prevent leaving. A phone edit or a lost laptop can miss the last couple of minutes
-of writing. Forced process termination cannot wait for a final sync.
+words. Switching projects saves first and syncs the previous project in the
+background. A sync already in flight is followed by a final pass so it picks up
+the save. Quit asks you to try again after the final sync. When the app receives
+a window close, it can finish the sync in the background. Restart and Shut down
+through the app proceed automatically after the final sync. Sleep lets sync run
+alongside the lock. Offline attempts do not prevent leaving. A phone edit or a lost
+laptop can miss the last couple of minutes of writing. Forced process termination
+can interrupt the final sync.
 
 - **Base versions.** A private ledger (`$XDG_DATA_HOME/grimoire/wros/sync/<project>/`)
   records the version both sides last agreed on, by MD5. A file changed on one side is
