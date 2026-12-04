@@ -2,7 +2,7 @@
   description = "WrOS rc25: offline-first writing appliance on NixOS";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/0dc498bfe49baeb18b0f9891e800b53bb2603193";
+    nixpkgs.url = "github:NixOS/nixpkgs/02c2b5b48355961ddce5bb2b7d5dd1a56449ed65";
     rust-overlay = {
       url = "github:oxalica/rust-overlay/8771c4aba509d6efb8bf376fd8cb657cce52b013";
       inputs.nixpkgs.follows = "nixpkgs";

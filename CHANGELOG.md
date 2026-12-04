@@ -7,6 +7,8 @@
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- WrOS brings newer Linux and device firmware. The update also includes a
+  YouTube playback fix for a change on YouTube's side.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 

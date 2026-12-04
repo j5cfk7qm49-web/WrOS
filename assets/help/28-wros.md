@@ -99,7 +99,8 @@ laptop's devices need while preparing the update. Settings shows when WrOS is
 unpacking the update or preparing firmware. Any checks or unpacking left after
 you restart appear on the start screen, followed by **Setting up the boot
 entry**. These steps name the work in progress without guessing how long it
-will take. The HP Stream uses its built-in
+will take. WrOS rc36 brings newer firmware for supported devices. The HP Stream
+uses its built-in
 Gemini Lake graphics firmware. Other laptops using the same driver may need the
 full Intel graphics firmware. An online update can download
 extra firmware then. If staging stops because that download was interrupted,
