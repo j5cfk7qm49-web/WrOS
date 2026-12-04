@@ -11,8 +11,9 @@ name: nix-ci
 # push to the cache; every other run only reads.
 
 on:
+  # development only: main moves to a commit development has already checked, at releases.
   push:
-    branches: [main, development]
+    branches: [development]
   pull_request:
   workflow_dispatch:
 
