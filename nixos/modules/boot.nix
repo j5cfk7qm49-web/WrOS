@@ -34,7 +34,6 @@ in
   # standard text passphrase prompt (fallbackToPassword is implied by systemd stage 1 in luksroot.nix).
   boot.initrd.enable = true;
   boot.initrd.systemd = {
-    enable = true;
     emergencyAccess = false;
 
     extraBin = {

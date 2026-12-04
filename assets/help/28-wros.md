@@ -1,6 +1,6 @@
 # WrOS (Writer's OS)
 
-WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.05 writing appliance built around Grimoire. It is an independent project, not endorsed by NaNoWriMo. This is a development foundation, not a complete production OS.
+WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.11 writing appliance built around Grimoire. It is an independent project, not endorsed by NaNoWriMo. This is a development foundation, not a complete production OS.
 
 ## Starting WrOS
 
