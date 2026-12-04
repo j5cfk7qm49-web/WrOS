@@ -22,6 +22,18 @@ pkgs.testers.runNixOSTest {
     ${encryptedDisk.pythonPreamble}
     ${import ./night-light-vm.nix { inherit pkgs; }}
     WLUMA_PROCESS = "pgrep -u writer -x 'wluma|[.]wluma-wrapped'"
+
+    def kms_gamma(label):
+        code, report = wayland.execute(
+            "for card in /dev/dri/card*; do "
+            "${lib.getBin pkgs.libdrm}/bin/modetest -D \"$card\" -a -p; done"
+        )
+        crtcs = report.partition("CRTCs:")[2].partition("Planes:")[0]
+        if code == 0 and "GAMMA_LUT" in crtcs:
+            print(f"KMS gamma {label}:\n{crtcs}")
+        else:
+            print(f"KMS gamma {label}: no readable GAMMA_LUT on the guest (modetest status {code})")
+
     with subtest("Greeter signs writer in and hands tty1 to Grimoire under kiosk sway"):
         disk_img = build_encrypted_disk(
             installer,
@@ -41,7 +53,8 @@ pkgs.testers.runNixOSTest {
         wayland.wait_for_unit("multi-user.target", timeout=180)
         wayland.wait_for_unit("greetd.service", timeout=180)
         wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
-        enable_night_light_trace(wayland, fake_backlight=True)
+        kms_gamma("at sign-in")
+        enable_night_light_trace(wayland, fake_backlight=True, constant_warmth=2200)
         time.sleep(2)
 
         # Sign in as writer through the sway greeter.
@@ -83,16 +96,18 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Night light owns gamma and stopping it releases the only client"):
         gamma_owner(wayland)
+        kms_gamma("with Night light running")
         status = night_light(wayland, "status")
         assert status["available"] and status["night"]["enabled"], status
-        assert status["night"]["day_kelvin"] == 6500, status
-        wayland.succeed("grep -E '^day_temp = [0-9]+$' /run/user/1000/wros-night-light-*.d/sunsetr/sunsetr.toml")
+        assert status["night"]["day_kelvin"] == 2200, status
+        wayland.succeed("grep -Fx 'day_temp = 2200' /run/user/1000/wros-night-light-*.d/sunsetr/sunsetr.toml")
         wayland.fail(WLUMA_PROCESS)
         wayland.fail("grep -q 'zwlr_screencopy_manager_v1.*capture_output' /run/user/1000/test-night-light.log")
         token = night_light(wayland, "preview", {**status["night"], "enabled": False})["token"]
         night_light(wayland, "keep", token)
         wayland.fail("pgrep -x sunsetr")
         assert not night_light(wayland, "status")["night"]["enabled"]
+        kms_gamma("after disabling Night light")
 
     with subtest("Opt-in wluma process memory with a fixture backlight"):
         status = night_light(wayland, "automatic", True, False)

@@ -14,7 +14,8 @@ also covers the lock screen.
 Choose **Preview choice** after adjusting night light. Choose **Keep these
 display settings** within 15 seconds, or press Esc to restore the previous
 colors. Unconfirmed changes revert even if the writing app closes. To turn
-night light off, change the switch, preview it and keep it. The console's **Warm screen**
+night light off, change the switch, preview it and keep it. Turning it off
+or returning to sign-in restores the display's standard colors. The console's **Warm screen**
 has one temperature and strength, with the same preview.
 
 **Start screen** lets you choose the WrOS picture or plain text at startup.

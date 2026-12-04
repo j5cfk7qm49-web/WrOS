@@ -114,6 +114,10 @@ fn main() -> Result<()> {
         }
         return compositor_warmth::worker_main();
     }
+    #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
+    if first.as_deref() == Some("--wros-reset-gamma") && args.next().is_none() {
+        return compositor_warmth::reset_gamma();
+    }
 
     if let Some(want @ ("compile" | "index")) = first.as_deref() {
         let (root, _) = resolve_project(args.next().map(PathBuf::from))?;

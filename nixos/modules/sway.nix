@@ -16,7 +16,7 @@ let
   swayGreeterConf = ''
     include /etc/wros/sway-base.conf
     for_window [app_id="wros.greeter"] fullscreen enable
-    exec "${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
+    exec "${wrosPkgs.grimoire}/bin/grimoire --wros-reset-gamma || true; ${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
   '';
   swayInstallerConf = ''
     include /etc/wros/sway-base.conf
@@ -60,13 +60,14 @@ let
       foot) ${lib.getExe pkgs.foot} --app-id=wros.grimoire --config=${wrosPkgs.wros-helpers}/share/wros/foot.ini -- /run/current-system/sw/bin/grimoire ;;
       *) /run/current-system/sw/bin/grimoire ;;
     esac
+    ${wrosPkgs.paths.helperPaths.nightLight} --finish
     exec ${pkgs.sway}/bin/swaymsg exit
   '';
   swayWritingConf = ''
     include /etc/wros/sway-base.conf
     for_window [app_id="wros.grimoire"] fullscreen enable
     exec "${pkgs.swayidle}/bin/swayidle -w -C /etc/wros/swayidle-writing.conf"
-    exec "WROS_SUNSETR=${lib.getExe pkgs.sunsetr} WROS_WLUMA=${lib.getExe pkgs.wluma} ${wrosPkgs.paths.helperPaths.nightLight}"
+    exec "WROS_SUNSETR=${lib.getExe pkgs.sunsetr} WROS_WLUMA=${lib.getExe pkgs.wluma} WROS_GAMMA_RESET=${wrosPkgs.grimoire}/bin/grimoire ${wrosPkgs.paths.helperPaths.nightLight}"
     exec ${writingClient}
   '';
   wrosGreeterSession = pkgs.runCommand "wros-greeter-session" { } ''

@@ -57,6 +57,18 @@ fn unsupported_missing_and_oversized_protocols_never_set_a_curve() {
 }
 
 #[test]
+fn explicit_reset_sets_identity_on_each_output_before_releasing_it() {
+    let server = Server::start("positive");
+    let mut screen = connect(&server).unwrap();
+    screen.identity().unwrap();
+    assert!(
+        server
+            .log()
+            .ends_with("set 0 65535 65535 65535\nset 1 65535 65535 65535\nrestore 0\nrestore 1\n")
+    );
+}
+
+#[test]
 fn partial_failure_hotplug_and_disconnect_release_all_outputs() {
     for mode in ["partial", "remove", "disconnect"] {
         let server = Server::start(mode);

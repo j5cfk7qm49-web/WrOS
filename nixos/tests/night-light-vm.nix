@@ -1,6 +1,6 @@
 { pkgs }:
 ''
-  def enable_night_light_trace(machine, fake_backlight=False, constant_warmth=False):
+  def enable_night_light_trace(machine, fake_backlight=False, constant_warmth=None):
       config = "/etc/wros/sway-writing.conf"
       script = machine.succeed(
           f"sed -nE 's|^exec \"[^\"]* ([^\" ]+/libexec/wros-night-light)\"$|\\1|p' {config}"
@@ -9,7 +9,7 @@
       if constant_warmth:
           saved = {
               "version": 1,
-              "night": {"enabled": True, "day_kelvin": 3300, "night_kelvin": 3300, "strength": 100},
+              "night": {"enabled": True, "day_kelvin": constant_warmth, "night_kelvin": constant_warmth, "strength": 100},
               "automatic": False,
               "webcam": False,
           }

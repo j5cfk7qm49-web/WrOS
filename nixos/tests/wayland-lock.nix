@@ -86,7 +86,7 @@ pkgs.testers.runNixOSTest {
         wayland.wait_for_unit("multi-user.target", timeout=180)
         wayland.wait_for_unit("greetd.service", timeout=180)
         wait_or_dump(wayland, "greeter", lambda: wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60))
-        enable_night_light_trace(wayland, constant_warmth=True)
+        enable_night_light_trace(wayland, constant_warmth=3300)
         time.sleep(2)
 
         wayland.send_chars("writer")

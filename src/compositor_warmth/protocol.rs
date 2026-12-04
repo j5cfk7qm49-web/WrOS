@@ -41,6 +41,10 @@ pub(super) struct Protocol {
     serial: u64,
 }
 
+pub(crate) fn reset_gamma() -> Result<()> {
+    Protocol::connect()?.identity()
+}
+
 impl Protocol {
     pub(super) fn connect() -> Result<Self> {
         if unsafe { libc::geteuid() } == 0 {
@@ -132,6 +136,21 @@ impl Protocol {
         }
     }
 
+    pub(super) fn identity(&mut self) -> Result<()> {
+        self.write_gamma(Warmth {
+            enabled: false,
+            ..Warmth::default()
+        })?;
+        // Sway schedules the KMS commit for an output frame. Keep the
+        // control alive briefly so disconnect cannot cancel the queued LUT.
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while Instant::now() < deadline {
+            self.wait(-1, Some(deadline))?;
+        }
+        self.clear();
+        self.sync()
+    }
+
     /// Poll the protocol and the actor's wake pipe. With no preview there is no
     /// periodic timer; the compositor or a typed request wakes this connection.
     pub(super) fn wait(&mut self, wake: i32, deadline: Option<Instant>) -> Result<()> {
@@ -188,45 +207,7 @@ impl Screen for Protocol {
             self.clear();
             return self.sync();
         }
-        let changed = (|| {
-            self.acquire()?;
-            for output in &self.state.outputs {
-                let values = ramps(
-                    output
-                        .points
-                        .context("the display did not provide a colour curve size")?,
-                    choice,
-                )?;
-                let fd = unsafe {
-                    libc::memfd_create(
-                        c"wros-gamma".as_ptr(),
-                        libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-                    )
-                };
-                if fd < 0 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
-                let mut file = unsafe { File::from_raw_fd(fd) };
-                let bytes: Vec<_> = values.into_iter().flat_map(u16::to_ne_bytes).collect();
-                file.write_all(&bytes)?;
-                file.rewind()?;
-                let seals = libc::F_SEAL_WRITE
-                    | libc::F_SEAL_SHRINK
-                    | libc::F_SEAL_GROW
-                    | libc::F_SEAL_SEAL;
-                if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } < 0 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
-                output
-                    .control
-                    .as_ref()
-                    .context("the display colour control was lost")?
-                    .set_gamma(file.as_fd());
-            }
-            // Protocol acceptance only: gamma-control provides no ramp readback
-            // or presentation acknowledgement. Never describe this as either.
-            self.sync()
-        })();
+        let changed = self.write_gamma(choice);
         if changed.is_err() {
             self.state
                 .failed
@@ -239,6 +220,46 @@ impl Screen for Protocol {
     fn release(&mut self) {
         self.clear();
         let _ = self.connection.flush();
+    }
+}
+
+impl Protocol {
+    fn write_gamma(&mut self, choice: Warmth) -> Result<()> {
+        self.acquire()?;
+        for output in &self.state.outputs {
+            let values = ramps(
+                output
+                    .points
+                    .context("the display did not provide a colour curve size")?,
+                choice,
+            )?;
+            let fd = unsafe {
+                libc::memfd_create(
+                    c"wros-gamma".as_ptr(),
+                    libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+                )
+            };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let mut file = unsafe { File::from_raw_fd(fd) };
+            let bytes: Vec<_> = values.into_iter().flat_map(u16::to_ne_bytes).collect();
+            file.write_all(&bytes)?;
+            file.rewind()?;
+            let seals =
+                libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            output
+                .control
+                .as_ref()
+                .context("the display colour control was lost")?
+                .set_gamma(file.as_fd());
+        }
+        // Protocol acceptance only: gamma-control provides no ramp readback
+        // or presentation acknowledgement. Never describe this as either.
+        self.sync()
     }
 }
 

@@ -236,12 +236,14 @@ class Backlight:
 
 class Display:
     def __init__(self, config, legacy, localtime, *, start, stop, clock, brightness, backlight,
-                 proxy, table=ZONES, can_color=True, wall_clock=lambda: datetime.now(timezone.utc)):
+                 proxy, table=ZONES, can_color=True, reset_gamma=lambda: None,
+                 wall_clock=lambda: datetime.now(timezone.utc)):
         self.config, self.proxy = config, proxy
         self.schedule = Schedule(localtime, table)
         self.start, self.stop, self.clock, self.wall_clock = start, stop, clock, wall_clock
         self.brightness, self.backlight = brightness, backlight
         self.can_color = can_color
+        self.reset_gamma = reset_gamma
         self.previewing = None
         self.paused = False
         self.auto_backlight = None
@@ -306,8 +308,20 @@ class Display:
             daytime = day_preview
         config = sunsetr_config(night, daytime) if (night['enabled'] and self.outputs
                     and self.can_color and not self.problem) else None
-        self.process('sunsetr', config, changed or resumed)
+        if config is None:
+            self.stop_night_light()
+        else:
+            self.process('sunsetr', config, changed or resumed)
         self.tick_brightness(resumed)
+
+    def stop_night_light(self):
+        if 'sunsetr' in self.children:
+            self.process('sunsetr', None)
+            self.reset_gamma()
+
+    def close(self):
+        self.process('wluma', None)
+        self.stop_night_light()
 
     def tick_brightness(self, resumed):
         target = self.backlight() if self.auto and not self.paused and not self.problem else None
@@ -455,7 +469,7 @@ def children(root):
 
         return subprocess.Popen([os.environ[f'WROS_{name.upper()}']],
                                 env={**os.environ, 'XDG_CONFIG_HOME': str(root)},
-                                stdin=subprocess.DEVNULL, preexec_fn=die_with_session)
+                                stdin=subprocess.DEVNULL, start_new_session=True, preexec_fn=die_with_session)
 
     def stop(child):
         child.terminate()
@@ -501,7 +515,15 @@ def serve(server, display, sway):
                     line = stream.readline(MAX_REQUEST + 1)
                 if len(line) > MAX_REQUEST or not line.endswith(b'\n'):
                     raise ValueError('Invalid display request.')
-                result = display.request(json.loads(line))
+                request = json.loads(line)
+                if request == ['finish']:
+                    display.close()
+                    try:
+                        connection.sendall(b'{}\n')
+                    except OSError:
+                        pass
+                    return
+                result = display.request(request)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 result = {'error': str(error)}
             try:
@@ -513,12 +535,24 @@ def serve(server, display, sway):
 def main():
     output = os.environ.get('WAYLAND_DISPLAY', '')
     sway = os.environ.get('SWAYSOCK')
-    if (os.geteuid() == 0 or not sway or not re.fullmatch(r'wayland-[0-9]+', output)
-            or not all(Path(os.environ.get(key, '')).is_absolute() for key in ('WROS_SUNSETR', 'WROS_WLUMA'))):
+    if os.geteuid() == 0 or not sway or not re.fullmatch(r'wayland-[0-9]+', output):
         return 1
     os.umask(0o077)
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     address = runtime / f'wros-night-light-{output}.sock'
+    if sys.argv[1:] == ['--finish']:
+        try:
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(5)
+                connection.connect(str(address))
+                connection.sendall(b'["finish"]\n')
+                connection.recv(MAX_REQUEST)
+        except OSError:
+            pass  # Sway can exit if the helper is already gone.
+        return 0
+    if not all(Path(os.environ.get(key, '')).is_absolute()
+               for key in ('WROS_SUNSETR', 'WROS_WLUMA', 'WROS_GAMMA_RESET')):
+        return 1
     settings = Path.home() / '.config/wros/night-light.json'
     start, stop = children(address.with_suffix('.d'))
 
@@ -531,9 +565,17 @@ def main():
         subprocess.run([BRIGHTNESSCTL, '--class=backlight', 'set', target],
                        check=True, timeout=3, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
+    def reset_gamma():
+        try:
+            subprocess.run([os.environ['WROS_GAMMA_RESET'], '--wros-reset-gamma'],
+                           check=True, timeout=3, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f'wros-night-light: could not reset gamma: {error}', file=sys.stderr)
+
     display = Display(settings, Path('/etc/wros/display.json'), Path('/etc/localtime'),
                       start=start, stop=stop, clock=lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
                       brightness=brightness, backlight=backlight, proxy=address.with_suffix('.d') / 'backlight',
+                      reset_gamma=reset_gamma,
                       can_color=os.environ.get('WROS_NIGHT_LIGHT_HANDOFF') == 'ready')
     with address.with_suffix('.lock').open('a') as lock:
         try:
@@ -550,8 +592,7 @@ def main():
             except (ConnectionError, FileNotFoundError):
                 pass  # The compositor has ended.
             finally:
-                for name in list(display.children):
-                    display.process(name, None)
+                display.close()
                 address.unlink(missing_ok=True)
     return 0
 

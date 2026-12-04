@@ -6,6 +6,7 @@ mod process;
 mod protocol;
 mod runtime;
 pub(crate) use process::ARGUMENT;
+pub(crate) use protocol::reset_gamma;
 pub(crate) use runtime::backend;
 pub(crate) use runtime::worker_main;
 #[cfg(test)]

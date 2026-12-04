@@ -55,6 +55,7 @@ class WaylandDisplayTests(unittest.TestCase):
             self.config, self.legacy, self.localtime, start=self.start, stop=self.stop,
             clock=lambda: self.now, brightness=lambda target: self.events.append(('brightness', target)),
             backlight=lambda: ('eDP-1', self.device), proxy=self.proxy,
+            reset_gamma=lambda: self.events.append(('identity',)),
             table=self.table, wall_clock=lambda: datetime(2026, 1, 1, 23, tzinfo=timezone.utc),
         )
 
@@ -128,6 +129,17 @@ class WaylandDisplayTests(unittest.TestCase):
             self.display.tick(outputs=outputs, resumed=resumed)
             self.assertEqual(list(self.active), ['sunsetr'])
         self.assertEqual([event[0] for event in self.events], ['start', 'stop', 'start', 'stop', 'start'])
+
+    def test_disabling_night_light_and_closing_the_session_reset_after_releasing_sunsetr(self):
+        self.display.tick(outputs=(('eDP-1', True),))
+        preview = self.display.preview({**self.night.DEFAULT, 'enabled': False})
+        self.assertEqual(self.events[-2:], [('stop', 'sunsetr'), ('identity',)])
+        self.display.resolve(preview['token'], keep=False)
+        self.assertIn('sunsetr', self.active)
+        self.display.close()
+        self.assertEqual(self.events[-2:], [('stop', 'sunsetr'), ('identity',)])
+        self.display.close()
+        self.assertEqual(self.events.count(('identity',)), 2)
 
     def test_wluma_off_by_default_and_webcam_requires_its_own_control(self):
         self.display.tick(outputs=(('eDP-1', True),))
