@@ -4,6 +4,8 @@
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).
+- Works Cited replaces repeated authors with three dashes and sorts entries by
+  locale, as MLA 9 does.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
