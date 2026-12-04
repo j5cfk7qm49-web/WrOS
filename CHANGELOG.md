@@ -6,6 +6,8 @@
   unpacking the update, preparing firmware, or setting up the boot entry (#198).
 - Works Cited replaces repeated authors with three dashes and sorts entries by
   locale, as MLA 9 does.
+- Grammar checks catch more, with fewer false alarms. Rules you switched off
+  stay off.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
