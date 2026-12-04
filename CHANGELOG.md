@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Switching projects, closing the window or quitting now gives Google Drive a
+  second pass if one was already in progress, so it picks up the words you just
+  saved (#204).
+
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
 - The writing desk stays quick under sway and keeps taking keys after you
