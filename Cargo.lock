@@ -9786,6 +9786,7 @@ dependencies = [
  "wayland-protocols",
  "wros-graphics",
  "xkbcommon",
+ "zeroize",
 ]
 
 [[package]]

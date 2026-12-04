@@ -7,6 +7,20 @@
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- **Power › Lock** restores the WrOS logo, clock and password box in your
+  theme. The status line shows the active keyboard layout and Caps Lock.
+  WrOS covers newly connected displays while locked. If the form fails three
+  times, WrOS returns to sign-in to reopen your saved work (#200).
+
+**Please check on your laptop**
+
+- Lock in Colemak with Caps Lock on. Try a wrong password, then the right
+  one. Check that the page stays covered until unlock and the desk takes the
+  next key.
+- With Night light on, plug in HDMI while locked, then close and open the lid.
+  Check both displays and wake from guarded sleep.
+- Record lock and unlock timings and memory against the HP Stream budgets.
+  Try **Go back** to rc35 and check manual lock, idle lock and guarded sleep.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 

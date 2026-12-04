@@ -1,29 +1,27 @@
 #!/usr/bin/python3 -I
-"""Supervise swaylock (ext-session-lock-v1) inside the writer's sway session.
-
-Never unlocks without PAM authentication: on crash/kill sway holds every output
-locked and blank while this supervisor restarts swaylock up to 3 times; after
-3 consecutive failures it exits sway cleanly to greetd.
-
-In --suspend mode, serializes concurrent callers (e.g., Grimoire + swayidle
-before-sleep) with an advisory lock in XDG_RUNTIME_DIR and exits 0 without
-spawning a second locker when the packaged swaylock is already active.
-"""
-from contextlib import contextmanager
+"""One supervised Wayland lock per writing compositor, joined by all lock callers."""
+from contextlib import ExitStack
+import ctypes
 import fcntl
 import os
 from pathlib import Path
+import select
+import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import syslog
 import time
 
-SWAYLOCK = '/usr/bin/swaylock'
-# nixpkgs wraps swaylock, so a running locker's exe is the binary the wrapper execs.
-SWAYLOCK_UNWRAPPED = '/usr/lib/wros/swaylock-unwrapped'
-SWAYMSG = '/usr/bin/swaymsg'
-FALLBACK_ARGS = ('--color', '121216', '--font', 'Unifont', '--indicator-caps-lock', '--show-keyboard-layout')
+LOCKER = '/usr/lib/wros/wros-wayland-locker'
+SWAY = '/usr/lib/wros/sway-unwrapped'
+SO_PEERPIDFD = 77  # Linux x86_64
+STARTUP = WATCHDOG = 5
+SUSPEND_WAIT = 4
+RETRY = 0.3
+REAP = 1
 LIVE_MARKERS = (
     Path('/run/wros-live/session.json'),
     Path('/run/live/medium/live/filesystem.squashfs'),
@@ -32,203 +30,356 @@ LIVE_MARKERS = (
 
 
 def _log(msg):
-    """Write a diagnostic line to both stderr and syslog (journald)."""
-    print(msg, file=sys.stderr, flush=True)
     try:
-        syslog.syslog(syslog.LOG_INFO, msg)
+        syslog.syslog(syslog.LOG_INFO, f'wros-session-lock: {msg}')
     except OSError:
         pass
-
-
-def _read_proc_nofollow(path, limit=65536):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return None
-        return os.read(fd, limit)
-    finally:
-        os.close(fd)
-
-
-def swaylock_running(proc_root=Path('/proc'), swaylock_bins=None, uid=None, wayland_display=None):
-    """True when a live packaged swaylock is already running for this user and Wayland display."""
-    if uid is None:
-        uid = os.geteuid()
-    if wayland_display is None:
-        wayland_display = os.environ.get('WAYLAND_DISPLAY', '')
-    if swaylock_bins is None:
-        swaylock_bins = (SWAYLOCK_UNWRAPPED, SWAYLOCK)
-    lock_paths = [Path(b) for b in swaylock_bins if Path(b).exists()]
-    if not lock_paths:
-        return False
-    try:
-        entries = list(proc_root.iterdir())
-    except OSError:
-        return False
-    for entry in entries:
-        if not entry.name.isascii() or not entry.name.isdecimal():
-            continue
-        try:
-            st = entry.lstat()
-            if not stat.S_ISDIR(st.st_mode):
-                continue
-            exe = entry / 'exe'
-            if not exe.is_symlink() or not any(os.path.samefile(exe, b) for b in lock_paths):
-                continue
-            raw_stat = _read_proc_nofollow(entry / 'stat', 4096)
-            raw_status = _read_proc_nofollow(entry / 'status', 16384)
-            if not raw_stat or not raw_status:
-                continue
-            fields = raw_stat.rsplit(b')', 1)[1].split()
-            if not fields or fields[0] not in (b'R', b'S', b'D'):
-                continue
-            status_text = raw_status.decode('ascii', errors='replace')
-            users = next(line.split()[1:] for line in status_text.splitlines() if line.startswith('Uid:'))
-            if users != [str(uid)] * 4:
-                continue
-            if wayland_display:
-                raw_env = _read_proc_nofollow(entry / 'environ', 65536)
-                expected = ('WAYLAND_DISPLAY=' + wayland_display).encode('utf-8')
-                if not raw_env or expected not in raw_env.split(b'\0'):
-                    continue
-            return True
-        except (OSError, ValueError, IndexError, StopIteration):
-            continue
-    return False
-
-
-@contextmanager
-def _suspend_lock():
-    """Serialize concurrent --suspend invocations using a private lockfile in XDG_RUNTIME_DIR."""
-    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
-    if not runtime or not os.path.isabs(runtime):
-        yield
-        return
-    runtime_path = Path(runtime)
-    fd = None
-    try:
-        st = runtime_path.lstat()
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-            yield
-            return
-        lock_file = runtime_path / 'wros-session-lock.lock'
-        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    except OSError:
-        yield
-    finally:
-        if fd is not None:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            os.close(fd)
-
-
-def _swaylock_argv(extra, config):
-    argv = [SWAYLOCK]
-    if extra:
-        argv.append(extra)
-    if config:
-        cfg_path = Path(config)
-        if cfg_path.is_file() and not cfg_path.is_symlink():
-            argv.extend(['--config', config])
-            return argv
-    argv.extend(FALLBACK_ARGS)
-    return argv
 
 
 def is_live_session(markers=None, env=None):
-    """True in a live ISO session, where the writer does not know wros-live's password."""
     environ = os.environ if env is None else env
-    if markers is None:
-        markers = LIVE_MARKERS
-    if environ.get('WROS_LIVE_SESSION', '') == '1':
-        return True
-    for marker in markers:
+    return environ.get('WROS_LIVE_SESSION') == '1' or any(
+        marker.exists() for marker in (LIVE_MARKERS if markers is None else markers))
+
+
+def alive(pidfd):
+    return not select.select([pidfd], [], [], 0)[0]
+
+
+def peer(stream):
+    pid, uid, _ = struct.unpack('iII', stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return pid, uid
+
+
+def connect(path, timeout=0.4):
+    stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        stream.settimeout(timeout)
+        stream.connect(str(path))
+        return stream
+    except OSError:
+        stream.close()
+        raise
+
+
+def compositor(runtime, stack):
+    if not os.environ.get('WROS_SWAY_SESSION') == '1':
+        raise ValueError('not a writing compositor')
+    wayland = runtime / os.environ['WAYLAND_DISPLAY']
+    ipc_path = Path(os.environ['SWAYSOCK'])
+    if wayland.parent != runtime or ipc_path.parent != runtime:
+        raise ValueError('compositor sockets outside runtime directory')
+    display = stack.enter_context(connect(wayland))
+    pid, uid = peer(display)
+    if pid <= 1 or uid != os.geteuid():
+        raise ValueError('unexpected Wayland peer')
+    fd, = struct.unpack('i', display.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD, 4))
+    stack.callback(os.close, fd)
+    if not alive(fd) or not os.path.samefile(f'/proc/{pid}/exe', SWAY):
+        raise ValueError('unexpected compositor executable')
+    start = Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()[19].decode('ascii')
+    ipc = stack.enter_context(connect(ipc_path))
+    if peer(ipc) != (pid, uid) or not alive(fd):
+        raise ValueError('Wayland and IPC peers differ')
+    return pid, fd, start, wayland, display, ipc
+
+
+def terminate_compositor(ipc, pidfd):
+    """Send swaymsg's exit request on the socket checked before the first attempt."""
+    if not alive(pidfd):
+        return
+    try:
+        ipc.settimeout(0.3)
+        ipc.sendall(struct.pack('<6sII', b'i3-ipc', 4, 0) + b'exit')
+    except OSError:
+        pass
+    if not select.select([pidfd], [], [], 0.7)[0]:
         try:
-            if marker.exists():
-                return True
-        except OSError:
-            continue
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def parent_death(parent):
+    # Called in the single-threaded supervisor's subprocess before exec. A dead supervisor
+    # must not leave a stale owner, including if its locker has been stopped.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) < 0 or os.getppid() != parent:
+        os._exit(1)
+
+
+def retired(child):
+    # Keep the leader's PID reserved until the entire attempt has been signalled.
+    return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+
+def reap_attempt(child, runtime):
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=REAP)
+    except subprocess.TimeoutExpired:
+        return False
+    (runtime / f'wros-lock-proof-{child.pid}').unlink(missing_ok=True)
+    # A failed locker's PAM worker (or its descendants) is adopted by this subreaper.
+    deadline = time.monotonic() + REAP
+    while time.monotonic() < deadline:
+        try:
+            if not os.waitpid(-child.pid, os.WNOHANG)[0]:
+                time.sleep(0.01)
+        except ChildProcessError:
+            return True
     return False
 
 
-def run_lock(*, suspend=False, config=''):
-    t0 = time.monotonic()
+class Waiters:
+    def __init__(self, listener):
+        self.listener = listener
+        self.pending = {}
+        self.waiting = {}
 
-    def ms():
-        return int((time.monotonic() - t0) * 1000)
+    def descriptors(self):
+        return [self.listener, *self.pending, *self.waiting]
 
-    if is_live_session():
-        _log(f'wros-session-lock: refusing to lock live session (+{ms()}ms)')
-        return 1
-
-    if suspend:
-        with _suspend_lock():
-            if swaylock_running():
-                _log(f'wros-session-lock: swaylock already active; keeping existing lock (+{ms()}ms)')
-                return 0
-            _log(f'wros-session-lock: starting swaylock (suspend=1) (+{ms()}ms)')
-            try:
-                rc = subprocess.run(_swaylock_argv('-f', config), check=False).returncode
-            except OSError as err:
-                _log(f'wros-session-lock: failed to run swaylock: {err} (+{ms()}ms)')
-                return 1
-            if rc != 0:
-                _log(f'wros-session-lock: swaylock -f failed with status {rc} (+{ms()}ms)')
+    def read(self, ready):
+        for client in list(self.waiting):
+            if client in ready:
+                self.waiting.pop(client)
+                client.close()
+        if self.listener in ready:
+            peer_stream, _ = self.listener.accept()
+            peer_stream.setblocking(False)
+            if peer(peer_stream)[1] == os.geteuid() and len(self.pending) + len(self.waiting) < 32:
+                self.pending[peer_stream] = time.monotonic() + 1
             else:
-                _log(f'wros-session-lock: swaylock -f ready (+{ms()}ms)')
-            return rc
+                peer_stream.close()
+        for client, deadline in list(self.pending.items()):
+            if client in ready:
+                del self.pending[client]
+                try:
+                    request = client.recv(1)
+                except OSError:
+                    request = b''
+                if request in (b'W', b'S'):
+                    self.waiting[client] = request
+                else:
+                    client.close()
+            elif time.monotonic() >= deadline:
+                del self.pending[client]
+                client.close()
 
-    if swaylock_running():
-        _log(f'wros-session-lock: swaylock already active; keeping existing lock (+{ms()}ms)')
-        return 0
+    def send(self, result, request=None):
+        for client, mode in list(self.waiting.items()):
+            if request is None or mode == request:
+                del self.waiting[client]
+                try:
+                    client.sendall(result)
+                except OSError:
+                    pass
+                client.close()
 
-    for attempt in range(1, 4):
-        _log(f'wros-session-lock: starting swaylock (attempt={attempt}) (+{ms()}ms)')
-        try:
-            rc = subprocess.run(_swaylock_argv('', config), check=False).returncode
-        except OSError as err:
-            _log(f'wros-session-lock: failed to run swaylock (attempt={attempt}): {err} (+{ms()}ms)')
-            rc = 1
-        if rc == 0:
-            _log(f'wros-session-lock: swaylock unlocked cleanly (attempt={attempt}, +{ms()}ms)')
-            return 0
-        _log(f'wros-session-lock: swaylock failed with status {rc} (attempt={attempt}, +{ms()}ms)')
-        if attempt < 3:
-            time.sleep(0.3)
 
-    # 3 consecutive failures: never unlock; exit sway cleanly back to greetd.
-    _log(f'wros-session-lock: 3 consecutive failures; exiting sway without unlocking (+{ms()}ms)')
+def run_attempt(pidfd, child, channel, waiters):
+    """Wait for this child's explicit compositor events and heartbeat or its failure."""
+    deadline = time.monotonic() + STARTUP
+    locked = readiness_request = unlocking = unlocked = False
+    while alive(pidfd) and time.monotonic() < deadline:
+        ready, _, _ = select.select([pidfd, channel, *waiters.descriptors()], [], [], 0.1)
+        if pidfd in ready:
+            return b'D'
+        waiters.read(ready)
+        if channel in ready:
+            events = channel.recv(64)
+            if not events:
+                result = retired(child)
+                # EOF and process exit are separately observed; a clean exit still needs U.
+                if unlocked and result is None:
+                    select.select([pidfd], [], [], 0.01)
+                    continue
+                return b'U' if unlocked and result.si_code == os.CLD_EXITED and result.si_status == 0 else b'F'
+            for event in events:
+                if event == ord('D'):
+                    return b'D'
+                if event == ord('L') and not (locked or unlocking or unlocked):
+                    locked = True
+                    deadline = time.monotonic() + WATCHDOG
+                elif event == ord('H'):
+                    if locked:
+                        deadline = time.monotonic() + WATCHDOG
+                elif event == ord('R') and locked and readiness_request:
+                    readiness_request = False
+                    if retired(child) is None and alive(pidfd):
+                        waiters.send(b'L', b'S')
+                elif event == ord('B') and locked:
+                    locked = False
+                    unlocking = True
+                    readiness_request = False
+                    deadline = time.monotonic() + WATCHDOG
+                elif event == ord('U') and unlocking:
+                    unlocking = False
+                    unlocked = True
+                else:
+                    return b'F'
+        elif retired(child) is not None:
+            # Drain the private channel before considering the exit status.
+            continue
+        if locked and not readiness_request and b'S' in waiters.waiting.values():
+            channel.sendall(b'R')
+            readiness_request = True
+    return b'F' if alive(pidfd) else b'D'
+
+
+def supervise(runtime, wayland, first, ipc, pid, pidfd, listener, lease):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) < 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), 'cannot supervise PAM descendants')
+    waiters = Waiters(listener)
+    success = False
+    env = os.environ.copy()
+    for key in ('WAYLAND_DEBUG', 'WAYLAND_SOCKET', 'RUST_BACKTRACE', 'RUST_LIB_BACKTRACE'):
+        env.pop(key, None)
     try:
-        subprocess.run([SWAYMSG, 'exit'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False)
-    except OSError:
-        pass
+        for number in range(1, 4):
+            if not alive(pidfd):
+                break
+            child = None
+            result = b'F'
+            try:
+                display = first if number == 1 else connect(wayland)
+                with display:
+                    if peer(display) != (pid, os.geteuid()) or not alive(pidfd):
+                        break
+                    control, private = socket.socketpair()
+                    with control, private:
+                        _log(f'starting locker (attempt={number})')
+                        parent = os.getpid()
+                        child = subprocess.Popen(
+                            [LOCKER, str(display.fileno()), str(private.fileno()), str(lease)],
+                            env=env, pass_fds=(display.fileno(), private.fileno(), lease),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True, preexec_fn=lambda: parent_death(parent),
+                        )
+                        # The child is the sole client of the connection after exec.
+                        private.close()
+                        display.close()
+                        control.settimeout(0.1)
+                        result = run_attempt(pidfd, child, control, waiters)
+            except (OSError, ValueError):
+                pass
+            if child is not None and not reap_attempt(child, runtime):
+                _log('locker attempt could not be reaped')
+                break
+            if result == b'U' and alive(pidfd):
+                success = True
+                waiters.send(b'F', b'S')
+                waiters.send(b'U', b'W')
+                return 0
+            _log(f'locker failed (attempt={number})')
+            if result == b'D':
+                break
+            if number < 3 and select.select([pidfd], [], [], RETRY)[0]:
+                break
+    finally:
+        if not success:
+            _log('ending the writing session without unlocking')
+            terminate_compositor(ipc, pidfd)
+        waiters.send(b'F')
     return 1
 
 
-def main(argv=None):
-    args = list(sys.argv[1:] if argv is None else argv)
-    suspend = False
-    home = os.environ.get('HOME', '')
-    config = str(Path(home) / '.local/state/wros/swaylock/config') if home else ''
-    i = 0
-    while i < len(args):
-        if args[i] == '--suspend':
-            suspend = True
-            i += 1
-        elif args[i] == '--config' and i + 1 < len(args):
-            config = args[i + 1]
-            i += 2
-        else:
-            print(f'wros-session-lock: unknown argument: {args[i]}', file=sys.stderr)
-            return 2
-    return run_lock(suspend=suspend, config=config)
+def run_lock(suspend=False):
+    if os.geteuid() == 0 or is_live_session():
+        return 1
+    deadline = time.monotonic() + SUSPEND_WAIT if suspend else None
+    os.umask(0o077)
+    with ExitStack() as stack:
+        runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+        info = runtime.lstat()
+        if not runtime.is_absolute() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            return 1
+        pid, pidfd, start, wayland, display, ipc = compositor(runtime, stack)
+        rendezvous = runtime / f'wros-lock-{pid}-{start}.sock'
+        try:
+            waiter = connect(rendezvous)
+        except (FileNotFoundError, ConnectionRefusedError):
+            flags = os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+            # This lock is also inherited by the locker. A replacement owner cannot race
+            # a still-live child whose supervisor just died.
+            with os.fdopen(os.open(str(rendezvous) + '.lease', flags, 0o600), 'rb') as file:
+                lease = file.fileno()
+                if not stat.S_ISREG(os.fstat(lease).st_mode):
+                    return 1
+                waiter = join_or_start(rendezvous, lease, display, ipc, pidfd, pid, wayland, suspend)
+                if isinstance(waiter, int):
+                    return waiter
+        display.close()
+        ipc.close()
+        with waiter:
+            if peer(waiter)[1] != os.geteuid() or not alive(pidfd):
+                return 1
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return 1
+            waiter.settimeout(remaining)
+            waiter.sendall(b'S' if suspend else b'W')
+            return 0 if waiter.recv(1) == (b'L' if suspend else b'U') else 1
+
+
+def join_or_start(rendezvous, lease, display, ipc, pidfd, pid, wayland, suspend):
+    try:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        # The winner may have acquired the lease but not bound the socket yet.
+        until = time.monotonic() + 0.4
+        while True:
+            try:
+                return connect(rendezvous)
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(0.01)
+    rendezvous.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(rendezvous))
+        listener.listen(32)
+        if not suspend:
+            try:
+                return supervise(wayland.parent, wayland, display, ipc, pid, pidfd, listener, lease)
+            finally:
+                rendezvous.unlink(missing_ok=True)
+        # A suspend-first caller leaves a foreground owner in this logind session.
+        # Only its short readiness wait ends when the compositor confirms coverage.
+        fds = [listener.fileno(), lease, display.fileno(), ipc.fileno(), pidfd]
+        subprocess.Popen(
+            [sys.executable, '-I', str(Path(__file__).resolve()), '--owner',
+             *(str(fd) for fd in fds), str(pid), str(wayland), str(rendezvous)],
+            pass_fds=fds, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        return connect(rendezvous)
+
+
+def main(args):
+    try:
+        if len(args) == 9 and args[0] == '--owner' and os.geteuid() != 0:
+            listener_fd, lease, display_fd, ipc_fd, pidfd, pid = map(int, args[1:7])
+            wayland, rendezvous = map(Path, args[7:9])
+            with (socket.socket(fileno=listener_fd) as listener,
+                  socket.socket(fileno=display_fd) as display,
+                  socket.socket(fileno=ipc_fd) as ipc):
+                try:
+                    return supervise(wayland.parent, wayland, display, ipc, pid, pidfd, listener, lease)
+                finally:
+                    rendezvous.unlink(missing_ok=True)
+        if args in ([], ['--suspend']):
+            return run_lock(bool(args))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        _log('lock request failed')
+        return 1
+    return 2
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

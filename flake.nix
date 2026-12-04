@@ -344,6 +344,7 @@
         wayland-greeter = vmTest ./nixos/tests/wayland-greeter.nix;
         wayland-session = vmTest ./nixos/tests/wayland-session.nix;
         wayland-lock = vmTest ./nixos/tests/wayland-lock.nix;
+        wayland-lock-outputs = vmTest ./nixos/tests/wayland-lock-outputs.nix;
         wayland-seams = vmTest ./nixos/tests/wayland-seams.nix;
         wayland-live = vmTest ./nixos/tests/wayland-live.nix;
         keyboard-preview = vmTest ./nixos/tests/keyboard-preview.nix;

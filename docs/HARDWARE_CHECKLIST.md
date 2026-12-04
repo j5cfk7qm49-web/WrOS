@@ -37,6 +37,18 @@ lags behind your typing; moving around feels no slower than on AC.
 7. Settings › System › Battery and power › **When the lid closes**: set it to
    *lock, stay awake* and close the lid; then *do nothing* and close the lid.
    Set it back to *lock and sleep*.
+8. With Night light on, plug in HDMI while locked. Unplug it, reconnect it
+   and repeat a sleep and wake with both displays. Check the first image on
+   each output, the theme, Colemak and the Caps Lock indicator.
+9. On the internal panel, record at least 20 warm lock and unlock cycles
+   and five first cycles after sign-in. Time from the lock action to a visible
+   form, and from Enter to a visible desk that takes the next key. Compare
+   wrong-password delay with rc35. Record combined idle PSS for the locker
+   and supervisor once both buffers have been used, sway's PSS separately,
+   and peaks during PAM, HDMI attach and resize.
+
+The rc36 release limits are 500 ms warm p95 and 1 s for the first lock and
+unlock, with at most 30 MiB combined idle PSS on the internal panel.
 
 **Pass when:** each close saves first (the sentence is there after unlock),
 the screen after waking is the lock, never the project or the login screen; the
