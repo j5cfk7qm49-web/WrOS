@@ -4,7 +4,10 @@ This document records the architecture, disk layout, bootloader and systemd stag
 
 ## 1. Appliance model & evaluation boundary
 
-- **Pinned inputs**: `nixpkgs` branch `nixos-26.05` at revision `f1e5c356f35d07e7b71a6b5e6c9338e0b029e0c0` and `rust-overlay` at revision `84edd48f141b0c8910dffdd0296ddd577e829132` (Rust `1.99.1`), targeting `x86_64-linux` UEFI only (Secure Boot off).
+- **Pinned inputs**: rc36 uses `nixpkgs` branch `nixos-26.11` at revision `dd3cfcafd3168dacca0c76edcb40f60247041ade` and the Rust toolchain pinned in [the package set](../nixos/pkgs/default.nix). WrOS targets `x86_64-linux` UEFI only (Secure Boot off).
+- **State compatibility**: `system.stateVersion` stays at `26.05`, the state defaults that installed laptops already use. WrOS keeps GRUB and the systemd initrd. The existing `pkexec` wrapper and strict firewall reverse-path filtering are set explicitly because 26.11 changes their defaults.
+- **Writing checks**: The offline prose tools use Python 3.13 for their locked wheels. System helpers use the release's default Python.
+- **Rust builds**: The app and its tests keep the libraries selected by Cargo, including Brain's bundled SQLite. Nixpkgs 26.11 otherwise forces some of these libraries to link against system packages.
 - **Zero on-device Nix evaluation or compilation**: The installed appliance never runs `nixos-rebuild`, `nix-build`, `nix build`, `nix-channel`, `nix-shell`, `nix develop`, `nix flake`, or `nixos-generate-config`, and never parses `.nix` files at runtime.
   - `nix.channel.enable = false` (`nixos/modules/base.nix`).
   - `nix.nixPath = lib.mkForce []` (`nixos/modules/base.nix`).
@@ -37,7 +40,7 @@ All partitions and encrypted containers are mounted strictly by filesystem or pa
 
 ## 4. Systemd stage-1 initrd & graphical disk unlock without rebuilds (`B1`, `B2`, `B5`)
 
-- **Systemd stage-1 initrd (`B2`, `B5`)**: [`nixos/modules/boot.nix`](../nixos/modules/boot.nix) sets `boot.initrd.systemd.enable = true` and `boot.initrd.systemd.emergencyAccess = false` (so a failed unlock or root mount never drops to an initrd emergency shell). `wros-boot`, `wros-console-reset`, `loadkeys`, and the compiled console keymaps (`wros-keymaps` at `/etc/wros/keymaps`) are included in the initrd via `boot.initrd.systemd.extraBin`, `boot.initrd.systemd.storePaths`, and `boot.initrd.systemd.contents`.
+- **Systemd stage-1 initrd (`B2`, `B5`)**: NixOS 26.11 uses systemd for every initrd. [`nixos/modules/boot.nix`](../nixos/modules/boot.nix) sets `boot.initrd.systemd.emergencyAccess = false` (so a failed unlock or root mount never drops to an initrd emergency shell). `wros-boot`, `wros-console-reset`, `loadkeys`, and the compiled console keymaps (`wros-keymaps` at `/etc/wros/keymaps`) are included in the initrd via `boot.initrd.systemd.extraBin`, `boot.initrd.systemd.storePaths`, and `boot.initrd.systemd.contents`.
 - **Graphical unlock hooked into `systemd-cryptsetup@wros_crypt.service` (`B1`)**: Following the Clevis ramfs key pattern in `nixpkgs/nixos/modules/system/boot/luksroot.nix` (lines 1251–1289), `boot.initrd.luks.devices."wros_crypt"` sets `keyFile = "/crypt-ramfs/passphrase"` and `keyFileTimeout = 1` (with `fallbackToPassword` implied by systemd stage 1), and `boot.initrd.systemd.services.wros-initrd-unlock` runs `before = [ "systemd-cryptsetup@wros_crypt.service" ]`:
   1. Mounts a `0700` `ramfs` at `/crypt-ramfs` (unmounted by `ExecStop`).
   2. Mounts `/dev/disk/by-label/WROS-ESP` read-only (`ro,nodev,nosuid,noexec`) and copies `keyboard.json`, `boot-theme.toml`, and `boot-screen` from `/boot/wros-boot/` to `/etc/wros/` with a strict `head -c 8192` size cap, refusing symlinks.

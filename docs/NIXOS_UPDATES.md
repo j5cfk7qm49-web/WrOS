@@ -49,7 +49,7 @@ Built by [`nixos/pkgs/update-bundle.nix`](../nixos/pkgs/update-bundle.nix) or [`
 
 ## 3. Pre-import verification & import through Nix (`U2`)
 
-Because `/nix/store` is mounted read-only on NixOS 26.05, writing directly into `/nix/store` with `nix-store --restore` fails (`Read-only file system`). Instead, `nixos/scripts/wros-update-engine.py` verifies every file before handing the local binary cache to `nix copy`:
+Because `/nix/store` is mounted read-only on WrOS, writing directly into `/nix/store` with `nix-store --restore` fails (`Read-only file system`). Instead, `nixos/scripts/wros-update-engine.py` verifies every file before handing the local binary cache to `nix copy`:
 
 1. **OpenPGP signature & signer pin**: `verify_signed_metadata` verifies `InRelease` (or `Release` + `Release.gpg`) with `gpgv` against the store-backed `wros-archive-keyring.gpg` and confirms the primary key fingerprint matches `update-signers`.
 2. **Release validity & replay guard**: `parse_release` checks `Origin: WrOS`, `Suite: wros-nixos-updates`, `Date`, and `Valid-Until` (`<= 30 days`), and refuses any bundle whose `Date` is not newer than `replay.json`.
