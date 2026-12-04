@@ -2,7 +2,12 @@
 
 ## 0. Tools and source
 
-Same sandbox as before (run the Rust tests in parts; say which you ran).
+You are Neon, one of the agents working on WrOS, an offline writing appliance on NixOS. Claude
+coordinates; Codex and you take tasks. Use your Linux code sandbox with network access. If Rust
+isn't there, install the stable toolchain with rustup (the repo pins Rust 1.100; use 1.100.x), and
+install what the Rust tests need from the distro (for example `pkg-config`, `libxkbcommon-dev`,
+`libwayland-dev`, `libseat-dev`, `libpam0g-dev`). Run the Rust tests in parts and say which you
+ran. Never ask for or use any password, token or key, and push nothing: return files.
 
 ```sh
 git clone --branch neon/base-r18 --single-branch https://github.com/j5cfk7qm49-web/WrOS.git wros
@@ -14,14 +19,13 @@ Read `CLAUDE.md`, `AGENTS.md` (the routine for each RC and how work is shared) a
 
 Round 17's mock-ups went to the owner with the others. Thank you. Since then WrOS has released
 rc34 (Plymouth start screen, the sway desk) and rc35 (fixes from the owner's laptop trial). This
-round has two parts. Return patches made with `git diff` against the base, as before. Codex will
-check your work, then Claude reviews it.
+round has two parts. Codex will check your work, then Claude reviews it.
 
 ## 1. Rules
 
-As in round 13 (section 1 of
-https://raw.githubusercontent.com/j5cfk7qm49-web/WrOS/neon/prompts/round-13.md), except that the
-`wros.wayland.enable` rule no longer applies: sway is the default now. No `Cargo.toml`,
+Read section 1 of
+https://raw.githubusercontent.com/j5cfk7qm49-web/WrOS/neon/prompts/round-13.md and follow it,
+except its scope and dependency lines and the `wros.wayland.enable` rule (sway is the default now). No `Cargo.toml`,
 `Cargo.lock`, `flake.nix`, `flake.lock` or `nixos/pkgs/` changes. Don't touch Plymouth
 (`nixos/plymouth/`, `nixos/scripts/wros-plymouth-plan`, `wros-initrd-append`), the lock, or the
 update engine: others are working there this week.
@@ -85,6 +89,15 @@ Give the work for each step in hours or days, and your recommendation, marked as
 
 ## What to return
 
-`WrOS-Neon-result-r18.zip`: `patches/…` (Part A) as before, `NEON_TESTS.txt` (the VM tests to
-run), `NEON_REPORT.md` (Part A: files changed, tests added and what each proves, what you ran
-with each result, what you couldn't verify; Part B: the dependency facts with sources linked).
+One ZIP, `WrOS-Neon-result-r18.zip`, offered as a download in this chat, containing:
+
+1. **`patches/0001-<slug>.patch` …** (Part A): small patches in order, each a unified diff with
+   `a/` and `b/` paths from the repository root, made against the base commit plus the earlier
+   patches, applying with `git apply --3way`. Begin each with one line `Subject: <what changed>`
+   and a blank line. Text only, new files as full new-file diffs.
+2. **`NEON_TESTS.txt`**: the VM tests to run, one per line.
+3. **`NEON_REPORT.md`**: Part A: files changed, each test added and what it proves, exactly what
+   you ran with each result, what you couldn't verify, candid risks. Part B: the dependency facts,
+   each with its source linked.
+
+Don't return the whole tree, and nothing from outside the repository.
