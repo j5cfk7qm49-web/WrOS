@@ -50,14 +50,22 @@ pkgs.testers.runNixOSTest {
         # Where the logo (the accent, or the mark's tile colours) is on screen (the unlock screen
         # types nothing in it yet).
         xs, ys = [], []
+        counts = [0] * len(MARK)
         for y in range(0, h, 2):
             row = 3 * y * w
             for x in range(0, w, 2):
                 i = row + 3 * x
-                if any(all(abs(rgb[i + k] - c[k]) < 30 for k in range(3)) for c in MARK):
-                    xs.append(x)
-                    ys.append(y)
-        return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+                for index, colour in enumerate(MARK):
+                    if all(abs(rgb[i + k] - colour[k]) < 30 for k in range(3)):
+                        counts[index] += 1
+                        xs.append(x)
+                        ys.append(y)
+                        break
+        # GRUB can show the single-colour logo. The tiled mark needs substantial samples from
+        # multiple colours so green console text alone cannot stand in for the sign-in screen.
+        if counts[0] >= 40 or sum(count >= 10 for count in counts[1:]) >= 2:
+            return min(xs), min(ys), max(xs), max(ys)
+        return None
 
     def film(label, done, limit=600, until=None):
         # Screendumps until `done` is set, `limit` seconds pass, or the picture `until` has been

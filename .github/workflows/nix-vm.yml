@@ -7,6 +7,7 @@ name: nix-vm
 # downloaded instead of run again.
 # The cache only speeds CI up: releases build in local qualification and are signed with the WrOS
 # release key, and nothing that ships trusts it.
+# Keep CACHIX_AUTH_TOKEN only in the branch-restricted cachix-write environment (see nix-ci.yml).
 #
 # Run it from the Actions tab (workflow_dispatch) with a space-separated list of checks, or push a
 # branch named ci/vm-* to run the default list. `nix build .#checks.x86_64-linux.<name>` runs the
@@ -38,11 +39,18 @@ concurrency:
 
 env:
   DEFAULT_CHECKS: wayland-greeter
+  CACHIX_WRITE: >-
+    ${{ github.repository == 'j5cfk7qm49-web/WrOS' && github.ref_type == 'branch' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 
 jobs:
   warm:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    environment: &cachix-environment >-
+      ${{ inputs.cache != 'false' && github.repository == 'j5cfk7qm49-web/WrOS' &&
+          github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          'cachix-write' || 'cachix-read' }}
     outputs:
       checks: ${{ steps.plan.outputs.checks }}
     steps:
@@ -71,7 +79,8 @@ jobs:
         if: inputs.cache != 'false'
         with:
           name: wros
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          authToken: ${{ env.CACHIX_WRITE == 'true' && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHIX_WRITE != 'true' }}
           # Never push files that record other paths' hashes (closure-info, registrations) or
           # whole images: a package built twice can differ by a few bytes, and a cached record of
           # one build breaks a runner that downloaded the other.
@@ -98,6 +107,7 @@ jobs:
     needs: warm
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    environment: *cachix-environment
     strategy:
       fail-fast: false
       matrix:
@@ -122,7 +132,8 @@ jobs:
         if: inputs.cache != 'false'
         with:
           name: wros
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          authToken: ${{ env.CACHIX_WRITE == 'true' && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHIX_WRITE != 'true' }}
           # Never push files that record other paths' hashes (closure-info, registrations) or
           # whole images: a package built twice can differ by a few bytes, and a cached record of
           # one build breaks a runner that downloaded the other.

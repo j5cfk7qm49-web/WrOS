@@ -84,6 +84,19 @@ in
         if [[ $plan == *'"use_plymouth": false'* ]]; then
           note "text unlock requested; skipping Plymouth"
           systemctl stop --no-block plymouth-start.service 2>/dev/null || true
+        else
+          # Plymouth reads XKB settings here for evdev. Keep KEYMAP for the console.
+          variant=""
+          if [[ $plan =~ \"xkb_variant\":[[:space:]]*\"([a-z0-9_]*)\" ]]; then
+            variant=''${BASH_REMATCH[1]}
+          fi
+          # The initrd's vconsole.conf can be a symlink into the store.
+          vconsole=$(mktemp /etc/.vconsole.conf.XXXXXX)
+          if ! { cat /etc/vconsole.conf && printf '\nXKBLAYOUT=us\nXKBVARIANT=%s\n' "$variant"; } > "$vconsole" \
+            || ! mv -f "$vconsole" /etc/vconsole.conf; then
+            rm -f "$vconsole"
+            note "could not set Plymouth keyboard layout"
+          fi
         fi
       '';
     };

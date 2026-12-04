@@ -244,7 +244,7 @@ def run_plymouth_plan(*, cmdline_path, keyboard_path, boot_screen_path, palette_
     ]
     if template_path is not None and output_script is not None:
         cmd.extend(['--template', str(template_path), '--output-script', str(output_script)])
-    done = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    done = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=15)
     return json.loads(done.stdout)
 
 
@@ -273,15 +273,16 @@ class PlymouthPlanTests(unittest.TestCase):
                 ('colemak-dh-ansi', 'colemak_dh'),
                 ('colemak-dh-iso', 'colemak_dh_iso'),
             ):
-                kb.write_text(f'{{"layout": "{layout}"}}\n', encoding='utf-8')
-                plan = run_plymouth_plan(
-                    cmdline_path=cmdline, keyboard_path=kb,
-                    boot_screen_path=root / 'boot-screen', palette_path=pal,
-                )
-                self.assertTrue(plan['use_plymouth'])
-                self.assertEqual(plan['layout'], layout)
-                self.assertEqual(plan['xkb_variant'], xkb_variant)
-                self.assertEqual(plan['palette']['accent'], '#d4a373')
+                with self.subTest(layout=layout):
+                    kb.write_text(f'{{"layout": "{layout}"}}\n', encoding='utf-8')
+                    plan = run_plymouth_plan(
+                        cmdline_path=cmdline, keyboard_path=kb,
+                        boot_screen_path=root / 'boot-screen', palette_path=pal,
+                    )
+                    self.assertTrue(plan['use_plymouth'])
+                    self.assertEqual(plan['layout'], layout)
+                    self.assertEqual(plan['xkb_variant'], xkb_variant)
+                    self.assertEqual(plan['palette']['accent'], '#d4a373')
 
             # Top-level multi-field JSON is accepted; nested layout and invalid JSON fall back to qwerty.
             kb.write_text('{"version": 1, "layout": "colemak-dh-ansi", "generation": "initial"}\n', encoding='utf-8')
@@ -362,6 +363,62 @@ class PlymouthPlanTests(unittest.TestCase):
                 boot_screen_path=root / 'boot-screen', palette_path=link_pal,
             )
             self.assertEqual(plan_link['palette'], DEFAULT_PLYMOUTH_PALETTE)
+
+    def test_nested_json_keeps_the_top_level_layout(self):
+        with tempfile.TemporaryDirectory(prefix='wros-plymouth-json-') as tmp:
+            root = Path(tmp)
+            kb = root / 'keyboard.json'
+            for text in (
+                '{"extra":{},"layout":"colemak"}',
+                '{"extra":[["nested"],{"layout":"qwerty"}],"layout":"colemak"}',
+                '{"layout":"colemak","extra":{"layout":"qwerty"}}',
+            ):
+                with self.subTest(text=text):
+                    kb.write_text(text, encoding='utf-8')
+                    plan = run_plymouth_plan(
+                        cmdline_path=root / 'cmdline', keyboard_path=kb,
+                        boot_screen_path=root / 'boot-screen', palette_path=root / 'palette.v1',
+                    )
+                    self.assertEqual(plan['layout'], 'colemak')
+                    self.assertEqual(plan['xkb_variant'], 'colemak')
+
+    def test_raw_control_bytes_in_a_json_string_invalidate_the_layout(self):
+        with tempfile.TemporaryDirectory(prefix='wros-plymouth-json-') as tmp:
+            root = Path(tmp)
+            kb = root / 'keyboard.json'
+            for control in range(0x20):
+                with self.subTest(control=control):
+                    kb.write_bytes(b'{"layout":"colemak","note":"raw %c byte"}' % control)
+                    plan = run_plymouth_plan(
+                        cmdline_path=root / 'cmdline', keyboard_path=kb,
+                        boot_screen_path=root / 'boot-screen', palette_path=root / 'palette.v1',
+                    )
+                    self.assertEqual(plan['layout'], 'qwerty')
+
+    def test_missing_template_still_prints_the_layout_and_text_unlock_choice(self):
+        import json
+
+        with tempfile.TemporaryDirectory(prefix='wros-plymouth-render-') as tmp:
+            root = Path(tmp)
+            cmdline = root / 'cmdline'
+            cmdline.write_text('quiet wros.unlock=text\n', encoding='utf-8')
+            kb = root / 'keyboard.json'
+            kb.write_text('{"layout":"colemak"}', encoding='utf-8')
+            output = root / 'wros.script'
+            done = subprocess.run(
+                ['/bin/sh', str(PLYMOUTH_PLAN), '--cmdline', str(cmdline), '--keyboard', str(kb),
+                 '--boot-screen', str(root / 'boot-screen'), '--palette', str(root / 'palette.v1'),
+                 '--tiles', str(root / 'tiles.v1'), '--template', str(root / 'missing.script'),
+                 '--output-script', str(output)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('missing.script', done.stderr)
+            self.assertFalse(output.exists())
+            plan = json.loads(done.stdout)
+            self.assertFalse(plan['use_plymouth'])
+            self.assertEqual(plan['layout'], 'colemak')
+            self.assertEqual(plan['xkb_variant'], 'colemak')
 
     def test_plymouth_plan_reads_the_four_tile_colours_or_grimoires(self):
         with tempfile.TemporaryDirectory(prefix='wros-plymouth-tiles-') as tmp:

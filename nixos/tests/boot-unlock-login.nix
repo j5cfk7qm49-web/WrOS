@@ -3,6 +3,13 @@ let
   encryptedDisk = import ./encrypted-disk.nix {
     inherit pkgs lib version wrosPackages installedModule liveModule;
   };
+  plymouthNode = encryptedDisk.mkInstalledNode {
+    wros.boot.plymouth.enable = true;
+    wros.wayland.enable = true;
+    # bochs is already loaded in the initrd. Keep ttyS0 for the driver, but let
+    # Plymouth use DRM instead of choosing its text splash for the serial console.
+    boot.kernelParams = [ "plymouth.ignore-serial-consoles" "plymouth.force-scale=1" ];
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "wros-boot-unlock-login";
@@ -11,13 +18,9 @@ pkgs.testers.runNixOSTest {
   nodes = {
     installer = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.installed.system.build.toplevel) ]; };
     plymouthInstaller = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.plymouth.system.build.toplevel) ]; };
-    plymouth = encryptedDisk.mkInstalledNode {
-      wros.boot.plymouth.enable = true;
-      wros.wayland.enable = true;
-      # bochs is already loaded in the initrd. Keep ttyS0 for the driver, but let
-      # Plymouth use DRM instead of choosing its text splash for the serial console.
-      boot.kernelParams = [ "plymouth.ignore-serial-consoles" "plymouth.force-scale=1" ];
-    };
+    plymouth = plymouthNode;
+    colemakInstaller = { nodes, ... }: { imports = [ (encryptedDisk.mkInstallerNode nodes.colemak.system.build.toplevel) ]; };
+    colemak = plymouthNode;
     installed = encryptedDisk.mkInstalledNode {
       # Test only: from the moment the start screen starts, record systemd's boot progress the
       # way the start screen reads it (systemctl), and the way it used to (busctl), so the test
@@ -73,14 +76,14 @@ pkgs.testers.runNixOSTest {
         words = count_colour(width // 2 - 100, height // 2 + 40, 200, 30, (0x6c, 0x6c, 0x7a))
         return tiles, w_fill, prompt, words
 
-    def capture_start_frame(name, *, locked):
+    def capture_start_frame(machine, name, *, locked):
         # Capture the matching frame before the handoff to greetd. The QEMU monitor also
         # carries keys, so only start polling after sending them has finished.
         with tempfile.TemporaryDirectory() as tmp:
             ppm = Path(tmp) / "frame.ppm"
             deadline = time.monotonic() + 15
             while True:
-                plymouth.send_monitor_command(f"screendump {ppm}")
+                machine.send_monitor_command(f"screendump {ppm}")
                 tiles, w_fill, prompt, words = start_mark(ppm.read_bytes())
                 w_is_filled = w_fill >= 28 * 28 // 2
                 prompt_is_visible = prompt >= 20
@@ -89,7 +92,7 @@ pkgs.testers.runNixOSTest {
                 if matched or time.monotonic() >= deadline:
                     break
                 time.sleep(0.1)
-            png = plymouth.out_dir / f"{name}.png"
+            png = machine.out_dir / f"{name}.png"
             with png.open("wb") as shot:
                 subprocess.run(["pnmtopng", str(ppm)], stdout=shot, check=True)
         print(f"START-FRAME {png.name} {base64.b64encode(png.read_bytes()).decode()}")
@@ -291,7 +294,7 @@ pkgs.testers.runNixOSTest {
         drain_console(plymouth)
         plymouth.start(allow_reboot=True)
         wait_for_plymouth_prompt(plymouth, serial_log=serial_log)
-        capture_start_frame("plymouth-unlock", locked=True)
+        capture_start_frame(plymouth, "plymouth-unlock", locked=True)
         screen_text = plymouth.get_screen_text()
         print(f"plymouth unlock screen text: {screen_text!r}")
 
@@ -302,12 +305,12 @@ pkgs.testers.runNixOSTest {
         after_wrong = plymouth.get_screen_text()
         assert wrong_pass not in after_wrong.lower(), "wrong passphrase echoed on screen"
         # Back at the prompt, W is outlined again: a wrong passphrase unlocks nothing (#178).
-        capture_start_frame("plymouth-retry", locked=True)
+        capture_start_frame(plymouth, "plymouth-retry", locked=True)
 
         # Now send the right passphrase and confirm boot reaches greetd.
         plymouth.send_chars(ply_pass)
         plymouth.send_key("ret", delay=0.15)
-        capture_start_frame("plymouth-opening", locked=False)
+        capture_start_frame(plymouth, "plymouth-opening", locked=False)
         plymouth.wait_for_unit("multi-user.target", timeout=180)
         plymouth.wait_for_unit("greetd.service", timeout=180)
         serial_log.extend(drain_console(plymouth))
@@ -348,5 +351,22 @@ pkgs.testers.runNixOSTest {
         plymouth.succeed("grep -q 'accent.r = 0.8392;' /run/plymouth/wros.script")
         plymouth.succeed("python3 ${./append-test-palette.py} check-no-secrets")
         assert not any(ply_pass in line for line in serial_log2), "passphrase appeared in serial log"
+        plymouth.shutdown()
+
+    with subtest("Plymouth unlock uses the installed Colemak layout"):
+        colemak_pass = "colemak-passphrase"
+        colemak_disk = build_encrypted_disk(
+            colemakInstaller,
+            keyboard_layout="colemak",
+            luks_passphrase=colemak_pass,
+            hostname="wros-colemak",
+        )
+        prepare_installed_disk(colemak, colemak_disk)
+        colemak.start(allow_reboot=True)
+        wait_for_plymouth_prompt(colemak)
+        capture_start_frame(colemak, "plymouth-colemak-unlock", locked=True)
+        colemak.send_chars(colemak_keys(colemak_pass))
+        colemak.send_key("ret")
+        colemak.wait_for_unit("greetd.service", timeout=180)
   '';
 }

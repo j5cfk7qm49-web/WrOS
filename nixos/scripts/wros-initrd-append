@@ -137,7 +137,7 @@ def palette_archive_from_theme(theme_path=THEME_PATH):
     theme_path = Path(theme_path)
     try:
         raw = _read_trusted_file(theme_path, MAX_THEME_BYTES)
-    except AppendError:
+    except (AppendError, OSError):
         return None
     try:
         parsed = tomllib.loads(raw.decode('utf-8'))
@@ -211,7 +211,7 @@ def verified_firmware_prefix(archive_path, receipt_path):
     fw_sha = receipt['firmware_sha256']
     archive_path = Path(archive_path)
     try:
-        fd = os.open(archive_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(archive_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
         raise AppendError(f'could not open published archive {archive_path}: {exc}') from exc
     with os.fdopen(fd, 'rb') as stream:
@@ -303,13 +303,15 @@ def build_archive(system, output, *, theme_path=THEME_PATH, receipts_dir=RECEIPT
     if not parent.is_dir() or parent.is_symlink():
         raise AppendError(f'expected a real output directory: {parent}')
 
-    fw_fd, fw_tmp_name = tempfile.mkstemp(prefix='.wros-fw-', dir=parent)
-    os.close(fw_fd)
-    fw_tmp = Path(fw_tmp_name)
-    cand_fd, cand_tmp_name = tempfile.mkstemp(prefix='.wros-cand-', dir=parent)
-    os.close(cand_fd)
-    cand_tmp = Path(cand_tmp_name)
-    try:
+    with ExitStack() as cleanup:
+        fw_fd, fw_tmp_name = tempfile.mkstemp(prefix='.wros-fw-', dir=parent)
+        fw_tmp = Path(fw_tmp_name)
+        cleanup.callback(fw_tmp.unlink, missing_ok=True)
+        os.close(fw_fd)
+        cand_fd, cand_tmp_name = tempfile.mkstemp(prefix='.wros-cand-', dir=parent)
+        cand_tmp = Path(cand_tmp_name)
+        cleanup.callback(cand_tmp.unlink, missing_ok=True)
+        os.close(cand_fd)
         result = run(
             [str(firmware_tool), 'initrd', str(system), str(fw_tmp)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
@@ -347,9 +349,6 @@ def build_archive(system, output, *, theme_path=THEME_PATH, receipts_dir=RECEIPT
         os.replace(cand_tmp, output)
         _fsync_dir(parent)
         _write_receipt(receipts_dir, system.name, fw_size, fw_sha)
-    finally:
-        fw_tmp.unlink(missing_ok=True)
-        cand_tmp.unlink(missing_ok=True)
     return {'generation': system.name, 'firmware_size': fw_size, 'has_palette': tail is not None}
 
 

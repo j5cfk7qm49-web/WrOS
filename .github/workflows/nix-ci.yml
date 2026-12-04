@@ -4,8 +4,9 @@ name: nix-ci
 # configurations), the driven app tests, the Python and app suites and the repository gates pass;
 # and the WrOS packages and the installed system build from the committed flake.lock. The KVM VM
 # tests run in nix-vm.yml and in local qualification; the ISO runs in local qualification
-# (docs/NIXOS_QUALIFICATION.md). Every job pulls from and pushes to the public `wros` Cachix cache,
-# which only speeds CI up (fork pull requests get no token, so they only pull).
+# (docs/NIXOS_QUALIFICATION.md). Every job pulls from the public `wros` Cachix cache.
+# Keep CACHIX_AUTH_TOKEN only in the cachix-write environment. Its deployment branch rules
+# must allow trusted branch refs only, so a PR that edits this workflow cannot get the token.
 
 on:
   push:
@@ -16,10 +17,19 @@ on:
 permissions:
   contents: read
 
+env:
+  CACHIX_WRITE: >-
+    ${{ github.repository == 'j5cfk7qm49-web/WrOS' && github.ref_type == 'branch' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+
 jobs:
   nix-evaluate-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    environment: &cachix-environment >-
+      ${{ github.repository == 'j5cfk7qm49-web/WrOS' && github.ref_type == 'branch' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          'cachix-write' || 'cachix-read' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,7 +41,8 @@ jobs:
       - uses: cachix/cachix-action@v17
         with:
           name: wros
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          authToken: ${{ env.CACHIX_WRITE == 'true' && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHIX_WRITE != 'true' }}
           # Never push files that record other paths' hashes (closure-info, registrations) or
           # whole images: a package built twice can differ by a few bytes, and a cached record of
           # one build breaks a runner that downloaded the other.
@@ -61,6 +72,7 @@ jobs:
   nix-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    environment: *cachix-environment
     strategy:
       fail-fast: false
       matrix:
@@ -76,7 +88,8 @@ jobs:
       - uses: cachix/cachix-action@v17
         with:
           name: wros
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          authToken: ${{ env.CACHIX_WRITE == 'true' && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHIX_WRITE != 'true' }}
           # Never push files that record other paths' hashes (closure-info, registrations) or
           # whole images: a package built twice can differ by a few bytes, and a cached record of
           # one build breaks a runner that downloaded the other.
@@ -87,6 +100,7 @@ jobs:
   repository-gates:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    environment: *cachix-environment
     steps:
       - uses: actions/checkout@v7
         with:
@@ -98,7 +112,8 @@ jobs:
       - uses: cachix/cachix-action@v17
         with:
           name: wros
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          authToken: ${{ env.CACHIX_WRITE == 'true' && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHIX_WRITE != 'true' }}
           # Never push files that record other paths' hashes (closure-info, registrations) or
           # whole images: a package built twice can differ by a few bytes, and a cached record of
           # one build breaks a runner that downloaded the other.

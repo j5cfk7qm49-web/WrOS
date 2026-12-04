@@ -1,7 +1,9 @@
 """Start-screen choices use fixed files; rebuilding never blocks the writer."""
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -169,6 +171,15 @@ def load_appender():
     return module
 
 
+def load_boot_ok():
+    loader = importlib.machinery.SourceFileLoader('wros_boot_ok', str(ROOT / 'nixos/scripts/wros-boot-ok'))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    module.TRUSTED_UID = os.geteuid()
+    return module
+
+
 def parse_concatenated_newc(data):
     """Parse one or more concatenated 4-byte-aligned newc cpio archives."""
     archives = []
@@ -310,6 +321,45 @@ class InitrdAppenderTests(unittest.TestCase):
         )
         self.assertEqual(out.read_bytes(), fw_bytes)
 
+    def test_theme_read_error_still_publishes_firmware(self):
+        fw_bytes = make_fake_fw_archive(b'gpu-firmware-keep')
+        out = self.boot_kernels / (self.system.name + '-secrets')
+        read_file = self.app._read_trusted_file
+
+        def read_with_error(path, limit):
+            if path == self.theme_file:
+                raise OSError('theme read failed')
+            return read_file(path, limit)
+
+        def fake_fw(argv, **kwargs):
+            Path(argv[-1]).write_bytes(fw_bytes)
+            return subprocess.CompletedProcess(argv, 0, '{}', '')
+
+        with mock.patch.object(self.app, '_read_trusted_file', side_effect=read_with_error):
+            result = self.app.build_archive(
+                self.system, out, theme_path=self.theme_file, receipts_dir=self.receipts,
+                run=fake_fw, store_dir=self.root / 'nix/store',
+            )
+        self.assertFalse(result['has_palette'])
+        self.assertEqual(out.read_bytes(), fw_bytes)
+        self.assertTrue((self.receipts / f'{self.system.name}.json').is_file())
+
+    def test_candidate_creation_failure_cleans_up_the_firmware_temp_file(self):
+        out = self.boot_kernels / (self.system.name + '-secrets')
+        mkstemp = tempfile.mkstemp
+
+        def fail_candidate(*, prefix, dir):
+            if prefix == '.wros-cand-':
+                raise OSError('candidate creation failed')
+            return mkstemp(prefix=prefix, dir=dir)
+
+        run = mock.Mock()
+        with mock.patch.object(tempfile, 'mkstemp', side_effect=fail_candidate):
+            with self.assertRaisesRegex(OSError, 'candidate creation failed'):
+                self.app.build_archive(self.system, out, run=run, store_dir=self.root / 'nix/store')
+        run.assert_not_called()
+        self.assertEqual(list(self.boot_kernels.iterdir()), [])
+
     def test_failed_firmware_reuses_only_a_verified_prefix(self):
         fw_bytes = make_fake_fw_archive(b'verified-fw-prefix')
         out = self.boot_kernels / (self.system.name + '-secrets')
@@ -348,6 +398,20 @@ class InitrdAppenderTests(unittest.TestCase):
         with self.assertRaises(self.app.AppendError):
             self.app.verified_firmware_prefix(out, self.receipts / f'{self.system.name}.json')
 
+        # A FIFO substituted after the directory scan must be refused without blocking on open.
+        out.unlink()
+        os.mkfifo(out)
+        real_open = os.open
+
+        def checked_open(path, flags):
+            if path == out:
+                self.assertTrue(flags & os.O_NONBLOCK)
+            return real_open(path, flags)
+
+        with mock.patch.object(os, 'open', side_effect=checked_open):
+            with self.assertRaisesRegex(self.app.AppendError, 'published archive size mismatch'):
+                self.app.verified_firmware_prefix(out, self.receipts / f'{self.system.name}.json')
+
     def test_refresh_replaces_only_the_palette_tail(self):
         fw_bytes = make_fake_fw_archive(b'stable-fw-bytes')
         out = self.boot_kernels / (self.system.name + '-secrets')
@@ -383,13 +447,7 @@ class InitrdAppenderTests(unittest.TestCase):
         self.assertEqual(legacy.read_bytes(), legacy_bytes)
 
     def test_wros_boot_ok_clears_grubenv_and_records_booted_generation_safely(self):
-        import importlib.machinery
-        import importlib.util
-        loader = importlib.machinery.SourceFileLoader('wros_boot_ok', str(ROOT / 'nixos/scripts/wros-boot-ok'))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        boot_ok = importlib.util.module_from_spec(spec)
-        loader.exec_module(boot_ok)
-        boot_ok.TRUSTED_UID = __import__('os').geteuid()
+        boot_ok = load_boot_ok()
 
         grub_dir = self.root / 'boot/grub'
         state_dir = self.root / 'var/lib/wros'
@@ -435,6 +493,63 @@ class InitrdAppenderTests(unittest.TestCase):
                 state_dir=state_dir, booted_system=booted_link, current_system=booted_link,
             )
         self.assertEqual(history.read_bytes(), before)
+
+    def test_wros_boot_ok_refuses_untrusted_grub_paths_before_running_grub_editenv(self):
+        boot_ok = load_boot_ok()
+        grub_dir = self.root / 'boot/grub'
+        grub_dir.mkdir()
+        grubenv = grub_dir / 'grubenv'
+        grubenv.touch()
+        run = mock.Mock()
+
+        for directory_mode, file_mode, error in (
+            (0o775, 0o600, 'untrusted GRUB directory'),
+            (0o755, 0o602, 'untrusted grubenv'),
+        ):
+            with self.subTest(directory_mode=directory_mode, file_mode=file_mode):
+                grub_dir.chmod(directory_mode)
+                grubenv.chmod(file_mode)
+                with self.assertRaisesRegex(RuntimeError, error):
+                    boot_ok.clear_boot_pending(grub_dir=grub_dir, run=run)
+
+        with mock.patch.object(boot_ok, 'TRUSTED_UID', os.geteuid() + 1):
+            with self.assertRaisesRegex(RuntimeError, 'untrusted GRUB directory'):
+                boot_ok.clear_boot_pending(grub_dir=grub_dir, run=run)
+
+        wrong_owner = mock.Mock(st_mode=stat.S_IFREG | 0o600, st_uid=os.geteuid() + 1)
+        with mock.patch.object(os, 'lstat', return_value=wrong_owner):
+            with self.assertRaisesRegex(RuntimeError, 'untrusted grubenv'):
+                boot_ok.clear_boot_pending(grub_dir=grub_dir, run=run)
+        run.assert_not_called()
+
+    def test_wros_boot_ok_records_generation_even_when_grub_unset_fails(self):
+        import io
+
+        boot_ok = load_boot_ok()
+        grub_dir = self.root / 'boot/grub'
+        grub_dir.mkdir()
+        (grub_dir / 'grubenv').write_text('# GRUB Environment Block\n', encoding='utf-8')
+        booted_link = self.root / 'booted-system'
+        booted_link.symlink_to(self.system)
+        state_dir = self.root / 'var/lib/wros'
+
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, '', 'unset error'))
+        clear_pending = boot_ok.clear_boot_pending
+        record_generation = boot_ok.record_booted_generation
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(boot_ok, 'clear_boot_pending',
+                              side_effect=lambda: clear_pending(grub_dir=grub_dir, run=run)),
+            mock.patch.object(boot_ok, 'record_booted_generation',
+                              side_effect=lambda: record_generation(state_dir=state_dir, booted_system=booted_link)),
+            mock.patch('sys.stderr', stderr),
+        ):
+            self.assertEqual(boot_ok.main(), 1)
+
+        self.assertEqual(run.call_args.args[0][-2:], ['unset', 'wros_boot_pending'])
+        self.assertIn('grub-editenv unset failed: unset error', stderr.getvalue())
+        self.assertEqual((state_dir / 'booted-generations').read_text(encoding='utf-8'),
+                         self.system.name + '\n')
 
     def test_never_booted_older_generation_skips_only_when_explicitly_failed_and_no_published_archive(self):
         import io

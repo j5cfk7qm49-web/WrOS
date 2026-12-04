@@ -36,6 +36,8 @@ def clear_boot_pending(*, grub_dir=GRUB_DIR, grub_editenv=GRUB_EDITENV, run=subp
     # Pin and validate the GRUB directory and grubenv entry before invoking grub-editenv.
     dir_fd = os.open(grub_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
+        if not _trusted(os.fstat(dir_fd), stat.S_ISDIR):
+            raise RuntimeError(f'untrusted GRUB directory: {grub_dir}')
         grubenv = grub_dir / 'grubenv'
         needs_create = False
         try:
@@ -43,8 +45,8 @@ def clear_boot_pending(*, grub_dir=GRUB_DIR, grub_editenv=GRUB_EDITENV, run=subp
         except FileNotFoundError:
             needs_create = True
         else:
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-                raise RuntimeError(f'refusing non-regular grubenv: {grubenv}')
+            if not _trusted(info, stat.S_ISREG):
+                raise RuntimeError(f'untrusted grubenv: {grubenv}')
             if info.st_size == 0:
                 needs_create = True
         if needs_create:
@@ -151,16 +153,17 @@ def record_booted_generation(*, state_dir=STATE_DIR, booted_file=None,
 
 
 def main():
+    status = 0
     try:
         clear_boot_pending()
     except (OSError, RuntimeError) as exc:
         print(f'wros-boot-ok: {exc}', file=sys.stderr)
-        return 1
+        status = 1
     try:
         record_booted_generation()
     except OSError as exc:
         print(f'wros-boot-ok: warning: could not record booted generation: {exc}', file=sys.stderr)
-    return 0
+    return status
 
 
 if __name__ == '__main__':

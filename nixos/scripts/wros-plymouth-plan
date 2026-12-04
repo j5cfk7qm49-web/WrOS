@@ -91,6 +91,8 @@ J_CR=$(printf '\r')
 J_TAB=$(printf '\t')
 J_NL='
 '
+# read_bounded_regular has already rejected NUL.
+J_CONTROL=$(printf '\001-\037')
 
 j_skip_ws() {
     while :; do
@@ -113,16 +115,17 @@ j_parse_string() {
         *) J_OK=0; return 1 ;;
     esac
     while [ -n "$J_BUF" ]; do
-        _ch=$(printf '%.1s' "$J_BUF")
-        J_BUF=${J_BUF#"$_ch"}
+        # Command substitution would strip a newline and leave the parser stalled.
+        _ch=${J_BUF%"${J_BUF#?}"}
+        J_BUF=${J_BUF#?}
         case "$_ch" in
             '"')
                 return 0
                 ;;
             '\')
                 [ -n "$J_BUF" ] || { J_OK=0; return 1; }
-                _esc=$(printf '%.1s' "$J_BUF")
-                J_BUF=${J_BUF#"$_esc"}
+                _esc=${J_BUF%"${J_BUF#?}"}
+                J_BUF=${J_BUF#?}
                 case "$_esc" in
                     '"'|'\'|'/'|b|f|n|r|t)
                         J_STR="${J_STR}\\${_esc}"
@@ -142,7 +145,7 @@ j_parse_string() {
                         J_OK=0; return 1 ;;
                 esac
                 ;;
-            "$J_NL"|"$J_TAB"|"$J_CR")
+            [$J_CONTROL])
                 # Unescaped control characters are invalid in JSON strings.
                 J_OK=0; return 1
                 ;;
@@ -225,8 +228,7 @@ j_parse_number() {
 }
 
 j_parse_value() {
-    _depth=$1
-    if [ "$_depth" -gt 16 ]; then
+    if [ "$1" -gt 16 ]; then
         J_OK=0; return 1
     fi
     j_skip_ws
@@ -237,12 +239,12 @@ j_parse_value() {
             J_VAL_STR=$J_STR
             ;;
         '{'*)
+            j_parse_object $(($1 + 1)) || return 1
             J_VAL_IS_STR=0
-            j_parse_object $((_depth + 1)) || return 1
             ;;
         '['*)
+            j_parse_array $(($1 + 1)) || return 1
             J_VAL_IS_STR=0
-            j_parse_array $((_depth + 1)) || return 1
             ;;
         true*)
             J_VAL_IS_STR=0
@@ -268,14 +270,13 @@ j_parse_value() {
 }
 
 j_parse_array() {
-    _adepth=$1
     J_BUF=${J_BUF#'['}
     j_skip_ws
     case "$J_BUF" in
         ']'*) J_BUF=${J_BUF#']'}; return 0 ;;
     esac
     while :; do
-        j_parse_value "$_adepth" || return 1
+        j_parse_value "$1" || return 1
         j_skip_ws
         case "$J_BUF" in
             ','*)
@@ -293,7 +294,6 @@ j_parse_array() {
 }
 
 j_parse_object() {
-    _odepth=$1
     J_BUF=${J_BUF#'{'}
     j_skip_ws
     case "$J_BUF" in
@@ -302,14 +302,15 @@ j_parse_object() {
     while :; do
         j_skip_ws
         j_parse_string || return 1
-        _okey=$J_STR
+        # Function arguments preserve this object's depth and key across recursion.
+        set -- "$1" "$J_STR"
         j_skip_ws
         case "$J_BUF" in
             ':'*) J_BUF=${J_BUF#':'} ;;
             *) J_OK=0; return 1 ;;
         esac
-        j_parse_value "$_odepth" || return 1
-        if [ "$_odepth" -eq 1 ] && [ "$_okey" = "layout" ] && [ "$J_VAL_IS_STR" -eq 1 ]; then
+        j_parse_value "$1" || return 1
+        if [ "$1" -eq 1 ] && [ "$2" = "layout" ] && [ "$J_VAL_IS_STR" -eq 1 ]; then
             case "$J_VAL_STR" in
                 qwerty|colemak|colemak-dh-ansi|colemak-dh-iso)
                     J_LAYOUT=$J_VAL_STR ;;
@@ -640,8 +641,8 @@ render_template() {
                 replace_all "$REPLACED" '@TILE_S_B@' "$TILE_S_B"
                 ;;
         esac
-        printf '%s\n' "$REPLACED"
-    done < "$TEMPLATE_PATH" > "$TMP_FILE"
+        printf '%s\n' "$REPLACED" || return 1
+    done < "$TEMPLATE_PATH" > "$TMP_FILE" || return 1
     mv -f "$TMP_FILE" "$OUTPUT_SCRIPT"
     TMP_FILE=
 }
@@ -651,11 +652,12 @@ read_palette
 read_tiles
 check_use_plymouth
 
-if [ -n "$TEMPLATE_PATH" ] && [ -n "$OUTPUT_SCRIPT" ]; then
-    render_template
-fi
-
 printf '{"layout": "%s", "palette": {"accent": "%s", "border": "%s", "dim": "%s", "text": "%s", "warning": "%s"}, "tiles": {"w": "%s", "r": "%s", "o": "%s", "s": "%s"}, "use_plymouth": %s, "xkb_variant": "%s"}\n' \
     "$LAYOUT" "$PAL_ACCENT" "$PAL_BORDER" "$PAL_DIM" "$PAL_TEXT" "$PAL_WARNING" \
     "$TILE_W" "$TILE_R" "$TILE_O" "$TILE_S" \
     "$USE_PLYMOUTH" "$XKB_VARIANT"
+
+# A theme error must leave the validated layout and text-unlock choice on stdout.
+if [ -n "$TEMPLATE_PATH" ] && [ -n "$OUTPUT_SCRIPT" ]; then
+    render_template
+fi
