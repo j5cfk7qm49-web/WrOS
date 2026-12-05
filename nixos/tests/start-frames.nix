@@ -16,8 +16,23 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 1024;
   };
 
+  nodes.plymouth = { ... }: {
+    imports = [ ../modules/plymouth.nix ];
+    _module.args = { wrosRoot = ../..; wrosPkgs = wrosPackages; };
+    wros.boot.plymouth.enable = true;
+    boot.initrd.systemd.enable = true;
+    boot.initrd.kernelModules = [ "bochs" ];
+    boot.kernelParams = [ "plymouth.ignore-serial-consoles" "plymouth.force-scale=1" ];
+    systemd.services."getty@tty1".enable = false;
+    systemd.services."autovt@tty1".enable = false;
+    virtualisation.memorySize = 1024;
+  };
+
   testScript = ''
     import hashlib, os, time
+    from pathlib import Path
+
+    ${builtins.readFile ./start-frame.py}
 
     def frame(name):
         path = os.path.join(machine.out_dir, f"{name}.ppm")
@@ -139,5 +154,50 @@ pkgs.testers.runNixOSTest {
         assert text_mode[-1][1] == g[1] and cleared[-1][1] == g[1], "the start screen did not come back"
 
     print(machine.succeed("journalctl -b --no-pager -o short-monotonic -u a -u c -u d -u e -u f | tail -30"))
+
+    with subtest("Four bars fill only at their events, with movement confined to the active bar"):
+        # Restart just the splash on a running guest, so the test can hold each
+        # phase long enough to inspect it. boot-unlock-login uses real LUKS.
+        plymouth.wait_for_unit("multi-user.target")
+        plymouth.wait_until_fails("plymouth --ping")
+        plymouth.succeed("chvt 1")
+        plymouth.succeed(
+            "plymouthd --mode=boot --tty=/dev/tty1 "
+            "--kernel-command-line='splash plymouth.ignore-serial-consoles plymouth.force-scale=1'"
+        )
+        plymouth.succeed("plymouth show-splash")
+        plymouth.succeed("systemd-run --quiet --unit=fake-unlock plymouth ask-for-password >/dev/null")
+
+        def check_bars(name, done, *, waiting=False):
+            shot = Path(plymouth.out_dir) / f"{name}.ppm"
+            positions = set()
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                plymouth.send_monitor_command(f"screendump {shot}")
+                mark = start_mark(shot.read_bytes())
+                if is_start_step(mark, done, waiting=waiting):
+                    if waiting or done == 4:
+                        return mark
+                    positions.add(mark[1][done])
+                    if len(positions) == 2:
+                        return mark
+                time.sleep(0.13)
+            raise AssertionError((name, mark, positions))
+
+        prompt = check_bars("four-bars-prompt", 0, waiting=True)
+        time.sleep(0.5)
+        assert check_bars("four-bars-still", 0, waiting=True) == prompt
+        plymouth.send_key("ret")
+        plymouth.wait_until_fails("systemctl is-active --quiet fake-unlock.service")
+        check_bars("four-bars-checking", 0)
+        plymouth.succeed("plymouth update --status=wros-disk-unlocked")
+        check_bars("four-bars-disk", 1)
+        plymouth.succeed("plymouth update-root-fs --new-root-dir=/")
+        check_bars("four-bars-root", 2)
+        plymouth.succeed("plymouth update --status=wros-local-filesystems-ready")
+        check_bars("four-bars-system", 3)
+        plymouth.succeed("plymouth update --status=wros-opening-sign-in")
+        check_bars("four-bars-sign-in", 4)
+        plymouth.succeed("plymouth quit")
   '';
 }

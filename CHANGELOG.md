@@ -7,6 +7,17 @@
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- The graphical start screen shows four bars beneath W r O S. A short block
+  moves in the step under way. All four bars are full when WrOS opens sign-in
+  (#194).
+
+**Please check on your laptop**
+
+- Cold-start with Colemak. Try a wrong disk passphrase first and check that
+  the bars are empty again at the prompt. Enter the right passphrase and look
+  for the moving block and four full bars at **Opening sign-in**.
+- On another start, press Esc at the disk prompt and unlock in plain text.
+  Also try **WrOS (text start)** from the boot menu.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 

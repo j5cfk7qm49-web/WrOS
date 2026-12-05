@@ -8,11 +8,11 @@ WrOS shows the start screen while it opens. On an installed laptop, enter your
 disk password there. Press Esc at that prompt for the plain text prompt. You
 can also choose **WrOS (text start)** in the boot menu.
 
-The start screen shows the W r O S tiles in your theme's colours. A tile fills
-as each step finishes: W once the disk is unlocked, r once it's open, O once
-WrOS has started. The short bar under a tile fills while its step runs. The
-sign-in screen shows your logo with W, r and O filled. S is the last step, your
-first page, where the same tiles wait at the top left of the desk.
+The start screen shows the W r O S tiles and four bars in your theme's colours.
+The bars stay still while you enter your disk password. A short block moves
+under the step under way. W fills when the disk unlocks, r when WrOS opens it,
+and O when the filesystems are ready. S fills just before sign-in opens. The
+same tiles wait at the top left of the writing desk.
 
 At sign-in, use your local account password. Choose **Console session** for
 one sign-in at the text desk. WrOS opens the console desk if the graphical

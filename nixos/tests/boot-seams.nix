@@ -23,6 +23,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = { nodes, ... }: ''
     ${encryptedDisk.pythonPreamble}
+    ${builtins.readFile ./start-frame.py}
     import base64, hashlib, os, struct, threading, zlib
 
     BLACK = 0.0005  # share of sampled pixels lit: below this a frame is black
@@ -40,8 +41,7 @@ pkgs.testers.runNixOSTest {
                       + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
 
     ACCENT = (0xd6, 0xad, 0x60)
-    # The start-up mark (#178) draws W r O S in Grimoire's four tile colours, not the accent.
-    MARK = [ACCENT, (0x4a, 0x76, 0xf8), (0x4a, 0xf8, 0x63), (0xf8, 0xba, 0x4a), (0xf8, 0x4a, 0x84)]
+    MARK = (ACCENT, *INKS)
     boxes = {}
     files = {}  # picture -> its PNG
 
@@ -60,9 +60,9 @@ pkgs.testers.runNixOSTest {
                         xs.append(x)
                         ys.append(y)
                         break
-        # GRUB can show the single-colour logo. The tiled mark needs substantial samples from
-        # multiple colours so green console text alone cannot stand in for the sign-in screen.
-        if counts[0] >= 40 or sum(count >= 10 for count in counts[1:]) >= 2:
+        # GRUB and the native unlock use the accent. Recognize the four tile
+        # colours at sign-in whether the tiles have coloured centres or outlines.
+        if counts[0] >= 40 or min(counts[1:]) >= 10:
             return min(xs), min(ys), max(xs), max(ys)
         return None
 
@@ -155,7 +155,7 @@ pkgs.testers.runNixOSTest {
         installed.send_chars("writer-disk-passphrase")
         time.sleep(2)
         text = installed.get_screen_text()
-        assert "seams" not in text.lower(), f"the typed password is shown: {text!r}"
+        assert "writer-disk-passphrase" not in text.lower(), f"the typed password is shown: {text!r}"
         installed.send_key("ret")
         wait_for_greeter(installed)
 
@@ -193,8 +193,9 @@ pkgs.testers.runNixOSTest {
         # has to take the display back, and no frame after Enter is the console's text.
         notes = installed.succeed("journalctl -k -b --no-pager | grep 'progress screen (system) ended'")
         assert "taken back from the console 0 times" in notes, notes
-        # A bright frame is the console's text unless it shows WrOS's mark (the sign-in screen's
-        # logo has its W, r and O boxes filled in the tile colours, #178).
+        counts = sign_in_mark(open(scratch, "rb").read())
+        assert min(counts) >= 10, f"four tile colours missing at native sign-in: {counts}"
+        # A bright frame is the console's text unless it shows WrOS's mark.
         console = [moment - after[0][0] for moment, lit, digest in after if lit >= 0.045 and not boxes.get(digest)]
         # Every distinct picture from the unlock screen to sign-in, for review (#178's start-up mark).
         for d in dict.fromkeys([unlock_screen] + [digest for _, _, digest in after]):

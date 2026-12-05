@@ -1,6 +1,7 @@
 """The Ratatui disk password in the boot image (docs/RATATUI_BOOT.md): the askpass
 wrapper always ends at Debian's prompt unless wros-boot gave a password, and the
 hook never breaks the boot image."""
+import gzip
 import os
 from pathlib import Path
 import shutil
@@ -458,10 +459,20 @@ class PlymouthPlanTests(unittest.TestCase):
         for tile in 'WROS':
             for channel in 'RGB':
                 self.assertIn(f'@TILE_{tile}_{channel}@', script)
-        for words in ('Unlock the disk', 'Opening the disk', 'Starting WrOS'):
+        for words in ('Unlock the disk', 'Opening the disk', 'Starting WrOS', 'Opening sign-in'):
             self.assertIn(f'"{words}"', script)
-        for hook in ('SetBootProgressFunction', 'SetRootMountedFunction', 'SetDisplayPasswordFunction'):
+        for hook in ('SetRefreshFunction', 'SetRootMountedFunction', 'SetUpdateStatusFunction',
+                     'SetDisplayPasswordFunction'):
             self.assertIn(f'Plymouth.{hook}(', script)
+
+    def test_the_start_up_tiles_use_the_writing_desk_letter_pixels(self):
+        script = (ROOT / 'nixos/plymouth/wros.script.in').read_text(encoding='utf-8')
+        with gzip.open(ROOT / 'assets/fonts/unifont-18.0.01.hex.gz', 'rt', encoding='ascii') as font:
+            glyphs = dict(line.strip().split(':') for line in font)
+        for i, letter in enumerate('WrOS'):
+            rows = bytes.fromhex(glyphs[f'{ord(letter):04X}'])[3:15]
+            bits = ''.join(f'{row:08b}' for row in rows).translate(str.maketrans('01', '.#'))
+            self.assertIn(f'letter[{i}] = "{bits}";', script)
 
     def test_text_choice_bypasses_plymouth_even_with_a_palette(self):
         with tempfile.TemporaryDirectory(prefix='wros-plymouth-text-') as tmp:
