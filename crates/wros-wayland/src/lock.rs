@@ -428,10 +428,14 @@ impl<I: LockInput + 'static> LockPresenter<I> {
         self.state.completed_sync
     }
 
+    pub fn can_unlock(&self) -> bool {
+        self.state.phase == Phase::Locked && self.state.accepting_input && self.state.focused_form()
+    }
+
     /// The caller must have a current PAM success. The compositor acknowledgement, focused
     /// committed form and input gate must still be current at the point of the request.
     pub fn unlock_after_authentication(&mut self) -> io::Result<()> {
-        if self.state.phase != Phase::Locked || !self.state.focused_form() {
+        if !self.can_unlock() {
             return Err(io::Error::other("lock no longer ready to unlock"));
         }
         let lock = self

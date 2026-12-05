@@ -331,6 +331,7 @@ fn an_oversized_hotplug_keeps_the_focused_form_and_can_later_fit_at_scale_one() 
 #[test]
 fn pending_lock_cannot_unlock_and_success_requires_its_own_sync() {
     let mut f = Fixture::new();
+    f.client.set_accepting_input(true);
     f.event(f.role, 0, &[11, 640, 480]);
     f.event(f.keyboard, 1, &[1, f.surface, 0]); // enter with no held keys
     f.dispatch();
@@ -346,9 +347,16 @@ fn pending_lock_cannot_unlock_and_success_requires_its_own_sync() {
     assert!(f.client.unlock_after_authentication().is_err());
     f.event(f.keyboard, 1, &[3, f.surface, 0]);
     f.dispatch();
+    f.client.set_accepting_input(false);
+    assert!(f.client.unlock_after_authentication().is_err());
+    assert_eq!(f.client.phase(), Phase::Locked);
+    f.client.set_accepting_input(true);
+    f.client.sync(10);
     f.client.unlock_after_authentication().unwrap();
     assert_eq!(f.client.phase(), Phase::Unlocking);
     f.client.flush().unwrap();
+    let heartbeat = f.request();
+    assert_eq!((heartbeat.object, heartbeat.opcode), (1, 0));
     let unlock = f.request();
     assert_eq!((unlock.object, unlock.opcode), (f.lock, 2));
     for _ in 0..5 {
@@ -356,6 +364,10 @@ fn pending_lock_cannot_unlock_and_success_requires_its_own_sync() {
     } // Roles, surface and SHM retirement.
     let sync = f.request();
     assert_eq!((sync.object, sync.opcode), (1, 0));
+    f.event(heartbeat.arg(0), 0, &[1]);
+    f.dispatch();
+    assert_eq!(f.client.completed_sync(), 10);
+    assert_eq!(f.client.phase(), Phase::Unlocking);
     f.event(sync.arg(0), 0, &[1]);
     f.dispatch();
     assert_eq!(f.client.phase(), Phase::Unlocked);
@@ -388,6 +400,7 @@ fn disconnect_after_unlock_request_cannot_report_round_trip_success() {
     f.dispatch();
     assert_eq!(f.paint(), 1);
     f.requests_for_first_frame(11, 640, 480);
+    f.client.set_accepting_input(true);
     f.client.unlock_after_authentication().unwrap();
     f.client.flush().unwrap();
     drop(f.wire);

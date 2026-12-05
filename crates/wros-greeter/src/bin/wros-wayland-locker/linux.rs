@@ -211,6 +211,14 @@ impl Locker {
         Ok(())
     }
 
+    fn dispatch(&mut self) -> io::Result<()> {
+        self.presenter.dispatch().inspect_err(|error| {
+            if error.kind() == io::ErrorKind::BrokenPipe {
+                let _ = self.control.write_all(b"D");
+            }
+        })
+    }
+
     fn sleep_challenge(&mut self) -> io::Result<()> {
         if let Some(mut challenge) = self.challenge.take() {
             if challenge.expired() {
@@ -263,14 +271,16 @@ impl Locker {
                 return Ok(());
             }
             self.attempt = None;
-            self.presenter.input().checking = false;
             self.presenter.input().dirty = true;
             match result {
                 Verdict::Accepted => {
                     self.refresh_sleep()?;
+                    // Focus and layout can change while the logind call is in flight.
+                    self.dispatch()?;
                     if !self.logind.preparing()
                         && self.resume_sync.is_none()
                         && !self.presenter.input().invalidated
+                        && self.presenter.can_unlock()
                     {
                         self.control.write_all(b"B")?;
                         self.presenter.unlock_after_authentication()?;
@@ -282,6 +292,7 @@ impl Locker {
                 }
                 Verdict::Canceled | Verdict::Checking => {}
             }
+            self.presenter.input().checking = false;
             return Ok(());
         }
         if self.presenter.input().submit {
@@ -351,12 +362,7 @@ impl Locker {
             }
             self.presenter
                 .set_accepting_input(!self.logind.preparing() && self.resume_sync.is_none());
-            if let Err(error) = self.presenter.dispatch() {
-                if error.kind() == io::ErrorKind::BrokenPipe {
-                    let _ = self.control.write_all(b"D");
-                }
-                return Err(error);
-            }
+            self.dispatch()?;
             match self.presenter.phase() {
                 Phase::Failed => {
                     return Err(io::Error::other("compositor refused or ended the lock"));

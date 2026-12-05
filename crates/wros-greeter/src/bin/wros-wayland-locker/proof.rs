@@ -140,6 +140,32 @@ impl Challenge {
     }
 
     pub fn confirm(mut self) {
-        let _ = self.stream.write_all(&self.nonce);
+        if !self.expired() {
+            let _ = self.stream.write_all(&self.nonce);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn a_challenge_that_expires_after_reading_its_nonce_cannot_confirm() {
+        let (stream, mut guard) = UnixStream::pair().unwrap();
+        let nonce = [7; 32];
+        guard.write_all(&nonce).unwrap();
+        let mut challenge = Challenge {
+            stream,
+            nonce: [0; 32],
+            received: 0,
+            deadline: Instant::now() + Duration::from_secs(1),
+            sync: None,
+        };
+        assert!(challenge.read_nonce().unwrap());
+        challenge.deadline = Instant::now();
+        challenge.confirm();
+        assert_eq!(guard.read(&mut [0]).unwrap(), 0);
     }
 }
