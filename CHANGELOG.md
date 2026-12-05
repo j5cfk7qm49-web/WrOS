@@ -10,6 +10,13 @@
 - Sign-in shows the W r O S tiles as a light row of outlines in your theme's colours (#193).
 - Works Cited replaces repeated authors with three dashes and sorts entries by
   locale, as MLA 9 does.
+- Grammar checks catch more, with fewer false alarms. Rules you switched off
+  stay off. Live grammar checks ask for permission again after this update.
+
+**Please check on your laptop**
+
+- In each project where you used live grammar checks, open **Tools › Writing
+  checks…**, press `l`, and press `y` to turn them back on.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
