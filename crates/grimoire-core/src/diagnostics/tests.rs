@@ -618,9 +618,9 @@ fn locked_runtime_matches_the_explicit_model_consent_contract() {
     let lock: toml::Value = toml::from_str(include_str!("../../../../Cargo.lock")).unwrap();
     let packages = lock["package"].as_array().unwrap();
     for (name, version) in [
-        ("harper-core", "2.13.0"),
-        ("harper-brill", "2.13.0"),
-        ("harper-pos-utils", "2.13.0"),
+        ("harper-core", "3.2.0"),
+        ("harper-brill", "3.2.0"),
+        ("harper-pos-utils", "3.2.0"),
     ] {
         assert!(packages.iter().any(|p| p["name"].as_str() == Some(name) && p["version"].as_str() == Some(version)), "update consent contract after reviewing {name} runtime");
     }
@@ -665,4 +665,138 @@ fn third_and_fourth_document_evict_stale_owners_with_a_bounded_queue() {
     );
     assert_eq!(worker.stats().submitted, 4);
     assert_eq!(worker.stats().discarded, 1);
+}
+
+#[test]
+fn harper_2_13_muted_rules_carry_over_and_preserve_rollback_records() {
+    let raw = "I have a apple in my bag.\n";
+    let source = Snapshot::new(
+        Path::new("chapters/01.md"),
+        SourceUnit::MarkdownFile,
+        SourceRole::Manuscript,
+        1,
+        raw,
+    )
+    .unwrap();
+    let old_ana = RuleKey {
+        engine: "harper-core".into(),
+        version: harper::HARPER_PREVIOUS_VERSION.into(),
+        rule: "AnA".into(),
+    };
+    let old_renamed = RuleKey {
+        engine: "harper-core".into(),
+        version: harper::HARPER_PREVIOUS_VERSION.into(),
+        rule: "NobelPeacePrize".into(),
+    };
+    let old_removed = RuleKey {
+        engine: "harper-core".into(),
+        version: harper::HARPER_PREVIOUS_VERSION.into(),
+        rule: "RemovedRuleFromOldVersion".into(),
+    };
+
+    // Mapping: same name kept, renamed rule mapped to 3.2.0 name.
+    assert_eq!(harper::active_harper_rule(&old_ana), Some("AnA"));
+    assert_eq!(harper::active_harper_rule(&old_renamed), Some("NobelNoble"));
+    assert_eq!(
+        harper::active_harper_rule(&old_removed),
+        Some("RemovedRuleFromOldVersion")
+    );
+    let curated = harper_core::linting::LintGroup::new_curated(
+        harper_core::spell::FstDictionary::curated(),
+        harper_core::Dialect::American,
+    );
+    assert!(curated.config.has_rule("AnA"));
+    assert!(curated.config.has_rule("NobelNoble"));
+    assert!(!curated.config.has_rule("NobelPeacePrize"));
+    assert!(!curated.config.has_rule("RemovedRuleFromOldVersion"));
+
+    // A project with 2.13.0 muted rules stays muted on 3.2.0 without rewriting disk records,
+    // and removed rules are dropped quietly.
+    let root = fixture("harper-carryover");
+    let mut store = NovelPreferences::load(&root).unwrap();
+    store
+        .update(|p| {
+            p.options.disabled_rules.insert(old_ana.clone());
+            p.options.disabled_rules.insert(old_renamed.clone());
+            p.options.disabled_rules.insert(old_removed.clone());
+            Ok(())
+        })
+        .unwrap();
+
+    let loaded = NovelPreferences::load(&root).unwrap();
+    let mut engine = HarperEngine::default();
+    let report = engine.analyze(source, loaded.value.options.clone());
+    assert_eq!(report.status, ReportStatus::Complete);
+    assert!(
+        report.findings.iter().all(|d| d.rule.rule != "AnA"),
+        "2.13.0 AnA mute must stay muted on 3.2.0: {:?}",
+        report.findings
+    );
+
+    // Muting a new rule on 3.2.0 stores the 3.2.0 key beside the unchanged 2.13.0 keys
+    // so rolling back to rc35 still reads its 2.13.0 records intact.
+    let new_mute = RuleKey::harper("RepeatedWords");
+    let mut store = NovelPreferences::load(&root).unwrap();
+    store
+        .update(|p| {
+            p.options.disabled_rules.insert(new_mute.clone());
+            Ok(())
+        })
+        .unwrap();
+
+    let reopened = NovelPreferences::load(&root).unwrap();
+    assert_eq!(reopened.value.version, 1);
+    assert!(reopened.value.options.disabled_rules.contains(&old_ana));
+    assert!(reopened.value.options.disabled_rules.contains(&old_renamed));
+    assert!(reopened.value.options.disabled_rules.contains(&new_mute));
+    let raw_json = fs::read_to_string(root.join(preferences::NOVEL_FILE)).unwrap();
+    assert!(raw_json.contains("\"2.13.0\""));
+    assert!(raw_json.contains("\"3.2.0\""));
+
+    // Personal (global) muted rules under 2.13.0 also carry over via effective()
+    // and stay intact when a new 3.2.0 personal mute is saved beside them.
+    let home = fixture("harper-carryover-personal");
+    let mut personal = PersonalPreferences::load(&home).unwrap();
+    personal
+        .update(|p| {
+            p.muted_rules.insert(old_ana.clone());
+            p.muted_rules.insert(old_renamed.clone());
+            Ok(())
+        })
+        .unwrap();
+    let effective =
+        NovelPreferences::default().effective(&PersonalPreferences::load(&home).unwrap().value);
+    assert!(
+        engine
+            .analyze(
+                Snapshot::new(
+                    Path::new("chapters/01.md"),
+                    SourceUnit::MarkdownFile,
+                    SourceRole::Manuscript,
+                    2,
+                    raw,
+                )
+                .unwrap(),
+                effective,
+            )
+            .findings
+            .iter()
+            .all(|d| d.rule.rule != "AnA")
+    );
+    PersonalPreferences::load(&home)
+        .unwrap()
+        .update(|p| {
+            p.muted_rules.insert(new_mute.clone());
+            Ok(())
+        })
+        .unwrap();
+    let global_reopened = PersonalPreferences::load(&home).unwrap();
+    assert_eq!(global_reopened.value.version, 1);
+    assert!(global_reopened.value.muted_rules.contains(&old_ana));
+    assert!(global_reopened.value.muted_rules.contains(&old_renamed));
+    assert!(global_reopened.value.muted_rules.contains(&new_mute));
+
+    for dir in [root, home] {
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

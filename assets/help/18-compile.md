@@ -50,8 +50,10 @@ from @ and Add a source**. Project and Commonplace sources remain available offl
 
 Press `p` in Export to check citation keys and paper details before writing Word
 or PDF. MLA export formats the citations and adds Works Cited when the paper
-cites sources. Word uses Times New Roman. Typst embeds Liberation Serif in the
-PDF. The Markdown export preserves written markers such as `[@baron, p. 194]`.
+cites sources. When two entries in a row have the same author, the second uses
+three hyphens (`---.`) in place of the name, as MLA 9 does. Word uses Times New Roman. Typst embeds
+Liberation Serif in the PDF. The Markdown export preserves written markers
+such as `[@baron, p. 194]`.
 
 ## The export dialog
 

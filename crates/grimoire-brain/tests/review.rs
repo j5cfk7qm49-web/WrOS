@@ -208,7 +208,7 @@ fn an_rc25_cache_gets_cards_without_replaying_the_outline() {
     let mut stamp: Vec<u8> = cache
         .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
         .unwrap();
-    assert!(stamp.starts_with(b"paged-outline-v6\0"));
+    assert!(stamp.starts_with(b"paged-outline-v7\0"));
     stamp[b"paged-outline-v".len()] = b'4';
     cache
         .execute("UPDATE view_state SET stamp=?1", [&stamp])
@@ -219,4 +219,141 @@ fn an_rc25_cache_gets_cards_without_replaying_the_outline() {
     let card = store.due_cards(0, None).unwrap().next.unwrap();
     assert_eq!(card.key.node, id);
     assert_eq!(card.answer, "Answer");
+}
+
+#[test]
+fn fsrs7_replay_is_deterministic_and_schedule_json_is_compatible_with_rc35() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Rc35Schedule {
+        due_at: i64,
+        reviews: u32,
+        last: Review,
+        stability: f32,
+        difficulty: f32,
+    }
+
+    let card = CardKey {
+        node: NodeId::Note(op(3, 1)),
+        id: cards_for_text("capital :: Tokyo", &[], op(3, 1))[0].id,
+    };
+    let r1 = Review::capture(card, 4, time("2026-11-01T09:00:00-08:00"), None).unwrap();
+    let s1 = update_schedule(None, &r1).unwrap();
+    let r2 = Review::capture(
+        card,
+        4,
+        DateTime::from_timestamp(s1.due_at, 0)
+            .unwrap()
+            .fixed_offset(),
+        Some(r1.effective_at),
+    )
+    .unwrap();
+    let s2 = update_schedule(Some(s1), &r2).unwrap();
+    let r3 = Review::capture(
+        card,
+        4,
+        DateTime::from_timestamp(s2.due_at, 0)
+            .unwrap()
+            .fixed_offset(),
+        Some(r2.effective_at),
+    )
+    .unwrap();
+    let s3 = update_schedule(Some(s2), &r3).unwrap();
+    let r4 = Review::capture(
+        card,
+        4,
+        DateTime::from_timestamp(s3.due_at, 0)
+            .unwrap()
+            .fixed_offset(),
+        Some(r3.effective_at),
+    )
+    .unwrap();
+    let s4 = update_schedule(Some(s3), &r4).unwrap();
+
+    // Replay determinism: replaying the same review log twice produces identical schedules,
+    // and matches step-by-step incremental scheduling.
+    let log = [
+        (op(10, 1), &r1),
+        (op(11, 1), &r2),
+        (op(12, 1), &r3),
+        (op(13, 1), &r4),
+    ];
+    let first_replay = Schedule::replay(log).unwrap().unwrap();
+    let second_replay = Schedule::replay(log).unwrap().unwrap();
+    assert_eq!(first_replay, second_replay);
+    assert_eq!(first_replay, s4);
+    assert_eq!(first_replay.reviews, 4);
+
+    // rc36 -> rc35: the old rc35 Schedule struct reads JSON written by rc36 without error.
+    let rc36_json = serde_json::to_string(&first_replay).unwrap();
+    assert!(rc36_json.contains("stability_fast"));
+    let read_by_rc35: Rc35Schedule = serde_json::from_str(&rc36_json).unwrap();
+    assert_eq!(read_by_rc35.due_at, first_replay.due_at);
+    assert_eq!(read_by_rc35.reviews, first_replay.reviews);
+    assert_eq!(read_by_rc35.last, r4);
+
+    // rc35 -> rc36: rc36 reads JSON written by the old rc35 shape (without stability_fast).
+    let rc35_json = serde_json::to_string(&read_by_rc35).unwrap();
+    assert!(!rc35_json.contains("stability_fast"));
+    let read_by_rc36: Schedule = serde_json::from_str(&rc35_json).unwrap();
+    assert_eq!(read_by_rc36.due_at, read_by_rc35.due_at);
+    assert_eq!(read_by_rc36.reviews, read_by_rc35.reviews);
+}
+
+#[cfg(feature = "runtime")]
+#[test]
+fn an_rc35_v6_cache_rebuilds_schedules_with_fsrs7_on_open() {
+    use grimoire_brain::bounded_store::PagedBrain;
+    use grimoire_brain::model::Place;
+    use rusqlite::Connection;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let at = time("2026-11-01T09:00:00-08:00");
+    let card_key = {
+        let mut store = PagedBrain::open(tmp.path(), 5).unwrap();
+        store
+            .create_note_with_text(Place::default(), "Mercury :: Hg")
+            .unwrap();
+        let due = store.due_cards(at.timestamp(), None).unwrap();
+        let key = due.next.unwrap().key;
+        store.grade_card(key, 4, at).unwrap();
+        key
+    };
+
+    // Simulate an rc35 cache: stamp starts with paged-outline-v6 and the cached
+    // schedule JSON omits stability_fast and has an old due timestamp.
+    let cache = Connection::open(tmp.path().join("live.sqlite")).unwrap();
+    let mut stamp: Vec<u8> = cache
+        .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
+        .unwrap();
+    assert!(stamp.starts_with(b"paged-outline-v7\0"));
+    stamp[b"paged-outline-v".len()] = b'6';
+    cache
+        .execute("UPDATE view_state SET stamp=?1", [&stamp])
+        .unwrap();
+    let old_due = at.timestamp() + 86_400;
+    let state_json: String = cache
+        .query_row("SELECT state FROM review_schedules", [], |row| row.get(0))
+        .unwrap();
+    let mut obj: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&state_json).unwrap();
+    obj.remove("stability_fast");
+    obj.insert("due_at".into(), serde_json::Value::from(old_due));
+    cache
+        .execute(
+            "UPDATE review_schedules SET due=?1, state=?2",
+            rusqlite::params![old_due, serde_json::to_string(&obj).unwrap()],
+        )
+        .unwrap();
+    drop(cache);
+
+    // Reopening on rc36 detects v6 != v7 and rebuilds schedules from the review log with FSRS-7.
+    let mut reopened = PagedBrain::open(tmp.path(), 5).unwrap();
+    // FSRS-7 first Good interval is ~5 days, so at +1 day the card is NOT due yet.
+    assert_eq!(reopened.due_cards(old_due, None).unwrap().count, 0);
+    // At +6 days, the card is due again.
+    let due_later = reopened
+        .due_cards(at.timestamp() + 6 * 86_400, None)
+        .unwrap();
+    assert_eq!(due_later.count, 1);
+    assert_eq!(due_later.next.unwrap().key, card_key);
 }

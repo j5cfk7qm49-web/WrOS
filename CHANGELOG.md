@@ -7,6 +7,18 @@
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- Sign-in shows the W r O S tiles as a light row of outlines in your theme's colours (#193).
+- Works Cited sorts entries by locale and uses three hyphens (`---.`) for a
+  repeated author, as MLA 9 does.
+- Grammar checks catch more, with fewer false alarms. Rules you switched off
+  stay off. Live grammar checks ask for permission again after this update.
+- Study uses FSRS-7. Due dates may change when you update. If you go back to
+  rc35, it recalculates them from your review history using its scheduler.
+
+**Please check on your laptop**
+
+- In each project where you used live grammar checks, open **Tools › Writing
+  checks…**, press `l`, and press `y` to turn them back on.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
