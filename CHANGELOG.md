@@ -12,6 +12,8 @@
   locale, as MLA 9 does.
 - Grammar checks catch more, with fewer false alarms. Rules you switched off
   stay off. Live grammar checks ask for permission again after this update.
+- Study uses FSRS-7. Due dates may change when you update. If you go back to
+  rc35, it recalculates them from your review history using its scheduler.
 
 **Please check on your laptop**
 

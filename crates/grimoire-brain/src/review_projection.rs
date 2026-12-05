@@ -222,7 +222,9 @@ pub(crate) fn append_event(db: &Connection, id: OpId, event: &Review) -> Result<
         .map(|state| serde_json::from_str(&state))
         .transpose()?;
     insert_event(db, id, &card, event)?;
-    if previous.is_some_and(|schedule| schedule.last.effective_at > event.effective_at) {
+    if previous.is_some_and(|schedule| {
+        schedule.last.effective_at > event.effective_at || schedule.stability_fast.is_none()
+    }) {
         replay_card(db, &card)
     } else {
         save_schedule(db, &card, update_schedule(previous, event)?)
