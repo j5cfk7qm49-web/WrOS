@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 
 #[derive(Default)]
 struct Input {
     clears: usize,
+    keys: Vec<u32>,
 }
 
 impl LockInput for Input {
@@ -13,7 +14,9 @@ impl LockInput for Input {
         self.clears += 1;
     }
     fn keyboard_status(&mut self, _: &str, _: bool) {}
-    fn key(&mut self, _: u32, _: &str, _: Modifiers) {}
+    fn key(&mut self, sym: u32, _: &str, _: Modifiers) {
+        self.keys.push(sym);
+    }
 }
 
 #[derive(Debug)]
@@ -174,6 +177,27 @@ impl Fixture {
 }
 
 #[test]
+fn consecutive_lockers_read_the_keymap_without_moving_the_shared_offset() {
+    let keymap = b"xkb_keymap { xkb_keycodes { include \"evdev+aliases(qwerty)\" }; \
+        xkb_types { include \"complete\" }; xkb_compatibility { include \"complete\" }; \
+        xkb_symbols { include \"pc+us\" }; };\0";
+    // Use the same anonymous descriptor type as the compositor's keymap.
+    let fd = unsafe { libc::memfd_create(c"lock-keymap-test".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0);
+    use std::os::fd::FromRawFd;
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    file.write_all(keymap).unwrap();
+    let mut shared = file.try_clone().unwrap();
+    for _ in 0..2 {
+        let mut f = Fixture::new();
+        f.client.state.load_keymap(&shared, keymap.len());
+        assert!(f.client.state.xkb.layout_status().is_some());
+    }
+    assert_eq!(file.stream_position().unwrap(), keymap.len() as u64);
+    assert_eq!(shared.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
 fn configure_ack_precedes_the_exact_buffer_and_slots_wait_for_release() {
     let mut f = Fixture::new();
     assert_eq!(f.paint(), 0);
@@ -213,6 +237,55 @@ fn configure_ack_precedes_the_exact_buffer_and_slots_wait_for_release() {
     f.global(6, "wl_output", 3);
     f.dispatch();
     assert!(f.client.state.outputs.get(&6).unwrap().surface.is_some());
+}
+
+#[test]
+fn editing_repeats_on_the_seat_schedule_but_enter_and_invalidated_input_do_not() {
+    let mut f = Fixture::new();
+    f.client.set_accepting_input(true);
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.event(f.keyboard, 5, &[20, 400]); // repeat at 20 Hz after 400 ms
+    f.dispatch();
+    assert!(f.client.state.xkb.load_named_layout("us", ""));
+    f.event(f.keyboard, 4, &[2, 0, 0, 0, 0]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_first_frame(11, 640, 480);
+
+    let start = Instant::now();
+    f.event(f.keyboard, 3, &[3, 0, 14, 1]); // Backspace press
+    f.dispatch();
+    let next = f.client.state.held_edit.as_ref().unwrap().next;
+    assert!(next >= start + Duration::from_millis(400));
+    f.client.state.repeat_edit(next - Duration::from_millis(1));
+    assert_eq!(f.client.input().keys, [keysyms::KEY_BackSpace]);
+    f.client.state.repeat_edit(next);
+    assert_eq!(f.client.input().keys, [keysyms::KEY_BackSpace; 2]);
+    assert_eq!(
+        f.client.state.held_edit.as_ref().unwrap().next,
+        next + Duration::from_millis(50)
+    );
+    f.event(f.keyboard, 3, &[4, 0, 14, 0]); // release
+    f.dispatch();
+    assert!(f.client.repeat_timeout().is_none());
+
+    f.event(f.keyboard, 3, &[5, 0, 28, 1]); // Enter
+    f.dispatch();
+    assert_eq!(f.client.input().keys.last(), Some(&keysyms::KEY_Return));
+    assert!(f.client.repeat_timeout().is_none());
+
+    f.event(f.keyboard, 3, &[6, 0, 14, 1]);
+    f.dispatch();
+    assert!(f.client.repeat_timeout().is_some());
+    f.client.set_accepting_input(false);
+    assert!(f.client.repeat_timeout().is_none());
+    f.client.set_accepting_input(true);
+    f.event(f.keyboard, 3, &[7, 0, 14, 1]);
+    f.event(f.keyboard, 2, &[8, f.surface]); // focus lost
+    f.dispatch();
+    assert!(f.client.repeat_timeout().is_none());
 }
 
 #[test]

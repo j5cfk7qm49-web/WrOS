@@ -152,7 +152,8 @@ in **Settings › System › Battery and power**. WrOS saves first. If saving ne
 your attention, finish that and try again. **WrOS · Locked** shows the logo,
 clock and a password box in your theme. The status line shows the active
 keyboard layout and tells you when Caps Lock is on. Type your local account
-password and press Enter to get back to the same place. Esc clears the box.
+password and press Enter to get back to the same place. Esc or Ctrl+U clears
+the box. Hold Backspace or Delete to erase more than one character.
 After a wrong password, wait briefly for the box to be ready and try again.
 
 If the form stops working, your page stays covered while WrOS brings it back.

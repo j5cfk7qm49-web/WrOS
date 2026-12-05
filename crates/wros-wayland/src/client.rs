@@ -331,6 +331,12 @@ impl XkbState {
         Some((group, map.layout_get_name(group).to_owned(), caps))
     }
 
+    pub(crate) fn key_symbol(&self, key: u32) -> Option<(u32, Modifiers)> {
+        let code = xkb::Keycode::new(key.checked_add(8)?);
+        let sym = self.state.as_ref()?.key_get_one_sym(code);
+        Some((sym.raw(), self.modifiers))
+    }
+
     // Keep translated password text in one wiped scratch buffer. The receiver consumes it
     // synchronously while dispatching wl_keyboard, without creating a WindowEvent or String.
     pub(crate) fn with_key_text(&mut self, key: u32, receive: impl FnOnce(u32, &str, Modifiers)) {

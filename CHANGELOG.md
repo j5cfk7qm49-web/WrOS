@@ -11,6 +11,9 @@
   theme. The status line shows the active keyboard layout and Caps Lock.
   WrOS covers newly connected displays while locked. If the form fails three
   times, WrOS returns to sign-in to reopen your saved work (#200).
+- You can lock again in the same writing session and keep typing your password
+  in your chosen layout. Hold Backspace or Delete to erase, or press Esc or
+  Ctrl+U to clear the box.
 - WrOS keeps your writing session open if you ask to lock just as an idle lock
   finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
   before requesting sleep.

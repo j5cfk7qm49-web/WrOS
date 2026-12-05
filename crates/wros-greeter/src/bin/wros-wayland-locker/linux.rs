@@ -372,6 +372,7 @@ impl Locker {
             self.sleep_challenge()?;
             self.progress()?;
             self.authentication(user)?;
+            self.presenter.repeat_edit();
             if self.presenter.requested() && palette.is_none() {
                 // The lock request and initial surface creation are on the wire before theme I/O.
                 self.presenter.flush()?;
@@ -415,6 +416,9 @@ impl Locker {
         } else {
             1000
         };
+        let timeout = self.presenter.repeat_timeout().map_or(timeout, |repeat| {
+            (repeat.as_nanos().div_ceil(1_000_000)).min(timeout as u128) as i32
+        });
         if unsafe { libc::poll(poll.as_mut_ptr(), poll.len() as libc::nfds_t, timeout) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -425,7 +429,7 @@ impl Locker {
     }
 }
 
-fn log(message: &std::ffi::CStr) {
+pub fn log(message: &std::ffi::CStr) {
     unsafe { libc::syslog(libc::LOG_INFO, c"%s".as_ptr(), message.as_ptr()) };
 }
 

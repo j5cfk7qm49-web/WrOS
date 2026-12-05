@@ -2,8 +2,9 @@
 
 `Ctrl` can be `Cmd` wherever your terminal sends it.
 
-On the WrOS lock screen, `Enter` checks your password and `Esc` clears the box.
-Use the arrow keys, `Home`, `End`, `Backspace` or `Delete` to edit your entry.
+On the WrOS lock screen, `Enter` checks your password. `Esc` or `Ctrl+U` clears the box.
+Use `Left`, `Right`, `Home`, `End`, `Backspace` or `Delete` to edit your entry.
+Hold an editing key to repeat it.
 
 ## Everywhere
 

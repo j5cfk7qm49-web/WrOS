@@ -9,12 +9,12 @@ use ratatui::{Frame, Terminal};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, Read},
+    io,
     os::{
         fd::{AsFd, BorrowedFd},
-        unix::net::UnixStream,
+        unix::{fs::FileExt, net::UnixStream},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
@@ -28,6 +28,7 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_v1 as lock,
 };
 use wros_graphics::Pixels;
+use xkbcommon::xkb::keysyms;
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +59,24 @@ enum Sync {
 struct Configure {
     serial: u32,
     logical: PixelSize,
+}
+
+struct HeldEdit {
+    key: u32,
+    next: Instant,
+}
+
+fn repeats_in_password(sym: u32) -> bool {
+    use keysyms::*;
+    [
+        KEY_BackSpace,
+        KEY_Delete,
+        KEY_Home,
+        KEY_Left,
+        KEY_Right,
+        KEY_End,
+    ]
+    .contains(&sym)
 }
 
 struct LockSurface {
@@ -99,6 +118,8 @@ struct State<I> {
     focus: Option<u32>,
     group: Option<u32>,
     xkb: XkbState,
+    repeat_info: Option<(Duration, Duration)>,
+    held_edit: Option<HeldEdit>,
     input: I,
     accepting_input: bool,
     phase: Phase,
@@ -141,6 +162,7 @@ impl<I: LockInput + 'static> State<I> {
     }
 
     fn clear_entry(&mut self) {
+        self.held_edit = None;
         self.xkb.reset_compose();
         self.input.clear_entry();
     }
@@ -155,6 +177,46 @@ impl<I: LockInput + 'static> State<I> {
         } else {
             self.group = None;
             self.input.keyboard_status("", false);
+        }
+    }
+
+    fn load_keymap(&mut self, file: &File, size: usize) {
+        // Compositor clients can share one open file description, including its offset.
+        let mut bytes = vec![0; size];
+        if file.read_exact_at(&mut bytes, 0).is_ok()
+            && let Some(text) = bytes.strip_suffix(&[0])
+            && let Ok(text) = std::str::from_utf8(text)
+        {
+            self.xkb.load_keymap(text);
+        }
+    }
+
+    fn accepts_keys(&self) -> bool {
+        self.phase == Phase::Locked
+            && self.accepting_input
+            && self.group.is_some()
+            && self.focused_form()
+    }
+
+    fn repeat_edit(&mut self, now: Instant) {
+        if let Some(held) = &mut self.held_edit
+            && now >= held.next
+        {
+            let key = held.key;
+            if self.accepts_keys()
+                && let Some((sym, mods)) = self.xkb.key_symbol(key)
+                && repeats_in_password(sym)
+                && !mods.logo
+                && let Some((interval, _)) = self.repeat_info
+            {
+                self.input.key(sym, "", mods);
+                self.held_edit = Some(HeldEdit {
+                    key,
+                    next: now + interval,
+                });
+            } else {
+                self.held_edit = None;
+            }
         }
     }
 }
@@ -181,6 +243,8 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             focus: None,
             group: None,
             xkb: XkbState::default(),
+            repeat_info: None,
+            held_edit: None,
             input,
             accepting_input: false,
             phase: Phase::Pending,
@@ -208,9 +272,21 @@ impl<I: LockInput + 'static> LockPresenter<I> {
 
     pub fn set_accepting_input(&mut self, accepting: bool) {
         if self.state.accepting_input && !accepting {
+            self.state.held_edit = None;
             self.state.xkb.reset_compose();
         }
         self.state.accepting_input = accepting;
+    }
+
+    pub fn repeat_timeout(&self) -> Option<Duration> {
+        self.state
+            .held_edit
+            .as_ref()
+            .map(|held| held.next.saturating_duration_since(Instant::now()))
+    }
+
+    pub fn repeat_edit(&mut self) {
+        self.state.repeat_edit(Instant::now());
     }
 
     pub fn dispatch(&mut self) -> io::Result<()> {
@@ -606,6 +682,7 @@ impl<I: LockInput + 'static> Dispatch<wl_seat::WlSeat, ()> for State<I> {
                 keyboard.release();
                 state.focus = None;
                 state.clear_entry();
+                state.repeat_info = None;
                 state.xkb.forget_keymap();
                 state.update_layout();
             }
@@ -630,18 +707,7 @@ impl<I: LockInput + 'static> Dispatch<wl_keyboard::WlKeyboard, ()> for State<I> 
                 state.clear_entry();
                 state.xkb.forget_keymap();
                 if format == WEnum::Value(wl_keyboard::KeymapFormat::XkbV1) && size <= 1024 * 1024 {
-                    let mut keymap = Vec::new();
-                    if File::from(fd)
-                        .take(u64::from(size))
-                        .read_to_end(&mut keymap)
-                        .is_ok()
-                        && keymap.len() == size as usize
-                        && let Some(text) = keymap
-                            .strip_suffix(&[0])
-                            .and_then(|data| std::str::from_utf8(data).ok())
-                    {
-                        state.xkb.load_keymap(text);
-                    }
+                    state.load_keymap(&File::from(fd), size as usize);
                 }
                 state.update_layout();
             }
@@ -673,19 +739,42 @@ impl<I: LockInput + 'static> Dispatch<wl_keyboard::WlKeyboard, ()> for State<I> 
                     .update_modifiers(mods_depressed, mods_latched, mods_locked, group);
                 state.update_layout();
             }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state.held_edit = None;
+                state.repeat_info = (rate > 0 && delay >= 0).then(|| {
+                    (
+                        Duration::from_millis((1000 / rate as u64).max(1)),
+                        Duration::from_millis(delay as u64),
+                    )
+                });
+            }
             wl_keyboard::Event::Key {
                 key,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                state: WEnum::Value(key_state),
                 ..
-            } if state.phase == Phase::Locked
-                && state.accepting_input
-                && state.group.is_some()
-                && state.focused_form() =>
-            {
-                state
-                    .xkb
-                    .with_key_text(key, |sym, text, mods| state.input.key(sym, text, mods));
-            }
+            } => match key_state {
+                wl_keyboard::KeyState::Pressed if state.accepts_keys() => {
+                    state.held_edit = None;
+                    state.xkb.with_key_text(key, |sym, text, mods| {
+                        state.input.key(sym, text, mods);
+                        if repeats_in_password(sym)
+                            && !mods.logo
+                            && let Some((_, delay)) = state.repeat_info
+                        {
+                            state.held_edit = Some(HeldEdit {
+                                key,
+                                next: Instant::now() + delay,
+                            });
+                        }
+                    });
+                }
+                wl_keyboard::KeyState::Released
+                    if state.held_edit.as_ref().is_some_and(|held| held.key == key) =>
+                {
+                    state.held_edit = None;
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
