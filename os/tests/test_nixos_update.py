@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -1259,6 +1260,49 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual((Path(result['path']) / archive[1:]).read_bytes(), files[archive])
             self.assertEqual([entry for entry in asked if entry[0] == archive],
                              [(archive, None), (archive, 'bytes=7-')])
+
+    def test_archive_connection_retries_a_transient_error(self):
+        body = b'the whole archive, every byte of it'
+        errors = (socket.gaierror(socket.EAI_AGAIN, 'temporary DNS failure'),
+                  ConnectionRefusedError(), ConnectionResetError(), TimeoutError())
+        for error in errors:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / 'archive'
+                stopped = threading.Event()
+                opener = self.engine.DownloadConnections(stopped)
+                self.addCleanup(opener.close)
+                sock = mock.Mock(spec=socket.socket)
+                sock.makefile.return_value = io.BytesIO(
+                    f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+                with (
+                    mock.patch.object(socket, 'create_connection', side_effect=[error, sock]) as connect,
+                    mock.patch.object(stopped, 'wait', return_value=False) as wait,
+                ):
+                    self.engine.http_stream_to_file(
+                        'http://updates.invalid/archive', dest, len(body),
+                        hashlib.sha256(body).hexdigest(), opener=opener, stopped=stopped)
+                self.assertEqual(dest.read_bytes(), body)
+                self.assertEqual(connect.call_count, 2)
+                wait.assert_called_once_with(self.engine.RETRY_PAUSE)
+
+    def test_archive_connection_stops_after_a_permanent_dns_error(self):
+        error = socket.gaierror(socket.EAI_NONAME, 'host not found')
+        stopped = threading.Event()
+        opener = self.engine.DownloadConnections(stopped)
+        self.addCleanup(opener.close)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(socket, 'create_connection', side_effect=error) as connect,
+            mock.patch.object(stopped, 'wait', return_value=False) as wait,
+        ):
+            dest = Path(tmp) / 'archive'
+            with self.assertRaises(socket.gaierror) as caught:
+                self.engine.http_stream_to_file(
+                    'http://updates.invalid/archive', dest, 1, '0' * 64, opener=opener, stopped=stopped)
+            self.assertIs(caught.exception, error)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            self.assertEqual(connect.call_count, 1)
+            wait.assert_not_called()
 
     def _download_cut_short(self, *, ignore_range):
         body = b'the whole archive, every byte of it'
