@@ -10,6 +10,7 @@ mod archive;
 pub mod chapter;
 pub mod layout;
 pub mod limits;
+pub mod locator;
 pub mod package;
 mod xml;
 
@@ -24,6 +25,7 @@ pub use layout::{
     grapheme_cell_width, reading_measure,
 };
 pub use limits::{EpubError, LimitKind};
+pub use locator::{SuggestedLocator, suggest_locator};
 pub use package::{
     Creator, EpubVersion, ManifestItem, Metadata, NavPoint, Package, PageTarget, SpineItem,
     open_package,

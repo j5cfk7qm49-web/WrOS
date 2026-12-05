@@ -8,7 +8,7 @@ use hayagriva::{
 };
 use std::collections::BTreeMap;
 
-use super::Cite;
+use super::{Cite, CiteLocator};
 use crate::sources::{Record, Sources};
 
 const STYLE: &str = include_str!("../../../../assets/csl/modern-language-association.csl");
@@ -31,6 +31,7 @@ pub fn works_cited_line(record: &Record) -> Result<String> {
         &[vec![Cite {
             key,
             page: None,
+            locator: None,
             suppress_author: false,
         }]],
     )?;
@@ -70,11 +71,20 @@ pub fn render(sources: &Sources, groups: &[Vec<Cite<'_>>]) -> Result<PaperCitati
             group
                 .iter()
                 .map(|cite| {
-                    CitationItem::with_locator(
-                        &records[cite.key],
-                        cite.page
+                    let specific = match &cite.locator {
+                        Some(CiteLocator::Chapter(ch)) => Some(SpecificLocator(
+                            Locator::Chapter,
+                            LocatorPayload::Str(ch.as_str()),
+                        )),
+                        Some(CiteLocator::Page(page)) => Some(SpecificLocator(
+                            Locator::Page,
+                            LocatorPayload::Str(page.as_str()),
+                        )),
+                        None => cite
+                            .page
                             .map(|page| SpecificLocator(Locator::Page, LocatorPayload::Str(page))),
-                    )
+                    };
+                    CitationItem::with_locator(&records[cite.key], specific)
                 })
                 .collect(),
             &style,
@@ -212,6 +222,7 @@ mod tests {
         let cite = Cite {
             key: "gardens",
             page: Some("12"),
+            locator: None,
             suppress_author: false,
         };
         let rendered = render(&sources, &[vec![cite]]).unwrap();
@@ -229,6 +240,7 @@ mod tests {
         let cite = |page| Cite {
             key: "freud",
             page: Some(page),
+            locator: None,
             suppress_author: false,
         };
         let result = render(&sources, &[vec![cite("54, 56")], vec![cite("12–14, 20")]]).unwrap();
@@ -244,16 +256,19 @@ mod tests {
             vec![Cite {
                 key: "baron",
                 page: Some("194"),
+                locator: None,
                 suppress_author: false,
             }],
             vec![Cite {
                 key: "baron",
                 page: Some("194"),
+                locator: None,
                 suppress_author: true,
             }],
             vec![Cite {
                 key: "baron",
                 page: None,
+                locator: None,
                 suppress_author: true,
             }],
         ];
@@ -268,5 +283,55 @@ mod tests {
         );
         assert!(result.works_cited[0].iter().any(|r| r.text == "PMLA"
             && r.formatting.font_style == hayagriva::citationberg::FontStyle::Italic));
+    }
+
+    #[test]
+    fn renders_wros_locator_chapter_literal_page_none_and_rc35_strip_compat() {
+        let sources = Sources::parse(
+            r#"[{"id":"rao2023","type":"book","title":"Along the Estuary",
+                "author":[{"family":"Rao","given":"Mira"}],"publisher":"Harbor Press",
+                "issued":{"date-parts":[[2023]]}}]"#,
+        )
+        .unwrap();
+        let plain = |runs: &[Formatted]| runs.iter().map(|r| r.text.as_str()).collect::<String>();
+
+        let manuscript = r#"A [@rao2023, p. 42], B [@rao2023]%%wros-locator v1 ch. 3%%, C [@rao2023]%%wros-locator v1 page "α′"%%, D [@rao2023]."#;
+
+        // rc36 path: reads wros-locator notes before stripping.
+        let rc36_prepared = super::super::PreparedCitations::from_raw(manuscript);
+        let rc36_groups: Vec<Vec<Cite<'_>>> = rc36_prepared
+            .markers()
+            .into_iter()
+            .map(|m| m.items.unwrap())
+            .collect();
+        let rc36 = render(&sources, &rc36_groups).unwrap();
+        assert_eq!(plain(&rc36.citations[0]), "(Rao 42)");
+        assert_eq!(plain(&rc36.citations[1]), "(Rao, ch. 3)");
+        assert_eq!(plain(&rc36.citations[2]), "(Rao α′)");
+        assert_eq!(plain(&rc36.citations[3]), "(Rao)");
+
+        // rc35 compatibility path: today's ordinary note stripping runs first, dropping the
+        // private note so chapter and literal-page markers degrade cleanly to (Rao) with the
+        // exact same Works Cited entry.
+        let rc35_stripped = crate::notes::strip_notes(manuscript);
+        let rc35_groups: Vec<Vec<Cite<'_>>> = super::super::markers(&rc35_stripped)
+            .into_iter()
+            .map(|m| m.items.unwrap())
+            .collect();
+        let rc35 = render(&sources, &rc35_groups).unwrap();
+        assert_eq!(plain(&rc35.citations[0]), "(Rao 42)");
+        assert_eq!(plain(&rc35.citations[1]), "(Rao)");
+        assert_eq!(plain(&rc35.citations[2]), "(Rao)");
+        assert_eq!(plain(&rc35.citations[3]), "(Rao)");
+        assert_eq!(
+            rc36.works_cited
+                .iter()
+                .map(|r| plain(r))
+                .collect::<Vec<_>>(),
+            rc35.works_cited
+                .iter()
+                .map(|r| plain(r))
+                .collect::<Vec<_>>()
+        );
     }
 }
