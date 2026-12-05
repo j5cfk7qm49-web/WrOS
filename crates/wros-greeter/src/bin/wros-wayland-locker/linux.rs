@@ -165,6 +165,7 @@ impl Attempt {
 
     fn poll(&mut self, now: Instant) -> io::Result<Verdict> {
         if now >= self.deadline {
+            log(c"wros-wayland-locker: PAM worker timed out");
             self.cancel()?;
             return Err(io::Error::new(io::ErrorKind::TimedOut, "PAM timed out"));
         }
@@ -304,7 +305,9 @@ impl Locker {
                 entry.dirty = true;
                 entry.notice = "Checking…";
                 self.attempt = Some(Attempt {
-                    child: pam::start(user, &mut entry.form.password)?,
+                    child: pam::start(user, &mut entry.form.password).inspect_err(|_| {
+                        log(c"wros-wayland-locker: could not start PAM worker");
+                    })?,
                     deadline: Instant::now() + PAM_TIMEOUT,
                     canceled: false,
                 });
@@ -540,7 +543,9 @@ pub fn run() -> io::Result<i32> {
     presenter.flush()?;
     let mut locker = Locker {
         presenter,
-        logind: Logind::connect()?,
+        logind: Logind::connect().inspect_err(|_| {
+            log(c"wros-wayland-locker: could not connect to the system bus or initialize logind");
+        })?,
         control,
         listener: proof::Listener::bind(uid)?,
         challenge: None,

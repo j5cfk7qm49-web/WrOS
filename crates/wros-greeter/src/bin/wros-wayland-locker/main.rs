@@ -13,7 +13,10 @@ mod proof;
 fn main() {
     // Never print panic payloads or errors containing input.
     std::panic::set_hook(Box::new(|_| {}));
-    let code = linux::run().unwrap_or(1);
+    let code = linux::run().unwrap_or_else(|_| {
+        linux::log(c"wros-wayland-locker: initialization failed");
+        1
+    });
     std::process::exit(code);
 }
 

@@ -479,9 +479,15 @@ def wayland_lock_active(proc_root=Path('/proc'), runtime=Path('/run/user'),
 
 def assert_suspend():
     proof = RUN / 'suspend'
-    if not proof.exists() and not proof.is_symlink() and wayland_lock_active():
+    check_wayland = not proof.exists() and not proof.is_symlink()
+    if check_wayland and wayland_lock_active():
         return 0
-    trusted_file(proof)
+    try:
+        trusted_file(proof)
+    except FileNotFoundError:
+        if check_wayland:
+            log_failure('refused', LockRefused('Wayland lock could not be verified'))
+        raise
     parent, locker = map(int, proof.read_text().split())
     require(parent > 1 and locker > 1)
     require(query(['/usr/bin/systemctl', 'show', '--value', '-p', 'ActiveState', UNIT]) == 'active')

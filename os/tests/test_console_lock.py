@@ -465,8 +465,26 @@ class WaylandSleepProof(unittest.TestCase):
         self.preparing.side_effect = [True, False]
         self.assertFalse(self.active())
         self.preparing.side_effect = None
-        self.process.return_value = False
+        self.stream.sendall.reset_mock()
+
+        def change_identity(_):
+            self.process.return_value = False
+            return self.NONCE
+
+        self.stream.recv.side_effect = change_identity
         self.assertFalse(self.active())
+        self.stream.sendall.assert_called_once_with(self.NONCE)
+
+    def test_missing_console_proof_logs_a_wayland_refusal(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(module, 'RUN', Path(temp)), \
+                mock.patch.object(module, 'wayland_lock_active', return_value=False), \
+                redirect_stderr(StringIO()) as journal:
+            module.trusted_file.side_effect = FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                module.assert_suspend()
+        self.assertEqual(journal.getvalue(),
+                         'WrOS console lock: refused: Wayland lock could not be verified\n')
 
 
 class WaylandProcIdentity(unittest.TestCase):
