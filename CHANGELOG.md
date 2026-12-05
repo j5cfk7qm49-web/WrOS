@@ -7,6 +7,7 @@
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- Sign-in shows the W r O S tiles as a light row of outlines in your theme's colours (#193).
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
