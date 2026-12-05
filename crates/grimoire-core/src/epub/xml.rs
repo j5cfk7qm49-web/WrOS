@@ -6,27 +6,41 @@
 
 use std::borrow::Cow;
 
-use quick_xml::Reader;
 use quick_xml::events::{BytesRef, BytesStart, Event};
+use quick_xml::name::{QName, ResolveResult};
+use quick_xml::{NsReader, Reader};
 
 use super::limits::{EpubError, LimitKind, MAX_XML_ATTRIBUTES, MAX_XML_DEPTH, MAX_XML_EVENTS};
 
 /// Decode UTF-8 (optional BOM) or BOM-marked UTF-16 (LE/BE) to a UTF-8 string.
 pub(crate) fn decode_xml_bytes(bytes: &[u8]) -> Result<String, EpubError> {
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return std::str::from_utf8(rest)
-            .map(str::to_owned)
-            .map_err(|_| EpubError::Damaged("invalid UTF-8 XML".into()));
+    let (xml, encoding): (String, &[u8]) = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        (decode_utf16(rest, true)?, b"UTF-16LE")
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        (decode_utf16(rest, false)?, b"UTF-16BE")
+    } else {
+        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        (
+            std::str::from_utf8(bytes)
+                .map_err(|_| EpubError::Damaged("invalid UTF-8 XML".into()))?
+                .to_owned(),
+            b"UTF-8",
+        )
+    };
+    if let Ok(Event::Decl(decl)) = Reader::from_str(&xml).read_event()
+        && let Some(declared) = decl.encoding()
+    {
+        let declared =
+            declared.map_err(|_| EpubError::Damaged("invalid XML encoding declaration".into()))?;
+        if !(declared.eq_ignore_ascii_case(encoding)
+            || (encoding != b"UTF-8" && declared.eq_ignore_ascii_case(b"UTF-16")))
+        {
+            return Err(EpubError::Damaged(
+                "unsupported or inconsistent XML encoding".into(),
+            ));
+        }
     }
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return decode_utf16(rest, true);
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return decode_utf16(rest, false);
-    }
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| EpubError::Damaged("invalid UTF-8 XML".into()))
+    Ok(xml)
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, EpubError> {
@@ -47,21 +61,34 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, EpubError> 
 
 /// Stateful pull-parser guard that enforces XML event, depth, and attribute limits.
 pub(crate) struct BoundedXml<'a> {
-    reader: Reader<&'a [u8]>,
+    reader: NsReader<&'a [u8]>,
     events: usize,
     depth: usize,
+    root_seen: bool,
+    doctype_seen: bool,
 }
 
 impl<'a> BoundedXml<'a> {
     pub(crate) fn new(xml: &'a str) -> Self {
-        let mut reader = Reader::from_str(xml);
+        let mut reader = NsReader::from_str(xml);
         reader.config_mut().trim_text(false);
         reader.config_mut().check_end_names = true;
         Self {
             reader,
             events: 0,
             depth: 0,
+            root_seen: false,
+            doctype_seen: false,
         }
+    }
+
+    pub(crate) fn depth(&self) -> usize {
+        self.depth
+    }
+
+    pub(crate) fn namespace_is(&self, name: QName<'_>, namespace: &[u8]) -> bool {
+        matches!(self.reader.resolver().resolve_element(name).0,
+            ResolveResult::Bound(prefix) if prefix.as_ref() == namespace)
     }
 
     pub(crate) fn next_event(&mut self) -> Result<Event<'a>, EpubError> {
@@ -77,6 +104,7 @@ impl<'a> BoundedXml<'a> {
 
         match &event {
             Event::Start(e) => {
+                self.check_root()?;
                 self.depth += 1;
                 if self.depth > MAX_XML_DEPTH {
                     return Err(EpubError::LimitExceeded(LimitKind::XmlDepth));
@@ -84,6 +112,7 @@ impl<'a> BoundedXml<'a> {
                 check_attribute_count(e)?;
             }
             Event::Empty(e) => {
+                self.check_root()?;
                 if self.depth + 1 > MAX_XML_DEPTH {
                     return Err(EpubError::LimitExceeded(LimitKind::XmlDepth));
                 }
@@ -93,6 +122,10 @@ impl<'a> BoundedXml<'a> {
                 self.depth = self.depth.saturating_sub(1);
             }
             Event::DocType(dt) => {
+                if self.root_seen || self.doctype_seen {
+                    return Err(EpubError::Damaged("unexpected XML DOCTYPE".into()));
+                }
+                self.doctype_seen = true;
                 // Allow inert EPUB 2 DOCTYPE (e.g. NCX), reject internal subsets / entities.
                 let raw: &[u8] = dt.as_ref();
                 if raw.contains(&b'[') || contains_ascii_ci(raw, b"<!entity") {
@@ -102,20 +135,50 @@ impl<'a> BoundedXml<'a> {
                     ));
                 }
             }
+            Event::Decl(_) if self.events != 1 => {
+                return Err(EpubError::Damaged("unexpected XML declaration".into()));
+            }
+            Event::Text(t) if self.depth == 0 && !t.iter().all(u8::is_ascii_whitespace) => {
+                return Err(EpubError::Damaged("text outside the XML root".into()));
+            }
+            Event::CData(_) | Event::GeneralRef(_) if self.depth == 0 => {
+                return Err(EpubError::Damaged("text outside the XML root".into()));
+            }
+            Event::GeneralRef(r) => {
+                resolve_general_ref(r)?;
+            }
+            Event::Eof if !self.root_seen || self.depth != 0 => {
+                return Err(EpubError::Damaged("incomplete XML document".into()));
+            }
             _ => {}
         }
 
         Ok(event)
+    }
+
+    fn check_root(&mut self) -> Result<(), EpubError> {
+        if self.depth == 0 {
+            if self.root_seen {
+                return Err(EpubError::Damaged("multiple XML root elements".into()));
+            }
+            self.root_seen = true;
+        }
+        Ok(())
     }
 }
 
 fn check_attribute_count(e: &BytesStart<'_>) -> Result<(), EpubError> {
     let mut count = 0usize;
     for attr in e.attributes() {
-        attr.map_err(|err| EpubError::Damaged(format!("malformed XML attribute: {err}")))?;
+        let attr =
+            attr.map_err(|err| EpubError::Damaged(format!("malformed XML attribute: {err}")))?;
         count += 1;
         if count > MAX_XML_ATTRIBUTES {
             return Err(EpubError::LimitExceeded(LimitKind::XmlAttributes));
+        }
+        if attr.value.contains(&b'&') {
+            attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map_err(|_| EpubError::Damaged("invalid XML attribute entity".into()))?;
         }
     }
     Ok(())
@@ -144,7 +207,7 @@ pub(crate) fn attr_local(e: &BytesStart<'_>, target: &[u8]) -> Result<Option<Str
     for attr in e.attributes() {
         let attr =
             attr.map_err(|err| EpubError::Damaged(format!("malformed XML attribute: {err}")))?;
-        if local_name(attr.key.as_ref()) == target {
+        if !attr.key.as_ref().starts_with(b"xmlns:") && local_name(attr.key.as_ref()) == target {
             let val = attr
                 .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(|err| {
@@ -192,7 +255,7 @@ pub(crate) fn sanitize_label(input: &str) -> String {
                     | '\u{200E}'
                     | '\u{200F}'
                     | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
+                    | '\u{2066}'..='\u{206F}'
             )
         {
             continue;

@@ -3196,6 +3196,8 @@ dependencies = [
  "automerge",
  "chrono",
  "fsrs",
+ "grimoire-core",
+ "libc",
  "loro",
  "rusqlite",
  "serde",
