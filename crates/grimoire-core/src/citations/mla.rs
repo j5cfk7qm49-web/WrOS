@@ -201,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn works_cited_uses_three_em_dashes_for_a_repeated_author() {
+    fn works_cited_uses_three_hyphens_for_a_repeated_author() {
         let sources = Sources::parse(
             r#"[
                 {"id":"shore","type":"book","title":"Shore Walks",
@@ -224,7 +224,69 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("Rao, Mira. River Walks"), "{lines:?}");
-        assert!(lines[1].starts_with("———. Shore Walks"), "{lines:?}");
+        assert!(lines[1].starts_with("---. Shore Walks"), "{lines:?}");
+
+        // Three works by the same author (second and third both use `---.`), followed by a
+        // different author that resets the substitution before the next repeated author.
+        let multi = Sources::parse(
+            r#"[
+                {"id":"a3","type":"book","title":"West Marsh",
+                 "author":[{"family":"Avery","given":"Sam"}]},
+                {"id":"a1","type":"book","title":"East Marsh",
+                 "author":[{"family":"Avery","given":"Sam"}]},
+                {"id":"a2","type":"book","title":"North Marsh",
+                 "author":[{"family":"Avery","given":"Sam"}]},
+                {"id":"chen","type":"book","title":"Harbor Notes",
+                 "author":[{"family":"Chen","given":"Lin"}]},
+                {"id":"r1","type":"book","title":"River Walks",
+                 "author":[{"family":"Rao","given":"Mira"}]},
+                {"id":"r2","type":"book","title":"Shore Walks",
+                 "author":[{"family":"Rao","given":"Mira"}]}
+            ]"#,
+        )
+        .unwrap();
+        let multi_result = render(
+            &multi,
+            &[
+                vec![cite("a3")],
+                vec![cite("a1")],
+                vec![cite("a2")],
+                vec![cite("chen")],
+                vec![cite("r1")],
+                vec![cite("r2")],
+            ],
+        )
+        .unwrap();
+        let multi_lines: Vec<String> = multi_result
+            .works_cited
+            .iter()
+            .map(|runs| runs.iter().map(|run| run.text.as_str()).collect())
+            .collect();
+        assert_eq!(multi_lines.len(), 6);
+        assert!(
+            multi_lines[0].starts_with("Avery, Sam. East Marsh"),
+            "{multi_lines:?}"
+        );
+        assert!(
+            multi_lines[1].starts_with("---. North Marsh"),
+            "{multi_lines:?}"
+        );
+        assert!(
+            multi_lines[2].starts_with("---. West Marsh"),
+            "{multi_lines:?}"
+        );
+        assert!(
+            multi_lines[3].starts_with("Chen, Lin. Harbor Notes"),
+            "{multi_lines:?}"
+        );
+        assert!(
+            multi_lines[4].starts_with("Rao, Mira. River Walks"),
+            "{multi_lines:?}"
+        );
+        assert!(
+            multi_lines[5].starts_with("---. Shore Walks"),
+            "{multi_lines:?}"
+        );
     }
 
     #[test]

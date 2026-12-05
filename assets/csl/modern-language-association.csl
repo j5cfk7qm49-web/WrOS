@@ -1159,7 +1159,8 @@
       </choose>
     </layout>
   </citation>
-  <bibliography entry-spacing="0" et-al-min="3" et-al-use-first="1" hanging-indent="true" line-spacing="2" subsequent-author-substitute="&#8212;&#8212;&#8212;">
+  <!-- MLA 9 uses three hyphens (---.) for a repeated author. -->
+  <bibliography entry-spacing="0" et-al-min="3" et-al-use-first="1" hanging-indent="true" line-spacing="2" subsequent-author-substitute="---">
     <sort>
       <key macro="author"/>
       <key macro="title"/>
