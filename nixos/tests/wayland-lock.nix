@@ -16,7 +16,9 @@ pkgs.testers.runNixOSTest {
       wros.boot.plymouth.enable = true;
       wros.wayland.enable = true;
       virtualisation.qemu.options = lib.optionals twoOutputs [
-        "-vga none" "-device virtio-vga,id=wros-display,max_outputs=2"
+        "-vga none"
+        "-device virtio-vga,id=wros-display-0"
+        "-device virtio-gpu-pci,id=wros-display-1"
       ];
     };
   };
@@ -25,7 +27,6 @@ pkgs.testers.runNixOSTest {
     ${encryptedDisk.pythonPreamble}
     ${import ./night-light-vm.nix { inherit pkgs; }}
 
-    import re
     import subprocess
     import tempfile
 
@@ -114,7 +115,7 @@ pkgs.testers.runNixOSTest {
         run_in_sway(machine, "swaymsg 'seat seat0 cursor set 100 8; seat seat0 cursor press button1; seat seat0 cursor release button1'")
 
     def scanout(machine, path, head=None):
-        suffix = "" if head is None else f" wros-display {head}"
+        suffix = "" if head is None else f" wros-display-{head} 0"
         machine.send_monitor_command(f"screendump {path}{suffix}")
         return path
 
@@ -172,11 +173,15 @@ pkgs.testers.runNixOSTest {
     def probe_logind_cycle(machine, pid, fail):
         # Keep the real ExecStartPre and substitute only the sleep payload. This
         # observes the root challenge and gives deterministic time to inject input.
-        override = "/etc/systemd/system/systemd-suspend.service.d/99-test-cycle.conf"
+        override_dir = "/run/systemd/system/systemd-suspend.service.d"
+        override = f"{override_dir}/99-test-cycle.conf"
         marker = "/run/wros-tested-sleep"
         payload = f"touch {marker}; sleep 3; exit {int(fail)}"
         config = f"[Service]\nExecStart=\nExecStart=/bin/sh -c '{payload}'\n"
-        machine.succeed(f"rm -f {marker}; printf %s {shlex.quote(config)} > {override}; systemctl daemon-reload")
+        machine.succeed(
+            f"rm -f {marker}; mkdir -p {override_dir}; "
+            f"printf %s {shlex.quote(config)} > {override}; systemctl daemon-reload"
+        )
         try:
             machine.send_chars("partial-entry")
             machine.succeed("systemctl suspend")
@@ -313,7 +318,7 @@ pkgs.testers.runNixOSTest {
                 status = ocr(frame, f"480x16+8+{(height // 16 - 3) * 16}", 7)
                 assert "Colemak" in status and "Caps Lock" in status, status
             # Shift reverses Caps Lock while these physical keys produce Colemak letters.
-            wayland.send_chars(colemak_keys("writer-secret-password").upper() + "\n")
+            wayland.send_chars(colemak_keys("writer-secret-password".upper()) + "\n")
             wayland.wait_until_fails(LOCKER, timeout=20)
             wayland.send_key("caps_lock")
             run_in_sway(wayland, "swaymsg 'input type:keyboard xkb_variant \"\"'")
@@ -413,7 +418,7 @@ pkgs.testers.runNixOSTest {
     with subtest("wros-session-lock --suspend is idempotent and session stays locked after wake"):
         def outputs_power(machine):
             outs = json.loads(run_in_sway(machine, "swaymsg -t get_outputs"))
-            return [o.get("power", o.get("dpms")) for o in outs]
+            return [o.get("power", o.get("dpms")) for o in outs if o.get("active", True)]
 
         def wait_outputs_power(machine, want, label, timeout=10):
             seen = None
@@ -483,17 +488,19 @@ pkgs.testers.runNixOSTest {
         try:
             def outputs_off():
                 outs = json.loads(run_in_sway(wayland, "swaymsg -t get_outputs"))
-                return bool(outs) and all(not o.get("dpms", True) for o in outs)
+                active = [o for o in outs if o.get("active", True)]
+                return bool(active) and all(not o.get("dpms", True) for o in active)
 
-            wait_or_dump(
-                wayland,
-                "swayidle-dpms-off",
-                lambda: wayland.wait_until_succeeds(
-                    f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')} | grep '\"dpms\": false' >/dev/null",
-                    timeout=15,
-                ),
-            )
-            assert outputs_off()
+            def wait_active_outputs_off():
+                for _ in range(30):
+                    if outputs_off():
+                        return
+                    time.sleep(0.5)
+                raise Exception(
+                    f"active outputs never powered off: {run_in_sway(wayland, 'swaymsg -t get_outputs')}"
+                )
+
+            wait_or_dump(wayland, "swayidle-dpms-off", wait_active_outputs_off)
             wait_or_dump(wayland, "swayidle-lock", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=15))
             wayland.fail(ASSERT_SUSPEND)
 
