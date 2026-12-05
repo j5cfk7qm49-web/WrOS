@@ -12,8 +12,8 @@ workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
-biblatex = "=0.11.0"
-hayagriva = { version = "=0.9.1", default-features = false, features = ["csl-json"] }
+biblatex = "=0.12.0"
+hayagriva = { version = "=0.10.1", default-features = false, features = ["csl-json"] }
 chrono = "0.4.45"
 chrono-tz = "=0.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
