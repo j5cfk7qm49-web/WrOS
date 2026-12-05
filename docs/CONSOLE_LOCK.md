@@ -10,8 +10,9 @@ Current NixOS coverage is defined in [nixos/tests/console-lock.nix](../nixos/tes
 reserved units, wrong/right authentication, and input/password isolation. This
 does not claim a new pass result or NixOS suspend/wake qualification.
 
-The rc34 graphical session uses swaylock. This page describes the separate
-text lock on tty8 used by the console and native DRM diagnostic.
+This page covers the text lock on tty8 used by the console and native DRM
+diagnostic. The [Wayland writing session](GRAPHICAL_SESSION.md#lock-sleep-and-screen-colour)
+has its own lock screen.
 
 ## WrOS text lock screen
 

@@ -389,179 +389,128 @@ class ConsoleLockBoundary(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('the writing session will close safely', result.stderr)
 
-    def _make_wayland_proc(self, root, *, sway_exe, swaylock_exe, sway_uid=1000, lock_uid=1000,
-                           sway_state=b'S', lock_state=b'S', include_sway=True,
-                           lock_env=b'WAYLAND_DISPLAY=wayland-1\0HOME=/home/writer\0'):
-        proc = root / 'proc'
-        proc.mkdir(exist_ok=True)
-        if include_sway:
-            sp = proc / '200'
-            sp.mkdir()
-            (sp / 'stat').write_bytes(b'200 (sway) ' + sway_state + b' 1 200 200 0 -1 0\n')
-            (sp / 'status').write_text(f'Uid:\t{sway_uid}\t{sway_uid}\t{sway_uid}\t{sway_uid}\n')
-            (sp / 'exe').symlink_to(sway_exe)
-        lp = proc / '201'
-        lp.mkdir()
-        (lp / 'stat').write_bytes(b'201 (swaylock) ' + lock_state + b' 200 201 201 0 -1 0\n')
-        (lp / 'status').write_text(f'Uid:\t{lock_uid}\t{lock_uid}\t{lock_uid}\t{lock_uid}\n')
-        (lp / 'environ').write_bytes(lock_env)
-        (lp / 'exe').symlink_to(swaylock_exe)
-        return proc
 
-    def test_wayland_assert_suspend_accepts_packaged_sway_and_swaylock_in_same_tty1_session(self):
-        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
-                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+class WaylandSleepProof(unittest.TestCase):
+    SESSION = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
+               'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
+    NONCE = b'f' * 32
+
+    def setUp(self):
+        self.socket = self.enterContext(mock.patch.object(module.socket, 'socket'))
+        self.stream = self.socket.return_value.__enter__.return_value
+        self.stream.recv.return_value = self.NONCE
+        self.paths = self.enterContext(mock.patch.object(
+            module, '_proof_sockets', return_value=[(Path('proof'), 201, 1000)]))
+        self.preparing = self.enterContext(mock.patch.object(
+            module, '_preparing_for_sleep', return_value=True))
+        self.locker = self.enterContext(mock.patch.object(
+            module, '_pinned_peer', return_value=(201, 1000, 61, 62)))
+        self.sway = self.enterContext(mock.patch.object(
+            module, '_wayland_peer', return_value=(200, 1000, 71, 72)))
+        self.launcher = self.enterContext(mock.patch.object(module, '_writing_sway', return_value=True))
+        self.alive = self.enterContext(mock.patch.object(module, '_alive', return_value=True))
+        self.process = self.enterContext(mock.patch.object(module, '_matches_process', return_value=True))
+        self.enterContext(mock.patch.object(module.os, 'urandom', return_value=self.NONCE))
+        self.enterContext(mock.patch.object(module, 'trusted_file'))
+
+    def active(self, session_lookup=lambda _: '5', session_info=None):
+        return module.wayland_lock_active(
+            session_lookup=session_lookup, session_info=session_info or (lambda _: self.SESSION))
+
+    def test_confirmed_live_locker_is_challenged_then_revalidated(self):
+        self.assertTrue(self.active())
+        self.stream.sendall.assert_called_once_with(self.NONCE)
+        self.assertEqual(self.preparing.call_count, 2)
+        self.process.assert_any_call(62, 1000, module.WAYLAND_LOCKER)
+        self.process.assert_any_call(72, 1000, module.SWAY_UNWRAPPED)
+
+    def test_no_challenge_without_preparation(self):
+        self.preparing.return_value = False
+        self.assertFalse(self.active())
+        self.socket.assert_not_called()
+
+    def test_no_challenge_to_wrong_locker_pid_or_uid(self):
+        for credentials in ((202, 1000, 61, 62), (201, 1001, 61, 62)):
+            with self.subTest(credentials=credentials):
+                self.locker.return_value = credentials
+                self.assertFalse(self.active())
+                self.stream.sendall.assert_not_called()
+
+    def test_no_challenge_to_untrusted_wayland_peer_or_launcher(self):
+        self.sway.return_value = (200, 1001, 71, 72)
+        self.assertFalse(self.active())
+        self.sway.return_value = (200, 1000, 71, 72)
+        self.launcher.return_value = False
+        self.assertFalse(self.active())
+        self.stream.sendall.assert_not_called()
+
+    def test_no_challenge_on_other_session_inactive_vt_or_ambiguity(self):
+        self.assertFalse(self.active(session_lookup=lambda pid: str(pid)))
+        self.assertFalse(self.active(session_info=lambda _: self.SESSION | {'Active': 'no'}))
+        self.assertFalse(self.active(session_info=lambda _: self.SESSION | {'TTY': 'tty2'}))
+        self.paths.return_value *= 2
+        self.assertFalse(self.active())
+        self.stream.sendall.assert_not_called()
+
+    def test_stale_replayed_or_already_unlocking_proofs_are_refused(self):
+        for reply in (b'', b'o' * 32):
+            with self.subTest(reply=reply):
+                self.stream.recv.return_value = reply
+                self.assertFalse(self.active())
+        self.stream.recv.return_value = self.NONCE
+        self.alive.side_effect = [True, True, False]
+        self.assertFalse(self.active())
+
+    def test_preparation_completed_or_identity_changed_while_waiting(self):
+        self.preparing.side_effect = [True, False]
+        self.assertFalse(self.active())
+        self.preparing.side_effect = None
+        self.stream.sendall.reset_mock()
+
+        def change_identity(_):
+            self.process.return_value = False
+            return self.NONCE
+
+        self.stream.recv.side_effect = change_identity
+        self.assertFalse(self.active())
+        self.stream.sendall.assert_called_once_with(self.NONCE)
+
+    def test_missing_console_proof_logs_a_wayland_refusal(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(module, 'RUN', Path(temp)), \
+                mock.patch.object(module, 'wayland_lock_active', return_value=False), \
+                redirect_stderr(StringIO()) as journal:
+            module.trusted_file.side_effect = FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                module.assert_suspend()
+        self.assertEqual(journal.getvalue(),
+                         'WrOS console lock: refused: Wayland lock could not be verified\n')
+
+
+class WaylandProcIdentity(unittest.TestCase):
+    def test_real_executable_kernel_uid_and_live_state_are_all_required(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
-            sway_bin.touch()
-            lock_bin.touch()
-            proc = self._make_wayland_proc(root, sway_exe=sway_bin, swaylock_exe=lock_bin)
-            with mock.patch.object(module, 'trusted_file'):
-                self.assertTrue(module.wayland_swaylock_active(
-                    proc_root=proc,
-                    sway_paths=(sway_bin,),
-                    swaylock_paths=(lock_bin,),
-                    session_lookup=lambda pid: '5',
-                    session_info=lambda sid: good_session,
-                ))
-
-    def test_wayland_assert_suspend_accepts_the_binary_behind_the_swaylock_wrapper(self):
-        # nixpkgs wraps swaylock: bin/swaylock execs bin/.swaylock-wrapped, so the running
-        # locker's exe is the unwrapped binary, as with sway.
-        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
-                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            sway_bin, wrapper, unwrapped = root / 'sway-pkg', root / 'swaylock', root / '.swaylock-wrapped'
-            for path in (sway_bin, wrapper, unwrapped):
-                path.touch()
-            proc = self._make_wayland_proc(root, sway_exe=sway_bin, swaylock_exe=unwrapped)
-            with mock.patch.object(module, 'trusted_file'),                  mock.patch.object(module, 'SWAYLOCK', str(wrapper)),                  mock.patch.object(module, 'SWAYLOCK_UNWRAPPED', str(unwrapped)):
-                self.assertTrue(module.wayland_swaylock_active(
-                    proc_root=proc,
-                    sway_paths=(sway_bin,),
-                    session_lookup=lambda pid: '5',
-                    session_info=lambda sid: good_session,
-                ))
-
-    def test_wayland_assert_suspend_refuses_lookalike_paths(self):
-        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
-                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
-            sway_bin.touch()
-            lock_bin.touch()
-            fake_dir = root / 'fake/bin'
-            fake_dir.mkdir(parents=True)
-            fake_sway = fake_dir / 'sway'
-            fake_lock = fake_dir / 'swaylock'
-            fake_sway.touch()
-            fake_lock.touch()
-            with mock.patch.object(module, 'trusted_file'):
-                for label, s_exe, l_exe in (
-                    ('lookalike swaylock', sway_bin, fake_lock),
-                    ('lookalike sway', fake_sway, lock_bin),
-                ):
-                    with self.subTest(label=label):
-                        sub = root / label.replace(' ', '_')
-                        sub.mkdir()
-                        proc = self._make_wayland_proc(sub, sway_exe=s_exe, swaylock_exe=l_exe)
-                        self.assertFalse(module.wayland_swaylock_active(
-                            proc_root=proc,
-                            sway_paths=(sway_bin,),
-                            swaylock_paths=(lock_bin,),
-                            session_lookup=lambda pid: '5',
-                            session_info=lambda sid: good_session,
-                        ))
-
-    def test_wayland_assert_suspend_refuses_mismatched_uid_or_missing_sway(self):
-        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
-                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
-            sway_bin.touch()
-            lock_bin.touch()
-            with mock.patch.object(module, 'trusted_file'):
-                for label, kwargs in (
-                    ('other uid', dict(sway_uid=1001, lock_uid=1000)),
-                    ('root swaylock', dict(sway_uid=1000, lock_uid=0)),
-                    ('no sway', dict(include_sway=False)),
-                    ('empty wayland display', dict(lock_env=b'WAYLAND_DISPLAY=\0')),
-                ):
-                    with self.subTest(label=label):
-                        sub = root / label.replace(' ', '_')
-                        sub.mkdir()
-                        proc = self._make_wayland_proc(sub, sway_exe=sway_bin, swaylock_exe=lock_bin, **kwargs)
-                        self.assertFalse(module.wayland_swaylock_active(
-                            proc_root=proc,
-                            sway_paths=(sway_bin,),
-                            swaylock_paths=(lock_bin,),
-                            session_lookup=lambda pid: '5',
-                            session_info=lambda sid: good_session,
-                        ))
-
-    def test_wayland_assert_suspend_refuses_zombie_stopped_and_wrong_session(self):
-        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
-                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
-            sway_bin.touch()
-            lock_bin.touch()
-            with mock.patch.object(module, 'trusted_file'):
-                for label, kwargs, s_lookup, s_info in (
-                    ('zombie swaylock', dict(lock_state=b'Z'), lambda p: '5', lambda s: good_session),
-                    ('stopped swaylock', dict(lock_state=b'T'), lambda p: '5', lambda s: good_session),
-                    ('zombie sway', dict(sway_state=b'Z'), lambda p: '5', lambda s: good_session),
-                    ('stopped sway', dict(sway_state=b'T'), lambda p: '5', lambda s: good_session),
-                    ('different sessions', {}, lambda p: '5' if p == 200 else '6', lambda s: good_session),
-                    ('tty2 session', {}, lambda p: '5', lambda s: good_session | {'TTY': 'tty2', 'VTNr': '2'}),
-                    ('inactive session', {}, lambda p: '5', lambda s: good_session | {'Active': 'no'}),
-                ):
-                    with self.subTest(label=label):
-                        sub = root / label.replace(' ', '_')
-                        sub.mkdir()
-                        proc = self._make_wayland_proc(sub, sway_exe=sway_bin, swaylock_exe=lock_bin, **kwargs)
-                        self.assertFalse(module.wayland_swaylock_active(
-                            proc_root=proc,
-                            sway_paths=(sway_bin,),
-                            swaylock_paths=(lock_bin,),
-                            session_lookup=s_lookup,
-                            session_info=s_info,
-                        ))
-
-    def test_wayland_assert_suspend_refuses_symlinked_proc_entries(self):
-        good_session = {'User': '1000', 'Active': 'yes', 'Remote': 'no', 'TTY': 'tty1',
-                        'VTNr': '1', 'Seat': 'seat0', 'Type': 'wayland', 'Class': 'user'}
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            sway_bin, lock_bin = root / 'sway-pkg', root / 'swaylock-pkg'
-            sway_bin.touch()
-            lock_bin.touch()
-            with mock.patch.object(module, 'trusted_file'):
-                # Symlinked /proc/<pid> directory
-                sub1 = root / 'sym_dir'
-                sub1.mkdir()
-                proc1 = self._make_wayland_proc(sub1, sway_exe=sway_bin, swaylock_exe=lock_bin)
-                real_dir = sub1 / 'real_201'
-                (proc1 / '201').rename(real_dir)
-                (proc1 / '201').symlink_to(real_dir)
-                self.assertFalse(module.wayland_swaylock_active(
-                    proc_root=proc1, sway_paths=(sway_bin,), swaylock_paths=(lock_bin,),
-                    session_lookup=lambda pid: '5', session_info=lambda sid: good_session,
-                ))
-
-                # Symlinked /proc/<pid>/status file
-                sub2 = root / 'sym_status'
-                sub2.mkdir()
-                proc2 = self._make_wayland_proc(sub2, sway_exe=sway_bin, swaylock_exe=lock_bin)
-                real_status = sub2 / 'real_status'
-                (proc2 / '201/status').rename(real_status)
-                (proc2 / '201/status').symlink_to(real_status)
-                self.assertFalse(module.wayland_swaylock_active(
-                    proc_root=proc2, sway_paths=(sway_bin,), swaylock_paths=(lock_bin,),
-                    session_lookup=lambda pid: '5', session_info=lambda sid: good_session,
-                ))
+            parent = Path(temp)
+            package, forged = parent / 'package', parent / 'forged'
+            package.touch()
+            forged.touch()
+            proc = parent / '201'
+            proc.mkdir()
+            (proc / 'exe').symlink_to(package)
+            (proc / 'stat').write_bytes(b'201 (locker) S 200 0 0\n')
+            (proc / 'status').write_bytes(b'Uid:\t1000\t1000\t1000\t1000\n')
+            fd = os.open(proc, os.O_PATH | os.O_DIRECTORY)
+            try:
+                # Ownership of this fixture directory is not the UID shown in the status.
+                self.assertTrue(module._matches_process(fd, 1000, package))
+                self.assertFalse(module._matches_process(fd, 1001, package))
+                self.assertFalse(module._matches_process(fd, 1000, forged))
+                for state in b'TZD':
+                    (proc / 'stat').write_bytes(b'201 (locker) ' + bytes([state]) + b' 200 0 0\n')
+                    self.assertEqual(module._matches_process(fd, 1000, package), state == ord('D'))
+                (proc / 'status').rename(proc / 'status-old')
+                (proc / 'status').symlink_to(proc / 'status-old')
+                with self.assertRaises(OSError):
+                    module._matches_process(fd, 1000, package)
+            finally:
+                os.close(fd)

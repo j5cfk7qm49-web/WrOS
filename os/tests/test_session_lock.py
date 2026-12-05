@@ -1,196 +1,192 @@
-"""Unit tests for nixos/scripts/wros-session-lock supervision and --suspend idempotency."""
-from contextlib import redirect_stderr
+"""Offline tests of the writer's lock rendezvous and private child channel."""
 import importlib.machinery
-import importlib.util
-from io import StringIO
 import os
 from pathlib import Path
+import socket
+import struct
 import tempfile
+import threading
 import unittest
+from contextlib import closing
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / 'nixos/scripts/wros-session-lock'
+lock = importlib.machinery.SourceFileLoader(
+    'wros_session_lock', str(ROOT / 'nixos/scripts/wros-session-lock')).load_module()
 
 
-def load_module():
-    loader = importlib.machinery.SourceFileLoader('wros_session_lock', str(SCRIPT))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+class SessionLock(unittest.TestCase):
+    def setUp(self):
+        self.work = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(self.work) / 'socket'
+        self.listener = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        self.listener.bind(str(self.path))
+        self.listener.listen(16)
+        self.waiters = lock.Waiters(self.listener)
+        self.pidfd, self.dead = os.pipe()
+        self.addCleanup(os.close, self.pidfd)
+        self.addCleanup(os.close, self.dead)
+        self.owner, self.locker = socket.socketpair()
+        self.addCleanup(self.owner.close)
+        self.addCleanup(self.locker.close)
+        self.locker.settimeout(2)
+        self.child = mock.Mock(pid=1234)
+        self.exit_status = None
+        self.enterContext(mock.patch.object(lock, 'retired', side_effect=lambda _: self.exit_status))
 
+    def client(self, verb):
+        peer = self.enterContext(lock.connect(self.path, timeout=2))
+        peer.sendall(verb)
+        return peer
 
-class SessionLockTests(unittest.TestCase):
-    def _make_proc(self, root, *, swaylock_bin, uid=None, state=b'S',
-                   env=b'WAYLAND_DISPLAY=wayland-1\0'):
-        if uid is None:
-            uid = os.geteuid()
-        proc = root / 'proc'
-        proc.mkdir(parents=True, exist_ok=True)
-        entry = proc / '321'
-        entry.mkdir()
-        (entry / 'stat').write_bytes(b'321 (swaylock) ' + state + b' 1 321 321 0 -1 0\n')
-        (entry / 'status').write_text(f'Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
-        (entry / 'environ').write_bytes(env)
-        (entry / 'exe').symlink_to(swaylock_bin)
-        return proc
+    def finish(self):
+        self.exit_status = SimpleNamespace(si_code=os.CLD_EXITED, si_status=0)
+        self.locker.close()
 
-    def test_suspend_runs_swaylock_f_when_not_already_locked(self):
-        mod = load_module()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cfg = root / 'config'
-            cfg.write_text('color=121216\n')
-            run_mock = mock.Mock(return_value=mock.Mock(returncode=0))
-            with mock.patch.object(mod, 'swaylock_running', return_value=False), \
-                 mock.patch.object(mod.subprocess, 'run', run_mock), \
-                 mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(root), 'WAYLAND_DISPLAY': 'wayland-1'}), \
-                 redirect_stderr(StringIO()) as err:
-                rc = mod.run_lock(suspend=True, config=str(cfg))
-            self.assertEqual(rc, 0)
-            run_mock.assert_called_once()
-            self.assertEqual(run_mock.call_args.args[0], [mod.SWAYLOCK, '-f', '--config', str(cfg)])
-            self.assertIn('starting swaylock (suspend=1)', err.getvalue())
+    def test_manual_idle_and_suspend_join_one_attempt_and_suspend_leaves_it_running(self):
+        manual, idle, sleep = self.client(b'W'), self.client(b'W'), self.client(b'S')
+        result = []
+        owner = threading.Thread(target=lambda: result.append(
+            lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters)), daemon=True)
+        owner.start()
+        self.locker.sendall(b'L')
+        self.assertEqual(self.locker.recv(1), b'R')
+        self.locker.sendall(b'HR')
+        self.assertEqual(sleep.recv(1), b'L')
+        self.assertTrue(owner.is_alive())
+        self.assertEqual(result, [])
+        self.locker.sendall(b'BU')
+        self.finish()
+        owner.join(timeout=2)
+        self.assertEqual(result, [b'U'])
+        self.waiters.finish_unlock()
+        self.assertEqual(manual.recv(1), b'U')
+        self.assertEqual(idle.recv(1), b'U')
 
-    def test_suspend_is_noop_when_swaylock_already_active(self):
-        mod = load_module()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            run_mock = mock.Mock(side_effect=AssertionError('must not spawn a second swaylock'))
-            with mock.patch.object(mod, 'swaylock_running', return_value=True), \
-                 mock.patch.object(mod.subprocess, 'run', run_mock), \
-                 mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(root), 'WAYLAND_DISPLAY': 'wayland-1'}), \
-                 redirect_stderr(StringIO()) as err:
-                rc = mod.run_lock(suspend=True, config='')
-            self.assertEqual(rc, 0)
-            run_mock.assert_not_called()
-            self.assertIn('already active', err.getvalue())
+    def test_authenticated_exit_answers_pending_and_queued_joiners(self):
+        manual = self.client(b'W')
+        self.locker.sendall(b'LBU')
+        self.finish()
+        select_now = lock.select.select
+        first_poll = True
 
-    def test_suspend_propagates_failure_when_swaylock_fails(self):
-        mod = load_module()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            run_mock = mock.Mock(return_value=mock.Mock(returncode=1))
-            with mock.patch.object(mod, 'swaylock_running', return_value=False), \
-                 mock.patch.object(mod.subprocess, 'run', run_mock), \
-                 mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(root), 'WAYLAND_DISPLAY': 'wayland-1'}), \
-                 redirect_stderr(StringIO()) as err:
-                rc = mod.run_lock(suspend=True, config='')
-            self.assertEqual(rc, 1)
-            self.assertIn('failed with status 1', err.getvalue())
+        def ready(readers, *args):
+            nonlocal first_poll
+            if self.owner in readers and first_poll:
+                first_poll = False
+                return [self.owner], [], []
+            return select_now(readers, *args)
 
-    def test_swaylock_running_checks_exact_executable_state_and_display(self):
-        mod = load_module()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            real_bin = root / 'swaylock'
-            fake_bin = root / 'fake-swaylock'
-            real_bin.touch()
-            fake_bin.touch()
+        # The owner sees locker EOF in the same poll that accepts Grimoire.
+        with mock.patch.object(lock.select, 'select', side_effect=ready):
+            self.assertEqual(lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters), b'U')
+        self.assertEqual(len(self.waiters.pending), 1)
+        queued = self.client(b'W')
+        sleep = self.client(b'S')
+        self.waiters.finish_unlock()
+        self.assertEqual(manual.recv(1), b'U')
+        self.assertEqual(queued.recv(1), b'U')
+        self.assertEqual(sleep.recv(1), b'F')
+        self.assertFalse(self.path.exists())
 
-            proc_live = self._make_proc(root / 'live', swaylock_bin=real_bin)
-            self.assertTrue(mod.swaylock_running(
-                proc_root=proc_live, swaylock_bins=(real_bin,), uid=os.geteuid(),
-                wayland_display='wayland-1',
-            ))
+    def test_pre_suspend_desk_deadline_allows_recovery_before_asking_logind(self):
+        clock = mock.Mock()
+        clock.side_effect = [0, lock.STARTUP + lock.RETRY]
+        with mock.patch.dict(lock.os.environ, {'XDG_RUNTIME_DIR': str(self.path.parent)}), \
+                mock.patch.object(lock.os, 'geteuid', return_value=1000), \
+                mock.patch.object(Path, 'lstat', return_value=SimpleNamespace(st_mode=0o40700, st_uid=1000)), \
+                mock.patch.object(lock, 'is_live_session', return_value=False), \
+                mock.patch.object(lock, 'compositor', return_value=(
+                    200, self.pidfd, '1', self.path, mock.Mock(), mock.Mock())), \
+                mock.patch.object(lock, 'peer', return_value=(200, 1000)), \
+                mock.patch.object(lock.time, 'monotonic', clock), \
+                mock.patch.object(lock, 'connect') as connect:
+            waiter = connect.return_value
+            waiter.recv.return_value = b'L'
+            self.assertEqual(lock.main(['--suspend-from-desk']), 0)
+            waiter.sendall.assert_called_once_with(b'S')
+            waiter.settimeout.assert_called_once_with(lock.DESK_SUSPEND_WAIT - lock.STARTUP - lock.RETRY)
+            clock.side_effect = [0, lock.STARTUP + lock.RETRY]
+            waiter.reset_mock()
+            self.assertEqual(lock.main(['--suspend']), 1)
+            waiter.sendall.assert_not_called()
 
-            # Zombie swaylock does not count as active
-            proc_zombie = self._make_proc(root / 'zombie', swaylock_bin=real_bin, state=b'Z')
-            self.assertFalse(mod.swaylock_running(
-                proc_root=proc_zombie, swaylock_bins=(real_bin,), uid=os.geteuid(),
-                wayland_display='wayland-1',
-            ))
+    def test_zero_exit_without_authenticated_unlock_is_a_failure(self):
+        self.locker.sendall(b'L')
+        self.finish()
+        self.assertEqual(lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters), b'F')
 
-            # Different binary path does not count
-            proc_fake = self._make_proc(root / 'fake', swaylock_bin=fake_bin)
-            self.assertFalse(mod.swaylock_running(
-                proc_root=proc_fake, swaylock_bins=(real_bin,), uid=os.geteuid(),
-                wayland_display='wayland-1',
-            ))
+    def test_forged_unlock_without_locked_and_begin_unlock_is_a_failure(self):
+        self.locker.sendall(b'U')
+        self.finish()
+        self.assertEqual(lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters), b'F')
 
-            # Different WAYLAND_DISPLAY does not count
-            self.assertFalse(mod.swaylock_running(
-                proc_root=proc_live, swaylock_bins=(real_bin,), uid=os.geteuid(),
-                wayland_display='wayland-2',
-            ))
+    def test_pending_and_stalled_lockers_time_out(self):
+        for events in (b'H', b'LH'):
+            with self.subTest(events=events), mock.patch.multiple(lock, STARTUP=.01, WATCHDOG=.01):
+                owner, locker = socket.socketpair()
+                with owner, locker:
+                    locker.sendall(events)
+                    self.assertEqual(lock.run_attempt(self.pidfd, self.child, owner, self.waiters), b'F')
 
-    def test_swaylock_running_sees_the_binary_behind_the_nixpkgs_wrapper(self):
-        # bin/swaylock is a wrapper that execs bin/.swaylock-wrapped, so a running
-        # locker's exe is the unwrapped binary.
-        mod = load_module()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            wrapper = root / 'swaylock'
-            unwrapped = root / '.swaylock-wrapped'
-            wrapper.touch()
-            unwrapped.touch()
-            proc = self._make_proc(root / 'live', swaylock_bin=unwrapped)
-            with mock.patch.object(mod, 'SWAYLOCK', str(wrapper)),                  mock.patch.object(mod, 'SWAYLOCK_UNWRAPPED', str(unwrapped)):
-                self.assertTrue(mod.swaylock_running(
-                    proc_root=proc, uid=os.geteuid(), wayland_display='wayland-1',
-                ))
+    def test_display_loss_ends_attempt_even_if_locker_is_running(self):
+        self.locker.sendall(b'LD')
+        self.assertEqual(lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters), b'D')
+        os.write(self.dead, b'x')
+        self.assertEqual(lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters), b'D')
 
-    def test_interactive_restarts_three_times_then_exits_sway(self):
-        mod = load_module()
-        calls = []
+    def test_exit_command_goes_over_original_ipc_and_escalates_through_pidfd(self):
+        self.enterContext(mock.patch.object(lock.select, 'select', return_value=([], [], [])))
+        sig = self.enterContext(mock.patch.object(lock.signal, 'pidfd_send_signal'))
+        lock.terminate_compositor(self.owner, self.pidfd)
+        self.assertEqual(self.locker.recv(18), struct.pack('<6sII', b'i3-ipc', 4, 0) + b'exit')
+        sig.assert_called_once_with(self.pidfd, lock.signal.SIGKILL)
 
-        def fake_run(argv, **kwargs):
-            calls.append(argv)
-            return mock.Mock(returncode=1 if argv[0] == mod.SWAYLOCK else 0)
+    def test_retry_count_includes_locked_failures_and_stops_if_attempt_cannot_be_reaped(self):
+        def display(_):
+            client, server = socket.socketpair()
+            server.close()
+            return client
 
-        with mock.patch.object(mod, 'swaylock_running', return_value=False), \
-             mock.patch.object(mod.subprocess, 'run', side_effect=fake_run), \
-             mock.patch.object(mod.time, 'sleep'), \
-             redirect_stderr(StringIO()) as err:
-            rc = mod.run_lock(suspend=False, config='')
-        self.assertEqual(rc, 1)
-        self.assertEqual(sum(1 for c in calls if c[0] == mod.SWAYLOCK), 3)
-        self.assertEqual(calls[-1], [mod.SWAYMSG, 'exit'])
-        self.assertIn('3 consecutive failures', err.getvalue())
+        for reaped, expected in ((True, 3), (False, 1)):
+            with self.subTest(reaped=reaped), \
+                    mock.patch.object(lock.ctypes, 'CDLL') as native, \
+                    mock.patch.object(lock, 'peer', return_value=(200, os.geteuid())), \
+                    mock.patch.object(lock, 'connect', side_effect=display), \
+                    mock.patch.object(lock, 'run_attempt', return_value=b'F'), \
+                    mock.patch.object(lock, 'reap_attempt', return_value=reaped), \
+                    mock.patch.object(lock, 'terminate_compositor') as end, \
+                    mock.patch.object(lock.subprocess, 'Popen', return_value=self.child) as spawn, \
+                    mock.patch.object(lock, 'RETRY', 0):
+                native.return_value.prctl.return_value = 0
+                first, closing_peer = socket.socketpair()
+                with first, closing(closing_peer):
+                    self.assertEqual(lock.supervise(
+                        self.path.parent, self.path, first, self.owner, 200, self.pidfd, self.listener, 10), 1)
+                self.assertEqual(spawn.call_count, expected)
+                end.assert_called_once_with(self.owner, self.pidfd)
 
-    def test_diagnostics_reach_syslog_as_well_as_stderr(self):
-        mod = load_module()
-        with mock.patch.object(mod.syslog, 'syslog') as sys_mock,              redirect_stderr(StringIO()) as err:
-            mod._log('wros-session-lock: test marker')
-        self.assertIn('test marker', err.getvalue())
-        sys_mock.assert_called_once_with(mod.syslog.LOG_INFO, 'wros-session-lock: test marker')
+    def test_never_retries_on_a_replacement_socket(self):
+        with mock.patch.object(lock.ctypes, 'CDLL') as native, \
+                mock.patch.object(lock, 'peer', side_effect=[(200, os.geteuid()), (201, os.geteuid())]), \
+                mock.patch.object(lock, 'run_attempt', return_value=b'F'), \
+                mock.patch.object(lock, 'reap_attempt', return_value=True), \
+                mock.patch.object(lock, 'terminate_compositor') as end, \
+                mock.patch.object(lock, 'RETRY', 0), \
+                mock.patch.object(lock.subprocess, 'Popen', return_value=self.child) as spawn:
+            native.return_value.prctl.return_value = 0
+            first, old = socket.socketpair()
+            other, new = socket.socketpair()
+            with first, old, other, new, mock.patch.object(lock, 'connect', return_value=other):
+                self.assertEqual(lock.supervise(
+                    self.path.parent, self.path, first, self.owner, 200, self.pidfd, self.listener, 10), 1)
+            spawn.assert_called_once()
+            end.assert_called_once_with(self.owner, self.pidfd)
 
-
-    def test_live_session_refuses_lock_without_starting_swaylock_or_exiting_sway(self):
-        mod = load_module()
-        run_mock = mock.Mock(side_effect=AssertionError('must not invoke swaylock or swaymsg in live session'))
-        for suspend in (False, True):
-            with mock.patch.object(mod.subprocess, 'run', run_mock), \
-                 mock.patch.object(mod, 'LIVE_MARKERS', ()), \
-                 mock.patch.dict(os.environ, {'WROS_LIVE_SESSION': '1'}), \
-                 redirect_stderr(StringIO()) as err:
-                rc = mod.run_lock(suspend=suspend, config='')
-            self.assertEqual(rc, 1)
-            run_mock.assert_not_called()
-            self.assertIn('refusing to lock live session', err.getvalue())
-
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = Path(tmp) / 'session.json'
-            marker.write_text('{}')
-            with mock.patch.object(mod.subprocess, 'run', run_mock), \
-                 mock.patch.object(mod, 'LIVE_MARKERS', (marker,)), \
-                 mock.patch.dict(os.environ, {}, clear=False), \
-                 redirect_stderr(StringIO()) as err:
-                os.environ.pop('WROS_LIVE_SESSION', None)
-                rc = mod.run_lock(suspend=False, config='')
-            self.assertEqual(rc, 1)
-            run_mock.assert_not_called()
-            self.assertIn('refusing to lock live session', err.getvalue())
-
-    def test_live_module_disables_wayland_idle_lock_while_default_stays_true(self):
-        sway = (ROOT / 'nixos/modules/sway.nix').read_text()
-        live = (ROOT / 'nixos/modules/live.nix').read_text()
-        self.assertIn('idleLock = lib.mkOption', sway)
-        self.assertIn('default = true;', sway)
-        self.assertIn('lib.optionalString cfg.idleLock', sway)
-        self.assertIn('wros.wayland.idleLock = false;', live)
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_live_session_refuses_every_trigger(self):
+        with mock.patch.object(lock, 'is_live_session', return_value=True), \
+             mock.patch.object(lock, 'compositor') as connect:
+            for args in ([], ['--suspend'], ['--suspend-from-desk']):
+                self.assertEqual(lock.main(args), 1)
+        connect.assert_not_called()
