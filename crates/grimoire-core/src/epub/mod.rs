@@ -8,6 +8,7 @@ use std::io::{Read, Seek};
 
 mod archive;
 pub mod chapter;
+pub mod layout;
 pub mod limits;
 pub mod package;
 mod xml;
@@ -16,6 +17,11 @@ pub use chapter::{
     Block, BlockKind, CHAPTER_STREAM_VERSION, ChapterStream, FigureBlock, FixedLayoutKind,
     LinkTarget, NodeAnchor, NoteTarget, Run, RunStyle, TableBlock, TableField, TableRow, VerseLine,
     parse_xhtml_chapter,
+};
+pub use layout::{
+    CellMapping, ChapterLayout, DEFAULT_FIGURE_BOX_HEIGHT, DisplayLine, DisplayLineKind,
+    DisplaySpan, FigureBox, LayoutOptions, LogicalPosition, MAX_READING_MEASURE, SpanStyle,
+    grapheme_cell_width, reading_measure,
 };
 pub use limits::{EpubError, LimitKind};
 pub use package::{

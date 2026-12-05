@@ -3229,6 +3229,7 @@ dependencies = [
  "spellbook",
  "tempfile",
  "toml 1.1.6+spec-1.1.0",
+ "unicode-bidi",
  "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",

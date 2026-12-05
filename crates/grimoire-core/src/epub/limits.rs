@@ -48,6 +48,9 @@ pub const MAX_LINKS_AND_IDS: usize = 8_192;
 /// Maximum cells in a single table.
 pub const MAX_TABLE_CELLS: usize = 1_024;
 
+/// Maximum memory budget for the reader layout projection (16 MiB).
+pub const MAX_LAYOUT_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+
 /// Specific resource limit exceeded while opening or parsing an EPUB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitKind {
@@ -66,6 +69,7 @@ pub enum LimitKind {
     NormalizedItemBytes,
     LinksAndIds,
     TableCells,
+    LayoutMemoryBytes,
 }
 
 impl fmt::Display for LimitKind {
@@ -86,6 +90,7 @@ impl fmt::Display for LimitKind {
             Self::NormalizedItemBytes => "normalized chapter text and runs exceed 4 MiB",
             Self::LinksAndIds => "links and identifiers exceed 8,192 entries",
             Self::TableCells => "table exceeds 1,024 cells",
+            Self::LayoutMemoryBytes => "chapter layout exceeds 16 MiB memory budget",
         };
         f.write_str(label)
     }
