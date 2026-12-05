@@ -12,8 +12,8 @@ use unicode_normalization::UnicodeNormalization;
 use zip::{CompressionMethod, ZipArchive};
 
 use super::limits::{
-    EpubError, LimitKind, MAX_ARCHIVE_BYTES, MAX_CENTRAL_DIR_BYTES, MAX_PATH_BYTES,
-    MAX_UNCOMPRESSED_ARCHIVE_BYTES, MAX_ZIP_ENTRIES,
+    EpubError, LimitKind, MAX_ARCHIVE_BYTES, MAX_BOOK_SCAN_BYTES, MAX_CENTRAL_DIR_BYTES,
+    MAX_PATH_BYTES, MAX_UNCOMPRESSED_ARCHIVE_BYTES, MAX_ZIP_ENTRIES,
 };
 
 const EOCD_SIG: u32 = 0x0605_4b50;
@@ -136,6 +136,14 @@ impl<R: Read + Seek> SafeArchive<R> {
         self.entries.contains(normalized_path)
     }
 
+    pub(crate) fn entries(&self) -> &HashSet<String> {
+        &self.entries
+    }
+
+    pub(crate) fn decoded_bytes(&self) -> u64 {
+        self.inflated_total
+    }
+
     /// Read a single entry by normalized path with hard declared and actual byte caps.
     ///
     /// Reads up to `max_bytes + 1` bytes so a lying declared size or zip bomb is
@@ -145,6 +153,15 @@ impl<R: Read + Seek> SafeArchive<R> {
         &mut self,
         normalized_path: &str,
         max_bytes: usize,
+    ) -> Result<Vec<u8>, EpubError> {
+        self.read_bounded_as(normalized_path, max_bytes, LimitKind::PackageFileBytes)
+    }
+
+    pub(crate) fn read_bounded_as(
+        &mut self,
+        normalized_path: &str,
+        max_bytes: usize,
+        size_limit: LimitKind,
     ) -> Result<Vec<u8>, EpubError> {
         let file = self.zip.by_name(normalized_path).map_err(|e| {
             EpubError::Damaged(format!("missing archive entry `{normalized_path}`: {e}"))
@@ -164,7 +181,7 @@ impl<R: Read + Seek> SafeArchive<R> {
             )));
         }
         if file.size() > max_bytes as u64 {
-            return Err(EpubError::LimitExceeded(LimitKind::PackageFileBytes));
+            return Err(EpubError::LimitExceeded(size_limit));
         }
 
         let cap = (max_bytes as u64).saturating_add(1);
@@ -178,19 +195,15 @@ impl<R: Read + Seek> SafeArchive<R> {
         })?;
 
         if buf.len() > max_bytes {
-            return Err(EpubError::LimitExceeded(LimitKind::PackageFileBytes));
+            return Err(EpubError::LimitExceeded(size_limit));
         }
 
-        self.inflated_total =
-            self.inflated_total
-                .checked_add(buf.len() as u64)
-                .ok_or(EpubError::LimitExceeded(
-                    LimitKind::UncompressedArchiveBytes,
-                ))?;
-        if self.inflated_total > MAX_UNCOMPRESSED_ARCHIVE_BYTES {
-            return Err(EpubError::LimitExceeded(
-                LimitKind::UncompressedArchiveBytes,
-            ));
+        self.inflated_total = self
+            .inflated_total
+            .checked_add(buf.len() as u64)
+            .ok_or(EpubError::LimitExceeded(LimitKind::BookScanBytes))?;
+        if self.inflated_total > MAX_BOOK_SCAN_BYTES {
+            return Err(EpubError::LimitExceeded(LimitKind::BookScanBytes));
         }
 
         Ok(buf)

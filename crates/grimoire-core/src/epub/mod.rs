@@ -4,16 +4,76 @@
 //! entry count, path length, compression, encryption, XML depth/event/attribute,
 //! spine, and DRM limits before building any in-memory structures.
 
+use std::io::{Read, Seek};
+
 mod archive;
+pub mod chapter;
 pub mod limits;
 pub mod package;
 mod xml;
 
+pub use chapter::{
+    Block, BlockKind, CHAPTER_STREAM_VERSION, ChapterStream, FigureBlock, FixedLayoutKind,
+    LinkTarget, NodeAnchor, NoteTarget, Run, RunStyle, TableBlock, TableField, TableRow, VerseLine,
+    parse_xhtml_chapter,
+};
 pub use limits::{EpubError, LimitKind};
 pub use package::{
     Creator, EpubVersion, ManifestItem, Metadata, NavPoint, Package, PageTarget, SpineItem,
     open_package,
 };
+
+/// Preflighted EPUB reader that keeps one [`archive::SafeArchive`] open so
+/// spine items share the same archive validation and 64 MiB scan budget.
+pub struct EpubReader<R: Read + Seek> {
+    archive: archive::SafeArchive<R>,
+    package: Package,
+}
+
+impl<R: Read + Seek> EpubReader<R> {
+    /// Open and preflight an EPUB stream, parsing its package, DRM rules, and navigation.
+    pub fn open(reader: R) -> Result<Self, EpubError> {
+        let (archive, package) = package::open_package_with_archive(reader)?;
+        Ok(Self { archive, package })
+    }
+
+    /// Borrow the parsed package metadata, manifest, spine, and navigation.
+    pub fn package(&self) -> &Package {
+        &self.package
+    }
+
+    /// Cumulative inflated bytes decoded from this archive so far.
+    pub fn decoded_bytes(&self) -> u64 {
+        self.archive.decoded_bytes()
+    }
+
+    /// Read and parse `package.spine[spine_index]` into a versioned [`ChapterStream`].
+    pub fn read_spine_item(&mut self, spine_index: usize) -> Result<ChapterStream, EpubError> {
+        let spine_item = self.package.spine.get(spine_index).ok_or_else(|| {
+            EpubError::Damaged(format!("spine index {spine_index} out of bounds"))
+        })?;
+        let manifest_item = self
+            .package
+            .manifest
+            .iter()
+            .find(|item| item.id == spine_item.idref)
+            .ok_or_else(|| {
+                EpubError::Damaged(format!(
+                    "spine idref `{}` missing from manifest",
+                    spine_item.idref
+                ))
+            })?;
+        let path = manifest_item.path.clone();
+        let fixed_layout = self.package.is_fixed_layout(spine_index);
+        let bytes = self.archive.read_bounded_as(
+            &path,
+            limits::MAX_XHTML_ITEM_BYTES,
+            LimitKind::XhtmlItemBytes,
+        )?;
+        let xhtml = xml::decode_xml_bytes(&bytes)?;
+        chapter::parse_xhtml_chapter(&path, &xhtml, fixed_layout, self.archive.entries())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -703,5 +763,640 @@ mod tests {
             open_package(Cursor::new(make_with_enc(unknown_alg))),
             Err(EpubError::DrmProtected(_))
         ));
+    }
+
+    #[test]
+    fn parses_all_block_kinds_nested_lists_verse_table_figure_and_notes() {
+        let xhtml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head>
+  <title>Ignored Head</title>
+  <style>body { color: red; }</style>
+  <script>alert("no");</script>
+</head>
+<body style="font-size: 99px">
+  <h2 id="h-tide">3. Mud and <em>tide</em></h2>
+  <p id="p1">We marked the <strong>waterline</strong>.<a epub:type="noteref" role="doc-noteref" href="#fn-1">[1]</a></p>
+  <ol start="3">
+    <li>Third item
+      <ul>
+        <li>Nested bullet</li>
+      </ul>
+    </li>
+    <li value="10">Tenth item</li>
+  </ol>
+  <blockquote><p>Quoted line.</p></blockquote>
+  <pre>  First verse line
+    Indented second line</pre>
+  <table>
+    <caption>Tide table</caption>
+    <tr><th id="col-t">Time</th><th id="col-h">Height</th></tr>
+    <tr><td headers="col-t" colspan="2">Low tide</td></tr>
+  </table>
+  <figure id="fig-west">
+    <img src="../images/bank.png" alt="Stakes beside the waterline"/>
+    <figcaption>Figure 4. <em>West bank</em>.</figcaption>
+  </figure>
+  <aside id="fn-1" epub:type="footnote" role="doc-footnote">
+    <p>Field note from low tide. <a epub:type="backlink" role="doc-backlink" href="#p1">↩</a></p>
+  </aside>
+</body>
+</html>"##.as_bytes();
+
+        let opf = br##"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:test:blocks</dc:identifier>
+    <dc:title>Blocks</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img1" href="images/bank.png" media-type="image/png"/>
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>"##;
+
+        let bytes = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                CONTAINER_XML,
+                CompressionMethod::Deflated,
+            ),
+            ("OEBPS/content.opf", opf, CompressionMethod::Deflated),
+            ("OEBPS/text/ch1.xhtml", xhtml, CompressionMethod::Deflated),
+            (
+                "OEBPS/images/bank.png",
+                b"\x89PNG",
+                CompressionMethod::Stored,
+            ),
+        ]);
+
+        let mut reader = EpubReader::open(Cursor::new(bytes)).unwrap();
+        let stream = reader.read_spine_item(0).unwrap();
+        assert_eq!(stream.version, CHAPTER_STREAM_VERSION);
+        assert_eq!(stream.layout, FixedLayoutKind::Reflowable);
+        assert!(stream.ids.contains_key("h-tide"));
+        assert!(stream.ids.contains_key("fn-1"));
+
+        // Heading
+        match &stream.blocks[0].kind {
+            BlockKind::Heading { level, runs } => {
+                assert_eq!(*level, 2);
+                assert_eq!(runs[0].text, "3. Mud and ");
+                assert_eq!(runs[1].text, "tide");
+                assert!(runs[1].style.emphasis);
+            }
+            other => panic!("expected Heading, got {other:?}"),
+        }
+
+        // Paragraph with strong + noteref
+        match &stream.blocks[1].kind {
+            BlockKind::Paragraph { runs } => {
+                assert!(runs.iter().any(|r| r.text == "waterline" && r.style.strong));
+                let nr = runs.iter().find(|r| r.is_note_ref).unwrap();
+                assert_eq!(
+                    nr.link,
+                    Some(LinkTarget {
+                        path: "OEBPS/text/ch1.xhtml".into(),
+                        fragment: Some("fn-1".into()),
+                    })
+                );
+            }
+            other => panic!("expected Paragraph, got {other:?}"),
+        }
+
+        // Nested ordered/unordered list items with numbers
+        assert!(matches!(
+            &stream.blocks[2].kind,
+            BlockKind::ListItem {
+                ordered: true,
+                number: Some(3),
+                depth: 0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &stream.blocks[3].kind,
+            BlockKind::ListItem {
+                ordered: false,
+                number: None,
+                depth: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &stream.blocks[4].kind,
+            BlockKind::ListItem {
+                ordered: true,
+                number: Some(10),
+                depth: 0,
+                ..
+            }
+        ));
+
+        // BlockQuote
+        assert!(matches!(
+            &stream.blocks[5].kind,
+            BlockKind::BlockQuote { depth: 1, .. }
+        ));
+
+        // Preformatted / verse with indents
+        match &stream.blocks[6].kind {
+            BlockKind::Preformatted { lines } => {
+                assert_eq!(lines.len(), 2);
+                assert_eq!(lines[0].indent, 2);
+                assert_eq!(lines[0].runs[0].text, "First verse line");
+                assert_eq!(lines[1].indent, 4);
+                assert_eq!(lines[1].runs[0].text, "Indented second line");
+            }
+            other => panic!("expected Preformatted, got {other:?}"),
+        }
+
+        // Table with caption, header association, and colspan
+        match &stream.blocks[7].kind {
+            BlockKind::Table(t) => {
+                assert_eq!(t.caption.as_deref(), Some("Tide table"));
+                assert!(t.complex);
+                assert_eq!(t.rows.len(), 1);
+                assert_eq!(t.rows[0].fields.len(), 2);
+                assert_eq!(t.rows[0].fields[0].header.as_deref(), Some("Time"));
+                assert_eq!(t.rows[0].fields[0].value, "Low tide");
+            }
+            other => panic!("expected Table, got {other:?}"),
+        }
+
+        // Figure with local image, caption, and alt
+        match &stream.blocks[8].kind {
+            BlockKind::Figure(f) => {
+                assert_eq!(f.figure_id, "fig-west");
+                assert_eq!(f.image_path.as_deref(), Some("OEBPS/images/bank.png"));
+                assert_eq!(f.alt.as_deref(), Some("Stakes beside the waterline"));
+                let cap: String = f.caption.iter().map(|r| r.text.as_str()).collect();
+                assert_eq!(cap, "Figure 4. West bank.");
+            }
+            other => panic!("expected Figure, got {other:?}"),
+        }
+
+        // Note target (EPUB semantics + DPUB-ARIA, same shape as WrOS exported footnotes)
+        assert_eq!(stream.notes.len(), 1);
+        assert_eq!(stream.notes[0].id, "fn-1");
+        assert_eq!(stream.notes[0].blocks.len(), 1);
+    }
+
+    #[test]
+    fn ignores_scripts_forms_remote_images_and_external_links_and_keeps_rtl_and_anchors_stable() {
+        let xhtml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <script>evil()</script>
+  <form><input value="secret"/><button>Go</button></form>
+  <iframe src="https://example.invalid/frame">nope</iframe>
+  <p>See <a href="ch2.xhtml#sec">inside</a> and <a href="https://example.invalid/out">outside</a>.</p>
+  <p>שלום 123 world Cafe&#x0301;</p>
+  <figure><img src="https://example.invalid/pic.png" alt="Remote alt"/></figure>
+</body>
+</html>"##.as_bytes();
+
+        let entries: std::collections::HashSet<String> =
+            ["OEBPS/ch1.xhtml".to_owned(), "OEBPS/ch2.xhtml".to_owned()]
+                .into_iter()
+                .collect();
+
+        let s1 = parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            std::str::from_utf8(xhtml).unwrap(),
+            false,
+            &entries,
+        )
+        .unwrap();
+        let s2 = parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            std::str::from_utf8(xhtml).unwrap(),
+            false,
+            &entries,
+        )
+        .unwrap();
+        // Anchors and full stream are deterministic across parses.
+        assert_eq!(s1, s2);
+
+        // Internal link is navigable; external link keeps text with link: None.
+        match &s1.blocks[0].kind {
+            BlockKind::Paragraph { runs } => {
+                let inside = runs.iter().find(|r| r.text == "inside").unwrap();
+                assert_eq!(
+                    inside.link,
+                    Some(LinkTarget {
+                        path: "OEBPS/ch2.xhtml".into(),
+                        fragment: Some("sec".into()),
+                    })
+                );
+                let outside = runs.iter().find(|r| r.text == "outside").unwrap();
+                assert_eq!(outside.link, None);
+            }
+            other => panic!("expected Paragraph, got {other:?}"),
+        }
+
+        // Hebrew RTL kept in logical order + NFD normalized to NFC.
+        match &s1.blocks[1].kind {
+            BlockKind::Paragraph { runs } => {
+                assert_eq!(runs[0].text, "שלום 123 world Café");
+            }
+            other => panic!("expected Paragraph, got {other:?}"),
+        }
+
+        // Remote image ignored (image_path: None), alt preserved.
+        match &s1.blocks[2].kind {
+            BlockKind::Figure(f) => {
+                assert_eq!(f.image_path, None);
+                assert_eq!(f.alt.as_deref(), Some("Remote alt"));
+            }
+            other => panic!("expected Figure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn detects_fixed_layout_overrides_and_single_picture_svg_page() {
+        let opf = br##"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Plates</dc:title>
+    <meta property="rendition:layout">pre-paginated</meta>
+  </metadata>
+  <manifest>
+    <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img" href="plate.jpg" media-type="image/jpeg"/>
+  </manifest>
+  <spine>
+    <itemref idref="p1"/>
+    <itemref idref="p2" properties="rendition:layout-reflowable"/>
+  </spine>
+</package>"##;
+        let svg_page = br##"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+            <image xlink:href="plate.jpg"/>
+          </svg>
+        </body></html>"##;
+        let bytes = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                CONTAINER_XML,
+                CompressionMethod::Deflated,
+            ),
+            ("OEBPS/content.opf", opf, CompressionMethod::Deflated),
+            ("OEBPS/p1.xhtml", svg_page, CompressionMethod::Deflated),
+            (
+                "OEBPS/p2.xhtml",
+                b"<html><body><p>Reflowable override.</p></body></html>",
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/plate.jpg",
+                b"\xff\xd8\xff",
+                CompressionMethod::Stored,
+            ),
+        ]);
+        let mut reader = EpubReader::open(Cursor::new(bytes)).unwrap();
+        assert!(reader.package().fixed_layout);
+        assert!(reader.package().is_fixed_layout(0));
+        assert!(!reader.package().is_fixed_layout(1));
+
+        let page1 = reader.read_spine_item(0).unwrap();
+        assert!(matches!(
+            page1.layout,
+            FixedLayoutKind::SinglePicturePage { ref image_path, .. } if image_path == "OEBPS/plate.jpg"
+        ));
+        let page2 = reader.read_spine_item(1).unwrap();
+        assert_eq!(page2.layout, FixedLayoutKind::Reflowable);
+    }
+
+    #[test]
+    fn enforces_every_xhtml_limit_at_and_over_boundary() {
+        let entries: std::collections::HashSet<String> =
+            ["OEBPS/ch1.xhtml".to_owned()].into_iter().collect();
+
+        // 1. Table cells: 1,024 accepted, 1,025 refused.
+        let mk_table = |n: usize| {
+            format!(
+                "<html><body><table><tr>{}</tr></table></body></html>",
+                "<td>x</td>".repeat(n)
+            )
+        };
+        assert!(
+            parse_xhtml_chapter(
+                "OEBPS/ch1.xhtml",
+                &mk_table(limits::MAX_TABLE_CELLS),
+                false,
+                &entries
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            parse_xhtml_chapter(
+                "OEBPS/ch1.xhtml",
+                &mk_table(limits::MAX_TABLE_CELLS + 1),
+                false,
+                &entries
+            )
+            .unwrap_err(),
+            EpubError::LimitExceeded(LimitKind::TableCells)
+        );
+
+        // 2. XML attributes: 64 accepted, 65 refused.
+        let mk_attrs = |n: usize| {
+            let mut s = String::from("<html><body><p");
+            for i in 0..n {
+                s.push_str(&format!(" a{i}=\"1\""));
+            }
+            s.push_str(">hi</p></body></html>");
+            s
+        };
+        assert!(
+            parse_xhtml_chapter(
+                "OEBPS/ch1.xhtml",
+                &mk_attrs(limits::MAX_XML_ATTRIBUTES),
+                false,
+                &entries
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            parse_xhtml_chapter(
+                "OEBPS/ch1.xhtml",
+                &mk_attrs(limits::MAX_XML_ATTRIBUTES + 1),
+                false,
+                &entries
+            )
+            .unwrap_err(),
+            EpubError::LimitExceeded(LimitKind::XmlAttributes)
+        );
+
+        // 3. Links and IDs combined: 8,192 accepted, 8,193 refused.
+        let mk_ids = |n: usize| {
+            let mut s = String::from("<html><body>");
+            for i in 0..n {
+                s.push_str(&format!("<span id=\"i{i}\"/>"));
+            }
+            s.push_str("</body></html>");
+            s
+        };
+        assert!(
+            parse_xhtml_chapter(
+                "OEBPS/ch1.xhtml",
+                &mk_ids(limits::MAX_LINKS_AND_IDS),
+                false,
+                &entries
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            parse_xhtml_chapter(
+                "OEBPS/ch1.xhtml",
+                &mk_ids(limits::MAX_LINKS_AND_IDS + 1),
+                false,
+                &entries
+            )
+            .unwrap_err(),
+            EpubError::LimitExceeded(LimitKind::LinksAndIds)
+        );
+
+        // 4. Normalized text/run bytes: > 4 MiB refused (using table colspan expansion to exceed 4 MiB from small input).
+        let big_cell = "a".repeat(20_000);
+        let big_table = format!(
+            "<html><body><table><tr>{}</tr></table></body></html>",
+            format!("<td colspan=\"50\">{big_cell}</td>").repeat(5)
+        );
+        assert_eq!(
+            parse_xhtml_chapter("OEBPS/ch1.xhtml", &big_table, false, &entries).unwrap_err(),
+            EpubError::LimitExceeded(LimitKind::NormalizedItemBytes)
+        );
+
+        // 5. XHTML decompressed item cap: > 2 MiB refused by EpubReader::read_spine_item.
+        let huge_ch = format!(
+            "<html><body><p>{}</p></body></html>",
+            "x".repeat(limits::MAX_XHTML_ITEM_BYTES + 100)
+        );
+        let z_big = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                CONTAINER_XML,
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/content.opf",
+                MINIMAL_OPF_V3,
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/text/ch1.xhtml",
+                huge_ch.as_bytes(),
+                CompressionMethod::Deflated,
+            ),
+        ]);
+        let mut r = EpubReader::open(Cursor::new(z_big)).unwrap();
+        assert_eq!(
+            r.read_spine_item(0).unwrap_err(),
+            EpubError::LimitExceeded(LimitKind::XhtmlItemBytes)
+        );
+
+        // 6. Cumulative 64 MiB book-scan budget: reading a ~1.5 MiB chapter 44 times exceeds 64 MiB.
+        let med_ch = format!("<html><body><p>{}</p></body></html>", "y".repeat(1_600_000));
+        let z_scan = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                CONTAINER_XML,
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/content.opf",
+                MINIMAL_OPF_V3,
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/text/ch1.xhtml",
+                med_ch.as_bytes(),
+                CompressionMethod::Deflated,
+            ),
+        ]);
+        let mut r = EpubReader::open(Cursor::new(z_scan)).unwrap();
+        let mut hit_scan_limit = false;
+        for _ in 0..45 {
+            match r.read_spine_item(0) {
+                Ok(_) => {}
+                Err(EpubError::LimitExceeded(LimitKind::BookScanBytes)) => {
+                    hit_scan_limit = true;
+                    break;
+                }
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+        assert!(hit_scan_limit, "expected BookScanBytes limit to trigger");
+    }
+
+    #[test]
+    fn reads_wros_exported_epub_with_footnotes_and_dpub_aria_notes() {
+        // 1. Separate pure EPUB 3 (epub:type only) and pure DPUB-ARIA (role only) notes.
+        let xhtml = r##"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <p>Claim one<a epub:type="noteref" href="#e3-fn">[1]</a> and claim two<a role="doc-noteref" href="#aria-en">[2]</a>.</p>
+  <aside id="e3-fn" epub:type="footnote"><p>EPUB 3 note body.</p></aside>
+  <aside id="aria-en" role="doc-endnote"><p>DPUB-ARIA endnote body.</p></aside>
+</body>
+</html>"##;
+        let opf = r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:notes-test</dc:identifier><dc:title>Notes</dc:title></metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+        let container = br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+        let nav = br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Ch 1</a></li></ol></nav></body></html>"#;
+        let bytes = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                container,
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/content.opf",
+                opf.as_bytes(),
+                CompressionMethod::Deflated,
+            ),
+            ("OEBPS/nav.xhtml", nav, CompressionMethod::Deflated),
+            (
+                "OEBPS/ch1.xhtml",
+                xhtml.as_bytes(),
+                CompressionMethod::Deflated,
+            ),
+        ]);
+        let mut reader = EpubReader::open(Cursor::new(bytes)).expect("open notes epub");
+        let ch = reader.read_spine_item(0).expect("read notes chapter");
+        let BlockKind::Paragraph { runs } = &ch.blocks[0].kind else {
+            panic!("expected paragraph");
+        };
+        let noterefs: Vec<_> = runs.iter().filter(|r| r.is_note_ref).collect();
+        assert_eq!(noterefs.len(), 2);
+        assert_eq!(
+            noterefs[0]
+                .link
+                .as_ref()
+                .and_then(|l| l.fragment.as_deref()),
+            Some("e3-fn")
+        );
+        assert_eq!(
+            noterefs[1]
+                .link
+                .as_ref()
+                .and_then(|l| l.fragment.as_deref()),
+            Some("aria-en")
+        );
+        let note_ids: Vec<&str> = ch.notes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(note_ids, vec!["e3-fn", "aria-en"]);
+
+        // 2. Real WrOS-exported EPUB with footnotes (see docs/EPUB_FOOTNOTES.md).
+        let dir = std::env::temp_dir().join(format!(
+            "grimoire-epub-reader-roundtrip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("manuscript/01-Act-One/01-Chapter-One")).unwrap();
+        std::fs::write(
+            dir.join("novel.toml"),
+            "title = \"Tide Notes\"\nauthor = \"Ada Quill\"\npart_label = \"Act\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("manuscript/01-Act-One/01-Chapter-One/01-Scene-One.md"),
+            "The gauge dipped[^tide].\n\n[^tide]: Measured at low water.\n",
+        )
+        .unwrap();
+        let project = crate::project::Project::load(&dir).expect("load temp project");
+        let opts = crate::export::ExportOptions {
+            docx: false,
+            pdf: false,
+            epub: true,
+            markdown: false,
+            paperback: false,
+            paperback_pdf: false,
+            trim: None,
+            parts: None,
+            scope: crate::export::Scope::Whole,
+        };
+        let exported = crate::export::export(&project, &opts).expect("export epub");
+        let epub_path = exported
+            .files
+            .iter()
+            .find(|p| p.extension().is_some_and(|e| e == "epub"))
+            .expect("exported epub path");
+        let epub_bytes = std::fs::read(epub_path).expect("read exported epub");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut exported_reader =
+            EpubReader::open(Cursor::new(epub_bytes)).expect("open WrOS-exported epub");
+        let mut saw_noteref = false;
+        let mut saw_note_target = false;
+        let spine_len = exported_reader.package().spine.len();
+        for idx in 0..spine_len {
+            let stream = exported_reader
+                .read_spine_item(idx)
+                .expect("read exported spine item");
+            for blk in &stream.blocks {
+                if let BlockKind::Paragraph { runs } = &blk.kind
+                    && runs.iter().any(|r| r.is_note_ref)
+                {
+                    saw_noteref = true;
+                }
+            }
+            for note in &stream.notes {
+                if note.id.starts_with("fn-") {
+                    let body: String = note
+                        .blocks
+                        .iter()
+                        .filter_map(|b| match &b.kind {
+                            BlockKind::Paragraph { runs }
+                            | BlockKind::ListItem { runs, .. }
+                            | BlockKind::BlockQuote { runs, .. } => {
+                                Some(runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if body.contains("Measured at low water.") {
+                        saw_note_target = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_noteref, "expected WrOS-exported noteref run");
+        assert!(saw_note_target, "expected WrOS-exported footnote target");
     }
 }

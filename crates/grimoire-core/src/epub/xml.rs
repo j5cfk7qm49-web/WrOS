@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 
 use quick_xml::Reader;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::{BytesRef, BytesStart, Event};
 
 use super::limits::{EpubError, LimitKind, MAX_XML_ATTRIBUTES, MAX_XML_DEPTH, MAX_XML_EVENTS};
 
@@ -160,6 +160,24 @@ pub(crate) fn attr_local(e: &BytesStart<'_>, target: &[u8]) -> Result<Option<Str
 pub(crate) fn unescape_text<'a>(raw: &'a str) -> Result<Cow<'a, str>, EpubError> {
     quick_xml::escape::unescape(raw)
         .map_err(|e| EpubError::Damaged(format!("unsupported or malformed XML entity: {e}")))
+}
+
+/// Resolve a `quick-xml` `Event::GeneralRef` (predefined XML entity or numeric character reference).
+pub(crate) fn resolve_general_ref(r: &BytesRef<'_>) -> Result<String, EpubError> {
+    if let Some(ch) = r
+        .resolve_char_ref()
+        .map_err(|e| EpubError::Damaged(format!("malformed XML character reference: {e}")))?
+    {
+        return Ok(ch.to_string());
+    }
+    let name = std::str::from_utf8(r.as_ref())
+        .map_err(|_| EpubError::Damaged("non-UTF-8 XML entity reference".into()))?;
+    if let Some(resolved) = quick_xml::escape::resolve_predefined_entity(name) {
+        return Ok(resolved.to_owned());
+    }
+    Err(EpubError::Damaged(format!(
+        "unsupported XML entity reference `&{name};`"
+    )))
 }
 
 /// Strip terminal control characters and bidi overrides from untrusted text labels.

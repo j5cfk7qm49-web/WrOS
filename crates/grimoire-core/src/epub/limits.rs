@@ -1,4 +1,4 @@
-//! Resource limits and typed errors for hostile EPUB package reading.
+//! Resource limits and typed errors for hostile EPUB package and chapter reading.
 
 use std::fmt;
 
@@ -18,11 +18,17 @@ pub const MAX_PATH_BYTES: usize = 512;
 /// encryption, rights) (512 KiB).
 pub const MAX_PACKAGE_FILE_BYTES: usize = 512 * 1024;
 
+/// Maximum decompressed bytes for a single XHTML spine item (2 MiB).
+pub const MAX_XHTML_ITEM_BYTES: usize = 2 * 1024 * 1024;
+
 /// Maximum number of spine items in an OPF package.
 pub const MAX_SPINE_ITEMS: usize = 2_048;
 
 /// Maximum sum of declared uncompressed entry sizes across the archive (512 MiB).
 pub const MAX_UNCOMPRESSED_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Maximum cumulative decoded bytes read across a full-book scan (64 MiB).
+pub const MAX_BOOK_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum XML element nesting depth.
 pub const MAX_XML_DEPTH: usize = 64;
@@ -33,8 +39,14 @@ pub const MAX_XML_ATTRIBUTES: usize = 64;
 /// Maximum XML pull-parser events per document.
 pub const MAX_XML_EVENTS: usize = 100_000;
 
-/// Maximum navigation or page-list links collected from nav/NCX.
+/// Maximum normalized text and run data bytes per XHTML item (4 MiB).
+pub const MAX_NORMALIZED_ITEM_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum links and element identifiers combined per document.
 pub const MAX_LINKS_AND_IDS: usize = 8_192;
+
+/// Maximum cells in a single table.
+pub const MAX_TABLE_CELLS: usize = 1_024;
 
 /// Specific resource limit exceeded while opening or parsing an EPUB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,12 +56,16 @@ pub enum LimitKind {
     CentralDirectoryBytes,
     PathBytes,
     PackageFileBytes,
+    XhtmlItemBytes,
     SpineItems,
     UncompressedArchiveBytes,
+    BookScanBytes,
     XmlDepth,
     XmlAttributes,
     XmlEvents,
+    NormalizedItemBytes,
     LinksAndIds,
+    TableCells,
 }
 
 impl fmt::Display for LimitKind {
@@ -60,18 +76,22 @@ impl fmt::Display for LimitKind {
             Self::CentralDirectoryBytes => "ZIP central directory exceeds 4 MiB",
             Self::PathBytes => "archive path exceeds 512 UTF-8 bytes",
             Self::PackageFileBytes => "package document exceeds 512 KiB",
+            Self::XhtmlItemBytes => "XHTML item exceeds 2 MiB",
             Self::SpineItems => "spine has more than 2,048 items",
             Self::UncompressedArchiveBytes => "uncompressed archive total exceeds 512 MiB",
+            Self::BookScanBytes => "book scan exceeded 64 MiB of decoded bytes",
             Self::XmlDepth => "XML nesting exceeds 64 levels",
             Self::XmlAttributes => "XML element has more than 64 attributes",
             Self::XmlEvents => "XML document exceeds 100,000 events",
-            Self::LinksAndIds => "navigation links exceed 8,192 entries",
+            Self::NormalizedItemBytes => "normalized chapter text and runs exceed 4 MiB",
+            Self::LinksAndIds => "links and identifiers exceed 8,192 entries",
+            Self::TableCells => "table exceeds 1,024 cells",
         };
         f.write_str(label)
     }
 }
 
-/// Typed errors returned when opening or reading an EPUB package.
+/// Typed errors returned when opening or reading an EPUB package or chapter.
 ///
 /// The app maps each variant to the owner-facing messages in the rc36 reader design.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +100,7 @@ pub enum EpubError {
     DrmProtected(String),
     /// The input is not an EPUB (missing ZIP structure or missing/wrong `mimetype`).
     NotAnEpub(String),
-    /// The archive or package XML is malformed, unsafe, or uses unsupported ZIP features.
+    /// The archive or package/chapter XML is malformed, unsafe, or uses unsupported ZIP features.
     Damaged(String),
     /// A specific resource limit from the design table was exceeded.
     LimitExceeded(LimitKind),
