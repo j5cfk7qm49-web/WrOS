@@ -289,6 +289,46 @@ fn editing_repeats_on_the_seat_schedule_but_enter_and_invalidated_input_do_not()
 }
 
 #[test]
+fn an_oversized_hotplug_keeps_the_focused_form_and_can_later_fit_at_scale_one() {
+    let mut f = Fixture::new();
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    let buffers = f.requests_for_first_frame(11, 640, 480);
+
+    f.global(6, "wl_output", 3);
+    f.dispatch();
+    let output = f.request().last();
+    let surface = f.request().arg(0);
+    let role = f.request().arg(0);
+    f.event(role, 0, &[12, 5120, 2880]);
+    f.dispatch();
+    f.client.redraw();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_commit(buffers[1], 640, 480);
+    assert!(f.client.state.focused_form());
+    assert!(
+        !f.client.state.outputs[&6]
+            .surface
+            .as_ref()
+            .unwrap()
+            .committed
+    );
+
+    f.event(output, 3, &[2]); // scale
+    f.event(output, 2, &[]); // done
+    f.event(role, 0, &[13, 4200, 200]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.role = role;
+    f.surface = surface;
+    f.requests_for_first_frame(13, 4200, 200);
+    assert!(f.client.state.focused_form());
+}
+
+#[test]
 fn pending_lock_cannot_unlock_and_success_requires_its_own_sync() {
     let mut f = Fixture::new();
     f.event(f.role, 0, &[11, 640, 480]);

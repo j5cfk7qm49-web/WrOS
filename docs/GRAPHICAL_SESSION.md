@@ -56,6 +56,8 @@ box in the writer's theme. The form shows the active keyboard layout and Caps
 Lock. Sway covers the writing desk on every output and directs input to the
 locker. If the locker crashes, sway holds that cover while WrOS restores the
 form. After three failures, WrOS ends the session and returns to sign-in.
+An oversized display can stay covered without a form. Use a display that
+shows the password box to unlock.
 
 Manual, idle and suspend requests share a supervisor. The desk allows retries
 before it requests sleep. The swayidle hook keeps its shorter readiness wait

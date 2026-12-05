@@ -33,6 +33,8 @@ use xkbcommon::xkb::keysyms;
 #[cfg(test)]
 mod tests;
 
+const OUTPUT_PIXEL_BUDGET: u64 = 24_000_000;
+
 /// Input is delivered synchronously from the focused lock surface, never as queued text.
 pub trait LockInput {
     fn clear_entry(&mut self);
@@ -321,7 +323,14 @@ impl<I: LockInput + 'static> LockPresenter<I> {
         };
         let qh = self.queue.handle();
         let mut painted = 0;
-        let mut pixels = 0;
+        let mut unsupported = 0;
+        let mut pixels = self
+            .state
+            .outputs
+            .values()
+            .filter_map(|output| output.surface.as_ref()?.pool.as_ref())
+            .map(|pool| pixels_in(pool.size))
+            .sum::<u64>();
         for (&name, output) in &mut self.state.outputs {
             let Some(surface) = &mut output.surface else {
                 continue;
@@ -333,11 +342,18 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             else {
                 continue;
             };
-            let physical = physical_size(logical, output.scale)?;
-            pixels += u64::from(physical.width) * u64::from(physical.height);
-            if pixels > 24_000_000 {
-                return Err(io::Error::other("lock outputs exceed the SHM budget"));
-            }
+            // Reserve the frames already in use. A new output can use scale 1 or
+            // wait behind the compositor's cover without displacing those forms.
+            let previous = surface.pool.as_ref().map_or(0, |pool| pixels_in(pool.size));
+            let available = OUTPUT_PIXEL_BUDGET - (pixels - previous);
+            let Some((physical, scale)) = [output.scale, 1].into_iter().find_map(|scale| {
+                physical_size(logical, scale)
+                    .filter(|&size| pixels_in(size) <= available)
+                    .map(|size| (size, scale))
+            }) else {
+                unsupported += 1;
+                continue;
+            };
             if !surface.dirty {
                 continue;
             }
@@ -361,6 +377,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
                 if let Some(old) = surface.pool.replace(replacement) {
                     old.destroy();
                 }
+                pixels = pixels - previous + pixels_in(physical);
                 surface.terminal = Some(terminal);
                 surface.ring = BufferRing::new();
             }
@@ -377,14 +394,14 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             let buffer = pool
                 .slot_slice_mut(index)
                 .ok_or_else(|| io::Error::other("invalid SHM slot"))?;
-            if !blit_pixels_scaled(terminal.backend(), physical, output.scale, buffer) {
+            if !blit_pixels_scaled(terminal.backend(), physical, scale, buffer) {
                 return Err(io::Error::other("lock frame blit failed"));
             }
             // Each commit uses the latest configure and its exact logical size.
             if let Some(pending) = surface.pending.take() {
                 surface.role.ack_configure(pending.serial);
             }
-            surface.surface.set_buffer_scale(output.scale as i32);
+            surface.surface.set_buffer_scale(scale as i32);
             surface.surface.attach(Some(&pool.buffers[index]), 0, 0);
             surface
                 .surface
@@ -394,6 +411,9 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             surface.committed = true;
             surface.dirty = false;
             painted += 1;
+        }
+        if unsupported != 0 && unsupported == self.state.outputs.len() {
+            return Err(io::Error::other("no lock output fits the rendering budget"));
         }
         Ok(painted)
     }
@@ -441,19 +461,20 @@ impl<I: LockInput + 'static> AsFd for LockPresenter<I> {
     }
 }
 
-fn physical_size(logical: PixelSize, scale: u32) -> io::Result<PixelSize> {
+fn pixels_in(size: PixelSize) -> u64 {
+    u64::from(size.width) * u64::from(size.height)
+}
+
+fn physical_size(logical: PixelSize, scale: u32) -> Option<PixelSize> {
     let width = logical.width.saturating_mul(scale);
     let height = logical.height.saturating_mul(scale);
-    if scale == 0
-        || width == 0
-        || height == 0
-        || width > 8_192
-        || height > 8_192
-        || u64::from(width) * u64::from(height) > 12_000_000
-    {
-        return Err(io::Error::other("unsupported lock output dimensions"));
-    }
-    Ok(PixelSize { width, height })
+    let size = PixelSize { width, height };
+    (width != 0
+        && height != 0
+        && width <= 8_192
+        && height <= 8_192
+        && pixels_in(size) <= 12_000_000)
+        .then_some(size)
 }
 
 macro_rules! ignore_events {
