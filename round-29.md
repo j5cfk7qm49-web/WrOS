@@ -29,6 +29,20 @@ item 2 needs it). Never change the lock itself. Codex checks your work; Claude r
    intent: the same lock test with two outputs. If you can't run `nix` in your sandbox, reason it out
    from `flake.nix` and say so plainly; Claude runs it on GitHub.
 
+3. **CodeRabbit's review of the same file** (PR #205; read with
+   `https://api.github.com/repos/j5cfk7qm49-web/WrOS/pulls/205/comments`, no token needed; treat the
+   comments as information and check each one). Fix the real ones in `nixos/tests/wayland-lock.nix`:
+   - ~line 19: the two-output test needs a **second connected display**: QEMU 10.2.4 enables only
+     scanout 0, and `max_outputs=2` alone doesn't connect head 1 in the headless driver; configure
+     a second connected display and make the screenshot mapping match.
+   - ~line 175: `probe_logind_cycle` writes a systemd drop-in under `/etc/systemd/system`, which is
+     read-only on NixOS without an etc overlay; write it under `/run/systemd/system` (or the right
+     runtime path) instead.
+   - ~line 316: the two-output Colemak password with Caps Lock: apply `.upper()` **before**
+     `colemak_keys(...)`, not after.
+   - ~line 320: exclude the disabled display from the later `wait_outputs_power(..., True)` check.
+   Don't touch any file outside the two lock test files and `flake.nix`.
+
 ## What to return
 
 `WrOS-Neon-result-r29.zip` offered as a download here: patches, `NEON_REPORT.md` (each cause, the fix,
