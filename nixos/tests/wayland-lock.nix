@@ -15,10 +15,10 @@ pkgs.testers.runNixOSTest {
     wayland = encryptedDisk.mkInstalledNode {
       wros.boot.plymouth.enable = true;
       wros.wayland.enable = true;
+      boot.kernelParams = lib.optionals twoOutputs [ "video=Virtual-2:1024x768e" ];
       virtualisation.qemu.options = lib.optionals twoOutputs [
         "-vga none"
-        "-device virtio-vga,id=wros-display-0"
-        "-device virtio-gpu-pci,id=wros-display-1"
+        "-device virtio-vga,id=wros-display,max_outputs=2,edid=on"
       ];
     };
   };
@@ -115,7 +115,7 @@ pkgs.testers.runNixOSTest {
         run_in_sway(machine, "swaymsg 'seat seat0 cursor set 100 8; seat seat0 cursor press button1; seat seat0 cursor release button1'")
 
     def scanout(machine, path, head=None):
-        suffix = "" if head is None else f" wros-display-{head} 0"
+        suffix = "" if head is None else f" wros-display {head}"
         machine.send_monitor_command(f"screendump {path}{suffix}")
         return path
 
@@ -130,15 +130,45 @@ pkgs.testers.runNixOSTest {
         ])
         return subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", str(psm)], input=pixels).decode().strip()
 
-    def title_glyph(frame):
-        pixels = rgb(frame, "8x16+16+272")
+    def cell_glyph(frame, col):
+        pixels = rgb(frame, f"8x16+{16 + col * 8}+272")
         return [pixels[i:i + 3] != pixels[:3] for i in range(0, len(pixels), 3)]
 
-    # Unifont 18.0.01 U+0057, with the lock renderer's one-pixel bold expansion.
-    W_GLYPH = [
-        bool((ink | ink >> 1) & (128 >> bit))
-        for ink in bytes.fromhex("00000000424242425A5A666642420000") for bit in range(8)
+    def bold_glyph(hex_rows):
+        return [
+            bool((ink | ink >> 1) & (128 >> bit))
+            for ink in bytes.fromhex(hex_rows) for bit in range(8)
+        ]
+
+    # Unifont 18.0.01 glyphs for "WrOS · Locked", with the lock renderer's one-pixel bold expansion.
+    TITLE_GLYPHS = [
+        ("W", bold_glyph("00000000424242425A5A666642420000")),
+        ("r", bold_glyph("0000000000005C624240404040400000")),
+        ("O", bold_glyph("000000003C42424242424242423C0000")),
+        ("S", bold_glyph("000000003C424240300C0242423C0000")),
+        (" ", bold_glyph("00000000000000000000000000000000")),
+        ("·", bold_glyph("00000000000000001818000000000000")),
+        (" ", bold_glyph("00000000000000000000000000000000")),
+        ("L", bold_glyph("000000004040404040404040407E0000")),
+        ("o", bold_glyph("0000000000003C4242424242423C0000")),
+        ("c", bold_glyph("0000000000003C4240404040423C0000")),
+        ("k", bold_glyph("00000040404044485060504844420000")),
+        ("e", bold_glyph("0000000000003C42427E4040423C0000")),
+        ("d", bold_glyph("0000000202023A4642424242463A0000")),
     ]
+    W_GLYPH = TITLE_GLYPHS[0][1]
+
+    def title_glyph(frame):
+        return cell_glyph(frame, 0)
+
+    def edit_distance(a, b):
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            curr = [i]
+            for j, cb in enumerate(b, 1):
+                curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ca != cb)))
+            prev = curr
+        return prev[-1]
 
     def check_look(machine, head=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,8 +179,15 @@ pkgs.testers.runNixOSTest {
                     break
                 time.sleep(0.2)
             assert title_glyph(frame) == W_GLYPH, "lock title did not start with the Unifont W"
+            for col, (ch, expected) in enumerate(TITLE_GLYPHS):
+                assert cell_glyph(frame, col) == expected, f"lock title cell {col} ({ch!r}) did not match Unifont glyph"
             title = ocr(frame, "112x16+16+272", 13)
-            assert re.fullmatch(r"[WH]rOS\s*[-·.]?\s*Locked", title), title
+            # Tesseract at 3x --psm 13 can confuse bold Unifont W->H and O->o (e.g. "HroS - Locked")
+            # and substitute or drop the middle dot. Pair exact "Locked" + edit distance <= 2 on
+            # the collapsed title with the 13-cell Unifont glyph check above.
+            assert "locked" in title.lower(), title
+            compact = re.sub(r"[\s\-·.]+", "", title)
+            assert edit_distance(compact, "WrOSLocked") <= 2, title
             width = int(subprocess.check_output(["magick", str(frame), "-format", "%w", "info:"]))
             logo_x = ((width // 8 - 78) // 2) * 8
             for crop in (f"280x272+{logo_x}+0", f"320x272+{logo_x + 304}+0"):
