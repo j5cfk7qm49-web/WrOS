@@ -2,11 +2,15 @@
 
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
-    fs::File,
     io::{self, Read, Write},
-    os::{fd::FromRawFd, unix::process::CommandExt},
+    net::Shutdown,
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
     process::{Child, Command, Stdio},
     ptr,
+    time::Duration,
 };
 use wros_greeter::MAX_INPUT;
 use zeroize::{Zeroize, Zeroizing};
@@ -20,6 +24,7 @@ const ERROR_MSG: c_int = 3;
 const TEXT_INFO: c_int = 4;
 
 pub const REJECTED: i32 = 2;
+const READY: u8 = b'R';
 
 #[repr(C)]
 struct Message {
@@ -141,8 +146,9 @@ fn authenticate(user: &CStr, bytes: &mut [u8]) -> i32 {
 }
 
 pub fn worker(user: &CStr) -> io::Result<i32> {
-    // Read directly from the inherited pipe. Stdin's buffered reader would retain a copy.
-    let mut input = unsafe { File::from_raw_fd(libc::STDIN_FILENO) };
+    // linux::run disables dumps before entering this worker.
+    let mut input = unsafe { UnixStream::from_raw_fd(libc::STDIN_FILENO) };
+    input.write_all(&[READY])?;
     let mut bytes = Zeroizing::new([0u8; MAX_INPUT + 1]);
     let mut length = 0;
     while length < bytes.len() {
@@ -160,15 +166,25 @@ pub fn worker(user: &CStr) -> io::Result<i32> {
 }
 
 pub fn start(user: &str, field: &mut wros_greeter::form::Field) -> io::Result<Child> {
+    let result = start_worker(user, field.text().as_bytes());
+    field.clear();
+    result
+}
+
+fn start_worker(user: &str, password: &[u8]) -> io::Result<Child> {
     let parent = unsafe { libc::getpid() };
+    // A Unix socket endpoint cannot be reopened as a pipe through procfs.
+    let (mut transport, worker) = UnixStream::pair()?;
+    let startup_timeout = Some(Duration::from_secs(1));
+    transport.set_read_timeout(startup_timeout)?;
+    transport.set_write_timeout(startup_timeout)?;
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(["--pam", user])
         .env_clear()
-        .stdin(Stdio::piped())
+        .stdin(Stdio::from(OwnedFd::from(worker)))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // The secret is bounded by MAX_INPUT, below the minimum Linux pipe capacity.
     // All non-stdio descriptors close even if the environment supplied another descriptor.
     unsafe {
         command.pre_exec(move || {
@@ -189,13 +205,8 @@ pub fn start(user: &str, field: &mut wros_greeter::form::Field) -> io::Result<Ch
         });
     }
     let mut child = command.spawn()?;
-    let result = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("PAM pipe missing"))
-        .and_then(|mut pipe| pipe.write_all(field.text().as_bytes()));
-    field.clear();
-    if let Err(error) = result {
+    drop(command); // Close the parent's copy of the worker endpoint.
+    if let Err(error) = send_password(&mut transport, password) {
         // The supervisor reaps the whole attempt on a channel failure.
         let _ = child.kill();
         return Err(error);
@@ -203,9 +214,44 @@ pub fn start(user: &str, field: &mut wros_greeter::form::Field) -> io::Result<Ch
     Ok(child)
 }
 
+fn send_password(transport: &mut UnixStream, password: &[u8]) -> io::Result<()> {
+    let mut ready = [0];
+    transport.read_exact(&mut ready)?;
+    if ready != [READY] {
+        return Err(io::Error::other("PAM worker did not report readiness"));
+    }
+    transport.write_all(password)?;
+    transport.shutdown(Shutdown::Write)
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn only_a_ready_worker_receives_a_password() {
+        for ready in [READY, b'X'] {
+            let (mut transport, mut worker) = UnixStream::pair().unwrap();
+            worker.set_nonblocking(true).unwrap();
+            assert_eq!(
+                worker.read(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            worker.write_all(&[ready]).unwrap();
+            let result = send_password(&mut transport, b"test password");
+            drop(transport);
+            let mut received = Vec::new();
+            worker.read_to_end(&mut received).unwrap();
+            if ready == READY {
+                result.unwrap();
+                assert_eq!(received, b"test password");
+            } else {
+                assert!(result.is_err());
+                assert!(received.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn duplicate_and_visible_prompts_cannot_copy_a_secret() {
