@@ -170,21 +170,26 @@ pub(super) fn validate(p: &Project, b: &Book) -> Result<()> {
 
 fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
     let mut paragraphs = Vec::new();
-    let public: Vec<_> = b
+    let prepared: Vec<_> = b
         .source_indices
         .iter()
-        .map(|&i| notes::strip_notes(&p.nodes[i].body))
+        .map(|&i| citations::PreparedCitations::from_raw(&p.nodes[i].body))
         .collect();
     let mark = (1..)
         .map(|n| MARK.repeat(n))
-        .find(|mark| public.iter().all(|scene| !scene.contains(mark)))
+        .find(|mark| {
+            prepared
+                .iter()
+                .all(|scene| !scene.public_text.contains(mark))
+        })
         .context("Could not reserve citation positions")?;
     let mut ordered = Vec::new();
-    for (&id, text) in b.source_indices.iter().zip(&public) {
+    for (&id, scene_prepared) in b.source_indices.iter().zip(&prepared) {
+        let text = scene_prepared.public_text.as_str();
         let mut saved = Vec::new();
         let mut masked = String::new();
         let mut start = 0;
-        for cite in citations::markers(text) {
+        for cite in scene_prepared.markers() {
             let items = cite.items.map_err(|e| anyhow::anyhow!("{e}"))?;
             masked.push_str(&text[start..cite.range.start]);
             write!(masked, "{mark}{}{mark}", saved.len())?;
