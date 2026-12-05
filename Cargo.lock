@@ -3220,6 +3220,7 @@ dependencies = [
  "hayagriva",
  "libc",
  "pulldown-cmark",
+ "quick-xml 0.41.0",
  "roxmltree",
  "serde",
  "serde_json",
