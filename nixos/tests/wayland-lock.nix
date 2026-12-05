@@ -130,9 +130,18 @@ pkgs.testers.runNixOSTest {
         ])
         return subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", str(psm)], input=pixels).decode().strip()
 
-    def cell_glyph(frame, col):
-        pixels = rgb(frame, f"8x16+{16 + col * 8}+272")
+    def glyph_at(frame, x, y):
+        pixels = rgb(frame, f"8x16+{x}+{y}")
         return [pixels[i:i + 3] != pixels[:3] for i in range(0, len(pixels), 3)]
+
+    def cell_glyph(frame, col):
+        return glyph_at(frame, 16 + col * 8, 272)
+
+    def regular_glyph(hex_rows):
+        return [
+            bool(ink & (128 >> bit))
+            for ink in bytes.fromhex(hex_rows) for bit in range(8)
+        ]
 
     def bold_glyph(hex_rows):
         return [
@@ -155,6 +164,18 @@ pkgs.testers.runNixOSTest {
         ("k", bold_glyph("00000040404044485060504844420000")),
         ("e", bold_glyph("0000000000003C42427E4040423C0000")),
         ("d", bold_glyph("0000000202023A4642424242463A0000")),
+    ]
+    # Unifont 18.0.01 regular-weight glyphs for the password box title " Password "
+    # (drawn by Form::render at row 25, y=400, starting two cells after the box's left border).
+    PASSWORD_GLYPHS = [
+        ("P", regular_glyph("000000007C4242427C40404040400000")),
+        ("a", regular_glyph("0000000000003C42023E4242463A0000")),
+        ("s", regular_glyph("0000000000003C4240300C02423C0000")),
+        ("s", regular_glyph("0000000000003C4240300C02423C0000")),
+        ("w", regular_glyph("00000000000041494949494949360000")),
+        ("o", regular_glyph("0000000000003C4242424242423C0000")),
+        ("r", regular_glyph("0000000000005C624240404040400000")),
+        ("d", regular_glyph("0000000202023A4642424242463A0000")),
     ]
     W_GLYPH = TITLE_GLYPHS[0][1]
 
@@ -185,19 +206,25 @@ pkgs.testers.runNixOSTest {
             # Tesseract at 3x --psm 13 can confuse bold Unifont W->H and O->o (e.g. "HroS - Locked")
             # and substitute or drop the middle dot. Pair exact "Locked" + edit distance <= 2 on
             # the collapsed title with the 13-cell Unifont glyph check above.
-            assert "locked" in title.lower(), title
+            assert "locked" in title.lower(), f"lock title OCR missing 'locked': {title!r}"
             compact = re.sub(r"[\s\-·.]+", "", title)
-            assert edit_distance(compact, "WrOSLocked") <= 2, title
+            assert edit_distance(compact, "WrOSLocked") <= 2, f"lock title OCR too far from 'WrOSLocked': {title!r}"
             width = int(subprocess.check_output(["magick", str(frame), "-format", "%w", "info:"]))
             logo_x = ((width // 8 - 78) // 2) * 8
             for crop in (f"280x272+{logo_x}+0", f"320x272+{logo_x + 304}+0"):
                 colors = rgb(frame, crop)
-                assert any(colors[i:i + 3] != colors[:3] for i in range(0, len(colors), 3)), crop
+                assert any(colors[i:i + 3] != colors[:3] for i in range(0, len(colors), 3)), f"header region empty: {crop}"
             accent = bytes.fromhex("d6ad60")
             title_pixels = rgb(frame, "112x16+16+272")
             assert any(title_pixels[i:i + 3] == accent for i in range(0, len(title_pixels), 3)), "theme accent missing in title"
             field_x = ((width // 8 - 48) // 2) * 8
-            assert "password" in ocr(frame, f"384x48+{field_x}+400", 6).lower()
+            for col, (ch, expected) in enumerate(PASSWORD_GLYPHS):
+                assert glyph_at(frame, field_x + (2 + col) * 8, 400) == expected, (
+                    f"password label cell {col} ({ch!r}) did not match Unifont glyph"
+                )
+            pw_ocr = ocr(frame, f"80x16+{field_x + 8}+400", 7)
+            pw_compact = re.sub(r"\s+", "", pw_ocr).lower()
+            assert edit_distance(pw_compact, "password") <= 2, f"password label OCR mismatch: {pw_ocr!r}"
 
     def check_cover(machine, head=None):
         with tempfile.TemporaryDirectory() as tmp:
