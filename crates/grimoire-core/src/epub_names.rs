@@ -11,7 +11,8 @@
 //!   punctuation / control / bidi formatting / reserved characters removed, hyphens
 //!   kept inside words, repeated underscores collapsed, leading and trailing underscores
 //!   and dots trimmed, Windows device names prefixed with `_`, and at most 80 characters
-//!   per name cut on a grapheme boundary while leaving room for any suffix.
+//!   before `.epub` and 255 bytes of UTF-8 per path component, cut on a grapheme boundary
+//!   while leaving room for any suffix and `.epub`.
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
@@ -19,6 +20,14 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Maximum characters per filed name (author folder, or title stem plus collision
 /// suffix before `.epub`).
 pub const MAX_NAME_CHARS: usize = 80;
+
+/// Maximum UTF-8 bytes per filed path component (author folder, or title stem plus
+/// collision suffix and `.epub`), matching the 255-byte limit of ext4, exFAT, and
+/// most filesystems.
+pub const MAX_COMPONENT_BYTES: usize = 255;
+
+/// Maximum UTF-8 bytes for a title stem (including any collision suffix) before `.epub`.
+const MAX_STEM_BYTES: usize = MAX_COMPONENT_BYTES - ".epub".len();
 
 /// Fallback folder name when an edition has no usable author credit.
 pub const UNKNOWN_AUTHOR: &str = "Unknown_author";
@@ -113,13 +122,19 @@ pub fn author_folder(credits: &[AuthorName]) -> String {
     } else {
         ""
     };
-    finalize_name(&first, suffix, MAX_NAME_CHARS, UNKNOWN_AUTHOR)
+    finalize_name(
+        &first,
+        suffix,
+        MAX_NAME_CHARS,
+        MAX_COMPONENT_BYTES,
+        UNKNOWN_AUTHOR,
+    )
 }
 
 /// Build the cleaned title stem (without `.epub`), falling back to [`UNTITLED`].
 pub fn title_stem(title: &str) -> String {
     let cleaned = clean_component(title);
-    finalize_name(&cleaned, "", MAX_NAME_CHARS, UNTITLED)
+    finalize_name(&cleaned, "", MAX_NAME_CHARS, MAX_STEM_BYTES, UNTITLED)
 }
 
 /// Yield the collision candidate filenames (`<Title>.epub`, `<Title>_<year>.epub`,
@@ -138,14 +153,14 @@ pub fn candidates(
     let mut initial = Vec::with_capacity(3);
     initial.push(format!(
         "{}.epub",
-        finalize_name(&base, "", MAX_NAME_CHARS, UNTITLED)
+        finalize_name(&base, "", MAX_NAME_CHARS, MAX_STEM_BYTES, UNTITLED)
     ));
 
     let year_suffix = year.map(|y| format!("_{y}"));
     if let Some(ys) = &year_suffix {
         let candidate = format!(
             "{}.epub",
-            finalize_name(&base, ys, MAX_NAME_CHARS, UNTITLED)
+            finalize_name(&base, ys, MAX_NAME_CHARS, MAX_STEM_BYTES, UNTITLED)
         );
         if !initial.contains(&candidate) {
             initial.push(candidate);
@@ -159,7 +174,7 @@ pub fn candidates(
         };
         let candidate = format!(
             "{}.epub",
-            finalize_name(&base, &suffix, MAX_NAME_CHARS, UNTITLED)
+            finalize_name(&base, &suffix, MAX_NAME_CHARS, MAX_STEM_BYTES, UNTITLED)
         );
         if !initial.contains(&candidate) {
             initial.push(candidate);
@@ -196,7 +211,13 @@ impl Iterator for CandidateIter {
         };
         Some(format!(
             "{}.epub",
-            finalize_name(&self.base, &suffix, MAX_NAME_CHARS, UNTITLED)
+            finalize_name(
+                &self.base,
+                &suffix,
+                MAX_NAME_CHARS,
+                MAX_STEM_BYTES,
+                UNTITLED
+            )
         ))
     }
 }
@@ -261,19 +282,27 @@ fn collapse_and_trim(s: &str) -> String {
     collapsed.trim_matches(['_', '.', '-']).to_owned()
 }
 
-fn finalize_name(cleaned_base: &str, suffix: &str, max_chars: usize, fallback: &str) -> String {
+fn finalize_name(
+    cleaned_base: &str,
+    suffix: &str,
+    max_chars: usize,
+    max_bytes: usize,
+    fallback: &str,
+) -> String {
     let base = if cleaned_base.is_empty() {
         fallback
     } else {
         cleaned_base
     };
 
-    // Reserve room for the suffix (truncating the suffix itself only if it alone exceeds max_chars).
-    let suffix_trimmed = truncate_graphemes(suffix, max_chars);
+    // Reserve room for the suffix (truncating the suffix itself only if it alone exceeds the cap).
+    let suffix_trimmed = truncate_graphemes(suffix, max_chars, max_bytes);
     let suffix_chars = suffix_trimmed.chars().count();
-    let base_budget = max_chars.saturating_sub(suffix_chars);
+    let suffix_bytes = suffix_trimmed.len();
+    let base_char_budget = max_chars.saturating_sub(suffix_chars);
+    let base_byte_budget = max_bytes.saturating_sub(suffix_bytes);
 
-    let mut head = truncate_graphemes(base, base_budget);
+    let mut head = truncate_graphemes(base, base_char_budget, base_byte_budget);
     head = head.trim_end_matches(['_', '.', '-']).to_owned();
 
     if head.is_empty() && suffix_trimmed.is_empty() {
@@ -286,8 +315,12 @@ fn finalize_name(cleaned_base: &str, suffix: &str, max_chars: usize, fallback: &
     }
 
     if is_windows_device_name(&combined) {
-        if combined.chars().count() >= max_chars {
-            let shrunk = truncate_graphemes(&head, base_budget.saturating_sub(1));
+        if combined.chars().count() >= max_chars || combined.len() >= max_bytes {
+            let shrunk = truncate_graphemes(
+                &head,
+                base_char_budget.saturating_sub(1),
+                base_byte_budget.saturating_sub(1),
+            );
             let shrunk = shrunk.trim_end_matches(['_', '.', '-']);
             combined = format!("_{shrunk}{suffix_trimmed}");
         } else {
@@ -298,14 +331,14 @@ fn finalize_name(cleaned_base: &str, suffix: &str, max_chars: usize, fallback: &
     combined
 }
 
-/// Truncate `s` to at most `max_chars` Unicode scalar values without ever cutting
-/// inside an extended grapheme cluster.
-fn truncate_graphemes(s: &str, max_chars: usize) -> String {
+/// Truncate `s` to at most `max_chars` Unicode scalar values and `max_bytes` UTF-8
+/// bytes without ever cutting inside an extended grapheme cluster.
+fn truncate_graphemes(s: &str, max_chars: usize, max_bytes: usize) -> String {
     let mut out = String::new();
     let mut count = 0usize;
     for g in s.graphemes(true) {
         let g_len = g.chars().count();
-        if count + g_len > max_chars {
+        if count + g_len > max_chars || out.len() + g.len() > max_bytes {
             break;
         }
         out.push_str(g);
@@ -622,5 +655,96 @@ mod tests {
                 "{item} exceeded cap"
             );
         }
+    }
+
+    #[test]
+    fn enforces_255_byte_utf8_cap_on_grapheme_boundaries() {
+        // 1. 80 four-byte supplementary-plane letters (320 UTF-8 bytes) fit in 255 bytes.
+        let four_byte = "\u{10400}".repeat(80);
+        assert_eq!(four_byte.chars().count(), 80);
+        assert_eq!(four_byte.len(), 320);
+
+        let folder = author_folder(&[AuthorName::literal(four_byte.clone())]);
+        assert!(folder.len() <= MAX_COMPONENT_BYTES);
+        assert_eq!(folder.chars().count(), 63);
+        assert_eq!(folder.len(), 252);
+
+        let folder_et_al = author_folder(&[
+            AuthorName::literal(four_byte.clone()),
+            AuthorName::literal("Second"),
+        ]);
+        assert!(folder_et_al.len() <= MAX_COMPONENT_BYTES);
+        assert!(folder_et_al.ends_with("_et_al"));
+        assert_eq!(folder_et_al.len(), 254);
+
+        let stem = title_stem(&four_byte);
+        assert!(stem.len() + ".epub".len() <= MAX_COMPONENT_BYTES);
+        assert_eq!(stem.chars().count(), 62);
+        assert_eq!(stem.len(), 248);
+
+        // 2. Long CJK title (3 bytes per char): 90 chars -> 80 chars (240 bytes + 5 = 245 <= 255),
+        // and with a long CJK edition collision suffix stays within both 80 chars and 255 bytes.
+        let long_cjk = "漢".repeat(90);
+        let cjk_stem = title_stem(&long_cjk);
+        assert_eq!(cjk_stem.chars().count(), 80);
+        assert_eq!(cjk_stem.len(), 240);
+        assert!(cjk_stem.len() + ".epub".len() <= MAX_COMPONENT_BYTES);
+
+        for cand in candidates(&long_cjk, Some(2019), Some(&"改訂版".repeat(10))).take(4) {
+            assert!(
+                cand.len() <= MAX_COMPONENT_BYTES,
+                "{cand} exceeded 255 bytes"
+            );
+            let s_part = cand.strip_suffix(".epub").unwrap();
+            assert!(
+                s_part.chars().count() <= MAX_NAME_CHARS,
+                "{cand} exceeded 80 chars"
+            );
+        }
+
+        // 3. Long name with combining marks: byte cap hits inside a multi-codepoint grapheme
+        // (62 * 4 = 248 bytes + `q\u{0301}` = 3 bytes -> 251 > 250) and drops the whole grapheme.
+        let combining_boundary = format!("{}q\u{0301}", "\u{10400}".repeat(62));
+        assert_eq!(combining_boundary.chars().count(), 64);
+        assert_eq!(combining_boundary.len(), 251);
+        let trimmed = title_stem(&combining_boundary);
+        assert_eq!(trimmed, "\u{10400}".repeat(62));
+        assert!(!trimmed.ends_with('q'));
+        assert!(trimmed.len() + ".epub".len() <= MAX_COMPONENT_BYTES);
+
+        // 4. Longest collision suffix (year + long multi-byte edition, and year + large number)
+        // stays at or under 255 bytes including `.epub`.
+        let long_edition = "\u{10400}".repeat(70);
+        let cands: Vec<_> = candidates(&four_byte, Some(-2147483648), Some(&long_edition))
+            .take(5)
+            .collect();
+        assert_eq!(cands.len(), 5);
+        for cand in &cands {
+            assert!(cand.ends_with(".epub"));
+            assert!(
+                cand.len() <= MAX_COMPONENT_BYTES,
+                "{cand} was {} bytes (> {MAX_COMPONENT_BYTES})",
+                cand.len()
+            );
+            let stem_part = cand.strip_suffix(".epub").unwrap();
+            assert!(
+                stem_part.chars().count() <= MAX_NAME_CHARS,
+                "{cand} exceeded {MAX_NAME_CHARS} chars"
+            );
+        }
+        // Also verify numeric collision suffix at u64::MAX stays under 255 bytes.
+        let max_num_suffix = format!("_{}_{}", i32::MIN, u64::MAX);
+        let max_num_file = format!(
+            "{}.epub",
+            finalize_name(
+                &four_byte,
+                &max_num_suffix,
+                MAX_NAME_CHARS,
+                MAX_STEM_BYTES,
+                UNTITLED
+            )
+        );
+        assert!(max_num_file.len() <= MAX_COMPONENT_BYTES);
+        assert!(max_num_file.ends_with(&format!("{max_num_suffix}.epub")));
     }
 }
