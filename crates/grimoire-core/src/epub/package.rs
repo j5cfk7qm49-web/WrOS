@@ -12,7 +12,8 @@ use super::limits::{
     EpubError, LimitKind, MAX_LINKS_AND_IDS, MAX_PACKAGE_FILE_BYTES, MAX_SPINE_ITEMS,
 };
 use super::xml::{
-    BoundedXml, attr_local, decode_xml_bytes, local_name, sanitize_label, unescape_text,
+    BoundedXml, attr_local, decode_xml_bytes, local_name, resolve_general_ref, sanitize_label,
+    unescape_text,
 };
 
 const CONTAINER_PATH: &str = "META-INF/container.xml";
@@ -96,6 +97,7 @@ pub struct PageTarget {
 pub struct Package {
     pub version: EpubVersion,
     pub opf_path: String,
+    pub fixed_layout: bool,
     pub metadata: Metadata,
     pub manifest: Vec<ManifestItem>,
     pub spine: Vec<SpineItem>,
@@ -103,8 +105,39 @@ pub struct Package {
     pub page_list: Vec<PageTarget>,
 }
 
+impl Package {
+    /// Whether `spine[spine_index]` is fixed-layout, applying item-level overrides
+    /// (`rendition:layout-pre-paginated` / `rendition:layout-reflowable`) over the
+    /// package default.
+    pub fn is_fixed_layout(&self, spine_index: usize) -> bool {
+        if let Some(item) = self.spine.get(spine_index) {
+            if item
+                .properties
+                .iter()
+                .any(|p| p == "rendition:layout-pre-paginated")
+            {
+                return true;
+            }
+            if item
+                .properties
+                .iter()
+                .any(|p| p == "rendition:layout-reflowable")
+            {
+                return false;
+            }
+        }
+        self.fixed_layout
+    }
+}
+
 /// Open and parse an EPUB package safely from a `Read + Seek` byte stream.
 pub fn open_package<R: Read + Seek>(reader: R) -> Result<Package, EpubError> {
+    open_package_with_archive(reader).map(|(_, pkg)| pkg)
+}
+
+pub(crate) fn open_package_with_archive<R: Read + Seek>(
+    reader: R,
+) -> Result<(SafeArchive<R>, Package), EpubError> {
     let mut archive = SafeArchive::open(reader)?;
 
     if !archive.contains(CONTAINER_PATH) {
@@ -141,15 +174,19 @@ pub fn open_package<R: Read + Seek>(reader: R) -> Result<Package, EpubError> {
     // Parse navigation (EPUB 3 nav preferred, falling back to EPUB 2 NCX).
     let (toc, page_list) = load_navigation(&mut archive, &opf)?;
 
-    Ok(Package {
-        version: opf.version,
-        opf_path,
-        metadata: opf.metadata,
-        manifest: opf.manifest,
-        spine: opf.spine,
-        toc,
-        page_list,
-    })
+    Ok((
+        archive,
+        Package {
+            version: opf.version,
+            opf_path,
+            fixed_layout: opf.fixed_layout,
+            metadata: opf.metadata,
+            manifest: opf.manifest,
+            spine: opf.spine,
+            toc,
+            page_list,
+        },
+    ))
 }
 
 fn parse_container(xml: &str) -> Result<String, EpubError> {
@@ -180,6 +217,7 @@ fn parse_container(xml: &str) -> Result<String, EpubError> {
 
 struct ParsedOpf {
     version: EpubVersion,
+    fixed_layout: bool,
     metadata: Metadata,
     manifest: Vec<ManifestItem>,
     spine: Vec<SpineItem>,
@@ -196,6 +234,7 @@ struct PendingCreator {
 fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
     let mut parser = BoundedXml::new(xml);
     let mut version = None;
+    let mut fixed_layout = false;
     let mut metadata = Metadata::default();
     let mut pending_creators: Vec<PendingCreator> = Vec::new();
     let mut refinements: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -223,6 +262,7 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
             refines_id: String,
             property: String,
         },
+        RenditionLayout,
     }
     let mut active_meta: Option<(MetaCapture, String)> = None;
 
@@ -260,8 +300,9 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                             active_meta = Some((MetaCapture::Identifier, String::new()));
                         }
                         b"meta" => {
-                            if let (Some(refines), Some(property)) =
-                                (attr_local(&e, b"refines")?, attr_local(&e, b"property")?)
+                            let property = attr_local(&e, b"property")?;
+                            let refines = attr_local(&e, b"refines")?;
+                            if let (Some(refines), Some(property)) = (refines, property.clone())
                                 && let Some(target_id) = refines.trim().strip_prefix('#')
                             {
                                 active_meta = Some((
@@ -271,6 +312,9 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                                     },
                                     String::new(),
                                 ));
+                            } else if property.as_deref().map(str::trim) == Some("rendition:layout")
+                            {
+                                active_meta = Some((MetaCapture::RenditionLayout, String::new()));
                             }
                         }
                         _ => {}
@@ -306,6 +350,11 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                     let raw = std::str::from_utf8(t.as_ref())
                         .map_err(|_| EpubError::Damaged("non-UTF-8 XML text".into()))?;
                     buf.push_str(&unescape_text(raw)?);
+                }
+            }
+            Event::GeneralRef(r) => {
+                if let Some((_, ref mut buf)) = active_meta {
+                    buf.push_str(&resolve_general_ref(&r)?);
                 }
             }
             Event::CData(c) => {
@@ -364,6 +413,9 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                                             .or_default()
                                             .push((property, val));
                                     }
+                                    MetaCapture::RenditionLayout => {
+                                        fixed_layout = val.eq_ignore_ascii_case("pre-paginated");
+                                    }
                                 }
                             }
                         }
@@ -404,6 +456,7 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
 
     Ok(ParsedOpf {
         version,
+        fixed_layout,
         metadata,
         manifest,
         spine,
@@ -674,6 +727,11 @@ fn parse_epub3_nav(
                     label.push_str(&unescape_text(raw)?);
                 }
             }
+            Event::GeneralRef(r) => {
+                if let Some((_, ref mut label)) = active_link {
+                    label.push_str(&resolve_general_ref(&r)?);
+                }
+            }
             Event::End(e) => {
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
@@ -825,6 +883,9 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                 let raw = std::str::from_utf8(t.as_ref())
                     .map_err(|_| EpubError::Damaged("non-UTF-8 NCX text".into()))?;
                 text_buf.push_str(&unescape_text(raw)?);
+            }
+            Event::GeneralRef(r) if in_text => {
+                text_buf.push_str(&resolve_general_ref(&r)?);
             }
             Event::End(e) => match local_name(e.name().as_ref()) {
                 b"navMap" => in_nav_map = false,
