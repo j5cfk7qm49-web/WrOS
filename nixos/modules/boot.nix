@@ -244,15 +244,21 @@ in
         set timeout=2
         # #165: the start picture instead of a black screen during the hidden wait. With
         # gfxpayload=keep it stays on screen into Linux until the unlock screen draws over it.
+        # background_image queues a repaint. Clear gfxterm to paint the picture now, since
+        # GRUB 2.14 skips the implicit clear on automatic boot.
         # The picture drawn for this machine's screen size (wros-boot-logo.service) when there is
         # one, else the packaged 1366x768 one: GRUB pins it to the top-left corner.
         insmod png
         if [ -f /wros-boot/boot-logo.png ]; then
-          background_image --mode normal /wros-boot/boot-logo.png
+          if background_image --mode normal /wros-boot/boot-logo.png; then
+            clear
+          fi
         elif [ -n "''${theme}" ]; then
           insmod regexp
           if regexp --set=1:wros_theme_dir '^(.*)/theme\.txt$' "''${theme}"; then
-            background_image --mode normal "''${wros_theme_dir}/boot-logo.png"
+            if background_image --mode normal "''${wros_theme_dir}/boot-logo.png"; then
+              clear
+            fi
           fi
         fi
       fi

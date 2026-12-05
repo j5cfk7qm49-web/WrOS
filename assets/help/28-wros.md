@@ -4,9 +4,9 @@ WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.11 writing
 
 ## Starting WrOS
 
-WrOS shows the start screen while it opens. On an installed laptop, enter your
-disk password there. Press Esc at that prompt for the plain text prompt. You
-can also choose **WrOS (text start)** in the boot menu.
+On an installed laptop, the WrOS logo appears before the disk password screen.
+Enter your disk password at that screen. Press Esc there for the plain text
+prompt. You can also choose **WrOS (text start)** in the boot menu.
 
 The start screen shows the W r O S tiles in your theme's colours. A tile fills
 as each step finishes: W once the disk is unlocked, r once it's open, O once

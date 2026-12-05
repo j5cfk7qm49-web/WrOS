@@ -196,8 +196,13 @@ pkgs.testers.runNixOSTest {
         # A bright frame is the console's text unless it shows WrOS's mark (the sign-in screen's
         # logo has its W, r and O boxes filled in the tile colours, #178).
         console = [moment - after[0][0] for moment, lit, digest in after if lit >= 0.045 and not boxes.get(digest)]
-        # Every distinct picture from the unlock screen to sign-in, for review (#178's start-up mark).
-        for d in dict.fromkeys([unlock_screen] + [digest for _, _, digest in after]):
+        first_unlock = next(moment for moment, _, digest in before if digest == unlock_screen)
+        menu_frames = [(moment, digest) for moment, lit, digest in before
+                       if moment < first_unlock and lit < 0.045 and boxes.get(digest)]
+        # Log the boot picture and every distinct picture from unlock to sign-in. If GRUB's
+        # picture is missing, log all the pictures before unlock so we can see what it showed.
+        boot_pictures = [menu_frames[0][1]] if menu_frames else [digest for _, _, digest in before]
+        for d in dict.fromkeys(boot_pictures + [unlock_screen] + [digest for _, _, digest in after]):
             with open(os.path.join(SHOTS, files[d]), "rb") as shot:
                 print(f"START-FRAME {files[d]} {base64.b64encode(shot.read()).decode()}")
         assert not console, f"the console showed between the unlock and the login screen at {console}"
@@ -205,9 +210,9 @@ pkgs.testers.runNixOSTest {
         # (wros-boot-logo.service); this boot's GRUB showed it with the logo where the unlock
         # screen then drew it.
         print(installed.succeed("cat /boot/wros-boot/boot-logo.size; journalctl -b -u wros-boot-logo --no-pager | tail -3"))
-        shown = [boxes[digest] for _, _, digest in before if boxes.get(digest)]
-        assert len(shown) >= 2, f"no logo seen before the unlock: {shown}"
-        grub, unlock = shown[0], shown[-1]
+        assert menu_frames, "the WrOS boot picture never appeared before the unlock screen"
+        grub, unlock = boxes[menu_frames[0][1]], boxes[unlock_screen]
+        assert unlock, "no WrOS logo on the unlock screen"
         centre = lambda b: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
         print(f"logo in the boot menu {grub}, at the unlock screen {unlock}")
         (gx, gy), (ux, uy) = centre(grub), centre(unlock)
@@ -236,9 +241,7 @@ pkgs.testers.runNixOSTest {
         # Allow up to two samples for those two intermediate displays. The elapsed time also
         # includes monitor round trips and host scheduling, so give shared CI 2 s for the handoff.
         wros = next(moment for moment, _, digest in before if boxes.get(digest))
-        first_unlock = next(moment for moment, _, digest in before if digest == unlock_screen)
-        menu_last = max(moment for moment, lit, digest in before
-                        if moment < first_unlock and lit < 0.045 and boxes.get(digest))
+        menu_last = menu_frames[-1][0]
         switch = [(m, lit, d) for m, lit, d in before if menu_last < m < first_unlock]
         for d in dict.fromkeys(d for _, _, d in switch):
             m, lit = next((m, lit) for m, lit, e in switch if e == d)
