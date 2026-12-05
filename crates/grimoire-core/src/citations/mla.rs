@@ -201,6 +201,33 @@ mod tests {
     }
 
     #[test]
+    fn works_cited_uses_three_em_dashes_for_a_repeated_author() {
+        let sources = Sources::parse(
+            r#"[
+                {"id":"shore","type":"book","title":"Shore Walks",
+                 "author":[{"family":"Rao","given":"Mira"}]},
+                {"id":"river","type":"book","title":"River Walks",
+                 "author":[{"family":"Rao","given":"Mira"}]}
+            ]"#,
+        )
+        .unwrap();
+        let cite = |key| Cite {
+            key,
+            page: None,
+            suppress_author: false,
+        };
+        let result = render(&sources, &[vec![cite("shore")], vec![cite("river")]]).unwrap();
+        let lines: Vec<String> = result
+            .works_cited
+            .iter()
+            .map(|runs| runs.iter().map(|run| run.text.as_str()).collect())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("Rao, Mira. River Walks"), "{lines:?}");
+        assert!(lines[1].starts_with("———. Shore Walks"), "{lines:?}");
+    }
+
+    #[test]
     fn a_library_pick_still_renders_in_a_paper() {
         // rc27's @ writes Library provenance into sources.json as an object.
         let sources = Sources::parse(
