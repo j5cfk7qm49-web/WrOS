@@ -77,6 +77,16 @@ pub struct Journal<S: Replica> {
 
 struct PublishGuard<'a>(&'a File);
 
+#[cfg(feature = "runtime")]
+pub(crate) struct LibraryPublication(File);
+
+#[cfg(feature = "runtime")]
+impl Drop for LibraryPublication {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl<'a> PublishGuard<'a> {
     fn lock(file: &'a File) -> io::Result<Self> {
         file.lock()?;
@@ -189,6 +199,33 @@ impl<S: Replica> Journal<S> {
     }
 
     pub fn append(&mut self, edit: Edit) -> Result<Vec<u8>, StorageError> {
+        self.append_inner(edit, false)
+    }
+
+    /// Hold the backup publication lock across file and journal changes. The
+    /// journal already holds the writer lock for its lifetime.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn lock_library_publication(&self) -> Result<LibraryPublication, StorageError> {
+        self.require_healthy()?;
+        let file = self.published.try_clone()?;
+        file.lock()?;
+        Ok(LibraryPublication(file))
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn append_with_publication(
+        &mut self,
+        edit: Edit,
+        _publication: &LibraryPublication,
+    ) -> Result<Vec<u8>, StorageError> {
+        self.append_inner(edit, true)
+    }
+
+    fn append_inner(
+        &mut self,
+        edit: Edit,
+        already_publishing: bool,
+    ) -> Result<Vec<u8>, StorageError> {
         self.require_healthy()?;
         let bytes = match self.store.append(edit) {
             Ok(bytes) => bytes,
@@ -206,7 +243,7 @@ impl<S: Replica> Journal<S> {
             }
         };
         if !bytes.is_empty() {
-            self.save_update(&bytes)?;
+            self.save_update_inner(&bytes, already_publishing)?;
         }
         Ok(bytes)
     }
@@ -247,8 +284,16 @@ impl<S: Replica> Journal<S> {
     }
 
     fn save_update(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.save_update_inner(bytes, false)
+    }
+
+    fn save_update_inner(&mut self, bytes: &[u8], already_publishing: bool) -> Result<(), StorageError> {
         let saved = next_number(self.journal_tail).and_then(|number| {
-            let _guard = PublishGuard::lock(&self.published)?;
+            let _guard = if already_publishing {
+                None
+            } else {
+                Some(PublishGuard::lock(&self.published)?)
+            };
             write_checked(
                 &self.root.join(JOURNAL).join(format!("{number:020}.update")),
                 bytes,

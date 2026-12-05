@@ -17,6 +17,8 @@
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod unicode;
+
 /// Maximum characters per filed name (author folder, or title stem plus collision
 /// suffix before `.epub`).
 pub const MAX_NAME_CHARS: usize = 80;
@@ -76,16 +78,12 @@ impl AuthorName {
 
     fn cleaned_raw(&self) -> Option<String> {
         if let Some(sort) = self.sort_name.as_deref() {
-            let cleaned = clean_component(sort);
+            let cleaned = clean_base(sort);
             if !cleaned.is_empty() {
                 return Some(cleaned);
             }
         }
-        let family = self
-            .family
-            .as_deref()
-            .map(clean_component)
-            .unwrap_or_default();
+        let family = self.family.as_deref().map(clean_base).unwrap_or_default();
         let given = self
             .given
             .as_deref()
@@ -98,7 +96,7 @@ impl AuthorName {
             (true, true) => {}
         }
         if let Some(literal) = self.literal.as_deref() {
-            let cleaned = clean_component(literal);
+            let cleaned = clean_base(literal);
             if !cleaned.is_empty() {
                 return Some(cleaned);
             }
@@ -113,18 +111,22 @@ impl AuthorName {
 /// underscores). Several usable authors append `_et_al`. No usable author
 /// returns [`UNKNOWN_AUTHOR`].
 pub fn author_folder(credits: &[AuthorName]) -> String {
+    author_candidate(credits, None)
+}
+
+/// Numbered author folder for a name taken by an unrelated or ambiguous entry.
+pub fn author_candidate(credits: &[AuthorName], number: Option<u32>) -> String {
     let mut usable = credits.iter().filter_map(AuthorName::cleaned_raw);
-    let Some(first) = usable.next() else {
-        return UNKNOWN_AUTHOR.to_owned();
-    };
-    let suffix = if usable.next().is_some() {
+    let first = usable.next().unwrap_or_else(|| UNKNOWN_AUTHOR.to_owned());
+    let multiple = if usable.next().is_some() {
         "_et_al"
     } else {
         ""
     };
+    let suffix = number.map_or_else(|| multiple.to_owned(), |n| format!("{multiple}_{n}"));
     finalize_name(
         &first,
-        suffix,
+        &suffix,
         MAX_NAME_CHARS,
         MAX_COMPONENT_BYTES,
         UNKNOWN_AUTHOR,
@@ -133,19 +135,19 @@ pub fn author_folder(credits: &[AuthorName]) -> String {
 
 /// Build the cleaned title stem (without `.epub`), falling back to [`UNTITLED`].
 pub fn title_stem(title: &str) -> String {
-    let cleaned = clean_component(title);
+    let cleaned = clean_base(title);
     finalize_name(&cleaned, "", MAX_NAME_CHARS, MAX_STEM_BYTES, UNTITLED)
 }
 
 /// Yield the collision candidate filenames (`<Title>.epub`, `<Title>_<year>.epub`,
 /// `<Title>_<year>_<edition>.epub` or `<Title>_<edition>.epub`, then `_2`, `_3`, ...),
-/// each staying within [`MAX_NAME_CHARS`] before `.epub`.
+/// each staying within [`MAX_NAME_CHARS`] before `.epub`. Supply the confirmed title.
 pub fn candidates(
-    stem: &str,
+    title: &str,
     year: Option<i32>,
     edition: Option<&str>,
 ) -> impl Iterator<Item = String> {
-    let base = clean_component(stem);
+    let base = clean_base(title);
     let edition = edition
         .map(clean_component)
         .filter(|cleaned| !cleaned.is_empty());
@@ -185,7 +187,7 @@ pub fn candidates(
         base,
         year_suffix,
         initial: initial.into_iter(),
-        next_number: 2,
+        next_number: Some(2),
     }
 }
 
@@ -193,7 +195,7 @@ struct CandidateIter {
     base: String,
     year_suffix: Option<String>,
     initial: std::vec::IntoIter<String>,
-    next_number: u64,
+    next_number: Option<u64>,
 }
 
 impl Iterator for CandidateIter {
@@ -203,8 +205,8 @@ impl Iterator for CandidateIter {
         if let Some(item) = self.initial.next() {
             return Some(item);
         }
-        let n = self.next_number;
-        self.next_number = self.next_number.saturating_add(1);
+        let n = self.next_number?;
+        self.next_number = n.checked_add(1);
         let suffix = match &self.year_suffix {
             Some(ys) => format!("{ys}_{n}"),
             None => format!("_{n}"),
@@ -219,6 +221,27 @@ impl Iterator for CandidateIter {
                 UNTITLED
             )
         ))
+    }
+}
+
+/// Comparison key for an existing or proposed file or directory name.
+pub fn collision_key(name: &str) -> String {
+    let mut folded = String::with_capacity(name.len());
+    for ch in name.nfkc() {
+        unicode::fold(ch, &mut folded);
+    }
+    folded.nfkc().collect()
+}
+
+fn clean_base(input: &str) -> String {
+    let cleaned = clean_component(input);
+    if input
+        .split_once('.')
+        .is_some_and(|(stem, _)| is_windows_device_name(&clean_component(stem)))
+    {
+        format!("_{cleaned}")
+    } else {
+        cleaned
     }
 }
 
@@ -262,7 +285,7 @@ fn clean_component(input: &str) -> String {
         }
     }
 
-    collapse_and_trim(&kept)
+    collapse_and_trim(&kept).nfc().collect()
 }
 
 fn collapse_and_trim(s: &str) -> String {
@@ -295,37 +318,25 @@ fn finalize_name(
         cleaned_base
     };
 
-    // Reserve room for the suffix (truncating the suffix itself only if it alone exceeds the cap).
-    let suffix_trimmed = truncate_graphemes(suffix, max_chars, max_bytes);
-    let suffix_chars = suffix_trimmed.chars().count();
-    let suffix_bytes = suffix_trimmed.len();
-    let base_char_budget = max_chars.saturating_sub(suffix_chars);
-    let base_byte_budget = max_bytes.saturating_sub(suffix_bytes);
-
-    let mut head = truncate_graphemes(base, base_char_budget, base_byte_budget);
-    head = head.trim_end_matches(['_', '.', '-']).to_owned();
-
-    if head.is_empty() && suffix_trimmed.is_empty() {
-        head = fallback.to_owned();
-    }
-
-    let mut combined = format!("{head}{suffix_trimmed}");
-    if combined.is_empty() {
-        combined = fallback.to_owned();
-    }
+    // A long edition label cannot consume the filename's title. If the first
+    // title grapheme alone will not fit with the suffix, leave room for a fallback.
+    let suffix = truncate_graphemes(
+        suffix,
+        max_chars - fallback.chars().count(),
+        max_bytes - fallback.len(),
+    );
+    let suffix = suffix.trim_end_matches(['_', '-']);
+    let head = truncate_graphemes(
+        base,
+        max_chars - suffix.chars().count(),
+        max_bytes - suffix.len(),
+    );
+    let head = head.trim_end_matches(['_', '-']);
+    let head = if head.is_empty() { fallback } else { head };
+    let mut combined = format!("{head}{suffix}");
 
     if is_windows_device_name(&combined) {
-        if combined.chars().count() >= max_chars || combined.len() >= max_bytes {
-            let shrunk = truncate_graphemes(
-                &head,
-                base_char_budget.saturating_sub(1),
-                base_byte_budget.saturating_sub(1),
-            );
-            let shrunk = shrunk.trim_end_matches(['_', '.', '-']);
-            combined = format!("_{shrunk}{suffix_trimmed}");
-        } else {
-            combined.insert(0, '_');
-        }
+        combined.insert(0, '_');
     }
 
     combined
@@ -354,15 +365,12 @@ fn is_bidi_format(ch: char) -> bool {
             | '\u{200E}'
             | '\u{200F}'
             | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2066}'..='\u{206F}'
     )
 }
 
 fn is_removed_char(ch: char) -> bool {
-    if ch.is_alphanumeric() {
-        return false;
-    }
-    if matches!(
+    matches!(
         ch,
         '~' | '!'
             | '@'
@@ -391,29 +399,7 @@ fn is_removed_char(ch: char) -> bool {
             | '{'
             | '}'
             | '='
-            | '.'
-            | '+'
-    ) {
-        return true;
-    }
-    // Common Unicode punctuation blocks (general punctuation, CJK punctuation,
-    // fullwidth punctuation, Latin-1 punctuation/symbols such as inverted !/?,
-    // guillemets, middle dot). Letters and digits in every script pass through.
-    matches!(
-        ch,
-        '\u{00A1}'..='\u{00BF}'
-            | '\u{2010}'..='\u{2027}'
-            | '\u{2030}'..='\u{205E}'
-            | '\u{3001}'..='\u{3003}'
-            | '\u{3008}'..='\u{301F}'
-            | '\u{30FB}'
-            | '\u{FE10}'..='\u{FE19}'
-            | '\u{FE30}'..='\u{FE6B}'
-            | '\u{FF01}'..='\u{FF0F}'
-            | '\u{FF1A}'..='\u{FF20}'
-            | '\u{FF3B}'..='\u{FF40}'
-            | '\u{FF5B}'..='\u{FF65}'
-    )
+    ) || unicode::is_punctuation(ch)
 }
 
 /// Whether Windows reserves `name` (up to its first dot) for a device, including
@@ -593,13 +579,55 @@ mod tests {
             let first = candidates(name, None, None).next().unwrap();
             assert_eq!(first, format!("_{name}.epub"));
         }
-        // Device name with extension in raw input (`.` is stripped, so `CON.txt` -> `CONtxt`,
-        // while `is_windows_device_name` directly also recognizes dotted forms).
-        assert!(is_windows_device_name("CON.txt"));
-        assert!(is_windows_device_name("COM1.epub"));
-        assert!(is_windows_device_name("LPT².epub"));
+        assert_eq!(title_stem("CON.txt"), "_CONtxt");
+        assert_eq!(
+            candidates("COM1.txt", None, None).next().unwrap(),
+            "_COM1txt.epub"
+        );
+        assert_eq!(
+            author_folder(&[AuthorName::literal("LPT².txt")]),
+            "_LPT²txt"
+        );
         assert!(!is_windows_device_name("COM0"));
         assert!(!is_windows_device_name("CONSOLE"));
+    }
+
+    #[test]
+    fn strips_punctuation_across_scripts_and_recomposes_the_result() {
+        assert_eq!(title_stem("a[\u{0301} ס־פר فصل، भाग।"), "á_ספר_فصل_भाग");
+    }
+
+    #[test]
+    fn collision_keys_handle_equivalent_forms_and_full_case_folding() {
+        for (a, b) in [
+            ("Café.epub", "CAFE\u{301}.EPUB"),
+            ("Ｓtraße", "STRASSE"),
+            ("Σίσυφος", "ΣΊΣΥΦΟΣ"),
+            ("ᎠᎡ", "ꭰꭱ"),
+        ] {
+            assert_eq!(collision_key(a), collision_key(b));
+        }
+        assert_ne!(collision_key("Cafe"), collision_key("Café"));
+    }
+
+    #[test]
+    fn a_truncated_title_keeps_a_stem_with_an_edition_suffix() {
+        let enormous_grapheme = format!("q{}", "\u{0301}".repeat(100));
+        let files: Vec<_> = candidates(&enormous_grapheme, Some(2019), Some("Revised"))
+            .take(3)
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "Untitled.epub",
+                "Untitled_2019.epub",
+                "Untitled_2019_Revised.epub"
+            ]
+        );
+        let edition = candidates("Book", Some(2019), Some(&"改".repeat(100)))
+            .nth(2)
+            .unwrap();
+        assert!(edition.starts_with("Book_2019_"));
     }
 
     #[test]

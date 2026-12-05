@@ -2,7 +2,7 @@
 //! DRM/encryption inspection (`META-INF/encryption.xml`, `META-INF/rights.xml`),
 //! EPUB 3 navigation (`toc` and `page-list`), and EPUB 2 NCX fallback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
 use quick_xml::events::Event;
@@ -24,6 +24,8 @@ const NCX_MEDIA_TYPE: &str = "application/x-dtbncx+xml";
 
 const IDPF_FONT_OBFUSCATION: &str = "http://www.idpf.org/2008/embedding";
 const ADOBE_FONT_OBFUSCATION: &str = "http://ns.adobe.com/pdf/enc#RC";
+const ADOBE_RIGHTS: &[u8] = b"http://ns.adobe.com/adept";
+const XML_ENCRYPTION: &[u8] = b"http://www.w3.org/2001/04/xmlenc#";
 
 /// EPUB specification version declared on the OPF `<package>` element.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +173,22 @@ pub(crate) fn open_package_with_archive<R: Read + Seek>(
         check_encryption_xml(&enc_xml, &opf.manifest)?;
     }
 
+    let manifest_by_id: HashMap<_, _> = opf.manifest.iter().map(|item| (&item.id, item)).collect();
+    if opf.spine.is_empty()
+        || !opf.spine.iter().any(|item| {
+            manifest_by_id.get(&item.idref).is_some_and(|entry| {
+                matches!(
+                    entry.media_type.as_str(),
+                    "application/xhtml+xml" | "image/svg+xml"
+                ) && archive.contains(&entry.path)
+            })
+        })
+    {
+        return Err(EpubError::Damaged(
+            "EPUB has no readable spine entry".into(),
+        ));
+    }
+
     // Parse navigation (EPUB 3 nav preferred, falling back to EPUB 2 NCX).
     let (toc, page_list) = load_navigation(&mut archive, &opf)?;
 
@@ -192,21 +210,29 @@ pub(crate) fn open_package_with_archive<R: Read + Seek>(
 fn parse_container(xml: &str) -> Result<String, EpubError> {
     let mut parser = BoundedXml::new(xml);
     let mut first_rootfile = None;
+    let mut in_rootfiles = false;
+    let mut is_container = false;
     loop {
         match parser.next_event()? {
-            Event::Start(e) | Event::Empty(e) if local_name(e.name().as_ref()) == b"rootfile" => {
-                let Some(full_path) = attr_local(&e, b"full-path")? else {
-                    continue;
-                };
-                let media_type = attr_local(&e, b"media-type")?;
-                let normalized = normalize_archive_path(full_path.trim())?;
-                if media_type.as_deref() == Some(OPF_MEDIA_TYPE) {
-                    return Ok(normalized);
-                }
-                if first_rootfile.is_none() {
-                    first_rootfile = Some(normalized);
+            Event::Start(e) if parser.depth() == 1 => {
+                is_container = local_name(e.name().as_ref()) == b"container";
+            }
+            Event::Start(e) if parser.depth() == 2 => {
+                in_rootfiles = is_container && local_name(e.name().as_ref()) == b"rootfiles";
+            }
+            Event::Start(e) | Event::Empty(e)
+                if in_rootfiles
+                    && parser.depth() >= 2
+                    && local_name(e.name().as_ref()) == b"rootfile"
+                    && first_rootfile.is_none() =>
+            {
+                if attr_local(&e, b"media-type")?.as_deref() == Some(OPF_MEDIA_TYPE)
+                    && let Some(full_path) = attr_local(&e, b"full-path")?
+                {
+                    first_rootfile = Some(normalize_archive_path(full_path.trim())?);
                 }
             }
+            Event::End(_) if parser.depth() == 1 => in_rootfiles = false,
             Event::Eof => break,
             _ => {}
         }
@@ -239,6 +265,8 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
     let mut pending_creators: Vec<PendingCreator> = Vec::new();
     let mut refinements: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut manifest = Vec::new();
+    let mut manifest_ids = HashSet::new();
+    let mut manifest_paths = HashSet::new();
     let mut spine = Vec::new();
     let mut spine_toc_id = None;
 
@@ -272,17 +300,17 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 match name {
-                    b"package" if version.is_none() => {
+                    b"package" if parser.depth() == 1 => {
                         let raw = attr_local(&e, b"version")?.unwrap_or_default();
                         version = Some(parse_epub_version(raw.trim()));
                     }
-                    b"metadata" => in_metadata = true,
-                    b"manifest" => in_manifest = true,
-                    b"spine" => {
+                    b"metadata" if parser.depth() == 2 => in_metadata = true,
+                    b"manifest" if parser.depth() == 2 => in_manifest = true,
+                    b"spine" if parser.depth() == 2 => {
                         in_spine = true;
                         spine_toc_id = attr_local(&e, b"toc")?;
                     }
-                    _ if in_metadata => match name {
+                    _ if in_metadata && parser.depth() == 3 => match name {
                         b"title" => active_meta = Some((MetaCapture::Title, String::new())),
                         b"creator" => {
                             let id = attr_local(&e, b"id")?;
@@ -319,12 +347,10 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                         }
                         _ => {}
                     },
-                    b"item" if in_manifest => {
-                        if let Some(item) = parse_manifest_item(opf_path, &e)? {
-                            manifest.push(item);
-                        }
+                    b"item" if in_manifest && parser.depth() == 3 => {
+                        manifest.push(parse_manifest_item(opf_path, &e)?);
                     }
-                    b"itemref" if in_spine => {
+                    b"itemref" if in_spine && parser.depth() == 3 => {
                         push_spine_item(&mut spine, &e)?;
                     }
                     _ => {}
@@ -334,12 +360,10 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 match name {
-                    b"item" if in_manifest => {
-                        if let Some(item) = parse_manifest_item(opf_path, &e)? {
-                            manifest.push(item);
-                        }
+                    b"item" if in_manifest && parser.depth() == 2 => {
+                        manifest.push(parse_manifest_item(opf_path, &e)?);
                     }
-                    b"itemref" if in_spine => {
+                    b"itemref" if in_spine && parser.depth() == 2 => {
                         push_spine_item(&mut spine, &e)?;
                     }
                     _ => {}
@@ -368,13 +392,13 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 match name {
-                    b"metadata" => {
+                    b"metadata" if parser.depth() == 1 => {
                         in_metadata = false;
                         active_meta = None;
                     }
-                    b"manifest" => in_manifest = false,
-                    b"spine" => in_spine = false,
-                    _ if in_metadata => {
+                    b"manifest" if parser.depth() == 1 => in_manifest = false,
+                    b"spine" if parser.depth() == 1 => in_spine = false,
+                    _ if in_metadata && parser.depth() == 2 => {
                         if let Some((capture, text)) = active_meta.take() {
                             let val = sanitize_label(&text);
                             if !val.is_empty() {
@@ -433,6 +457,16 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
             "OPF document is missing `<package>` root element".into(),
         ));
     };
+    if matches!(version, EpubVersion::Other(_)) {
+        return Err(EpubError::Damaged(
+            "unsupported EPUB package version".into(),
+        ));
+    }
+    for item in &manifest {
+        if !manifest_ids.insert(&item.id) || !manifest_paths.insert(&item.path) {
+            return Err(EpubError::Damaged("duplicate EPUB manifest item".into()));
+        }
+    }
 
     // Apply EPUB 3 `<meta refines="#id">` refinements to creators.
     for mut creator in pending_creators {
@@ -477,37 +511,43 @@ fn parse_epub_version(raw: &str) -> EpubVersion {
 fn parse_manifest_item(
     opf_path: &str,
     e: &quick_xml::events::BytesStart<'_>,
-) -> Result<Option<ManifestItem>, EpubError> {
-    let Some(id) = attr_local(e, b"id")? else {
-        return Ok(None);
-    };
-    let Some(href) = attr_local(e, b"href")? else {
-        return Ok(None);
-    };
-    let media_type = attr_local(e, b"media-type")?.unwrap_or_default();
+) -> Result<ManifestItem, EpubError> {
+    let id = attr_local(e, b"id")?
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| EpubError::Damaged("manifest item has no identifier".into()))?;
+    let href = attr_local(e, b"href")?
+        .ok_or_else(|| EpubError::Damaged("manifest item has no path".into()))?;
+    let media_type = attr_local(e, b"media-type")?
+        .filter(|media| !media.trim().is_empty())
+        .ok_or_else(|| EpubError::Damaged("manifest item has no media type".into()))?;
     let properties = attr_local(e, b"properties")?
         .map(|p| p.split_whitespace().map(str::to_owned).collect())
         .unwrap_or_default();
-    let (path, _) = resolve_relative_href(opf_path, &href)?;
-    Ok(Some(ManifestItem {
+    let (path, fragment) = resolve_relative_href(opf_path, &href)?;
+    if fragment.is_some() {
+        return Err(EpubError::Damaged(
+            "manifest item points to a fragment".into(),
+        ));
+    }
+    Ok(ManifestItem {
         id,
         href,
         path,
         media_type,
         properties,
-    }))
+    })
 }
 
 fn push_spine_item(
     spine: &mut Vec<SpineItem>,
     e: &quick_xml::events::BytesStart<'_>,
 ) -> Result<(), EpubError> {
-    let Some(idref) = attr_local(e, b"idref")? else {
-        return Ok(());
-    };
     if spine.len() >= MAX_SPINE_ITEMS {
         return Err(EpubError::LimitExceeded(LimitKind::SpineItems));
     }
+    let idref = attr_local(e, b"idref")?
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| EpubError::Damaged("spine item has no identifier".into()))?;
     let linear = attr_local(e, b"linear")?
         .map(|v| !v.eq_ignore_ascii_case("no"))
         .unwrap_or(true);
@@ -522,81 +562,96 @@ fn push_spine_item(
     Ok(())
 }
 
-/// Inspect `META-INF/rights.xml` for DRM / rights protection.
+/// A rights notice alone is permitted. An Adobe ADEPT license is a DRM signal.
 fn check_rights_xml(xml: &str) -> Result<(), EpubError> {
     let mut parser = BoundedXml::new(xml);
-    let mut has_root = false;
     loop {
         match parser.next_event()? {
-            Event::Start(e) | Event::Empty(e) => {
-                has_root = true;
-                let qname = e.name();
-                let name = local_name(qname.as_ref());
-                if matches!(name, b"rights" | b"license" | b"encryptedKey" | b"adept") {
+            Event::Start(e) | Event::Empty(e) if parser.namespace_is(e.name(), ADOBE_RIGHTS) => {
+                if matches!(
+                    local_name(e.name().as_ref()),
+                    b"rights" | b"licenseToken" | b"encryptedKey"
+                ) {
                     return Err(EpubError::DrmProtected(
-                        "publication contains DRM rights metadata (`META-INF/rights.xml`)".into(),
+                        "Adobe ADEPT rights metadata".into(),
                     ));
                 }
             }
-            Event::Eof => break,
+            Event::Eof => return Ok(()),
             _ => {}
         }
     }
-    if has_root {
-        return Err(EpubError::DrmProtected(
-            "publication contains `META-INF/rights.xml`".into(),
-        ));
-    }
-    Ok(())
 }
 
-/// Inspect `META-INF/encryption.xml`: allow IDPF and Adobe font obfuscation ONLY on
-/// declared font manifest items; refuse unknown encryption or obfuscation on non-fonts.
+#[derive(Default)]
+struct EncryptionEntry {
+    algorithm: Option<String>,
+    uri: Option<String>,
+    have_cipher: bool,
+    in_cipher: bool,
+}
+
+/// Allow only the XML Encryption shape used for a local obfuscated font.
 fn check_encryption_xml(xml: &str, manifest: &[ManifestItem]) -> Result<(), EpubError> {
     let manifest_by_path: HashMap<&str, &ManifestItem> =
         manifest.iter().map(|m| (m.path.as_str(), m)).collect();
+    let unsupported = || EpubError::DrmProtected("unsupported EPUB encryption declaration".into());
 
     let mut parser = BoundedXml::new(xml);
-    let mut in_encrypted_data = false;
-    let mut current_alg: Option<String> = None;
-    let mut current_uri: Option<String> = None;
-
+    let mut current = None;
     loop {
-        match parser.next_event()? {
-            Event::Start(e) => match local_name(e.name().as_ref()) {
-                b"EncryptedData" => {
-                    in_encrypted_data = true;
-                    current_alg = None;
-                    current_uri = None;
+        let event = parser.next_event()?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let depth = parser.depth() + usize::from(empty);
+                let name = e.name();
+                let local = local_name(name.as_ref());
+                if depth == 1 && local == b"encryption" {
+                    continue;
                 }
-                b"EncryptionMethod" if in_encrypted_data => {
-                    current_alg = attr_local(&e, b"Algorithm")?;
+                if !parser.namespace_is(name, XML_ENCRYPTION) {
+                    return Err(unsupported());
                 }
-                b"CipherReference" if in_encrypted_data => {
-                    current_uri = attr_local(&e, b"URI")?;
+                if depth == 2 && local == b"EncryptedData" && !empty && current.is_none() {
+                    current = Some(EncryptionEntry::default());
+                    continue;
                 }
-                _ => {}
-            },
-            Event::Empty(e) => match local_name(e.name().as_ref()) {
-                b"EncryptionMethod" if in_encrypted_data => {
-                    current_alg = attr_local(&e, b"Algorithm")?;
+                let entry = current.as_mut().ok_or_else(unsupported)?;
+                match (depth, local) {
+                    (3, b"EncryptionMethod") if entry.algorithm.is_none() => {
+                        entry.algorithm =
+                            Some(attr_local(&e, b"Algorithm")?.ok_or_else(unsupported)?);
+                    }
+                    (3, b"CipherData") if !entry.have_cipher && !empty => {
+                        entry.have_cipher = true;
+                        entry.in_cipher = true;
+                    }
+                    (4, b"CipherReference") if entry.in_cipher && entry.uri.is_none() => {
+                        entry.uri = Some(attr_local(&e, b"URI")?.ok_or_else(unsupported)?);
+                    }
+                    _ => return Err(unsupported()),
                 }
-                b"CipherReference" if in_encrypted_data => {
-                    current_uri = attr_local(&e, b"URI")?;
-                }
-                _ => {}
-            },
-            Event::End(e) if local_name(e.name().as_ref()) == b"EncryptedData" => {
-                in_encrypted_data = false;
-                let alg = current_alg.take().unwrap_or_default();
-                let uri = current_uri.take().unwrap_or_default();
-                validate_encrypted_entry(&alg, &uri, &manifest_by_path)?;
             }
-            Event::Eof => break,
+            Event::End(e)
+                if parser.depth() == 2 && local_name(e.name().as_ref()) == b"CipherData" =>
+            {
+                current.as_mut().ok_or_else(unsupported)?.in_cipher = false;
+            }
+            Event::End(e)
+                if parser.depth() == 1 && local_name(e.name().as_ref()) == b"EncryptedData" =>
+            {
+                let entry = current.take().ok_or_else(unsupported)?;
+                let algorithm = entry.algorithm.ok_or_else(unsupported)?;
+                let uri = entry.uri.ok_or_else(unsupported)?;
+                validate_encrypted_entry(&algorithm, &uri, &manifest_by_path)?;
+            }
+            Event::Text(t) if t.iter().all(u8::is_ascii_whitespace) => {}
+            Event::Text(_) | Event::CData(_) | Event::GeneralRef(_) => return Err(unsupported()),
+            Event::Eof => return Ok(()),
             _ => {}
         }
     }
-    Ok(())
 }
 
 fn validate_encrypted_entry(
@@ -611,7 +666,13 @@ fn validate_encrypted_entry(
             "unsupported encryption algorithm `{algorithm}` on `{uri}`"
         )));
     }
-    let (resolved, _) = resolve_relative_href("", uri)?;
+    let (resolved, fragment) = resolve_relative_href("", uri)
+        .map_err(|_| EpubError::DrmProtected("unsafe encrypted resource reference".into()))?;
+    if fragment.is_some() {
+        return Err(EpubError::DrmProtected(
+            "encrypted resource points to a fragment".into(),
+        ));
+    }
     let Some(item) = manifest_by_path.get(resolved.as_str()) else {
         return Err(EpubError::DrmProtected(format!(
             "font obfuscation targets undeclared resource `{resolved}`"
@@ -638,6 +699,7 @@ fn load_navigation<R: Read + Seek>(
     archive: &mut SafeArchive<R>,
     opf: &ParsedOpf,
 ) -> Result<(Vec<NavPoint>, Vec<PageTarget>), EpubError> {
+    let (mut toc, mut page_list) = (Vec::new(), Vec::new());
     // 1. Prefer EPUB 3 navigation document (`properties="nav"`).
     if let Some(nav_item) = opf
         .manifest
@@ -645,10 +707,8 @@ fn load_navigation<R: Read + Seek>(
         .find(|item| item.properties.iter().any(|p| p == "nav"))
         && archive.contains(&nav_item.path)
     {
-        let bytes = archive.read_bounded(&nav_item.path, MAX_PACKAGE_FILE_BYTES)?;
-        let xml = decode_xml_bytes(&bytes)?;
-        let (toc, page_list) = parse_epub3_nav(&nav_item.path, &xml)?;
-        if !toc.is_empty() || !page_list.is_empty() {
+        (toc, page_list) = usable_navigation(archive, &nav_item.path, parse_epub3_nav)?;
+        if !toc.is_empty() && !page_list.is_empty() {
             return Ok((toc, page_list));
         }
     }
@@ -666,12 +726,50 @@ fn load_navigation<R: Read + Seek>(
     if let Some(ncx) = ncx_item
         && archive.contains(&ncx.path)
     {
-        let bytes = archive.read_bounded(&ncx.path, MAX_PACKAGE_FILE_BYTES)?;
-        let xml = decode_xml_bytes(&bytes)?;
-        return parse_ncx(&ncx.path, &xml);
+        let (ncx_toc, ncx_pages) = usable_navigation(archive, &ncx.path, parse_ncx)?;
+        if toc.is_empty() {
+            toc = ncx_toc;
+        }
+        if page_list.is_empty() {
+            page_list = ncx_pages;
+        }
     }
 
-    Ok((Vec::new(), Vec::new()))
+    if toc.len() + page_list.len() > MAX_LINKS_AND_IDS {
+        return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
+    }
+    Ok((toc, page_list))
+}
+
+type Navigation = (Vec<NavPoint>, Vec<PageTarget>);
+
+fn usable_navigation<R: Read + Seek>(
+    archive: &mut SafeArchive<R>,
+    path: &str,
+    parse: fn(&str, &str) -> Result<Navigation, EpubError>,
+) -> Result<Navigation, EpubError> {
+    let bytes = archive.read_bounded(path, MAX_PACKAGE_FILE_BYTES)?;
+    let (mut toc, mut pages) = match decode_xml_bytes(&bytes).and_then(|xml| parse(path, &xml)) {
+        Ok(navigation) => navigation,
+        Err(EpubError::Damaged(_)) => return Ok(Navigation::default()),
+        Err(error) => return Err(error),
+    };
+    toc.retain(|point| {
+        point
+            .path
+            .as_deref()
+            .is_some_and(|target| archive.contains(target))
+    });
+    pages.retain(|page| archive.contains(&page.path));
+    Ok((toc, pages))
+}
+
+fn nav_target(path: &str, href: &str) -> Result<Option<(String, Option<String>)>, EpubError> {
+    match resolve_relative_href(path, href) {
+        Ok(target) => Ok(Some(target)),
+        Err(EpubError::Damaged(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -745,9 +843,7 @@ fn parse_epub3_nav(
                                 return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
                             }
                             let resolved = match href.as_deref() {
-                                Some(h) if !h.trim().is_empty() => {
-                                    Some(resolve_relative_href(nav_path, h)?)
-                                }
+                                Some(h) if !h.trim().is_empty() => nav_target(nav_path, h)?,
                                 _ => None,
                             };
                             match kind {
@@ -851,8 +947,9 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                     text_buf.clear();
                 }
                 b"content" if in_nav_map || in_page_list => {
-                    if let Some(src) = attr_local(&e, b"src")? {
-                        let (p, f) = resolve_relative_href(ncx_path, &src)?;
+                    if let Some(src) = attr_local(&e, b"src")?
+                        && let Some((p, f)) = nav_target(ncx_path, &src)?
+                    {
                         if let Some(pt) = page_target.as_mut() {
                             pt.1 = Some(p);
                             pt.2 = f;
@@ -868,8 +965,8 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                 if local_name(e.name().as_ref()) == b"content"
                     && (in_nav_map || in_page_list)
                     && let Some(src) = attr_local(&e, b"src")?
+                    && let Some((p, f)) = nav_target(ncx_path, &src)?
                 {
-                    let (p, f) = resolve_relative_href(ncx_path, &src)?;
                     if let Some(pt) = page_target.as_mut() {
                         pt.1 = Some(p);
                         pt.2 = f;

@@ -311,12 +311,10 @@ pub fn import_media(
 
 #[cfg(feature = "runtime")]
 fn hash_media(
-    source: &mut std::fs::File,
+    source: &mut impl std::io::Read,
     mut destination: impl std::io::Write,
 ) -> std::io::Result<(String, u64)> {
     use sha2::{Digest, Sha256};
-    use std::io::Read;
-
     let mut hasher = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     let mut size = 0;

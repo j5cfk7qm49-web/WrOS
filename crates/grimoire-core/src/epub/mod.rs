@@ -79,7 +79,9 @@ impl<R: Read + Seek> EpubReader<R> {
             LimitKind::XhtmlItemBytes,
         )?;
         let xhtml = xml::decode_xml_bytes(&bytes)?;
-        chapter::parse_xhtml_chapter(&path, &xhtml, fixed_layout, self.archive.entries())
+        chapter::parse_in_archive(&path, &xhtml, fixed_layout, &|path| {
+            self.archive.contains(path)
+        })
     }
 }
 
@@ -376,6 +378,11 @@ mod tests {
                 "OEBPS/content.opf",
                 MINIMAL_OPF_V3,
                 CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/text/ch1.xhtml",
+                b"<html/>",
+                CompressionMethod::Stored,
             ),
             (&exact, b"ok", CompressionMethod::Stored),
         ]);
@@ -770,6 +777,122 @@ mod tests {
         assert!(matches!(
             open_package(Cursor::new(make_with_enc(unknown_alg))),
             Err(EpubError::DrmProtected(_))
+        ));
+        let duplicate = String::from_utf8(idpf_font.to_vec()).unwrap().replace(
+            "<enc:CipherData>",
+            "<enc:EncryptionMethod Algorithm=\"unknown\"/><enc:CipherData>",
+        );
+        assert!(matches!(
+            open_package(Cursor::new(make_with_enc(duplicate.as_bytes()))),
+            Err(EpubError::DrmProtected(_))
+        ));
+    }
+
+    fn custom_epub(
+        container: &[u8],
+        opf: &[u8],
+        resources: &[(&str, &[u8], CompressionMethod)],
+    ) -> Vec<u8> {
+        let mut entries = vec![
+            (
+                "mimetype",
+                b"application/epub+zip".as_slice(),
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                container,
+                CompressionMethod::Deflated,
+            ),
+            ("OEBPS/content.opf", opf, CompressionMethod::Deflated),
+            (
+                "OEBPS/text/ch1.xhtml",
+                b"<html/>",
+                CompressionMethod::Stored,
+            ),
+        ];
+        entries.extend_from_slice(resources);
+        build_zip(&entries)
+    }
+
+    #[test]
+    fn a_rights_notice_is_permitted_and_an_adept_license_is_refused() {
+        let check = |rights| {
+            open_package(Cursor::new(custom_epub(
+                CONTAINER_XML,
+                MINIMAL_OPF_V3,
+                &[("META-INF/rights.xml", rights, CompressionMethod::Stored)],
+            )))
+        };
+        assert!(check(br#"<rights><license>CC BY 4.0</license></rights>"#).is_ok());
+        assert!(matches!(
+            check(br#"<a:rights xmlns:a="http://ns.adobe.com/adept"><a:licenseToken/></a:rights>"#),
+            Err(EpubError::DrmProtected(_))
+        ));
+    }
+
+    #[test]
+    fn checks_container_through_eof_and_refuses_an_unreadable_spine() {
+        let mut container = CONTAINER_XML.to_vec();
+        container.extend_from_slice(b"<second/>");
+        assert!(matches!(
+            open_package(Cursor::new(custom_epub(&container, MINIMAL_OPF_V3, &[]))),
+            Err(EpubError::Damaged(_))
+        ));
+
+        let opf = String::from_utf8(MINIMAL_OPF_V3.to_vec())
+            .unwrap()
+            .replace("text/ch1.xhtml", "missing.xhtml");
+        assert!(matches!(
+            open_package(Cursor::new(custom_epub(CONTAINER_XML, opf.as_bytes(), &[]))),
+            Err(EpubError::Damaged(_))
+        ));
+    }
+
+    #[test]
+    fn bad_navigation_falls_back_and_percent_encoded_fragments_resolve_once() {
+        let run = |nav| {
+            open_package(Cursor::new(custom_epub(
+                CONTAINER_XML,
+                MINIMAL_OPF_V3,
+                &[("OEBPS/nav.xhtml", nav, CompressionMethod::Stored)],
+            )))
+            .unwrap()
+        };
+        assert!(run(b"<html>").toc.is_empty());
+        let pkg = run(
+            br#"<html xmlns:epub="http://www.idpf.org/2007/ops"><nav epub:type="toc"><ol>
+            <li><a href="https://example.invalid">External</a></li>
+            <li><a href="text/ch1.xhtml#caf%C3%A9%2520">Chapter</a></li>
+        </ol></nav></html>"#,
+        );
+        assert_eq!(pkg.toc.len(), 1);
+        assert_eq!(pkg.toc[0].fragment.as_deref(), Some("café%20"));
+    }
+
+    #[test]
+    fn local_zip_headers_and_consumed_crc_must_match() {
+        let bytes = valid_epub3();
+        let mut bad_name = bytes.clone();
+        // The mimetype local filename begins just after its fixed 30-byte header.
+        bad_name[30] = b'x';
+        assert!(matches!(
+            open_package(Cursor::new(bad_name)),
+            Err(EpubError::Damaged(_))
+        ));
+        let mut encrypted = bytes.clone();
+        encrypted[6] |= 1;
+        assert!(matches!(
+            open_package(Cursor::new(encrypted)),
+            Err(EpubError::DrmProtected(_))
+        ));
+
+        // Keep the local and central sizes and CRC but alter the stored media-type bytes.
+        let mut crc = bytes;
+        crc[38] ^= 1;
+        assert!(matches!(
+            open_package(Cursor::new(crc)),
+            Err(EpubError::Damaged(_))
         ));
     }
 

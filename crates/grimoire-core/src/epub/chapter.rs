@@ -278,6 +278,17 @@ pub fn parse_xhtml_chapter(
     fixed_layout: bool,
     archive_entries: &HashSet<String>,
 ) -> Result<ChapterStream, EpubError> {
+    parse_in_archive(chapter_path, xhtml, fixed_layout, &|path| {
+        archive_entries.contains(path)
+    })
+}
+
+pub(super) fn parse_in_archive(
+    chapter_path: &str,
+    xhtml: &str,
+    fixed_layout: bool,
+    archive_contains: &dyn Fn(&str) -> bool,
+) -> Result<ChapterStream, EpubError> {
     let mut parser = BoundedXml::new(xhtml);
     let mut budget = Budget::new();
 
@@ -528,7 +539,7 @@ pub fn parse_xhtml_chapter(
                     handle_image_element(
                         &e,
                         chapter_path,
-                        archive_entries,
+                        archive_contains,
                         anchor,
                         &mut figure_counter,
                         &mut active_figure,
@@ -654,7 +665,7 @@ pub fn parse_xhtml_chapter(
                         let href = attr_local(&e, b"href")?;
                         let is_note_ref = is_noteref_anchor(&epub_type, &role);
                         let resolved =
-                            resolve_internal_link(chapter_path, href.as_deref(), archive_entries);
+                            resolve_internal_link(chapter_path, href.as_deref(), archive_contains);
                         if resolved.is_some() {
                             budget.charge_link_or_id()?;
                         }
@@ -695,7 +706,7 @@ pub fn parse_xhtml_chapter(
                     handle_image_element(
                         &e,
                         chapter_path,
-                        archive_entries,
+                        archive_contains,
                         anchor,
                         &mut figure_counter,
                         &mut active_figure,
@@ -1007,7 +1018,7 @@ pub fn parse_xhtml_chapter(
 fn handle_image_element(
     e: &quick_xml::events::BytesStart<'_>,
     chapter_path: &str,
-    archive_entries: &HashSet<String>,
+    archive_contains: &dyn Fn(&str) -> bool,
     anchor: NodeAnchor,
     figure_counter: &mut usize,
     active_figure: &mut Option<PendingFigure>,
@@ -1020,7 +1031,7 @@ fn handle_image_element(
     let raw_src = attr_local(e, b"src")?.or(attr_local(e, b"href")?);
     let local_image = raw_src.as_deref().and_then(|src| {
         let (path, _) = resolve_relative_href(chapter_path, src).ok()?;
-        archive_entries.contains(&path).then_some(path)
+        archive_contains(&path).then_some(path)
     });
     let alt = attr_local(e, b"alt")?
         .map(|a| normalize_inline_text(&a, false))
@@ -1383,14 +1394,14 @@ fn append_spaced(buf: &mut String, part: &str) {
 fn resolve_internal_link(
     chapter_path: &str,
     href: Option<&str>,
-    archive_entries: &HashSet<String>,
+    archive_contains: &dyn Fn(&str) -> bool,
 ) -> Option<LinkTarget> {
     let href = href?.trim();
     if href.is_empty() {
         return None;
     }
     let (path, fragment) = resolve_relative_href(chapter_path, href).ok()?;
-    if !archive_entries.contains(&path) {
+    if !archive_contains(&path) {
         return None;
     }
     Some(LinkTarget { path, fragment })
