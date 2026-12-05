@@ -57,9 +57,11 @@ Lock. Sway covers the writing desk on every output and directs input to the
 locker. If the locker crashes, sway holds that cover while WrOS restores the
 form. After three failures, WrOS ends the session and returns to sign-in.
 
-Manual, idle and suspend requests share a supervisor. Before sleep, sway
-confirms coverage and the sleep service verifies a fresh reply from the locker
-on that compositor. The locker clears input and holds the lock until logind
+Manual, idle and suspend requests share a supervisor. The desk allows retries
+before it requests sleep. The swayidle hook keeps its shorter readiness wait
+while logind is preparing to sleep. Sway confirms coverage and the sleep
+service verifies a fresh reply from the locker on that compositor.
+The locker clears input and holds the lock until logind
 confirms the sleep cycle has ended. The [console lock](CONSOLE_LOCK.md) uses a
 separate text screen on tty8.
 

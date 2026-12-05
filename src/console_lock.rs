@@ -220,7 +220,7 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
     ));
     let mut cmd = Command::new(WAYLAND_LOCKER);
     if suspend {
-        cmd.arg("--suspend");
+        cmd.arg("--suspend-from-desk");
     }
     let mut child = match cmd.spawn() {
         Ok(child) => {

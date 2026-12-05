@@ -60,9 +60,57 @@ class SessionLock(unittest.TestCase):
         self.finish()
         owner.join(timeout=2)
         self.assertEqual(result, [b'U'])
-        self.waiters.send(b'U', b'W')
+        self.waiters.finish_unlock()
         self.assertEqual(manual.recv(1), b'U')
         self.assertEqual(idle.recv(1), b'U')
+
+    def test_authenticated_exit_answers_pending_and_queued_joiners(self):
+        manual = self.client(b'W')
+        self.locker.sendall(b'LBU')
+        self.finish()
+        select_now = lock.select.select
+        first_poll = True
+
+        def ready(readers, *args):
+            nonlocal first_poll
+            if self.owner in readers and first_poll:
+                first_poll = False
+                return [self.owner], [], []
+            return select_now(readers, *args)
+
+        # The owner sees locker EOF in the same poll that accepts Grimoire.
+        with mock.patch.object(lock.select, 'select', side_effect=ready):
+            self.assertEqual(lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters), b'U')
+        self.assertEqual(len(self.waiters.pending), 1)
+        queued = self.client(b'W')
+        sleep = self.client(b'S')
+        self.waiters.finish_unlock()
+        self.assertEqual(manual.recv(1), b'U')
+        self.assertEqual(queued.recv(1), b'U')
+        self.assertEqual(sleep.recv(1), b'F')
+        self.assertFalse(self.path.exists())
+
+    def test_pre_suspend_desk_deadline_allows_recovery_before_asking_logind(self):
+        clock = mock.Mock()
+        clock.side_effect = [0, lock.STARTUP + lock.RETRY]
+        with mock.patch.dict(lock.os.environ, {'XDG_RUNTIME_DIR': str(self.path.parent)}), \
+                mock.patch.object(lock.os, 'geteuid', return_value=1000), \
+                mock.patch.object(Path, 'lstat', return_value=SimpleNamespace(st_mode=0o40700, st_uid=1000)), \
+                mock.patch.object(lock, 'is_live_session', return_value=False), \
+                mock.patch.object(lock, 'compositor', return_value=(
+                    200, self.pidfd, '1', self.path, mock.Mock(), mock.Mock())), \
+                mock.patch.object(lock, 'peer', return_value=(200, 1000)), \
+                mock.patch.object(lock.time, 'monotonic', clock), \
+                mock.patch.object(lock, 'connect') as connect:
+            waiter = connect.return_value
+            waiter.recv.return_value = b'L'
+            self.assertEqual(lock.main(['--suspend-from-desk']), 0)
+            waiter.sendall.assert_called_once_with(b'S')
+            waiter.settimeout.assert_called_once_with(lock.DESK_SUSPEND_WAIT - lock.STARTUP - lock.RETRY)
+            clock.side_effect = [0, lock.STARTUP + lock.RETRY]
+            waiter.reset_mock()
+            self.assertEqual(lock.main(['--suspend']), 1)
+            waiter.sendall.assert_not_called()
 
     def test_zero_exit_without_authenticated_unlock_is_a_failure(self):
         self.locker.sendall(b'L')
@@ -136,9 +184,9 @@ class SessionLock(unittest.TestCase):
             spawn.assert_called_once()
             end.assert_called_once_with(self.owner, self.pidfd)
 
-    def test_live_session_refuses_both_triggers(self):
+    def test_live_session_refuses_every_trigger(self):
         with mock.patch.object(lock, 'is_live_session', return_value=True), \
              mock.patch.object(lock, 'compositor') as connect:
-            self.assertEqual(lock.run_lock(False), 1)
-            self.assertEqual(lock.run_lock(True), 1)
+            for args in ([], ['--suspend'], ['--suspend-from-desk']):
+                self.assertEqual(lock.main(args), 1)
         connect.assert_not_called()

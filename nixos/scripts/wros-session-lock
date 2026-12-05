@@ -20,6 +20,9 @@ SWAY = '/usr/lib/wros/sway-unwrapped'
 SO_PEERPIDFD = 77  # Linux x86_64
 STARTUP = WATCHDOG = 5
 SUSPEND_WAIT = 4
+# The desk has not requested logind sleep yet. Allow all three startup attempts
+# and the time spent reaping and replacing their workers.
+DESK_SUSPEND_WAIT = 25
 RETRY = 0.3
 REAP = 1
 LIVE_MARKERS = (
@@ -143,18 +146,21 @@ class Waiters:
     def descriptors(self):
         return [self.listener, *self.pending, *self.waiting]
 
+    def accept(self):
+        client, _ = self.listener.accept()
+        client.setblocking(False)
+        if peer(client)[1] == os.geteuid() and len(self.pending) + len(self.waiting) < 32:
+            self.pending[client] = time.monotonic() + 1
+        else:
+            client.close()
+
     def read(self, ready):
         for client in list(self.waiting):
             if client in ready:
                 self.waiting.pop(client)
                 client.close()
         if self.listener in ready:
-            peer_stream, _ = self.listener.accept()
-            peer_stream.setblocking(False)
-            if peer(peer_stream)[1] == os.geteuid() and len(self.pending) + len(self.waiting) < 32:
-                self.pending[peer_stream] = time.monotonic() + 1
-            else:
-                peer_stream.close()
+            self.accept()
         for client, deadline in list(self.pending.items()):
             if client in ready:
                 del self.pending[client]
@@ -179,6 +185,24 @@ class Waiters:
                 except OSError:
                     pass
                 client.close()
+
+    def finish_unlock(self):
+        # Seal the old rendezvous before draining connections that joined it.
+        Path(self.listener.getsockname()).unlink(missing_ok=True)
+        self.listener.setblocking(False)
+        while True:
+            try:
+                self.accept()
+            except BlockingIOError:
+                break
+        self.send(b'F', b'S')
+        self.send(b'U', b'W')
+        while self.pending:
+            remaining = max(0, min(self.pending.values()) - time.monotonic())
+            ready, _, _ = select.select(list(self.pending), [], [], remaining)
+            self.read(ready)
+            self.send(b'F', b'S')
+            self.send(b'U', b'W')
 
 
 def run_attempt(pidfd, child, channel, waiters):
@@ -273,8 +297,7 @@ def supervise(runtime, wayland, first, ipc, pid, pidfd, listener, lease):
                 break
             if result == b'U' and alive(pidfd):
                 success = True
-                waiters.send(b'F', b'S')
-                waiters.send(b'U', b'W')
+                waiters.finish_unlock()
                 return 0
             _log(f'locker failed (attempt={number})')
             if result == b'D':
@@ -289,10 +312,11 @@ def supervise(runtime, wayland, first, ipc, pid, pidfd, listener, lease):
     return 1
 
 
-def run_lock(suspend=False):
+def run_lock(suspend_wait=None):
     if os.geteuid() == 0 or is_live_session():
         return 1
-    deadline = time.monotonic() + SUSPEND_WAIT if suspend else None
+    suspend = suspend_wait is not None
+    deadline = time.monotonic() + suspend_wait if suspend else None
     os.umask(0o077)
     with ExitStack() as stack:
         runtime = Path(os.environ['XDG_RUNTIME_DIR'])
@@ -328,12 +352,13 @@ def run_lock(suspend=False):
 
 
 def join_or_start(rendezvous, lease, display, ipc, pidfd, pid, wayland, suspend):
-    try:
-        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        # The winner may have acquired the lease but not bound the socket yet.
-        until = time.monotonic() + 0.4
-        while True:
+    # The owner may be setting up the listener, or draining it after unlock.
+    until = time.monotonic() + 1.4
+    while True:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
             try:
                 return connect(rendezvous)
             except (FileNotFoundError, ConnectionRefusedError):
@@ -373,8 +398,12 @@ def main(args):
                     return supervise(wayland.parent, wayland, display, ipc, pid, pidfd, listener, lease)
                 finally:
                     rendezvous.unlink(missing_ok=True)
-        if args in ([], ['--suspend']):
-            return run_lock(bool(args))
+        if not args:
+            return run_lock()
+        if args == ['--suspend']:
+            return run_lock(SUSPEND_WAIT)
+        if args == ['--suspend-from-desk']:
+            return run_lock(DESK_SUSPEND_WAIT)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         _log('lock request failed')
         return 1

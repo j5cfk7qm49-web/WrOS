@@ -11,6 +11,9 @@
   theme. The status line shows the active keyboard layout and Caps Lock.
   WrOS covers newly connected displays while locked. If the form fails three
   times, WrOS returns to sign-in to reopen your saved work (#200).
+- WrOS keeps your writing session open if you ask to lock just as an idle lock
+  finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
+  before requesting sleep.
 
 **Please check on your laptop**
 
