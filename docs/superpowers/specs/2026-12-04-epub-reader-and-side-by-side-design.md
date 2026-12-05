@@ -94,9 +94,10 @@ remain the Write view, including its editable second document and its layout slo
   appears only before `.epub`. Keep hyphens inside words. Join words with underscores, collapse
   repeated underscores, and trim leading and trailing underscores and dots. Prefix `_` to
   Windows device names such as `CON`, `NUL` and `COM1`, including with an extension or
-  superscript device digit. Limit each name (author folder and title stem) to at most 80
-  characters, cutting on a character boundary and never inside a grapheme, while leaving room
-  for any collision suffix before `.epub`. Use `Unknown_author` or `Untitled` if the cleaned or
+  superscript device digit. Limit each name (author folder, and title stem plus any collision
+  suffix and `.epub`) to at most 80 characters before `.epub` and at most 255 bytes of UTF-8
+  in total, cutting on a grapheme boundary and never inside a grapheme, while leaving room for
+  any collision suffix and `.epub`. Use `Unknown_author` or `Untitled` if the cleaned or
   truncated name is empty. These rules keep paths portable across filesystems and Drive. The
   full title and author credits remain in the catalogue.
 - Treat Unicode case-folded, compatibility-normalized names as collisions, including names
@@ -509,7 +510,7 @@ The reader's local state and per-project layouts use additive files.
 
 | Check | What to prove |
 |---|---|
-| Filing and recovery | Check removal of punctuation, control and bidi characters, and every character in ``~ ! @ # $ % ^ & * ( ) ` ; < > , : \ / ? " | ' [ ] { } =``, keeping hyphens inside words, collapsing repeated underscores, trimming leading and trailing underscores and dots, and leaving a period only before `.epub`. Check 80-character truncation on a grapheme boundary (never inside a grapheme) and suffix budgets. Check `_et_al` for several authors, `Unknown_author` for a missing author, `Untitled` when empty after cleaning, Windows reserved names, and a CJK name kept in Unicode NFC (`村上_春樹`). Check collisions with a year (`Along_the_Estuary_2019.epub`), without a year (edition or short number), NFC and caseless collisions, and a manual file occupying a target. Check atomic rename after correcting a book's details (within the same author folder and across author folders), concurrent duplicate imports, verification before reuse, opening legacy EPUBs and shared references. Inject failure after each publication step, including between rename and catalogue commit, and reopen to verify the winning path, edition, hash, bookmark and unchanged fallback hard link. Verify low disk, cancelled or interrupted local/USB/mock Drive imports, wrong hashes, and successful reattachment. |
+| Filing and recovery | Check removal of punctuation, control and bidi characters, and every character in ``~ ! @ # $ % ^ & * ( ) ` ; < > , : \ / ? " \| ' [ ] { } =``, keeping hyphens inside words, collapsing repeated underscores, trimming leading and trailing underscores and dots, and leaving a period only before `.epub`. Check 80-character and 255-byte UTF-8 truncation on a grapheme boundary (never inside a grapheme) and suffix budgets. Check `_et_al` for several authors, `Unknown_author` for a missing author, `Untitled` when empty after cleaning, Windows reserved names, and a CJK name kept in Unicode NFC (`村上_春樹`). Check collisions with a year (`Along_the_Estuary_2019.epub`), without a year (edition or short number), NFC and caseless collisions, and a manual file occupying a target. Check atomic rename after correcting a book's details (within the same author folder and across author folders), concurrent duplicate imports, verification before reuse, opening legacy EPUBs and shared references. Inject failure after each publication step, including between rename and catalogue commit, and reopen to verify the winning path, edition, hash, bookmark and unchanged fallback hard link. Verify low disk, cancelled or interrupted local/USB/mock Drive imports, wrong hashes, and successful reattachment. |
 | EPUB structure and anchors | Use synthetic EPUB 2/3 fixtures for NCX/nav, mixed spine order, notes and return links, tables, whitespace-sensitive verse, nested lists, book CSS ignored and each fixed-page outcome. Include UTF-8/UTF-16, mixed RTL and Latin/digits, CJK and combining marks. Exercise book-wide search and cancellation, anchor recovery and non-unique anchors, resize and reopen at a text or figure anchor. Assert bookmarks and last place survive a rename and are absent in a fresh device profile after a Commonplace restore. |
 | Picture safety and pixels | Use tiny local JPEG, PNG, animated GIF and WebP fixtures with known pixels. Verify the GIF first frame, aspect ratio, clipping, alpha, fixed-page fitting, menus above the image, text fallback, and that a resized or hidden view cannot receive an outdated bitmap. Use an instrumented decoder for offscreen and console zero-decode checks, cache accounting and eviction, job cancellation and timeout/reaping. Exercise malformed headers, huge dimensions, ZIP and codec expansion, oversized output, invalid stride and optional SVG resource or complexity refusal. |
 | Other refusal cases | Cover DRM and obfuscated fonts, malformed ZIP/XML, truncation, CRC failure, duplicate normalized and traversal names, hostile control text, link schemes and scripts, deep XML, oversized entries and aggregate expansion, broken chapter recovery and boundary values. Fakes for Drive and IPC use local data only. |
@@ -655,8 +656,9 @@ The grip at the bottom of Outline moves the horizontal divider. Study has focus.
 1. **Filing.** File each import readably under `Books/<Author>/<Title>.epub` in Commonplace
    (for example `Books/Rao_Mira/Along_the_Estuary.epub`), attached to its edition. Join words
    with underscores, keep hyphens inside words, strip punctuation and reserved characters, keep
-   non-Latin scripts in Unicode NFC (such as `村上_春樹`), cap each name at 80 characters on a
-   grapheme boundary, use `_et_al`, `Unknown_author` and `Untitled` fallbacks, and resolve
+   non-Latin scripts in Unicode NFC (such as `村上_春樹`), cap each name at 80 characters before
+   `.epub` and 255 bytes of UTF-8 on a grapheme boundary, use `_et_al`, `Unknown_author` and
+   `Untitled` fallbacks, and resolve
    collisions with year, edition or a short number. Verify and deduplicate by catalogue
    SHA-256. Edition corrections rename the file atomically. Go back to rc35 keeps the existing
    catalogue and backup usable. Drive remains a one-book copy from `WrOS`. The Commonplace copy
