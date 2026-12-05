@@ -91,8 +91,9 @@ Open Settings › System › Storage › Mounted filesystems. It shows mount pat
 and capacity. Open Settings › Updates and recovery › Updates.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
 update bundle by path** for an offline NixOS update bundle. Settings shows how
-much has downloaded and when WrOS is checking the files. If the download stops
-partway, choose **Check for WrOS updates** again to carry on where it stopped.
+much has downloaded and when WrOS is checking the files. WrOS retries temporary
+connection problems during a download. If the download still stops partway,
+choose **Check for WrOS updates** again to carry on where it stopped.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. Settings shows when WrOS is

@@ -114,7 +114,10 @@ unless a release is signed again offline before then.
 The engine downloads up to four signed cache files at once. Each worker reuses
 HTTP connections to the same origin and streams response bodies to disk in
 chunks of up to 64 KiB. A short transfer is retried, asking for the bytes after
-the saved `.part` file. A complete file is published only after its size and
+the saved `.part` file. Temporary DNS failures (`EAI_AGAIN`), refused or reset
+connections, and timeouts use the same four attempts per file, with pauses of
+5, 10 and 20 seconds. A permanent DNS failure stops the download immediately.
+A complete file is published only after its size and
 SHA-256 match `closure-manifest.json`. A terminal failure stops the other
 workers and keeps verified files and partial downloads for the next try.
 
