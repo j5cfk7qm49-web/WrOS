@@ -22,6 +22,9 @@ Aim for the same writer-facing capabilities as WrOS: manuscript and project mana
 
 Full WrOS parity is required for the first proper desktop release. Earlier release candidates are welcome for testing while features are still being completed; clearly identify missing or incomplete capabilities. Define a feature-by-feature parity matrix once implementation is planned. Host-level features need an honest equivalent: for example, updating the desktop application is distinct from updating WrOS itself; the application cannot assume ownership of Windows sign-in, system lock, wireless connections or hardware settings. Identify what stays in the host operating system and what WrOS can use through supported APIs. The owner decides any meaningful compromises.
 
+## Focus and distractions
+
+Offer an adjustable focus mode: the writer chooses which WrOS controls and panels to hide and whether WrOS should also quiet host notifications where the operating system supports it. Ask before changing a host setting, preserve its previous state and restore it when focus ends where supported. Investigate host permissions, API limits, unexpected exits and user changes made during a session; do not claim notification control on unsupported platforms. Keep controls accessible and make exiting focus mode obvious.
 ## Files and projects
 
 Use a WrOS folder as the default home for projects and library content, while allowing the writer to open files from elsewhere or import copies. Clearly distinguish opening an existing file in place from importing a copy; do not silently move or overwrite originals. Define how externally located files participate in sync, backup, missing-file recovery and changes made outside WrOS, and make those choices clear before promising cross-device availability.
