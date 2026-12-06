@@ -12,7 +12,7 @@ The owner prefers **one contained desktop** inside the application, with tiling 
 
 Explore flexible splits, focus mode, swapping, resizing, tabs/stacking and saved layouts, while keeping the exact controls and presentation open for mock-ups and owner review. Native detached windows are not the preferred direction; do not make them a requirement. Investigate multiple monitors and host integration without assuming the contained desktop supports them automatically. Design consistent keyboard, mouse and accessibility behavior, including a clear way back to the host OS.
 
-Open choices include whether the application starts full-screen, maximized or in a normal window; whether the desktop is a quiet backdrop or contains shortcuts/widgets; and how named workspace layouts are selected and restored.
+On first launch, open full-screen by default. Remember the window size and display mode the writer last chose and restore them on later launches, with an obvious way to exit full-screen and return to the host OS. Open choices include whether the desktop is a quiet backdrop or contains shortcuts/widgets, and how named workspace layouts are selected and restored.
 ## What is inside
 
 Aim for the same writer-facing capabilities as WrOS: manuscript and project management; source, distraction-free and visual Typst editing; Brain notes, types, links and relationships; Library and book import; PDF/EPUB reading, highlights and notes; Study/Review; search; settings; and optional plugins. Preserve native menus and an integrated find-anything command, rather than requiring users to learn a separate product for each area. The optional Hanzi Mastery and modular synth plugins belong to the wider vision; investigate platform availability and compatibility individually.
