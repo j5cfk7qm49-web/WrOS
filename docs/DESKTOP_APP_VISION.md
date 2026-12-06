@@ -24,9 +24,14 @@ Full WrOS parity is required for the first proper desktop release. Earlier relea
 
 ## Reading and note-taking sessions
 
-The owner proposes an integrated, adjustable reading and note-taking cycle: 20 minutes of outlining, 5 minutes of reflection and summarization, and 5 minutes of break. Research how the reading phase fits alongside outlining, and how optional recall, source review, questions and later spaced review can fit without forcing them. Compare established approaches such as SQ3R and Pomodoro without claiming this exact timing is an established or proven optimum.
+The owner proposes an integrated, adjustable SQ3R-inspired cycle, with these initial stages:
 
-Explore a shared workflow for WrOS and the desktop application: show a source beside Brain or the outliner, preserve source/page links, invite a reflection in Brain at the transition and give a genuine break. Let the writer adjust durations, pause, extend, skip or stop without losing notes or penalizing progress. Check existing sprint features before designing new timers, consider terminal and graphical layouts, and keep drafts recoverable. Specific timing controls, prompts and scheduling remain for owner review; no RC is assigned.
+1. **Survey and question — 5 minutes:** scout a chosen range, review its structure and establish questions.
+2. **Read and outline — 15 minutes:** read the source and make an outline or notes, retaining source and page links where available.
+3. **Reflect and review — 5 minutes:** remove the source text from the screen to encourage independent recall and summarization. Provide a blank space to write the reflection, and clarify with the owner how existing notes and other on-screen text should be handled. Source access for checking and correction must remain possible at an appropriate point without losing the reflection.
+4. **Break — 5 minutes:** invite a genuine break before another cycle, continuing the earlier proposed break.
+
+Explore a shared workflow for WrOS and the desktop application, including reader and Brain integration, safe saving and source identity, optional later review, terminal and graphical layouts, and the current sprint/timer implementation. Allow the writer to adjust durations, pause, extend, skip or stop without losing notes or penalizing progress. This is inspired by SQ3R and Pomodoro; do not claim the precise timing is a proven optimum or an established protocol. Exact prompts and controls remain for owner review; no RC is assigned.
 ## Focus and distractions
 
 Offer an adjustable focus mode: the writer chooses which WrOS controls and panels to hide and whether WrOS should also quiet host notifications where the operating system supports it. Ask before changing a host setting, preserve its previous state and restore it when focus ends where supported. Investigate host permissions, API limits, unexpected exits and user changes made during a session; do not claim notification control on unsupported platforms. Keep controls accessible and make exiting focus mode obvious.
