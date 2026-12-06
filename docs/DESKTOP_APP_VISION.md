@@ -20,7 +20,7 @@ Support the same themes as WrOS for a familiar, consistent experience, while all
 
 Aim for the same writer-facing capabilities as WrOS: manuscript and project management; source, distraction-free and visual Typst editing; Brain notes, types, links and relationships; Library and book import; PDF/EPUB reading, highlights and notes; Study/Review; search; settings; and optional plugins. Preserve native menus and an integrated find-anything command, rather than requiring users to learn a separate product for each area. The optional Hanzi Mastery and modular synth plugins belong to the wider vision; investigate platform availability and compatibility individually.
 
-Parity is the destination, not a claim that everything can be delivered in the first build. Define a feature-by-feature parity matrix once implementation is planned. Host-level features need an honest equivalent: for example, updating the desktop application is distinct from updating WrOS itself; the application cannot assume ownership of Windows sign-in, system lock, wireless connections or hardware settings. Identify what stays in the host operating system and what WrOS can use through supported APIs. The owner decides any meaningful compromises.
+Full WrOS parity is required for the first proper desktop release. Earlier release candidates are welcome for testing while features are still being completed; clearly identify missing or incomplete capabilities. Define a feature-by-feature parity matrix once implementation is planned. Host-level features need an honest equivalent: for example, updating the desktop application is distinct from updating WrOS itself; the application cannot assume ownership of Windows sign-in, system lock, wireless connections or hardware settings. Identify what stays in the host operating system and what WrOS can use through supported APIs. The owner decides any meaningful compromises.
 
 ## One library across devices
 
@@ -39,7 +39,7 @@ Research reuse of WrOS's writing, Brain, reading, sync, data and plugin logic be
 3. Grow the application through usable writing and connected knowledge/reading workflows, checking parity and sync as features land.
 4. Add optional plugins and remaining capabilities; qualify macOS and Linux releases once ready.
 
-Actual order, milestones and what counts as an initial release remain for the owner to choose. No stage authorizes postponing the goal of full parity.
+Actual development order and milestones remain for the owner to choose. Release candidates may precede completion for testing; the first proper release requires full parity with WrOS, including honest, owner-reviewed equivalents or limitations for host-level functions.
 
 ## Acceptance goals for a future release
 
