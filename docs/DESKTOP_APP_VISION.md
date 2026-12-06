@@ -1,19 +1,18 @@
 # WrOS desktop application: vision and design questions
 
-Status: early design for discussion. The owner requested a separate graphical application, Windows first, architected for later macOS and Linux, with a Mac OS 9–inspired appearance, a self-contained OS-like feel, full WrOS feature parity as the destination, and sync with WrOS. Specific options below are proposals until chosen. This is later work, not a numbered RC or an implementation commitment.
+Status: early design for discussion. The owner requested a separate graphical application, Windows first, architected for later macOS and Linux, with a Mac OS 9–inspired appearance, a self-contained OS-like feel, full WrOS feature parity as the destination, and sync with WrOS. The owner has chosen the contained desktop and tiling direction below; other specific options remain proposals until chosen. This is later work, not a numbered RC or an implementation commitment.
 
 ## Experience
 
 The application should open into a coherent writing environment in which the writer can move among writing, Brain, Library, reading, Review and settings without juggling unrelated programs. Visual inspiration could include a menu bar, desktop-like background, expressive windows, compact controls and a consistent pixel-era identity. Start with visual mock-ups rather than assuming which historical elements the owner wants; ensure readable typography, scalable UI, keyboard access, screen-reader compatibility and modern display support. Do not assume particular Apple artwork or exact copies of system assets are available for use.
 
-### Workspace and windows — options
+### Workspace and windows — chosen direction
 
-- **One contained desktop:** Views appear as movable/resizable windows inside one application window. It most directly supports an OS-within-an-app feel and one consistent workspace, but internal windows may not integrate with the host taskbar or span displays naturally.
-- **Host windows:** Each view is a normal Windows window with a shared WrOS identity. Host snapping, taskbar and multi-monitor behavior come naturally, but the experience can feel less self-contained and the historical look may be constrained by the operating system.
-- **Both:** A contained desktop by default with the option to detach a view into a host window. It is flexible but needs careful focus, window restoration and accessibility design and is more work to build.
+The owner prefers **one contained desktop** inside the application, with tiling window-manager behavior rather than ordinary independent Windows windows. Views such as Write, Brain and a book should behave like parts of one enclosed writing OS, with layouts that can be arranged and resized inside the app. This supports the desired self-contained feel and gives the desktop app room to carry over WrOS workspace concepts. The desktop implementation must not depend on Sway: investigate which shared layout models and commands can be reused and implement the platform-specific presentation as needed.
 
-Other questions: whether the application opens full-screen, maximized or in a normal window; whether the desktop is a quiet backdrop or contains shortcuts/widgets; whether different named workspace layouts should be restorable. Any full-screen mode needs an obvious way to return to the host OS.
+Explore flexible splits, focus mode, swapping, resizing, tabs/stacking and saved layouts, while keeping the exact controls and presentation open for mock-ups and owner review. Native detached windows are not the preferred direction; do not make them a requirement. Investigate multiple monitors and host integration without assuming the contained desktop supports them automatically. Design consistent keyboard, mouse and accessibility behavior, including a clear way back to the host OS.
 
+Open choices include whether the application starts full-screen, maximized or in a normal window; whether the desktop is a quiet backdrop or contains shortcuts/widgets; and how named workspace layouts are selected and restored.
 ## What is inside
 
 Aim for the same writer-facing capabilities as WrOS: manuscript and project management; source, distraction-free and visual Typst editing; Brain notes, types, links and relationships; Library and book import; PDF/EPUB reading, highlights and notes; Study/Review; search; settings; and optional plugins. Preserve native menus and an integrated find-anything command, rather than requiring users to learn a separate product for each area. The optional Hanzi Mastery and modular synth plugins belong to the wider vision; investigate platform availability and compatibility individually.
