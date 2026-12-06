@@ -22,6 +22,9 @@ Aim for the same writer-facing capabilities as WrOS: manuscript and project mana
 
 Full WrOS parity is required for the first proper desktop release. Earlier release candidates are welcome for testing while features are still being completed; clearly identify missing or incomplete capabilities. Define a feature-by-feature parity matrix once implementation is planned. Host-level features need an honest equivalent: for example, updating the desktop application is distinct from updating WrOS itself; the application cannot assume ownership of Windows sign-in, system lock, wireless connections or hardware settings. Identify what stays in the host operating system and what WrOS can use through supported APIs. The owner decides any meaningful compromises.
 
+## Files and projects
+
+Use a WrOS folder as the default home for projects and library content, while allowing the writer to open files from elsewhere or import copies. Clearly distinguish opening an existing file in place from importing a copy; do not silently move or overwrite originals. Define how externally located files participate in sync, backup, missing-file recovery and changes made outside WrOS, and make those choices clear before promising cross-device availability.
 ## One library across devices
 
 A writer should be able to create notes, highlights, books and manuscripts on WrOS, open them in the desktop app, and continue work in the other direction. Design for local work without an internet connection, visible sync status, safe reconnection and recoverable conflicts when both devices change something. Use the agreed recovery-phrase and Drive direction subject to its eventual design, and verify backup and fresh-device restore. Keep original book files and user-created content under the writer's control.
