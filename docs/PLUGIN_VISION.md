@@ -11,3 +11,9 @@ Start with installation from a plugin file selected by the writer, including a k
 ## Plugin permissions
 
 Use a permissions system so plugins request the access they need, with a plain-language explanation before installation. Examples to investigate include Brain and review data, specific files, network access, audio output and microphone access. Let the writer review granted access and disable or remove a plugin. Research which permissions can be genuinely enforced by candidate plugin technologies and across each supported platform; do not promise isolation or fine-grained controls until verified. Design denied permissions, permission changes during updates and failure behavior so core WrOS remains usable and user data is preserved.
+
+## Where plugins appear and run
+
+Support plugins embedded within existing WrOS experiences as well as plugins with their own views. Hanzi Mastery should integrate its exercises into Review; investigate how it uses Brain data and review scheduling through the same supported plugin interfaces. The modular synth should have its own view and be able to continue playing in the background while the writer uses other views.
+
+Design discoverable playback controls and clear background status so the writer can stop the synth without returning to its full view. Research audio and resource management, save/recovery of patches, what happens when the plugin is disabled or crashes, and behavior on lock, sleep and exit; do not assume a particular audio engine or lifecycle policy. Test graphical and terminal access and platform support honestly. Plugins remain optional and must not prevent core WrOS from working.
