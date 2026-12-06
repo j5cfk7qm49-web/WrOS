@@ -4,7 +4,7 @@ Status: early design for discussion. The owner requested a separate graphical ap
 
 ## Experience
 
-The application should open into a coherent writing environment in which the writer can move among writing, Brain, Library, reading, Review and settings without juggling unrelated programs. Visual inspiration could include a menu bar, expressive windows, compact controls and a consistent pixel-era identity, without requiring a separate desktop screen. Start with visual mock-ups rather than assuming which historical elements the owner wants; ensure readable typography, scalable UI, keyboard access, screen-reader compatibility and modern display support. Do not assume particular Apple artwork or exact copies of system assets are available for use.
+The application should open into a coherent writing environment in which the writer can move among writing, Brain, Library, reading, Review and settings without juggling unrelated programs. The Mac OS 9 influence is primarily visual: explore its colors, borders, menus and pixel-era character without requiring a separate desktop screen. Controls, navigation and behavior should be consistent between the desktop app and WrOS rather than imitating classic Mac behavior for its own sake. Adapt only where a platform or input method requires it, while keeping actions discoverable and familiar. Start with visual mock-ups rather than assuming which historical elements the owner wants; ensure readable typography, scalable UI, keyboard access, screen-reader compatibility and modern display support. Do not assume particular Apple artwork or exact copies of system assets are available for use.
 
 ### Workspace and windows — chosen direction
 
