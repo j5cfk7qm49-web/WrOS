@@ -22,6 +22,11 @@ Aim for the same writer-facing capabilities as WrOS: manuscript and project mana
 
 Full WrOS parity is required for the first proper desktop release. Earlier release candidates are welcome for testing while features are still being completed; clearly identify missing or incomplete capabilities. Define a feature-by-feature parity matrix once implementation is planned. Host-level features need an honest equivalent: for example, updating the desktop application is distinct from updating WrOS itself; the application cannot assume ownership of Windows sign-in, system lock, wireless connections or hardware settings. Identify what stays in the host operating system and what WrOS can use through supported APIs. The owner decides any meaningful compromises.
 
+## Reading and note-taking sessions
+
+The owner proposes an integrated, adjustable reading and note-taking cycle: 20 minutes of outlining, 5 minutes of reflection and summarization, and 5 minutes of break. Research how the reading phase fits alongside outlining, and how optional recall, source review, questions and later spaced review can fit without forcing them. Compare established approaches such as SQ3R and Pomodoro without claiming this exact timing is an established or proven optimum.
+
+Explore a shared workflow for WrOS and the desktop application: show a source beside Brain or the outliner, preserve source/page links, invite a reflection in Brain at the transition and give a genuine break. Let the writer adjust durations, pause, extend, skip or stop without losing notes or penalizing progress. Check existing sprint features before designing new timers, consider terminal and graphical layouts, and keep drafts recoverable. Specific timing controls, prompts and scheduling remain for owner review; no RC is assigned.
 ## Focus and distractions
 
 Offer an adjustable focus mode: the writer chooses which WrOS controls and panels to hide and whether WrOS should also quiet host notifications where the operating system supports it. Ask before changing a host setting, preserve its previous state and restore it when focus ends where supported. Investigate host permissions, API limits, unexpected exits and user changes made during a session; do not claim notification control on unsupported platforms. Keep controls accessible and make exiting focus mode obvious.
