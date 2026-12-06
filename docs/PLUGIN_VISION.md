@@ -3,3 +3,7 @@
 Status: early design, not assigned to an RC. The owner wants both optional extensions made for WrOS and separately installable plugins, including plugins made by other developers. Hanzi Mastery and a modular synthesizer are desired optional examples. The base system must remain usable without them.
 
 Decisions still needed include discovery and installation, permissions and trust, update compatibility, how plugins appear within views, available development interfaces, data and sync behavior, and support across terminal, WrOS graphical sessions, the future desktop application and phone. Research maintained systems before choosing an implementation. Present unresolved product decisions to the owner and distinguish proposals from chosen behavior.
+
+## Finding and installing plugins
+
+Start with installation from a plugin file selected by the writer, including a keyboard-accessible path and clear information about the plugin and its requested access. Built-in optional extensions and third-party packages remain part of the longer-term direction. An online catalog is not required initially. Later, consider publishing a small catalog on GitHub Pages with descriptions, compatibility and links to plugin packages hosted in GitHub Releases or by their authors; hosting, curation and update policies remain undecided. Verify package authenticity and compatibility independently of where a catalog is hosted; a checksum alone is not proof of a trustworthy author. Check current GitHub limits and policies when designing the catalog.
