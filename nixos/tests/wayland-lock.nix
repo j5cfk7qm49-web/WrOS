@@ -49,6 +49,11 @@ pkgs.testers.runNixOSTest {
                 print(machine.succeed("pgrep -a -u writer || true"))
             except Exception as diag_err:
                 print(f"diagnostics failed for {label}: {diag_err}")
+            if label == "typing-after-unlock":
+                try:
+                    print(run_in_sway(machine, "swaymsg -t get_seats"))
+                except Exception as diag_err:
+                    print(f"sway seat diagnostics failed: {diag_err}")
             raise
 
     def writer_sway_env(machine):
@@ -398,6 +403,10 @@ pkgs.testers.runNixOSTest {
         wayland.send_key("ret")
         wait_or_dump(wayland, "click-before-lock", lambda: click_file_menu(wayland))
         wayland.send_key("esc")
+        wayland.send_chars("BEFORELOCKMARKER")
+        wait_or_dump(wayland, "typing-before-lock", lambda: wayland.wait_until_succeeds(
+            "grep -rF 'BEFORELOCKMARKER' /home/writer/Documents/Grimoire/manuscript", timeout=15,
+        ))
 
         wayland.send_key("ctrl-k")
         time.sleep(1)
@@ -433,6 +442,7 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "typing-after-unlock", lambda: wayland.wait_until_succeeds(
             "grep -rF 'AFTERUNLOCKMARKER' /home/writer/Documents/Grimoire/manuscript", timeout=15,
         ))
+        wayland.fail("grep -rE 'writer-secret-password|LEAKED_WHILE_LOCKED' /home/writer/Documents/Grimoire/manuscript")
 
         wait_or_dump(wayland, "click-after-unlock", lambda: click_file_menu(wayland))
         wayland.send_key("esc")

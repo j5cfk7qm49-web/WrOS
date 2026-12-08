@@ -59,6 +59,10 @@ form. After three failures, WrOS ends the session and returns to sign-in.
 An oversized display can stay covered without a form. Use a display that
 shows the password box to unlock.
 
+Sway returns keyboard focus to the writing surface after unlock. Grimoire
+keeps input that arrives with the restored focus while it waits for the locker
+to exit, then redraws the page and resumes editing after a successful handoff.
+
 Manual, idle and suspend requests share a supervisor. The desk allows retries
 before it requests sleep. The swayidle hook keeps its shorter readiness wait
 while logind is preparing to sleep. Sway confirms coverage and the sleep

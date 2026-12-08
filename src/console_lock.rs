@@ -214,6 +214,7 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
     let t0 = std::time::Instant::now();
     log_lock_event(&format!("wayland_lock_handoff entered (suspend={suspend})"));
     crate::display::suspend(terminal)?;
+    terminal.backend_mut().prepare_wayland_lock()?;
     log_lock_event(&format!(
         "display::suspend done (+{}ms); spawning {WAYLAND_LOCKER}",
         t0.elapsed().as_millis()
@@ -261,6 +262,10 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
         }
     }
     crate::display::resume(terminal).context("restoring writing display after unlock")?;
+    log_lock_event(&format!(
+        "writing display resumed after unlock (+{}ms)",
+        t0.elapsed().as_millis()
+    ));
     Ok(())
 }
 
