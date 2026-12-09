@@ -25,6 +25,9 @@ Find out whether the code meets them. Branch `neon/epub-budget` from `rc36/epub`
    Record wall time and the bytes held. Use a counting `GlobalAlloc` wrapper in a test or an
    example binary (current and peak bytes, reset between phases) so the numbers don't depend on
    the machine; add `/proc/self/status` VmHWM as a cross-check.
+   Put the allocator in its own integration test file or example (its own binary, one test
+   thread), never in the library's unit tests: a global allocator there counts every test
+   running in parallel.
 3. **Compare with the budget** in a table: phase, measured, budget, pass or over. For anything
    over, find where the bytes or time go (which structure, which call) with evidence.
 4. **Guard what passes:** turn each budget that holds into a test that fails if a later change
