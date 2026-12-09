@@ -291,10 +291,16 @@ pkgs.testers.runNixOSTest {
         plymouth.wait_for_unit("greetd.service", timeout=180)
         plymouth.wait_until_succeeds("pgrep -u _greetd -x sway", timeout=60)
         plymouth.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
-        time.sleep(3)
         sign_in = plymouth.out_dir / "plymouth-sign-in.ppm"
-        plymouth.send_monitor_command(f"screendump {sign_in}")
-        counts = sign_in_mark(sign_in.read_bytes())
+        # The greeter may not have drawn its first frame yet on a slow host, so
+        # keep the last screendump and poll until the four tile colours show.
+        sign_in_deadline = time.monotonic() + 60
+        while True:
+            plymouth.send_monitor_command(f"screendump {sign_in}")
+            counts = sign_in_mark(sign_in.read_bytes())
+            if min(counts) >= 10 or time.monotonic() >= sign_in_deadline:
+                break
+            time.sleep(1)
         assert min(counts) >= 10, f"four tile colours missing at graphical sign-in: {counts}"
         serial_log.extend(drain_console(plymouth))
         plymouth.succeed("test ! -e /crypt-ramfs/passphrase")
