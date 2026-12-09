@@ -268,14 +268,18 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("Paired draft remains editable.")
         reader.wait_until_succeeds("grep -rF 'Paired draft remains editable.' /home/writer/Documents/Grimoire/manuscript")
         find_action("lock")
-        # Use swaylock until the wros-wayland-locker changes in PR #205 merge.
-        reader.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=20)
+        locker = "pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'"
+        reader.wait_until_succeeds(locker, timeout=20)
+        locker_pid = reader.succeed(f"{locker} -o").strip()
         reader.screenshot("epub-pair-locked")
         reader.send_chars("DO_NOT_WRITE_WHILE_LOCKED_wrongpass\n")
-        time.sleep(3)
+        # The locker logs the rejection; the box is ready again after it.
+        reader.wait_until_succeeds(f"journalctl -b _PID={locker_pid} --grep 'password rejected'", timeout=15)
+        assert reader.succeed(f"{locker} -o").strip() == locker_pid
         reader.fail("grep -rF 'DO_NOT_WRITE_WHILE_LOCKED' /home/writer/Documents")
+        time.sleep(1)
         reader.send_chars("writer-secret-password\n")
-        reader.wait_until_fails("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=30)
+        reader.wait_until_fails(locker, timeout=30)
         wait_pair("splitv", .60, focus=0)
 
     with subtest("Remember the arrangement independently for each project"):
