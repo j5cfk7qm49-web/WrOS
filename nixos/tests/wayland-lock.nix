@@ -697,7 +697,19 @@ pkgs.testers.runNixOSTest {
         ).strip()
         try:
             def outputs_off():
-                outs = json.loads(run_in_sway(wayland, "swaymsg -t get_outputs"))
+                # sway can miss one IPC reply while it powers off two scanouts. Keep polling,
+                # and log it so a real hang still shows up as "never powered off" below.
+                wayland_display, swaysock = writer_sway_env(wayland)
+                inner = (
+                    f"XDG_RUNTIME_DIR=/run/user/1000 WROS_SWAY_SESSION=1 "
+                    f"WAYLAND_DISPLAY={shlex.quote(wayland_display)} "
+                    f"SWAYSOCK={shlex.quote(swaysock)} swaymsg -t get_outputs"
+                )
+                status, raw = wayland.execute(f"su -s /bin/sh writer -c {shlex.quote(inner)}")
+                if status != 0:
+                    print(f"swaymsg get_outputs failed during power-off (exit {status}): {raw.strip()}")
+                    return False
+                outs = json.loads(raw)
                 active = [o for o in outs if o.get("active", True)]
                 return bool(active) and all(not o.get("dpms", True) for o in active)
 
