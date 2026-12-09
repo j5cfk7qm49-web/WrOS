@@ -544,22 +544,18 @@ pub(crate) fn extract_quote(
             }
         }
 
-        // Trim empty leading/trailing lines inside the block, keeping meaningful internal lines.
-        while lines
-            .first()
-            .is_some_and(|line| line.iter().all(|r| r.text.trim().is_empty()))
-        {
-            lines.remove(0);
-        }
-        while lines
-            .last()
-            .is_some_and(|line| line.iter().all(|r| r.text.trim().is_empty()))
-        {
-            lines.pop();
-        }
-        if lines.is_empty() {
+        // Keep blank lines between the first and last lines with text.
+        let mut nonblank = lines.iter().enumerate().filter_map(|(index, line)| {
+            line.iter()
+                .any(|run| !run.text.trim().is_empty())
+                .then_some(index)
+        });
+        let Some(first) = nonblank.next() else {
             continue;
-        }
+        };
+        let last = nonblank.next_back().unwrap_or(first);
+        lines.truncate(last + 1);
+        lines.drain(..first);
         trim_line_edges(&mut lines);
         let block_plain: String = lines
             .iter()
@@ -696,8 +692,11 @@ fn format_line_runs(runs: &[QuoteRun], line_start: bool) -> String {
     out
 }
 
-fn strip_trailing_inline_punct(blocks: &[QuoteBlock]) -> (Vec<QuoteBlock>, Option<char>) {
-    let mut cloned = blocks.to_vec();
+fn strip_trailing_inline_punct(extracted: &ExtractedQuote) -> (Vec<QuoteBlock>, Option<char>) {
+    let mut cloned = extracted.blocks.clone();
+    if matches!(extracted.plain.trim(), "." | ",") {
+        return (cloned, None);
+    }
     let Some(last_block) = cloned.last_mut() else {
         return (cloned, None);
     };
@@ -768,7 +767,7 @@ pub(crate) fn format_quote_markdown(
         }
         out
     } else {
-        let (adjusted, trailing_period) = strip_trailing_inline_punct(&extracted.blocks);
+        let (adjusted, trailing_period) = strip_trailing_inline_punct(extracted);
         let mut pieces = Vec::new();
         for block in &adjusted {
             for line in &block.lines {
@@ -786,57 +785,28 @@ pub(crate) fn format_quote_markdown(
     }
 }
 
-fn push_wrapped_word(out: &mut Vec<String>, current: &mut String, word: &str, width: usize) {
-    let width = width.max(1);
-    if word.width() <= width {
-        current.push_str(word);
-        return;
-    }
-    let mut chunk = String::new();
-    let mut chunk_w = 0usize;
-    for g in word.graphemes(true) {
-        let g_w = g.width();
-        if chunk_w > 0 && chunk_w + g_w > width {
-            out.push(std::mem::take(&mut chunk));
-            chunk_w = 0;
-        }
-        chunk.push_str(g);
-        chunk_w += g_w;
-        if chunk_w >= width {
-            out.push(std::mem::take(&mut chunk));
-            chunk_w = 0;
-        }
-    }
-    *current = chunk;
-}
-
 fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out = Vec::new();
     for raw_line in text.split('\n') {
-        if raw_line.is_empty() {
-            out.push(String::new());
-            continue;
-        }
         let mut current = String::new();
-        for word in raw_line.split_whitespace() {
-            let word_w = word.width();
-            if current.is_empty() {
-                push_wrapped_word(&mut out, &mut current, word, width);
-            } else if current.width() + 1 + word_w <= width {
-                current.push(' ');
-                current.push_str(word);
-            } else {
+        let mut cells = 0;
+        for part in raw_line.split_word_bounds() {
+            if cells > 0 && !part.trim().is_empty() && cells + part.width() > width {
                 out.push(std::mem::take(&mut current));
-                push_wrapped_word(&mut out, &mut current, word, width);
+                cells = 0;
+            }
+            for grapheme in part.graphemes(true) {
+                let size = grapheme.width();
+                if cells > 0 && cells + size > width {
+                    out.push(std::mem::take(&mut current));
+                    cells = 0;
+                }
+                current.push_str(grapheme);
+                cells += size;
             }
         }
-        if !current.is_empty() {
-            out.push(current);
-        }
-    }
-    if out.is_empty() {
-        out.push(String::new());
+        out.push(current);
     }
     out
 }
@@ -1075,6 +1045,9 @@ impl App {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn open_quote_into_draft(&mut self) {
+        if self.defer_epub_quote() {
+            return;
+        }
         let result = self.build_quote_preview();
         match result {
             Ok((snapshot, preview)) => {
@@ -1291,8 +1264,24 @@ impl App {
         // 6. Persist the accepted source record FIRST. On failure, leave draft untouched.
         if needs_save {
             on_disk.save(&from.book)?;
+            #[cfg(test)]
+            AFTER_QUOTE_SOURCE_SAVE.with(|hook| {
+                if let Some(edit) = hook.take() {
+                    edit(&self.project.nodes[i].path);
+                }
+            });
             self.sources_saved();
         }
+
+        let node = &self.project.nodes[i];
+        anyhow::ensure!(
+            Fingerprint::read(&node.path) == node.seen,
+            if needs_save {
+                "The draft changed on disk. The source was saved. Reopen the draft before quoting."
+            } else {
+                "The draft changed on disk. Reopen it before quoting."
+            }
+        );
 
         // In paired mode, take focus to the Write target for the checked edit.
         if self.pair.mode == pair::Mode::Pair
@@ -1314,6 +1303,14 @@ impl App {
         self.clear_epub_selection();
         Ok(())
     }
+}
+
+#[cfg(test)]
+type AfterSourceSave = std::cell::Cell<Option<fn(&std::path::Path)>>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_QUOTE_SOURCE_SAVE: AfterSourceSave = const { std::cell::Cell::new(None) };
 }
 
 fn validate_quote_insertion(
@@ -1498,6 +1495,17 @@ mod tests {
     }
 
     #[test]
+    fn extract_quote_trims_many_blank_edge_rows_but_keeps_internal_rows() {
+        let blank = "\n".repeat(40_000);
+        let text = format!("{blank}red\n\nblue\n\n");
+        let xhtml = format!("<html><body><pre>{text}</pre></body></html>");
+        let chapter = parse_xhtml_chapter("pre.xhtml", &xhtml, false, &HashSet::new()).unwrap();
+        let extracted = extract_quote(&chapter, &pos(0, 0), &pos(0, text.len())).unwrap();
+        assert_eq!(extracted.plain, "red\n\nblue");
+        assert!(extracted.blocks[0].lines[1].is_empty());
+    }
+
+    #[test]
     fn escape_literal_markdown_escapes_syntax_fake_citations_and_percent_delimiters() {
         let escaped = escape_literal_markdown("1. *raw* [@fake, p. 9] [-@other] %%note%%", true);
         assert!(escaped.starts_with("1\\."));
@@ -1535,6 +1543,20 @@ mod tests {
         };
         let qmd = format_quote_markdown(&question, false, "[@rao2019, p. 42]", "", "");
         assert_eq!(qmd, "\"Did the tide turn?\" [@rao2019, p. 42].");
+    }
+
+    #[test]
+    fn format_inline_keeps_a_selected_period_or_comma() {
+        for mark in ['.', ','] {
+            let xhtml = format!("<html><body><p>{mark}</p></body></html>");
+            let chapter =
+                parse_xhtml_chapter("mark.xhtml", &xhtml, false, &HashSet::new()).unwrap();
+            let extracted = extract_quote(&chapter, &pos(0, 0), &pos(0, 0)).unwrap();
+            assert_eq!(
+                format_quote_markdown(&extracted, false, "[@rao]", "", ""),
+                format!("\"{mark}\" [@rao]")
+            );
+        }
     }
 
     #[test]
@@ -1894,7 +1916,7 @@ mod tests {
             lines.iter().all(|l| l.width() <= 10),
             "line exceeded width 10: {lines:?}"
         );
-        assert_eq!(lines[0], "See");
+        assert_eq!(lines[0], "See ");
 
         let cjk = wrap_plain("中文測試寬度換行", 6);
         assert!(
@@ -1912,6 +1934,22 @@ mod tests {
         let edge_cjk = wrap_plain("abc漢d", 4);
         assert_eq!(edge_cjk, vec!["abc", "漢d"]);
         assert!(edge_cjk.iter().all(|l| l.width() <= 4));
+    }
+
+    #[test]
+    fn preview_wrap_preserves_the_spacing_of_a_preformatted_quote() {
+        let xhtml = "<html><body><pre>red    blue\n\ngreen  gold</pre></body></html>";
+        let chapter = parse_xhtml_chapter("colors.xhtml", xhtml, false, &HashSet::new()).unwrap();
+        let extracted = extract_quote(&chapter, &pos(0, 0), &pos(0, xhtml.len())).unwrap();
+        assert_eq!(
+            wrap_plain(&extracted.plain, 20),
+            ["red    blue", "", "green  gold"]
+        );
+        assert_eq!(
+            wrap_plain(&extracted.plain, 7),
+            ["red    ", "blue", "", "green  ", "gold"]
+        );
+        assert!(format_quote_markdown(&extracted, true, "[@rao]", "", "").contains("red    blue"));
     }
 
     #[test]

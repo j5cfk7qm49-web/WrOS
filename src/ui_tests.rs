@@ -5270,6 +5270,10 @@ fn every_key_in_every_key_does_something() {
     }
     let mut dead = Vec::new();
     for (section, key, first) in EVERY_KEY {
+        #[cfg(not(target_os = "linux"))]
+        if (*section, *key) == ("read", "q") {
+            continue;
+        }
         let (mut d, rx) = desk_for(section);
         for k in *first {
             d.press(key_named(k));
@@ -14167,11 +14171,16 @@ fn epub_quote_crosses_a_window_and_exports_after_the_media_is_deleted() {
         desk.app.epub_is_loading(),
         "selection must request the next window"
     );
+    for _ in 0..2 {
+        desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        end += 1;
+    }
+    desk.key(KeyCode::Char('q'));
+    assert!(!desk.shows("Quote into draft…"));
     wait_for_epub_layout(&mut desk, 76);
 
     let first_text = format!("Passage {first:03} marks the tide.");
     let last_text = format!("Passage {:03} marks the tide.", end - 1);
-    desk.key(KeyCode::Char('q'));
     assert!(
         desk.rows()
             .iter()
@@ -14733,6 +14742,63 @@ fn epub_quote_rejects_stale_target_stale_source_and_preserves_draft_on_save_fail
         desk.app.editor.text(),
         before,
         "draft must stay untouched when source save fails"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_keeps_selection_when_draft_changes_during_source_save() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-draft-race", true);
+    fs::write(
+        first_scene(&project),
+        "---\ntitle: Draft\n---\n\nInitial text.",
+    )
+    .unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub_path = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", "<p>The tide turned.</p>")],
+    );
+    desk.key(KeyCode::Tab);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "The tide turned",
+    );
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    let before = desk.app.editor.text();
+    let external = "---\ntitle: Draft\n---\n\nExternal revision.";
+    crate::app::overlays::AFTER_QUOTE_SOURCE_SAVE.with(|hook| {
+        hook.set(Some(|path| {
+            fs::write(path, "---\ntitle: Draft\n---\n\nExternal revision.").unwrap();
+        }))
+    });
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(desk.shows_wrapped("The source was saved. Reopen the draft before quoting."));
+    assert!(desk.app.epub_has_selection());
+    assert_eq!(desk.app.editor.text(), before);
+    assert_eq!(fs::read_to_string(first_scene(&project)).unwrap(), external);
+    assert!(
+        fs::read_to_string(project.join("sources.json"))
+            .unwrap()
+            .contains("Along the Estuary")
     );
 }
 

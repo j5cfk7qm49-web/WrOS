@@ -515,7 +515,9 @@ impl ChapterRows {
             .partition_point(|&row| (row as usize) <= rows.start)
             .saturating_sub(1);
         let mut builder = LayoutBuilder::new(self.options, rows, check);
-        builder.row = self.starts[start] as usize;
+        if !chapter.blocks.is_empty() {
+            builder.row = self.starts[start] as usize;
+        }
         builder.checkpoints = &self.checkpoints;
         builder.visit(chapter, start..chapter.blocks.len(), true)?;
         let end = self.starts[..chapter.blocks.len()]
@@ -1051,8 +1053,9 @@ impl<'a> LayoutBuilder<'a> {
         fig: &FigureBlock,
     ) -> Result<(), EpubError> {
         let height = self.options.default_figure_height;
+        let has_caption = fig.caption.iter().any(|run| !run.text.is_empty());
         self.seek_row(anchor, Some(0));
-        if matches!(self.seek, Seek::Offset(0)) {
+        if !has_caption && matches!(self.seek, Seek::Offset(0)) {
             self.stopped = true;
             return Ok(());
         }
@@ -1106,7 +1109,6 @@ impl<'a> LayoutBuilder<'a> {
             }
         }
 
-        let has_caption = fig.caption.iter().any(|run| !run.text.is_empty());
         if height == 0
             && (!has_caption
                 || fig.alt.as_deref().is_some_and(|alt| {
@@ -1118,7 +1120,10 @@ impl<'a> LayoutBuilder<'a> {
                 Some(alt) => format!("[Image: {alt}]"),
                 None => "[Image]".into(),
             };
-            self.emit_notice(block_index, anchor, &text, true)?;
+            // Caption and alt positions both start at zero. Keep selectable alt
+            // cells, but do not let an offset seek stop before the caption.
+            let mapped = !has_caption || !matches!(self.seek, Seek::Offset(_));
+            self.emit_notice(block_index, anchor, &text, mapped)?;
         }
         if !fig.caption.is_empty() {
             self.emit_wrapped_runs(
@@ -1400,7 +1405,7 @@ impl<'a> LayoutBuilder<'a> {
         block_index: usize,
         block_anchor: &NodeAnchor,
         units: impl Iterator<Item = GraphemeUnit<'t>>,
-        bidi_info: Option<(usize, &BidiInfo<'_>)>,
+        bidi_info: Option<(Level, &[Level])>,
         indent: usize,
         prefix: Option<(String, SpanStyle)>,
         every_prefix: Option<(&str, usize)>,
@@ -1445,43 +1450,35 @@ impl<'a> LayoutBuilder<'a> {
             }
         }
 
-        if let Some((origin, bidi)) = bidi_info {
-            let at = first_offset - base - origin;
-            let index = bidi.paragraphs.partition_point(|p| p.range.end <= at);
-            if let Some(para) = bidi.paragraphs.get(index) {
-                line.rtl = para.level.is_rtl();
-                let units: Vec<_> = units.filter(|u| u.cell_width > 0).collect();
-                let mut levels: Vec<_> = units
-                    .iter()
-                    .map(|u| {
-                        bidi.levels
-                            .get(u.byte_start - origin)
-                            .copied()
-                            .unwrap_or(para.level)
-                    })
-                    .collect();
-                for (level, _) in levels
-                    .iter_mut()
-                    .zip(&units)
-                    .rev()
-                    .take_while(|(_, u)| is_space(u.text))
-                {
-                    *level = para.level;
-                }
-                for index in BidiInfo::reorder_visual(&levels) {
-                    self.paint_unit(
-                        &mut line,
-                        &mut col,
-                        &units[index],
-                        base,
-                        mapped,
-                        levels[index].is_rtl(),
-                    )?;
-                }
-            } else {
-                for unit in units {
-                    self.paint_unit(&mut line, &mut col, &unit, base, mapped, false)?;
-                }
+        if let Some((level, resolved)) = bidi_info {
+            line.rtl = level.is_rtl();
+            let units: Vec<_> = units.filter(|u| u.cell_width > 0).collect();
+            let mut levels: Vec<_> = units
+                .iter()
+                .map(|u| {
+                    resolved
+                        .get(u.byte_start + base - first_offset)
+                        .copied()
+                        .unwrap_or(level)
+                })
+                .collect();
+            for (end, _) in levels
+                .iter_mut()
+                .zip(&units)
+                .rev()
+                .take_while(|(_, u)| is_space(u.text))
+            {
+                *end = level;
+            }
+            for index in BidiInfo::reorder_visual(&levels) {
+                self.paint_unit(
+                    &mut line,
+                    &mut col,
+                    &units[index],
+                    base,
+                    mapped,
+                    levels[index].is_rtl(),
+                )?;
             }
         } else {
             for unit in units {
@@ -1576,8 +1573,9 @@ fn arc_bytes<T>() -> usize {
 }
 
 // The bidi library can allocate a run per character for alternating scripts.
-// Long paragraphs use bounded context around each line and keep the paragraph's
-// base direction. Short paragraphs keep the full Unicode bidi resolution.
+// Long paragraphs use bounded context around each line, with the paragraph
+// direction and the strong/number context at the edges of the slice.
+// Short paragraphs keep the full Unicode bidi resolution.
 const BIDI_CHUNK_BYTES: usize = 8 * 1024;
 
 struct BidiContext<'a> {
@@ -1588,6 +1586,7 @@ struct BidiContext<'a> {
     base: Level,
     chunk: Option<usize>,
     origin: usize,
+    chunk_levels: Vec<Level>,
     info: Option<BidiInfo<'a>>,
 }
 
@@ -1605,11 +1604,12 @@ impl<'a> BidiContext<'a> {
             base: Level::ltr(),
             chunk: None,
             origin: 0,
+            chunk_levels: Vec::new(),
             info,
         }
     }
 
-    fn for_line(&mut self, byte: usize) -> Option<(usize, &BidiInfo<'a>)> {
+    fn for_line(&mut self, byte: usize) -> Option<(Level, &[Level])> {
         let text = self.text;
         if !self.ascii_ltr && text.len() > 4 * BIDI_CHUNK_BYTES {
             if !self.paragraph.contains(&byte) {
@@ -1644,12 +1644,45 @@ impl<'a> BidiContext<'a> {
                 let end = text.ceil_char_boundary(
                     (self.paragraph.start + (chunk + 2) * BIDI_CHUNK_BYTES).min(self.paragraph.end),
                 );
-                self.info = None;
-                self.info = Some(BidiInfo::new(&text[self.origin..end], Some(self.base)))
-                    .filter(BidiInfo::has_rtl);
+                // A neutral run can cross the whole overlap. Carry in the
+                // preceding strong character (AL also affects European numbers)
+                // and any more recent number without copying the omitted run.
+                let mut strong = None;
+                let mut number = None;
+                for ch in text[self.paragraph.start..self.origin].chars().rev() {
+                    match bidi_class(ch) {
+                        BidiClass::L | BidiClass::R | BidiClass::AL => {
+                            strong = Some(ch);
+                            break;
+                        }
+                        BidiClass::AN | BidiClass::EN if number.is_none() => number = Some(ch),
+                        _ => {}
+                    }
+                }
+                let next = text[end..self.paragraph.end].chars().find(|&ch| {
+                    matches!(
+                        bidi_class(ch),
+                        BidiClass::L | BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::EN
+                    )
+                });
+                let mut slice = String::with_capacity(end - self.origin + 12);
+                slice.extend(strong);
+                slice.extend(number);
+                let prefix = slice.len();
+                slice.push_str(&text[self.origin..end]);
+                let content_end = slice.len();
+                slice.extend(next);
+                self.chunk_levels.clear();
+                let resolved = BidiInfo::new(&slice, Some(self.base));
+                self.chunk_levels
+                    .extend_from_slice(&resolved.levels[prefix..content_end]);
             }
+            return Some((self.base, &self.chunk_levels[byte - self.origin..]));
         }
-        self.info.as_ref().map(|info| (self.origin, info))
+        let info = self.info.as_ref()?;
+        let index = info.paragraphs.partition_point(|p| p.range.end <= byte);
+        let para = info.paragraphs.get(index)?;
+        Some((para.level, &info.levels[byte..]))
     }
 }
 
@@ -1862,6 +1895,68 @@ mod tests {
                 full.line_for_position(&expected),
             );
         }
+    }
+
+    #[test]
+    fn window_paints_the_notices_on_an_empty_fixed_page() {
+        let mut chapter = stream_of(Vec::new());
+        chapter.layout = FixedLayoutKind::FixedText;
+        let check = || Ok(());
+        let rows = ChapterRows::new(&chapter, 76, &check).unwrap();
+        let window = rows.window(&chapter, 0, 19, &check).unwrap();
+        assert_eq!(window.row_range, 0..rows.len());
+        assert_eq!(
+            window.lines[0].plain_text(),
+            "This page's original layout is not kept."
+        );
+        assert_eq!(
+            window.lines[1].plain_text(),
+            "This fixed-layout page contains no readable text."
+        );
+    }
+
+    #[test]
+    fn caption_offsets_skip_wrapped_alt_text() {
+        let alt = "a".repeat(70);
+        let xhtml = format!(
+            "<html><body><figure><img src='cover.png' alt='{alt}'/><figcaption>At bay beacon</figcaption></figure><figure><img src='plate.png' alt='{alt}'/></figure></body></html>"
+        );
+        let chapter =
+            super::super::parse_xhtml_chapter("captions.xhtml", &xhtml, false, &Default::default())
+                .unwrap();
+        let check = || Ok(());
+        let rows = ChapterRows::new(&chapter, 76, &check).unwrap();
+        for offset in [0, "At bay ".len()] {
+            let pos = LogicalPosition {
+                block_index: 0,
+                anchor: chapter.blocks[0].anchor.clone(),
+                byte_offset: offset,
+            };
+            let row = rows
+                .row_for_position(&chapter, &pos, &check)
+                .unwrap()
+                .unwrap();
+            let window = rows.window(&chapter, row, 1, &check).unwrap();
+            assert_eq!(
+                window.lines[row - window.row_range.start].plain_text(),
+                "At bay beacon"
+            );
+        }
+
+        let pos = LogicalPosition {
+            block_index: 1,
+            anchor: chapter.blocks[1].anchor.clone(),
+            byte_offset: 0,
+        };
+        let row = rows
+            .row_for_position(&chapter, &pos, &check)
+            .unwrap()
+            .unwrap();
+        let window = rows.window(&chapter, row, 1, &check).unwrap();
+        assert_eq!(
+            window.lines[row - window.row_range.start].plain_text(),
+            "[Image:"
+        );
     }
 
     #[test]
@@ -2148,19 +2243,17 @@ mod tests {
         let top = boundary / width;
         let dots = ".".repeat(30);
         let hebrew = "א".repeat(32);
-        // The dots start one chunk before the target row. In bounded context,
-        // the Latin text before those dots falls outside the slice for that row.
+        // The Latin text that resolves the dots lies outside the chunk overlap.
         let start = format!(
             "{}{}BC{hebrew}",
             "a".repeat(BIDI_CHUNK_BYTES),
             ".".repeat(BIDI_CHUNK_BYTES + dots.len())
         );
-        for (bytes, expected) in [
-            (32 * 1024, format!("{hebrew}{dots}BC")),
-            (32 * 1024 + 2, format!("{hebrew}BC{dots}")),
-        ] {
+        for bytes in [32 * 1024, 32 * 1024 + 2] {
             let text = format!("{start}{}", "א".repeat((bytes - start.len()) / 2));
             assert_eq!(text.len(), bytes);
+            let full = BidiInfo::new(&text, Some(Level::rtl()));
+            let expected = full.reorder_line(&full.paragraphs[0], boundary..start.len());
             let path = &[1, 2, 1];
             let mut chapter = stream_of(vec![Block {
                 anchor: anchor(path),
@@ -2179,6 +2272,38 @@ mod tests {
             assert!(line.rtl);
             assert_eq!(line.plain_text(), expected, "{bytes} paragraph bytes");
         }
+    }
+
+    #[test]
+    fn long_rtl_paragraph_uses_strong_text_after_the_bidi_chunk() {
+        let width = 64;
+        let boundary = 2 * BIDI_CHUNK_BYTES;
+        let text = format!(
+            "{}{}BC{}DE",
+            "a".repeat(boundary),
+            "א".repeat(32),
+            ".".repeat(2 * BIDI_CHUNK_BYTES)
+        );
+        let path = &[1, 2, 1];
+        let mut chapter = stream_of(vec![Block {
+            anchor: anchor(path),
+            kind: BlockKind::Paragraph {
+                runs: vec![plain_run(path, &text)],
+            },
+        }]);
+        chapter
+            .directions
+            .insert(path.to_vec(), Direction::RightToLeft);
+        let full = BidiInfo::new(&text, Some(Level::rtl()));
+        let end = boundary + 2 * 32 + (width - 32);
+        let expected = full.reorder_line(&full.paragraphs[0], boundary..end);
+        let check = || Ok(());
+        let rows = ChapterRows::new(&chapter, width, &check).unwrap();
+        let top = boundary / width;
+        let window = rows.window(&chapter, top, 1, &check).unwrap();
+        let line = &window.lines[top - window.row_range.start];
+        assert_eq!(line.first_logical_offset, Some(boundary));
+        assert_eq!(line.plain_text(), expected);
     }
 
     #[test]

@@ -465,6 +465,28 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn defer_epub_quote(&mut self) -> bool {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_mut()
+            .is_some_and(super::reader::Reader::defer_quote)
+    }
+
+    pub(in crate::app) fn poll_epub_quote(&mut self) {
+        if self
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_mut()
+            .is_some_and(super::reader::Reader::take_ready_quote)
+        {
+            self.open_quote_into_draft();
+        }
+    }
+
     fn epub_target_for(&self, purpose: Purpose) -> Target {
         Target {
             project: self.project.root.clone(),
@@ -508,7 +530,7 @@ impl App {
             && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
             && key.code == KeyCode::Char('q')
             && !book.has_panel()
-            && book.has_selection()
+            && book.can_request_quote()
         {
             self.open_quote_into_draft();
             return true;

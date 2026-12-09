@@ -560,13 +560,18 @@ fn open_chapter(reader: &mut EpubReader<File>, index: usize, open_retained: usiz
     parsed.print(&format!("ch{index} parse"));
     parsed.within_budget(open_retained);
 
-    let ((rows, layout), first) = measure(|| {
-        let rows = ChapterRows::new(&chapter, FULL_SCREEN_COLS, &check).expect("index");
-        let layout = render(&rows, &chapter, 0, &check);
-        (rows, layout)
-    });
-    first.print(&format!("ch{index} index + first window (8 MiB cap)"));
-    first.within_budget(open_retained + parsed.retained);
+    let (rows, index_sample) =
+        measure(|| ChapterRows::new(&chapter, FULL_SCREEN_COLS, &check).expect("index"));
+    let resident = open_retained + parsed.retained + index_sample.retained;
+    let (layout, first) = measure(|| render(&rows, &chapter, 0, &check));
+    index_sample.print(&format!("ch{index} row index"));
+    first.print(&format!("ch{index} first window (8 MiB cap)"));
+    index_sample.within_budget(open_retained + parsed.retained);
+    assert!(
+        index_sample.retained + first.peak <= TRANSIENT_BUDGET,
+        "{index_sample:?} {first:?}"
+    );
+    first.within_budget(resident);
     check().expect("parse and open within the worker deadline");
     drop(layout);
 
@@ -580,7 +585,7 @@ fn open_chapter(reader: &mut EpubReader<File>, index: usize, open_retained: usiz
     });
     end.print(&format!("ch{index} end window (8 MiB cap)"));
     assert_eq!(last.row_range.end, rows.len());
-    end.within_budget(open_retained + parsed.retained + first.retained);
+    end.within_budget(resident);
 
     // The worker releases the current window before a width change.
     drop(last);
@@ -766,17 +771,29 @@ fn a_long_mixed_direction_paragraph_keeps_bidi_scratch_bounded() {
     let chapter = parse_xhtml_chapter("rtl.xhtml", &text, false, &Default::default()).unwrap();
     let bytes = text.len();
     drop(text);
-    let ((rows, window), sample) = measure(|| {
-        let rows = ChapterRows::new(&chapter, FULL_SCREEN_COLS, &|| Ok(())).unwrap();
-        let top = rows.len() / 2;
-        let window = render(&rows, &chapter, top, &|| Ok(()));
-        (rows, window)
-    });
-    sample.within_budget(bytes);
-    assert!(sample.elapsed < CHAPTER_PARSE_WALL_BUDGET, "{sample:?}");
+    let (rows, index) =
+        measure(|| ChapterRows::new(&chapter, FULL_SCREEN_COLS, &|| Ok(())).unwrap());
+    let (window, sample) = measure(|| render(&rows, &chapter, rows.len() / 2, &|| Ok(())));
+    index.within_budget(bytes);
+    sample.within_budget(bytes + index.retained);
+    assert!(
+        index.retained + sample.peak <= TRANSIENT_BUDGET,
+        "{index:?} {sample:?}"
+    );
+    assert!(
+        index.elapsed + sample.elapsed < CHAPTER_PARSE_WALL_BUDGET,
+        "{index:?} {sample:?}"
+    );
     assert!(window.row_range.end < rows.len());
     assert!(window.lines.iter().all(|line| line.rtl));
     assert!(window.lines[0].plain_text().contains('\u{05d0}'));
+    drop(window);
+    for top in [rows.len() / 4, rows.len() / 2 + 1, 3 * rows.len() / 4] {
+        let (window, refresh) = measure(|| render(&rows, &chapter, top, &|| Ok(())));
+        refresh.print(&format!("mixed-direction refresh at row {top}"));
+        assert!(window.row_range.contains(&top));
+        refresh.within_budget(bytes + index.retained);
+    }
 }
 
 fn print_full_layout_prose_threshold(cap_bytes: usize) {

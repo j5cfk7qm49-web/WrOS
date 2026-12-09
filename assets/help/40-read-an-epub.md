@@ -5,8 +5,9 @@ Open **read** with the r tile or Super+2. Choose a work and press Enter to see i
 ## Read a book
 
 Use Up and Down to scroll a line, and Page Up and Page Down to move a screen.
-Press End to go to the last screen of the section. Long sections open and
-scroll the same way as short ones.
+Press End to go to the last screen of the section. If you resize read during
+the jump, End uses the new pane size. Long sections open and scroll the same
+way as short ones.
 Press [ or ] for the previous or next section. Press **t** for **Contents**.
 Choose an entry with the arrows and press Enter to jump.
 
@@ -34,17 +35,22 @@ from a note or goes back to the edition.
 Press **v** to put a caret at the first visible text. Use the arrows to move it.
 Hold Shift with an arrow to select. Esc clears the caret and selection.
 Resizing read keeps your selection. If you scroll while the text reflows, read
-applies the movement when the new lines are ready.
+applies the keys in order when the new lines are ready. If you open **Find in
+book…** first, the scroll waits until you close Find. Jumping to a result uses
+the result's place.
 
 ## Quote into a draft
 
 Leave the writing cursor in an editable Write document first. Select up to 4 KiB
 of text within one section of the book, then press **q** (or choose **Quote into
 draft…** in **View**). Without a valid Write cursor, WrOS asks you to put the
-cursor in Write first and keeps your selection.
+cursor in Write first and keeps your selection. If read is still extending
+the selection, the preview opens when those arrow presses have been applied.
 
 The **Quote into draft…** preview shows the exact passage in logical order, the
-edition's source record, and the target project and document. Use **Tab** and
+edition's source record, and the target project and document. The preview keeps
+spaces between words in preformatted passages. If you select a period or comma
+on its own, it stays inside the quotation marks. Use **Tab** and
 **Shift-Tab** to move between fields. Press **Left**, **Right** or **Space** to
 switch between an inline quotation and a block quote or to choose **Printed
 page**, **Chapter** or **No locator**, and press **Space** to tick or untick
@@ -56,6 +62,8 @@ Press **Enter** to save the source record to project sources and insert the
 quote and citation into your draft as one Undo step. In a side-by-side pair with
 Write, focus moves to your draft for the edit. Undo removes the quote and
 citation while keeping the source record in your project.
+If the draft changes on disk while the source is saving, read keeps your
+selection and tells you the source was saved. Reopen the draft before quoting.
 
 If the Write cursor is inside a `%%` private note, press Esc to close the
 preview and move the cursor outside the note. An unmatched `%%` can also stop
@@ -74,7 +82,8 @@ the search could only cover part of the book.
 
 ## Keep a place
 
-WrOS remembers where you stopped. Press Shift-B to **Add bookmark…**, then
+WrOS remembers where you stopped, even if you close the book while read is
+loading more lines. Press Shift-B to **Add bookmark…**, then
 enter a name or keep the suggested one. Press **b** for **Bookmarks**. Choose
 one with the arrows or page keys and press Enter to go there. Press **e** to
 **Rename bookmark…**. Delete opens **Remove bookmark?**. Enter confirms and Esc

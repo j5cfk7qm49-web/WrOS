@@ -85,7 +85,8 @@ Ctrl-F opens Find in book. Enter searches or jumps to the selected match.
 adds one. In Bookmarks, Enter jumps, `e` renames and Delete asks to remove
 the selected bookmark. Press `v` to place the reading caret. Arrows move
 it and Shift with an arrow selects. Press `q` to open **Quote into draft…** for
-the selection. Esc closes a box, cancels a search, clears the selection, returns
+the selection after any queued arrow presses. Esc closes a box, cancels a
+search, clears the selection, returns
 from a jump or leaves the book.
 
 | Key | Does |

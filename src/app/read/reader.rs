@@ -1,5 +1,6 @@
 //! The EPUB reading view. Its worker owns the open archive and never touches the UI.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,7 @@ mod state;
 mod worker;
 
 const HISTORY: usize = 16;
+const MAX_PENDING_GESTURES: usize = 64;
 const SAVE_DELAY: Duration = Duration::from_millis(450);
 const SAVE_RETRY: Duration = Duration::from_secs(10);
 
@@ -32,6 +34,8 @@ pub(super) struct Reader {
     index: usize,
     loading: Option<Pending>,
     selection_move: Option<(KeyEvent, Option<usize>)>,
+    gestures: VecDeque<Gesture>,
+    quote_requested: bool,
     pin_end: bool,
     error: Option<String>,
     top: usize,
@@ -89,10 +93,12 @@ enum Navigation {
 
 enum Pending {
     Chapter(Target),
-    Window {
-        model: Arc<ChapterStream>,
-        scroll: isize,
-    },
+    Window(Arc<ChapterStream>),
+}
+
+enum Gesture {
+    Scroll { down: bool, step: usize },
+    Select(KeyEvent),
 }
 
 impl Chapter {
@@ -149,6 +155,8 @@ impl Reader {
             index: 0,
             loading: None,
             selection_move: None,
+            gestures: VecDeque::new(),
+            quote_requested: false,
             pin_end: false,
             error: None,
             top: 0,
@@ -200,6 +208,37 @@ impl Reader {
     pub(crate) fn clear_selection(&mut self) {
         self.caret = None;
         self.selection = None;
+        self.selection_move = None;
+        self.gestures
+            .retain(|gesture| !matches!(gesture, Gesture::Select(_)));
+        self.quote_requested = false;
+    }
+
+    fn selection_pending(&self) -> bool {
+        self.selection_move.is_some()
+            || self
+                .gestures
+                .iter()
+                .any(|gesture| matches!(gesture, Gesture::Select(_)))
+    }
+
+    pub(super) fn defer_quote(&mut self) -> bool {
+        if self.selection_pending() {
+            self.quote_requested = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn can_request_quote(&self) -> bool {
+        self.has_selection() || self.selection_pending()
+    }
+
+    pub(super) fn take_ready_quote(&mut self) -> bool {
+        self.panel.is_none()
+            && !self.selection_pending()
+            && std::mem::take(&mut self.quote_requested)
     }
 
     pub(crate) fn selection_context(
@@ -216,7 +255,7 @@ impl Reader {
         // The selection and its source still refer to the same chapter text.
         let model = match (&self.chapter, &self.loading) {
             (Some(chapter), _) => &chapter.model,
-            (_, Some(Pending::Window { model, .. })) => model,
+            (_, Some(Pending::Window(model))) => model,
             _ => return None,
         };
         let a = self.selection.as_ref()?;
@@ -302,9 +341,8 @@ impl Reader {
             Navigation::Chapter(target.clone(), landing),
             Pending::Chapter(target),
         ) {
-            self.caret = None;
-            self.selection = None;
-            self.selection_move = None;
+            self.clear_selection();
+            self.gestures.clear();
             true
         } else {
             false
@@ -315,13 +353,7 @@ impl Reader {
         let Some(chapter) = &self.chapter else {
             return false;
         };
-        self.request(
-            navigation,
-            Pending::Window {
-                model: Arc::clone(&chapter.model),
-                scroll: 0,
-            },
-        )
+        self.request(navigation, Pending::Window(Arc::clone(&chapter.model)))
     }
 
     fn request(&mut self, navigation: Navigation, pending: Pending) -> bool {
@@ -333,8 +365,9 @@ impl Reader {
         let Some(start) = self.worker.load(navigation, self.width, self.rows) else {
             return false;
         };
+        self.save_place();
+        self.capture_place();
         if matches!(pending, Pending::Chapter(_)) {
-            self.save_place();
             self.flush_if_dirty();
         }
         self.loading = Some(pending);
@@ -385,32 +418,22 @@ impl Reader {
                 Event::Opened(Err(error)) => self.error = Some(error.to_string()),
                 Event::Chapter(result) => {
                     if let Some(pending) = self.loading.take() {
-                        let scroll = match pending {
-                            Pending::Chapter(target) => {
-                                self.index = target.index;
-                                self.open_reference = target.fragment;
-                                0
-                            }
-                            Pending::Window { scroll, .. } => scroll,
-                        };
+                        if let Pending::Chapter(target) = pending {
+                            self.index = target.index;
+                            self.open_reference = target.fragment;
+                        }
                         match result {
                             Ok(rendered) => {
                                 self.chapter = Some(rendered.chapter);
                                 self.pictures.new_chapter();
                                 self.top = rendered.top;
-                                if let Some((key, col)) = self.selection_move.take() {
-                                    let col = col.or_else(|| self.caret_column()).unwrap_or(0);
-                                    self.continue_selection(key, col);
-                                }
+                                self.fit_window();
                                 self.save_place();
-                                if scroll != 0 && self.panel.is_none() {
-                                    self.scroll_rows(scroll > 0, scroll.unsigned_abs());
-                                }
                                 notice = rendered.notice.or(notice);
                             }
                             Err(error) => {
                                 self.clear_selection();
-                                self.selection_move = None;
+                                self.gestures.clear();
                                 self.error = Some(error.to_string());
                             }
                         }
@@ -444,6 +467,7 @@ impl Reader {
                 Event::Picture(job, result) => self.pictures.complete(job, result),
             }
         }
+        self.replay_gestures();
         if self.dirty.is_some_and(|when| when.elapsed() >= SAVE_DELAY) {
             notice = self.flush_if_dirty().or(notice);
         }
@@ -464,13 +488,17 @@ impl Reader {
         }
     }
 
-    fn flush_if_dirty(&mut self) -> Option<String> {
-        self.dirty?;
+    fn capture_place(&mut self) {
         if self.chapter.as_ref().is_some_and(|chapter| !chapter.note)
             && let Some(place) = self.place()
         {
             self.record.last = Some(place);
         }
+    }
+
+    fn flush_if_dirty(&mut self) -> Option<String> {
+        self.dirty?;
+        self.capture_place();
         match self.record.save(&self.path) {
             Ok(()) => {
                 self.dirty = None;
@@ -486,6 +514,7 @@ impl Reader {
     }
 
     pub(super) fn suspend(&mut self) -> Option<String> {
+        self.quote_requested = false;
         self.pictures.cancel();
         self.cancel_search();
         self.save_place();
@@ -583,22 +612,48 @@ impl Reader {
         if self.panel.is_some() {
             return;
         }
-        self.pin_end = false;
         let step = if page {
             self.rows.saturating_sub(1).max(1)
         } else {
             1
         };
-        if let Some(Pending::Window { scroll, .. }) = &mut self.loading
-            && self.selection_move.is_none()
-        {
-            // Carry the movement into this request's landing at its new measure.
-            let step = step.cast_signed();
-            let delta = if down { step } else { -step };
-            *scroll = scroll.saturating_add(delta);
+        self.gesture(Gesture::Scroll { down, step });
+    }
+
+    fn gesture(&mut self, gesture: Gesture) {
+        if self.quote_requested {
             return;
         }
-        self.scroll_rows(down, step);
+        if self.loading.is_some() || self.selection_move.is_some() || !self.gestures.is_empty() {
+            if !matches!(self.loading, Some(Pending::Chapter(_)))
+                && self.gestures.len() < MAX_PENDING_GESTURES
+            {
+                self.gestures.push_back(gesture);
+            }
+        } else {
+            self.apply_gesture(gesture);
+        }
+    }
+
+    fn apply_gesture(&mut self, gesture: Gesture) {
+        self.pin_end = false;
+        match gesture {
+            Gesture::Scroll { down, step } => self.scroll_rows(down, step),
+            Gesture::Select(key) => self.move_selection(key),
+        }
+    }
+
+    fn replay_gestures(&mut self) {
+        while self.loading.is_none() && self.panel.is_none() {
+            if let Some((key, col)) = self.selection_move.take() {
+                let col = col.or_else(|| self.caret_column()).unwrap_or(0);
+                self.continue_selection(key, col);
+            } else if let Some(gesture) = self.gestures.pop_front() {
+                self.apply_gesture(gesture);
+            } else {
+                break;
+            }
+        }
     }
 
     fn scroll_rows(&mut self, down: bool, step: usize) {
@@ -757,8 +812,8 @@ impl Reader {
             KeyCode::PageDown => self.scroll(true, true),
             KeyCode::End => {
                 if self.move_window(Navigation::End) {
-                    self.selection = None;
-                    self.caret = None;
+                    self.clear_selection();
+                    self.gestures.clear();
                 }
             }
             KeyCode::Char('[') => self.step_chapter(false),
@@ -935,9 +990,7 @@ impl Reader {
 
     fn selection_key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Esc {
-            self.caret = None;
-            self.selection = None;
-            self.selection_move = None;
+            self.clear_selection();
             return true;
         }
         if !matches!(
@@ -946,7 +999,11 @@ impl Reader {
         ) {
             return false;
         }
-        self.pin_end = false;
+        self.gesture(Gesture::Select(key));
+        true
+    }
+
+    fn move_selection(&mut self, key: KeyEvent) {
         if let Some(column) = self.caret_column() {
             self.continue_selection(key, column);
         } else if let Some(caret) = self.caret.clone()
@@ -954,7 +1011,32 @@ impl Reader {
         {
             self.selection_move = Some((key, None));
         }
-        true
+    }
+
+    fn fit_window(&mut self) {
+        let Some(chapter) = &self.chapter else {
+            return;
+        };
+        if self.pin_end {
+            let first = chapter.total_rows.saturating_sub(self.rows);
+            if chapter.layout.measure != self.width
+                || chapter.has_more()
+                || first < chapter.layout.row_range.start
+            {
+                self.move_window(Navigation::End);
+            } else {
+                let top = chapter.layout.lines.len().saturating_sub(self.rows);
+                if self.top != top {
+                    self.top = top;
+                    self.save_place();
+                }
+            }
+        } else if chapter.layout.measure != self.width {
+            let pos = chapter.layout.first_visible_position(self.top);
+            self.move_window(Navigation::Reflow(pos));
+        } else if chapter.has_more() && self.top + self.rows > chapter.layout.lines.len() {
+            self.move_window(Navigation::Row(chapter.base_row(self.top)));
+        }
     }
 
     fn caret_column(&self) -> Option<usize> {
@@ -1074,14 +1156,7 @@ impl Reader {
         .areas(area);
         self.rows = usize::from(body.height.max(1));
         self.width = reading_measure(usize::from(area.width.saturating_sub(2)));
-        if let Some(chapter) = &self.chapter {
-            if chapter.layout.measure != self.width {
-                let pos = chapter.layout.first_visible_position(self.top);
-                self.move_window(Navigation::Reflow(pos));
-            } else if chapter.has_more() && self.top + self.rows > chapter.layout.lines.len() {
-                self.move_window(Navigation::Row(chapter.base_row(self.top)));
-            }
-        }
+        self.fit_window();
         if let (Some(layer), Some(chapter)) = (pictures, &mut self.chapter) {
             self.pictures.frame(
                 chapter,
@@ -1443,6 +1518,149 @@ mod tests {
         let mut msg = String::new();
         reader.key(KeyEvent::new(code, modifiers), &mut msg);
         msg
+    }
+
+    #[test]
+    fn closing_during_reflow_keeps_the_last_visible_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.flush_if_dirty();
+        let saved = reader.record.last.clone();
+        reader.scroll(true, false);
+        reader.scroll(true, false);
+        let visible = reader.place().unwrap();
+        assert_ne!(Some(&visible), saved.as_ref());
+        reader.width = 38;
+        reader.fit_window();
+        assert!(reader.is_loading());
+        assert!(reader.chapter.is_none());
+        assert!(reader.suspend().is_none());
+        assert_eq!(Record::load(&reader.path, HASH.into()).last, Some(visible));
+    }
+
+    #[test]
+    fn scroll_keys_keep_their_order_at_the_start_during_reflow() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.width = 38;
+        reader.fit_window();
+        assert!(reader.is_loading());
+        press(&mut reader, KeyCode::Up, KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Down, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert_eq!(reader.top, 1);
+    }
+
+    #[test]
+    fn find_holds_queued_scroll_until_closed_or_a_hit_is_opened() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.width = 38;
+        reader.fit_window();
+        press(&mut reader, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        settle(&mut reader);
+        assert_eq!(reader.top, 0);
+        press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert_eq!(reader.top, 1);
+
+        reader.width = 39;
+        reader.fit_window();
+        press(&mut reader, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        settle(&mut reader);
+        reader.search.hits.push((
+            reader.index,
+            Hit {
+                block: 0,
+                range: 0..9,
+                excerpt: "Paragraph".into(),
+            },
+        ));
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert!(reader.panel.is_none());
+        assert_eq!(reader.top, 0);
+    }
+
+    #[test]
+    fn selection_keys_replay_across_a_window_and_escape_clears_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        let last_in_window = |reader: &Reader| {
+            let chapter = reader.chapter.as_ref().unwrap();
+            assert!(chapter.has_more());
+            chapter
+                .layout
+                .lines
+                .iter()
+                .rev()
+                .find_map(|line| line.cells.first().map(|cell| line.logical_position(cell)))
+                .unwrap()
+        };
+        let start = last_in_window(&reader);
+        reader.caret = Some(start.clone());
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        assert!(reader.is_loading());
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        settle(&mut reader);
+        assert_eq!(reader.selection.as_ref(), Some(&start));
+        assert_eq!(
+            reader.caret.as_ref().unwrap().block_index,
+            start.block_index + 2
+        );
+
+        reader.caret = Some(last_in_window(&reader));
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        assert!(reader.is_loading());
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        assert!(reader.defer_quote());
+        press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert!(reader.caret.is_none());
+        assert!(!reader.has_selection());
+        assert!(!reader.selection_pending());
+        assert!(!reader.take_ready_quote());
+    }
+
+    #[test]
+    fn end_lands_on_the_last_screen_after_console_resize() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let draw = |terminal: &mut Terminal<TestBackend>, reader: &mut Reader| {
+            terminal
+                .draw(|frame| {
+                    reader.draw(
+                        frame,
+                        frame.area(),
+                        &crate::theme::default_theme(),
+                        None,
+                        true,
+                    )
+                })
+                .unwrap();
+        };
+        for (width, height) in [(80, 15), (70, 15), (80, 110)] {
+            terminal.backend_mut().resize(80, 24);
+            draw(&mut terminal, &mut reader);
+            settle(&mut reader);
+            press(&mut reader, KeyCode::End, KeyModifiers::NONE);
+            assert!(reader.is_loading());
+            terminal.backend_mut().resize(width, height);
+            draw(&mut terminal, &mut reader);
+            settle(&mut reader);
+            let chapter = reader.chapter.as_ref().unwrap();
+            assert_eq!(chapter.layout.measure, reader.width);
+            assert_eq!(chapter.layout.row_range.end, chapter.total_rows);
+            assert_eq!(
+                chapter.base_row(reader.top),
+                chapter.total_rows - reader.rows
+            );
+        }
     }
 
     #[test]
