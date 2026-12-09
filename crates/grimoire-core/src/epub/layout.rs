@@ -532,6 +532,33 @@ impl ChapterRows {
         pos: &LogicalPosition,
         check: &dyn Fn() -> Result<(), EpubError>,
     ) -> Result<Option<usize>, EpubError> {
+        self.seek_position(chapter, pos, Seek::Offset(pos.byte_offset), check)
+    }
+
+    /// Restore a position captured from the viewport, including image descriptions.
+    pub fn row_for_reflow(
+        &self,
+        chapter: &ChapterStream,
+        pos: &LogicalPosition,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Option<usize>, EpubError> {
+        let seek = if chapter.blocks.get(pos.block_index).is_some_and(|block| {
+            matches!(block.kind, BlockKind::Figure(_)) && block.anchor == pos.anchor
+        }) {
+            Seek::FigureDescription(pos.byte_offset)
+        } else {
+            Seek::Offset(pos.byte_offset)
+        };
+        self.seek_position(chapter, pos, seek, check)
+    }
+
+    fn seek_position(
+        &self,
+        chapter: &ChapterStream,
+        pos: &LogicalPosition,
+        seek: Seek<'_>,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Option<usize>, EpubError> {
         if pos.block_index >= chapter.blocks.len() {
             return Ok(
                 (chapter.blocks.is_empty() && pos.block_index == 0 && self.len != 0).then_some(0),
@@ -539,7 +566,7 @@ impl ChapterRows {
         }
         let mut builder = LayoutBuilder::new(self.options, 0..0, check);
         builder.row = self.starts[pos.block_index] as usize;
-        builder.seek = Seek::Offset(pos.byte_offset);
+        builder.seek = seek;
         builder.visit(chapter, pos.block_index..pos.block_index + 1, true)?;
         Ok(builder.landing)
     }
@@ -560,6 +587,7 @@ impl ChapterRows {
 enum Seek<'a> {
     None,
     Offset(usize),
+    FigureDescription(usize),
     Anchor(&'a [u32]),
 }
 
@@ -779,7 +807,7 @@ impl<'a> LayoutBuilder<'a> {
 
     fn seek_row(&mut self, anchor: &NodeAnchor, byte: Option<usize>) {
         match self.seek {
-            Seek::Offset(offset) => {
+            Seek::Offset(offset) | Seek::FigureDescription(offset) => {
                 if byte.is_some_and(|start| start <= offset) {
                     self.landing = Some(self.row);
                 } else if byte.is_some() {
@@ -1055,7 +1083,9 @@ impl<'a> LayoutBuilder<'a> {
         let height = self.options.default_figure_height;
         let has_caption = fig.caption.iter().any(|run| !run.text.is_empty());
         self.seek_row(anchor, Some(0));
-        if !has_caption && matches!(self.seek, Seek::Offset(0)) {
+        if matches!(self.seek, Seek::FigureDescription(0))
+            || (!has_caption && matches!(self.seek, Seek::Offset(0)))
+        {
             self.stopped = true;
             return Ok(());
         }
@@ -1120,10 +1150,13 @@ impl<'a> LayoutBuilder<'a> {
                 Some(alt) => format!("[Image: {alt}]"),
                 None => "[Image]".into(),
             };
-            // Caption and alt positions both start at zero. Keep selectable alt
-            // cells, but do not let an offset seek stop before the caption.
+            // Source text offsets are in the caption. Reflow can also seek the
+            // description, whose displayed text has its own offsets.
             let mapped = !has_caption || !matches!(self.seek, Seek::Offset(_));
             self.emit_notice(block_index, anchor, &text, mapped)?;
+            if matches!(self.seek, Seek::FigureDescription(_)) {
+                return Ok(());
+            }
         }
         if !fig.caption.is_empty() {
             self.emit_wrapped_runs(
@@ -1957,6 +1990,41 @@ mod tests {
             window.lines[row - window.row_range.start].plain_text(),
             "[Image:"
         );
+    }
+
+    #[test]
+    fn figure_reflow_keeps_the_visible_description_or_caption() {
+        let chapter = super::super::parse_xhtml_chapter(
+            "lighthouse.xhtml",
+            "<html><body><p>Before the figure.</p><figure><img src='plate.png' alt='Lighthouse at the mouth of the bay'/><figcaption>At bay beacon</figcaption></figure></body></html>",
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let check = || Ok(());
+        let old_rows = ChapterRows::new(&chapter, 20, &check).unwrap();
+        let old = old_rows
+            .window(&chapter, 0, old_rows.len(), &check)
+            .unwrap();
+        let new = ChapterRows::new(&chapter, 32, &check).unwrap();
+        for (before, after) in [
+            ("[Image: Lighthouse", "[Image: Lighthouse at the mouth"),
+            ("bay]", "of the bay]"),
+            ("At bay beacon", "At bay beacon"),
+        ] {
+            let top = old
+                .lines
+                .iter()
+                .position(|line| line.plain_text() == before)
+                .unwrap_or_else(|| panic!("missing line {before:?}"));
+            let pos = old.first_visible_position(top).unwrap();
+            let row = new.row_for_reflow(&chapter, &pos, &check).unwrap().unwrap();
+            let window = new.window(&chapter, row, 1, &check).unwrap();
+            assert_eq!(
+                window.lines[row - window.row_range.start].plain_text(),
+                after
+            );
+        }
     }
 
     #[test]

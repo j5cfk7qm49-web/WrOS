@@ -337,9 +337,7 @@ fn render(
     let row = match request {
         Navigation::Row(row) => row,
         Navigation::End => open.rows.len().saturating_sub(rows),
-        Navigation::Reflow(Some(pos)) => {
-            open.rows.row_for_position(model, &pos, check)?.unwrap_or(0)
-        }
+        Navigation::Reflow(Some(pos)) => open.rows.row_for_reflow(model, &pos, check)?.unwrap_or(0),
         Navigation::Reflow(None) => 0,
         Navigation::Chapter(target, landing) => match landing {
             Landing::Start => Some(0),
