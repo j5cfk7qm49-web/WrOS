@@ -1,0 +1,11 @@
+Release Checklist
+
+Summary of candidate engines for the offline reader:
+
+• Verify character coordinates for highlights
+• Confirm ligature expansion and accents
+• Measure warm latency and peak RSS
+
+Engine Language License
+PDFium C++ Apache-2.0
+hayro Rust MIT/Apache-2.0
