@@ -89,7 +89,7 @@ pub(crate) fn poll_queue<State>(
             match guard.read() {
                 Ok(_) => {}
                 // The Rust backend can consume only wl_display.delete_id messages
-                // and reach WouldBlock before the unlock sync callback arrives.
+                // and reach WouldBlock without dispatching an event.
                 Err(wayland_client::backend::WaylandError::Io(err))
                     if allow_empty_read && err.kind() == io::ErrorKind::WouldBlock => {}
                 Err(err) => return Err(map_wayland_err("Wayland read failed", err)),

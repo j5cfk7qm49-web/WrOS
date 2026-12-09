@@ -292,13 +292,12 @@ impl<I: LockInput + 'static> LockPresenter<I> {
     }
 
     pub fn dispatch(&mut self) -> io::Result<()> {
-        let unlocking = self.state.phase == Phase::Unlocking;
         poll_queue(
             &self.connection,
             &mut self.queue,
             &mut self.state,
             Duration::ZERO,
-            unlocking,
+            true,
         )
     }
 
@@ -326,6 +325,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
         let qh = self.queue.handle();
         let mut painted = 0;
         let mut unsupported = 0;
+        let mut unsupported_focus = None;
         let mut pixels = self
             .state
             .outputs
@@ -354,6 +354,9 @@ impl<I: LockInput + 'static> LockPresenter<I> {
                     .map(|size| (size, scale))
             }) else {
                 unsupported += 1;
+                if self.state.phase == Phase::Locked && self.state.focus == Some(name) {
+                    unsupported_focus = Some(name);
+                }
                 continue;
             };
             if !surface.dirty {
@@ -414,7 +417,26 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             surface.dirty = false;
             painted += 1;
         }
-        if unsupported != 0 && unsupported == self.state.outputs.len() {
+        if let Some(name) = unsupported_focus {
+            if !self.state.outputs.iter().any(|(&other, output)| {
+                other != name && output.surface.as_ref().is_some_and(|form| form.committed)
+            }) {
+                return Err(io::Error::other("no lock output fits the rendering budget"));
+            }
+            // Sway refocuses a mapped form when the old role is destroyed. A fresh
+            // role can receive configures under the compositor's cover until it fits.
+            if let Some(surface) = self
+                .state
+                .outputs
+                .get_mut(&name)
+                .and_then(|output| output.surface.take())
+            {
+                self.state.focus = None;
+                self.state.clear_entry();
+                surface.destroy();
+                self.state.create_surfaces(&qh);
+            }
+        } else if unsupported != 0 && unsupported == self.state.outputs.len() {
             return Err(io::Error::other("no lock output fits the rendering budget"));
         }
         Ok(painted)

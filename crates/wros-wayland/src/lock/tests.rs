@@ -141,7 +141,13 @@ impl Fixture {
         painted
     }
 
-    fn requests_for_first_frame(&mut self, serial: u32, width: u32, height: u32) -> [u32; 2] {
+    fn requests_for_first_frame(
+        &mut self,
+        serial: u32,
+        width: u32,
+        height: u32,
+        scale: u32,
+    ) -> [u32; 2] {
         let pool = self.request().arg(0);
         let buffers = std::array::from_fn(|_| {
             let buffer = self.request();
@@ -154,13 +160,16 @@ impl Fixture {
         });
         let ack = self.request();
         assert_eq!((ack.object, ack.opcode, ack.arg(0)), (self.role, 1, serial));
-        self.requests_for_commit(buffers[0], width, height);
+        self.requests_for_commit(buffers[0], width, height, scale);
         buffers
     }
 
-    fn requests_for_commit(&mut self, buffer: u32, width: u32, height: u32) {
+    fn requests_for_commit(&mut self, buffer: u32, width: u32, height: u32, expected_scale: u32) {
         let scale = self.request();
-        assert_eq!((scale.object, scale.opcode), (self.surface, 8));
+        assert_eq!(
+            (scale.object, scale.opcode, scale.arg(0)),
+            (self.surface, 8, expected_scale)
+        );
         let attach = self.request();
         assert_eq!(
             (attach.object, attach.opcode, attach.arg(0)),
@@ -205,16 +214,16 @@ fn configure_ack_precedes_the_exact_buffer_and_slots_wait_for_release() {
     f.event(f.role, 0, &[12, 642, 480]);
     f.dispatch();
     assert_eq!(f.paint(), 1);
-    let buffers = f.requests_for_first_frame(12, 642, 480);
+    let buffers = f.requests_for_first_frame(12, 642, 480, 1);
     f.client.redraw();
     assert_eq!(f.paint(), 1);
-    f.requests_for_commit(buffers[1], 642, 480);
+    f.requests_for_commit(buffers[1], 642, 480, 1);
     f.client.redraw();
     assert_eq!(f.paint(), 0);
     f.event(buffers[0], 0, &[]);
     f.dispatch();
     assert_eq!(f.paint(), 1);
-    f.requests_for_commit(buffers[0], 642, 480);
+    f.requests_for_commit(buffers[0], 642, 480, 1);
 
     f.event(f.role, 0, &[13, 640, 400]);
     f.dispatch();
@@ -231,9 +240,20 @@ fn configure_ack_precedes_the_exact_buffer_and_slots_wait_for_release() {
     let damage = f.request();
     assert_eq!((damage.arg(2), damage.arg(3)), (640, 400));
     let _commit = f.request();
+    f.event(f.lock, 0, &[]);
+    f.dispatch();
+    assert_eq!(f.client.phase(), Phase::Locked);
     f.event(f.registry, 1, &[4]);
     f.dispatch();
     assert!(!f.client.state.outputs.contains_key(&4));
+    let destroy = f.request();
+    assert_eq!((destroy.object, destroy.opcode), (f.role, 0));
+    let destroy = f.request();
+    assert_eq!((destroy.object, destroy.opcode), (f.surface, 0));
+    f.event(1, 1, &[f.role]); // wl_display.delete_id, with no queued client event
+    f.event(1, 1, &[f.surface]);
+    f.dispatch();
+    assert_eq!(f.client.phase(), Phase::Locked);
     f.global(6, "wl_output", 3);
     f.dispatch();
     assert!(f.client.state.outputs.get(&6).unwrap().surface.is_some());
@@ -252,7 +272,7 @@ fn editing_repeats_on_the_seat_schedule_but_enter_and_invalidated_input_do_not()
     f.event(f.keyboard, 4, &[2, 0, 0, 0, 0]);
     f.dispatch();
     assert_eq!(f.paint(), 1);
-    f.requests_for_first_frame(11, 640, 480);
+    f.requests_for_first_frame(11, 640, 480, 1);
 
     let start = Instant::now();
     f.event(f.keyboard, 3, &[3, 0, 14, 1]); // Backspace press
@@ -296,7 +316,7 @@ fn an_oversized_hotplug_keeps_the_focused_form_and_can_later_fit_at_scale_one() 
     f.event(f.lock, 0, &[]);
     f.dispatch();
     assert_eq!(f.paint(), 1);
-    let buffers = f.requests_for_first_frame(11, 640, 480);
+    let buffers = f.requests_for_first_frame(11, 640, 480, 1);
 
     f.global(6, "wl_output", 3);
     f.dispatch();
@@ -307,7 +327,7 @@ fn an_oversized_hotplug_keeps_the_focused_form_and_can_later_fit_at_scale_one() 
     f.dispatch();
     f.client.redraw();
     assert_eq!(f.paint(), 1);
-    f.requests_for_commit(buffers[1], 640, 480);
+    f.requests_for_commit(buffers[1], 640, 480, 1);
     assert!(f.client.state.focused_form());
     assert!(
         !f.client.state.outputs[&6]
@@ -324,8 +344,110 @@ fn an_oversized_hotplug_keeps_the_focused_form_and_can_later_fit_at_scale_one() 
     assert_eq!(f.paint(), 1);
     f.role = role;
     f.surface = surface;
-    f.requests_for_first_frame(13, 4200, 200);
+    f.requests_for_first_frame(13, 4200, 200, 1);
     assert!(f.client.state.focused_form());
+}
+
+#[test]
+fn a_scale_two_output_commits_a_buffer_at_twice_its_logical_size() {
+    let mut f = Fixture::new();
+    let output = f.client.state.outputs[&4].proxy.id().protocol_id();
+    f.event(output, 3, &[2]); // scale
+    f.event(output, 2, &[]); // done
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_first_frame(11, 1280, 960, 2);
+}
+
+#[test]
+fn an_oversized_focused_form_yields_to_a_committed_form_and_recovers_after_resize() {
+    let mut f = Fixture::new();
+    f.client.set_accepting_input(true);
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.dispatch();
+    assert!(f.client.state.xkb.load_named_layout("us", ""));
+    f.event(f.keyboard, 4, &[2, 0, 0, 0, 0]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_first_frame(11, 640, 480, 1);
+
+    let (focused_role, focused_surface) = (f.role, f.surface);
+    f.global(6, "wl_output", 3);
+    f.dispatch();
+    let _output = f.request();
+    f.surface = f.request().arg(0);
+    f.role = f.request().arg(0);
+    f.event(f.role, 0, &[12, 640, 480]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_first_frame(12, 640, 480, 1);
+    assert!(f.client.can_unlock());
+
+    f.event(focused_role, 0, &[13, 5120, 2880]);
+    f.dispatch();
+    assert_eq!(f.paint(), 0);
+    assert_eq!(f.client.phase(), Phase::Locked);
+    assert!(!f.client.can_unlock());
+    for object in [focused_role, focused_surface] {
+        let destroy = f.request();
+        assert_eq!((destroy.object, destroy.opcode), (object, 0));
+    }
+    for _ in 0..3 {
+        let _ = f.request();
+    } // Old SHM buffers and pool.
+    let replacement_surface = f.request().arg(0);
+    let replacement = f.request();
+    assert_eq!((replacement.object, replacement.opcode), (f.lock, 1));
+    assert_eq!(replacement.arg(1), replacement_surface);
+    assert_eq!(
+        replacement.arg(2),
+        f.client.state.outputs[&4].proxy.id().protocol_id()
+    );
+    let replacement_role = replacement.arg(0);
+
+    f.event(f.keyboard, 3, &[3, 0, 30, 1]); // no new focus yet
+    f.event(f.keyboard, 2, &[4, focused_surface]);
+    f.event(f.keyboard, 1, &[5, f.surface, 0]);
+    f.event(f.keyboard, 4, &[5, 0, 0, 0, 0]);
+    f.event(replacement_role, 0, &[14, 5120, 2880]);
+    f.dispatch();
+    assert!(f.client.input().keys.is_empty());
+    assert!(f.client.can_unlock());
+    assert_eq!(f.paint(), 0);
+    f.event(f.keyboard, 3, &[6, 0, 30, 1]);
+    f.dispatch();
+    assert_eq!(f.client.input().keys, [keysyms::KEY_a]);
+
+    f.event(replacement_role, 0, &[15, 800, 600]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.surface = replacement_surface;
+    f.role = replacement_role;
+    f.requests_for_first_frame(15, 800, 600, 1);
+    assert_eq!(f.client.state.focus, Some(6));
+}
+
+#[test]
+fn an_oversized_focused_form_without_a_committed_alternative_still_fails_paint() {
+    let mut f = Fixture::new();
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_first_frame(11, 640, 480, 1);
+    f.event(f.role, 0, &[12, 5120, 2880]);
+    f.dispatch();
+    assert_eq!(
+        f.client.paint(|_, _| {}).unwrap_err().to_string(),
+        "no lock output fits the rendering budget"
+    );
+    assert_eq!(f.client.phase(), Phase::Locked);
+    assert_eq!(f.client.state.focus, Some(4));
+    assert!(!f.client.state.focused_form());
 }
 
 #[test]
@@ -337,7 +459,7 @@ fn pending_lock_cannot_unlock_and_success_requires_its_own_sync() {
     f.dispatch();
     assert!(f.client.unlock_after_authentication().is_err());
     assert_eq!(f.paint(), 1);
-    let _ = f.requests_for_first_frame(11, 640, 480);
+    let _ = f.requests_for_first_frame(11, 640, 480, 1);
     assert!(f.client.unlock_after_authentication().is_err());
     f.event(f.lock, 0, &[]);
     f.dispatch();
@@ -404,7 +526,7 @@ fn disconnect_after_unlock_request_cannot_report_round_trip_success() {
     f.event(f.lock, 0, &[]);
     f.dispatch();
     assert_eq!(f.paint(), 1);
-    f.requests_for_first_frame(11, 640, 480);
+    f.requests_for_first_frame(11, 640, 480, 1);
     f.client.set_accepting_input(true);
     f.client.unlock_after_authentication().unwrap();
     f.client.flush().unwrap();
