@@ -250,6 +250,7 @@ pkgs.testers.runNixOSTest {
                 subprocess.run([
                     "magick", str(frame), str(machine.out_dir / f"wayland-lock-fail-scanout-{head}.png"),
                 ], check=False)
+                print(run_in_sway(machine, "swaymsg -t get_outputs"))
                 raise AssertionError(
                     f"lock title did not start with the Unifont W on scanout {head}, "
                     f"{cols}x{rows} cells at scale {scale}, title at ({title_x}, {title_y})"
@@ -299,7 +300,8 @@ pkgs.testers.runNixOSTest {
             _, header_rows = logo_size(cols, rows)
             if matches_glyph(frame, 2 * cell_w, header_rows * cell_h, scale, W_GLYPH):
                 return
-            corner = rgb(frame, "256x96+0+0")
+            # click_through_lock leaves the pointer at (100, 8), so skip the columns it covers.
+            corner = rgb(frame, "96x96+0+0") + rgb(frame, "128x96+128+0")
             if not all(corner[i:i + 3] == corner[:3] for i in range(0, len(corner), 3)):
                 subprocess.run([
                     "magick", str(frame), str(machine.out_dir / f"wayland-lock-fail-cover-{head or 0}.png"),
