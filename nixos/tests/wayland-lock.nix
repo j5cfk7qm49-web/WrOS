@@ -311,7 +311,7 @@ pkgs.testers.runNixOSTest {
                     f"{cols}x{rows} cells at scale {scale}, title at ({2 * cell_w}, {header_rows * cell_h})"
                 )
 
-    def probe_logind_cycle(machine, pid, fail):
+    def probe_logind_cycle(machine, pid, fail, submit_during_sleep=True):
         # Keep the real ExecStartPre and substitute only the sleep payload. This
         # observes the root challenge and gives deterministic time to inject input.
         override_dir = "/run/systemd/system/systemd-suspend.service.d"
@@ -327,7 +327,8 @@ pkgs.testers.runNixOSTest {
             machine.send_chars("partial-entry")
             machine.succeed("systemctl suspend")
             machine.wait_until_succeeds(f"test -f {marker}", timeout=15)
-            machine.send_key("ret")
+            if submit_during_sleep:
+                machine.send_key("ret")
             machine.wait_until_succeeds(
                 "busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
                 "org.freedesktop.login1.Manager PreparingForSleep | grep -Fx 'b false' >/dev/null",
@@ -698,11 +699,18 @@ pkgs.testers.runNixOSTest {
             assert restarted_pid in pids_after and pids_after == pids_before, (
                 f"expected single idle locker {restarted_pid} ({pids_before}), got {pids_after}"
             )
-            probe_logind_cycle(wayland, restarted_pid, fail=False)
+            probe_logind_cycle(wayland, restarted_pid, fail=False, submit_during_sleep=False)
             wayland.fail(ASSERT_SUSPEND)
         finally:
             wayland.execute(f"kill {test_idle_pid} 2>/dev/null || true")
 
+        # Submit once the screen is awake. Enter during sleep may be discarded.
+        run_in_sway(wayland, "/run/current-system/sw/libexec/wros-outputs-on")
+        wait_outputs_power(wayland, True, "idle-lock-after-resume")
+        wayland.send_chars("wrong-password\n")
+        wait_or_dump(wayland, "swayidle-password-rejected", lambda: wayland.wait_until_succeeds(
+            f"journalctl -b _PID={restarted_pid} --grep 'password rejected'", timeout=10,
+        ))
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "swayidle-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=30))
         wayland.fail(ASSERT_SUSPEND)
