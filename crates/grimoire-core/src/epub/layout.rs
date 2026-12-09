@@ -214,43 +214,16 @@ impl ChapterLayout {
         if range.start == 0 {
             match &chapter.layout {
                 FixedLayoutKind::Reflowable => {}
-                FixedLayoutKind::SinglePicturePage {
-                    figure_id,
-                    image_path,
-                    caption,
-                    alt,
-                } => {
-                    let fig = FigureBlock {
-                        figure_id: figure_id.clone(),
-                        image_path: Some(image_path.clone()),
-                        caption: caption
-                            .as_ref()
-                            .map(|c| {
-                                vec![Run {
-                                    anchor: NodeAnchor {
-                                        element_path: vec![1],
-                                        id: None,
-                                    },
-                                    text: c.clone(),
-                                    style: Default::default(),
-                                    link: None,
-                                    is_note_ref: false,
-                                }]
-                            })
-                            .unwrap_or_default(),
-                        alt: alt.clone(),
-                    };
-                    builder.emit_figure(
-                        0,
-                        &NodeAnchor {
-                            element_path: vec![1],
-                            id: None,
-                        },
-                        &fig,
-                    )?;
+                FixedLayoutKind::SinglePicturePage { .. }
+                    if let Some(Block {
+                        kind: BlockKind::Figure(fig),
+                        anchor,
+                    }) = chapter.blocks.first() =>
+                {
+                    builder.emit_figure(0, anchor, fig)?;
                     return Ok(builder.finish(range));
                 }
-                FixedLayoutKind::FixedText => {
+                _ => {
                     let root_anchor = NodeAnchor {
                         element_path: vec![1],
                         id: None,
@@ -319,7 +292,7 @@ impl ChapterLayout {
 
     /// Return the first visible [`LogicalPosition`] at or after `top_line` (for resize reflow).
     pub fn first_visible_position(&self, top_line: usize) -> Option<LogicalPosition> {
-        for line in self.lines.iter().skip(top_line) {
+        for (index, line) in self.lines.iter().enumerate().skip(top_line) {
             if let Some(min_cell) = line
                 .cells
                 .iter()
@@ -327,7 +300,12 @@ impl ChapterLayout {
             {
                 return Some(min_cell.logical.clone());
             }
-            if matches!(line.kind, DisplayLineKind::FigurePlaceholder { .. }) {
+            if matches!(line.kind, DisplayLineKind::FigurePlaceholder { .. })
+                || self
+                    .figures
+                    .binary_search_by_key(&index, |fig| fig.start_line)
+                    .is_ok()
+            {
                 return Some(LogicalPosition {
                     block_index: line.block_index,
                     anchor: line.anchor.clone(),
@@ -340,6 +318,14 @@ impl ChapterLayout {
 
     /// Forward map: find the display line index containing `pos`.
     pub fn line_for_position(&self, pos: &LogicalPosition) -> Option<usize> {
+        if pos.byte_offset == 0
+            && let Some(figure) = self
+                .figures
+                .iter()
+                .find(|figure| figure.block_index == pos.block_index && figure.anchor == pos.anchor)
+        {
+            return Some(figure.start_line);
+        }
         // Exact cell match first.
         for (line_idx, line) in self.lines.iter().enumerate() {
             if line.block_index != pos.block_index {
@@ -370,6 +356,57 @@ impl ChapterLayout {
             }
         }
         best
+    }
+
+    /// Change the reserved rows ahead of a figure's live alternative and caption.
+    /// Keep the viewport on its existing logical row as earlier boxes change.
+    pub fn resize_figure(&mut self, index: usize, height: usize, top: &mut usize, budget: usize) {
+        let figure = &mut self.figures[index];
+        let old = figure.height;
+        if old == height {
+            return;
+        }
+        let start = figure.start_line;
+        let row_bytes = std::mem::size_of::<DisplayLine>()
+            + figure.figure_id.len()
+            + figure.anchor.element_path.len() * std::mem::size_of::<u32>()
+            + figure.anchor.id.as_ref().map_or(0, String::len);
+        let cost = self.estimated_bytes.saturating_sub(old * row_bytes) + height * row_bytes;
+        if height > old && cost > budget {
+            return;
+        }
+        if height > old && self.lines.try_reserve(height - old).is_err() {
+            return;
+        }
+        self.lines.splice(
+            start..start + old,
+            (0..height).map(|row| DisplayLine {
+                block_index: figure.block_index,
+                anchor: figure.anchor.clone(),
+                kind: DisplayLineKind::FigurePlaceholder {
+                    figure_id: figure.figure_id.clone(),
+                    row,
+                },
+                indent: 0,
+                is_continuation: false,
+                rtl: false,
+                spans: Vec::new(),
+                cells: Vec::new(),
+                first_logical_offset: None,
+            }),
+        );
+        figure.height = height;
+        self.estimated_bytes = cost;
+        for next in &mut self.figures[index + 1..] {
+            next.start_line = next.start_line - old + height;
+        }
+        if *top > start {
+            *top = if *top >= start + old {
+                *top - old + height
+            } else {
+                (*top).min(start + height.saturating_sub(1))
+            };
+        }
     }
 
     /// Forward map: find the exact visual `(line_index, start_cell)` for `pos`.
@@ -713,10 +750,8 @@ impl LayoutBuilder {
             + fig_box.figure_id.len()
             + fig_box.image_path.as_ref().map_or(0, String::len)
             + fig_box.alt.as_ref().map_or(0, String::len);
-        if height != 0 {
-            self.charge(box_cost)?;
-            self.figures.push(fig_box);
-        }
+        self.charge(box_cost)?;
+        self.figures.push(fig_box);
 
         for row in 0..height {
             self.push_line(DisplayLine {

@@ -16,6 +16,7 @@ use super::*;
 use state::{BOOKMARKS, LABEL_GRAPHEMES, Record};
 use worker::{Event, Info, Worker};
 
+mod pictures;
 mod state;
 mod worker;
 
@@ -42,6 +43,7 @@ pub(super) struct Reader {
     path: PathBuf,
     dirty: Option<Instant>,
     open_reference: Option<String>,
+    pictures: pictures::Pictures,
 }
 
 struct Chapter {
@@ -118,6 +120,7 @@ impl Reader {
             path,
             dirty: None,
             open_reference: None,
+            pictures: pictures::Pictures::default(),
         })
     }
 
@@ -125,6 +128,10 @@ impl Reader {
         self.info
             .as_ref()
             .map_or("Opening EPUB…", |book| &book.title)
+    }
+
+    pub(super) fn picture_pending(&self) -> bool {
+        self.pictures.busy()
     }
 
     fn contents(&self) -> Vec<ContentsRow> {
@@ -184,6 +191,7 @@ impl Reader {
     }
 
     fn load(&mut self, target: Target, landing: Landing) -> bool {
+        self.pictures.cancel();
         if self.loading.is_some() || !self.worker.load(target.clone(), self.width) {
             return false;
         }
@@ -269,6 +277,8 @@ impl Reader {
                         self.search.more = more;
                     }
                 }
+                Event::PictureSize(job, size) => self.pictures.probe(&job, size),
+                Event::Picture(job, result) => self.pictures.complete(job, result),
             }
         }
         if self.dirty.is_some_and(|when| when.elapsed() >= SAVE_DELAY) {
@@ -327,6 +337,7 @@ impl Reader {
             }
         };
         self.chapter = Some(chapter);
+        self.pictures.new_chapter();
         self.top = line;
         self.save_place();
         notice
@@ -360,6 +371,7 @@ impl Reader {
     }
 
     pub(super) fn suspend(&mut self) -> Option<String> {
+        self.pictures.cancel();
         self.cancel_search();
         self.save_place();
         self.flush_if_dirty()
@@ -808,7 +820,14 @@ impl Reader {
         true
     }
 
-    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    pub(super) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        pictures: Option<&mut crate::display::FramePictures>,
+        visible: bool,
+    ) {
         if area.is_empty() {
             return;
         }
@@ -836,6 +855,17 @@ impl Reader {
         ])
         .areas(area);
         self.rows = usize::from(body.height.max(1));
+        if let (Some(layer), Some(chapter)) = (pictures, &mut self.chapter) {
+            self.pictures.frame(
+                chapter,
+                &mut self.top,
+                body,
+                layer,
+                (visible && self.panel.is_none()).then_some(&self.worker),
+            );
+        } else {
+            self.pictures.cancel();
+        }
         let title = match self.panel {
             Some(Panel::Contents(_)) => "Contents",
             Some(Panel::Search(..)) => "Find in book…",

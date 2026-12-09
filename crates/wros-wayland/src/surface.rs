@@ -21,6 +21,7 @@ pub struct SurfaceSlot {
     pub cell_size: CellSize,
     pub scale: u32,
     pub raster: Pixels,
+    pub images: Vec<crate::image::Placement>,
     pub ring: BufferRing,
     pub focused: bool,
     pub pointer_cell: CellPos,
@@ -41,6 +42,7 @@ impl SurfaceSlot {
             cell_size,
             scale: 1,
             raster,
+            images: Vec::new(),
             ring: BufferRing::new(),
             focused: false,
             pointer_cell: CellPos { column: 0, row: 0 },
@@ -59,6 +61,7 @@ impl SurfaceSlot {
         self.pixels_size = pixels_size;
         self.cell_size = cells_for_pixels(pixels_size);
         self.raster = TextSize::Writing.raster(self.cell_size.columns, self.cell_size.rows);
+        self.images.clear();
         true
     }
 
@@ -160,6 +163,7 @@ impl SurfaceTable {
                 "SHM buffer too small for surface dimensions",
             ));
         }
+        crate::image::composite(&slot.images, slot.pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
         Ok(Some(buf_index))

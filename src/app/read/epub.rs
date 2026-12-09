@@ -101,9 +101,16 @@ impl ReadEpub {
         self.selected = 0;
     }
 
-    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) -> bool {
+    pub(super) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        pictures: Option<&mut crate::display::FramePictures>,
+        visible: bool,
+    ) -> bool {
         if let Some(book) = &mut self.book {
-            book.draw(frame, area, theme);
+            book.draw(frame, area, theme, pictures, visible);
             return true;
         }
         let Some(dialog) = &self.dialog else {

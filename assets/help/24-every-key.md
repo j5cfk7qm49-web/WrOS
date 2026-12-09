@@ -85,6 +85,8 @@ adds one. In Bookmarks, Enter jumps, `e` renames and Delete asks to remove
 the selected bookmark. Press `v` to place the reading caret. Arrows move
 it and Shift with an arrow selects. Esc closes a box, cancels a search,
 clears the selection, returns from a jump or leaves the book.
+The same scrolling keys move through pictures and fixed pages. The text
+console shows the caption or description in the reading flow.
 
 Type @ at the start of a word in Outline to link a Commonplace edition, or in
 Write to cite it. Type @@ for a plain @. When you see “Details changed.

@@ -21,6 +21,9 @@ pub const MAX_PACKAGE_FILE_BYTES: usize = 512 * 1024;
 /// Maximum decompressed bytes for a single XHTML spine item (2 MiB).
 pub const MAX_XHTML_ITEM_BYTES: usize = 2 * 1024 * 1024;
 
+/// Maximum inflated bytes in one image entry.
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Maximum number of spine items in an OPF package.
 pub const MAX_SPINE_ITEMS: usize = 2_048;
 
@@ -60,6 +63,7 @@ pub enum LimitKind {
     PathBytes,
     PackageFileBytes,
     XhtmlItemBytes,
+    ImageBytes,
     SpineItems,
     UncompressedArchiveBytes,
     BookScanBytes,
@@ -82,6 +86,7 @@ impl fmt::Display for LimitKind {
             Self::PathBytes => "archive path exceeds 512 UTF-8 bytes",
             Self::PackageFileBytes => "package document exceeds 512 KiB",
             Self::XhtmlItemBytes => "XHTML item exceeds 2 MiB",
+            Self::ImageBytes => "image entry exceeds 8 MiB",
             Self::SpineItems => "spine has more than 2,048 items",
             Self::UncompressedArchiveBytes => "uncompressed archive total exceeds 512 MiB",
             Self::BookScanBytes => "book scan exceeded 64 MiB of decoded bytes",

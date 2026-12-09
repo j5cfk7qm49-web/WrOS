@@ -67,6 +67,27 @@ impl<R: Read + Seek> EpubReader<R> {
         self.archive.resume_scan(decoded);
     }
 
+    /// Read a manifest-declared local bitmap from the verified archive.
+    pub fn read_image_checked(
+        &mut self,
+        path: &str,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<(Vec<u8>, &str), EpubError> {
+        let item = self.package.manifest.iter().find(|item| item.path == path);
+        let media_type = item
+            .map(|item| item.media_type.as_str())
+            .filter(|kind| bitmap_media_type(kind));
+        let media_type =
+            media_type.ok_or_else(|| EpubError::Damaged("unsupported picture".into()))?;
+        let bytes = self.archive.read_checked(
+            path,
+            limits::MAX_IMAGE_BYTES,
+            LimitKind::ImageBytes,
+            check,
+        )?;
+        Ok((bytes, media_type))
+    }
+
     /// Read and parse `package.spine[spine_index]` into a versioned [`ChapterStream`].
     pub fn read_spine_item(&mut self, spine_index: usize) -> Result<ChapterStream, EpubError> {
         self.read_spine_item_checked(spine_index, &|| Ok(()))
@@ -108,9 +129,25 @@ impl<R: Read + Seek> EpubReader<R> {
             &|path| self.archive.contains(path),
             check,
         )?;
+        if let FixedLayoutKind::SinglePicturePage { image_path, .. } = &chapter.layout
+            && !self
+                .package
+                .manifest
+                .iter()
+                .any(|item| item.path == *image_path && bitmap_media_type(&item.media_type))
+        {
+            chapter.layout = FixedLayoutKind::FixedText;
+        }
         chapter.package_steps = self.package.spine_steps.get(spine_index).copied();
         Ok(chapter)
     }
+}
+
+fn bitmap_media_type(kind: &str) -> bool {
+    matches!(
+        kind,
+        "image/jpeg" | "image/png" | "image/gif" | "image/webp"
+    )
 }
 
 #[cfg(test)]
@@ -1237,6 +1274,91 @@ mod tests {
         ));
         let page2 = reader.read_spine_item(1).unwrap();
         assert_eq!(page2.layout, FixedLayoutKind::Reflowable);
+    }
+
+    #[test]
+    fn complex_svg_keeps_its_caption_instead_of_rendering_part_of_the_page() {
+        let xhtml = r#"<html><body><svg xmlns="http://www.w3.org/2000/svg">
+            <title>Diagram of the tide</title><image href="bank.png"/><path d="M0 0 L2 3"/>
+            <script>not part of the caption</script></svg></body></html>"#;
+        let chapter = parse_xhtml_chapter(
+            "chapter.xhtml",
+            xhtml,
+            true,
+            &["bank.png".into()].into_iter().collect(),
+        )
+        .unwrap();
+        assert_eq!(chapter.layout, FixedLayoutKind::FixedText);
+        let BlockKind::Figure(figure) = &chapter.blocks[0].kind else {
+            panic!("SVG text alternative")
+        };
+        assert_eq!(figure.alt.as_deref(), Some("Diagram of the tide"));
+        assert!(figure.image_path.is_none());
+    }
+
+    #[test]
+    fn image_archive_entries_are_manifest_checked_crc_checked_and_size_bounded() {
+        let opf = br#"<package version="3.0"><metadata/><manifest>
+            <item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/>
+            <item id="png" href="bank.png" media-type="image/png"/>
+            <item id="over" href="over.png" media-type="image/png"/>
+          </manifest><spine><itemref idref="ch"/></spine></package>"#;
+        let data = [151, 129, 144, 156, 7, 80];
+        let mut bytes = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                CONTAINER_XML,
+                CompressionMethod::Deflated,
+            ),
+            ("OEBPS/content.opf", opf, CompressionMethod::Deflated),
+            (
+                "OEBPS/ch.xhtml",
+                b"<html><body>test</body></html>",
+                CompressionMethod::Stored,
+            ),
+            ("OEBPS/bank.png", &data, CompressionMethod::Stored),
+            (
+                "OEBPS/over.png",
+                &vec![0; limits::MAX_IMAGE_BYTES + 1],
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/unlisted.png",
+                b"not declared",
+                CompressionMethod::Stored,
+            ),
+        ]);
+        let mut reader = EpubReader::open(Cursor::new(&bytes)).unwrap();
+        assert_eq!(
+            reader
+                .read_image_checked("OEBPS/bank.png", &|| Ok(()))
+                .unwrap(),
+            (data.to_vec(), "image/png")
+        );
+        assert!(
+            reader
+                .read_image_checked("OEBPS/unlisted.png", &|| Ok(()))
+                .is_err()
+        );
+        assert_eq!(
+            reader.read_image_checked("OEBPS/over.png", &|| Ok(())),
+            Err(EpubError::LimitExceeded(LimitKind::ImageBytes))
+        );
+        let offset = bytes
+            .windows(data.len())
+            .position(|slice| slice == data)
+            .unwrap();
+        bytes[offset] ^= 1;
+        let mut reader = EpubReader::open(Cursor::new(&bytes)).unwrap();
+        assert!(matches!(
+            reader.read_image_checked("OEBPS/bank.png", &|| Ok(())),
+            Err(EpubError::Damaged(_))
+        ));
     }
 
     #[test]

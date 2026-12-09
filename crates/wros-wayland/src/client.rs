@@ -596,6 +596,7 @@ impl WaylandPresenter {
             slot.ring.release(buf_index);
             return Err(io::Error::other("SHM blit failed"));
         }
+        crate::image::composite(&slot.images, pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
 

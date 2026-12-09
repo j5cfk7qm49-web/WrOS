@@ -1004,12 +1004,38 @@ pub(crate) fn info(app: &App) -> String {
     format!("read{dot}{count} {works}{dot}{scope}{filter}{dot}{sort}")
 }
 
-pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) {
+pub(crate) fn epub_picture_pending(app: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    return app.desk_view == super::outline::DeskView::Read
+        && app
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .is_some_and(reader::Reader::picture_pending);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+pub(crate) fn draw(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    theme: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+    visible: bool,
+) {
     let desk = &mut app.commonplace.read;
     #[cfg(target_os = "linux")]
-    if desk.epub.draw(frame, area, theme) {
+    if desk.epub.draw(frame, area, theme, pictures, visible) {
         return;
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (pictures, visible);
     // The key hints use the bottom edge, leaving the shelf the same height.
     let panel = Block::new()
         .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)

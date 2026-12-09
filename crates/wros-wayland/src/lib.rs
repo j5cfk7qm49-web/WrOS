@@ -8,6 +8,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod client;
+pub mod image;
 pub mod shm;
 pub mod surface;
 

@@ -241,6 +241,7 @@ struct PendingFigure {
     image_path: Option<String>,
     alt: Option<String>,
     in_caption: bool,
+    pictures: usize,
     caption_runs: Vec<Run>,
 }
 
@@ -556,6 +557,7 @@ pub(super) fn parse_in_archive(
                         image_path: None,
                         alt: None,
                         in_caption: false,
+                        pictures: 0,
                         caption_runs: Vec::new(),
                     });
                     continue;
@@ -568,9 +570,18 @@ pub(super) fn parse_in_archive(
                 }
 
                 // Inline/embedded images inside `<figure>` or standalone (`<img>` or SVG `<image>`).
-                if name == b"img" || name == b"image" {
+                if name == b"img" || name == b"svg" {
+                    let image = if name == b"svg" {
+                        let picture = read_svg_wrapper(&mut parser, &e, check)?;
+                        elem_path.pop();
+                        child_counts.pop();
+                        xml_depth -= 1;
+                        picture
+                    } else {
+                        image_attributes(&e)?
+                    };
                     handle_image_element(
-                        &e,
+                        image,
                         chapter_path,
                         archive_contains,
                         anchor,
@@ -738,9 +749,14 @@ pub(super) fn parse_in_archive(
                     record_id(&mut ids, &mut ambiguous_ids, id_val, &anchor);
                 }
 
-                if name == b"img" || name == b"image" {
+                if name == b"img" || name == b"svg" {
+                    let image = if name == b"svg" {
+                        (None, attr_local(&e, b"aria-label")?)
+                    } else {
+                        image_attributes(&e)?
+                    };
                     handle_image_element(
-                        &e,
+                        image,
                         chapter_path,
                         archive_contains,
                         anchor,
@@ -983,7 +999,7 @@ pub(super) fn parse_in_archive(
                                     anchor: fig.anchor,
                                     kind: BlockKind::Figure(FigureBlock {
                                         figure_id: fig.figure_id,
-                                        image_path: fig.image_path,
+                                        image_path: fig.image_path.filter(|_| fig.pictures == 1),
                                         caption: fig.caption_runs,
                                         alt: fig.alt,
                                     }),
@@ -1090,7 +1106,7 @@ fn record_id(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_image_element(
-    e: &quick_xml::events::BytesStart<'_>,
+    (raw_src, alt): (Option<String>, Option<String>),
     chapter_path: &str,
     archive_contains: &dyn Fn(&str) -> bool,
     anchor: NodeAnchor,
@@ -1102,12 +1118,11 @@ fn handle_image_element(
     blocks: &mut Vec<Block>,
     budget: &mut Budget,
 ) -> Result<(), EpubError> {
-    let raw_src = attr_local(e, b"src")?.or(attr_local(e, b"href")?);
     let local_image = raw_src.as_deref().and_then(|src| {
         let (path, _) = resolve_relative_href(chapter_path, src).ok()?;
         archive_contains(&path).then_some(path)
     });
-    let alt = attr_local(e, b"alt")?
+    let alt = alt
         .map(|a| normalize_inline_text(&a, false))
         .filter(|a| !a.is_empty());
     if let Some(ref a) = alt {
@@ -1120,6 +1135,7 @@ fn handle_image_element(
     )?;
 
     if let Some(fig) = active_figure.as_mut() {
+        fig.pictures += 1;
         if fig.image_path.is_none() {
             fig.image_path = local_image;
         }
@@ -1194,6 +1210,82 @@ fn handle_image_element(
         blocks.push(fig_block);
     }
     Ok(())
+}
+
+fn image_attributes(
+    e: &quick_xml::events::BytesStart<'_>,
+) -> Result<(Option<String>, Option<String>), EpubError> {
+    Ok((
+        attr_local(e, b"src")?.or(attr_local(e, b"href")?),
+        attr_local(e, b"alt")?,
+    ))
+}
+
+/// Recognize a direct, single bitmap in an inline SVG wrapper. Other SVGs supply
+/// only inert text. Continue using the chapter's XML event and nesting limits.
+fn read_svg_wrapper(
+    parser: &mut BoundedXml<'_>,
+    root: &quick_xml::events::BytesStart<'_>,
+    check: &dyn Fn() -> Result<(), EpubError>,
+) -> Result<(Option<String>, Option<String>), EpubError> {
+    let mut src = None;
+    let mut alt = attr_local(root, b"aria-label")?;
+    let mut simple = true;
+    let mut pictures = 0;
+    let mut depth = 0;
+    let mut text_depth = None;
+    let mut text = String::new();
+    loop {
+        check()?;
+        match parser.next_event()? {
+            event @ (Event::Start(_) | Event::Empty(_)) => {
+                let open = matches!(event, Event::Start(_));
+                let e = match event {
+                    Event::Start(e) | Event::Empty(e) => e,
+                    _ => unreachable!(),
+                };
+                let name = e.name();
+                match (depth, local_name(name.as_ref())) {
+                    (0, b"image") => {
+                        pictures += 1;
+                        let (path, label) = image_attributes(&e)?;
+                        src = path;
+                        alt = alt.or(label);
+                    }
+                    (0, b"title" | b"desc") if open => text_depth = Some(1),
+                    (0, b"text") if open => {
+                        simple = false;
+                        text_depth = Some(1);
+                    }
+                    _ => simple = false,
+                }
+                depth += usize::from(open);
+            }
+            Event::End(_) if depth == 0 => break,
+            Event::End(_) => {
+                if text_depth == Some(depth) {
+                    text_depth = None;
+                }
+                depth -= 1;
+            }
+            Event::Text(t) if text_depth == Some(depth) => {
+                let raw = std::str::from_utf8(t.as_ref())
+                    .map_err(|_| EpubError::Damaged("non-UTF-8 SVG title".into()))?;
+                append_spaced(
+                    &mut text,
+                    &normalize_inline_text(&unescape_text(raw)?, false),
+                );
+            }
+            Event::Text(t) if !t.iter().all(u8::is_ascii_whitespace) => simple = false,
+            Event::CData(_) | Event::GeneralRef(_) => simple = false,
+            Event::Eof => return Err(EpubError::Damaged("unclosed inline SVG".into())),
+            _ => {}
+        }
+    }
+    Ok((
+        src.filter(|_| simple && pictures == 1),
+        alt.or_else(|| (!text.is_empty()).then_some(text)),
+    ))
 }
 
 fn classify_fixed_layout(fixed_layout: bool, blocks: &[Block]) -> FixedLayoutKind {

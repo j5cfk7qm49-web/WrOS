@@ -11,6 +11,8 @@ mod compositor_warmth;
 #[cfg(target_os = "linux")]
 mod console_lock;
 mod display;
+#[cfg(target_os = "linux")]
+mod epub_image;
 mod gauges;
 mod geometry;
 mod help;
@@ -964,12 +966,20 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         // fails: save what there is before reporting that.
         let mut animating = false;
         let mut splash_wait = None;
+        #[cfg(target_os = "linux")]
+        let pictures = display::frame_pictures(terminal);
         if let Err(e) = draw_frame(terminal, |f| {
             splash_wait = splash
                 .as_mut()
                 .and_then(|splash| splash.draw(f, Instant::now()));
             if splash_wait.is_none() {
-                animating = ui::draw(f, app, Some((&mut motion, graphical)));
+                #[cfg(target_os = "linux")]
+                let mut layer = pictures.as_ref().map(|layer| layer.borrow_mut());
+                #[cfg(target_os = "linux")]
+                let layer = layer.as_deref_mut();
+                #[cfg(not(target_os = "linux"))]
+                let layer = None;
+                animating = ui::draw_with_pictures(f, app, Some((&mut motion, graphical)), layer);
             }
         }) {
             save_or_rescue(app);
@@ -1002,6 +1012,8 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
 
         let tick = if let Some(wait) = splash_wait {
             wait
+        } else if app::read::epub_picture_pending(app) {
+            FAST_TICK
         } else if app.deck.state.low_power && !spectrum && app.reading.is_none() {
             Duration::from_secs(1)
         } else if animating || spectrum || app.reading.is_some() {

@@ -34,6 +34,12 @@ USB mount after either outcome.
   reopen the book. Repeat on the text console with a picture caption and
   check that the passage and bookmark are still available.
 
+  On the graphical desk, scroll an illustrated page through both edges of
+  the reading area, then open the menu over it. Check the caption, clipping
+  and that the menu stays legible. Turn a single-picture fixed page and a
+  fixed page with text. Record peak memory, page-turn latency and idle CPU
+  with Wi-Fi off on the HP Stream, including a refused oversized image.
+
 ## 2. Lid, lock and sleep
 
 1. On battery, type a sentence in the disposable project and close the lid

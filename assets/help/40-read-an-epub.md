@@ -9,10 +9,17 @@ Press [ or ] for the previous or next section. Press **t** for **Contents**.
 Choose an entry with the arrows and press Enter to jump.
 
 Books use your WrOS type and colours. Headings, lists, emphasis, verse and
-tables keep their structure. Pictures appear as captions or descriptions.
-Fixed pages that contain text show it in reading order, with a notice about
-the original layout. If a section cannot be read, try the next section or
-choose another in Contents.
+tables keep their structure. The graphical desk shows JPEG, PNG, WebP and
+the first frame of a GIF as you scroll. A fixed page made of one picture
+fits the reading pane. Captions are live text. On the text console, and
+when a picture cannot be shown, look for the caption or description.
+If neither is available, the reader shows **[Image]**. Drawings supplied
+as SVG use their text alternative.
+
+Other fixed pages show the text in reading order with the notice **This
+page's original layout is not kept.** If a page has no readable text,
+the reader tells you. If a section cannot be read, try the next section
+or choose another in Contents.
 
 Tab and Shift-Tab choose a visible link. Enter follows it or opens its **Note**.
 Use Up, Down or the page keys to read a long note. Backspace goes back to where

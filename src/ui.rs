@@ -24,10 +24,20 @@ const MIN_TREE: u16 = 6;
 const MIN_LEFT: u16 = 18;
 const MIN_EDIT: u16 = 24;
 
+#[cfg(test)]
 pub fn draw(
     f: &mut Frame,
     app: &mut App,
     motion: Option<(&mut crate::motion::Motion, bool)>,
+) -> bool {
+    draw_with_pictures(f, app, motion, None)
+}
+
+pub fn draw_with_pictures(
+    f: &mut Frame,
+    app: &mut App,
+    motion: Option<(&mut crate::motion::Motion, bool)>,
+    pictures: Option<&mut crate::display::FramePictures>,
 ) -> bool {
     // Cloned once per frame so sub-renderers can read the theme while `app`
     // stays mutably borrowed for scroll and rect bookkeeping.
@@ -76,7 +86,10 @@ pub fn draw(
         match app.desk_view {
             DeskView::Outline => crate::app::outline::draw(f, app, main, &t, false),
             DeskView::Study => crate::app::study::draw(f, app, main, &t),
-            DeskView::Read => crate::app::read::draw(f, app, main, &t),
+            DeskView::Read => {
+                let visible = matches!(app.overlay, Overlay::None);
+                crate::app::read::draw(f, app, main, &t, pictures, visible);
+            }
             _ => {}
         }
     } else {

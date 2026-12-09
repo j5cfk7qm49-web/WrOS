@@ -11,6 +11,7 @@ use grimoire_core::epub::{
     ChapterLayout, EpubError, EpubReader, LayoutOptions, LimitKind, Package, display_label,
 };
 
+use super::pictures::Request;
 use super::{Chapter, ContentsRow, Target};
 
 pub(super) struct Info {
@@ -87,6 +88,8 @@ pub(super) enum Event {
     Chapter(Result<Box<Chapter>, EpubError>),
     Hits(Arc<AtomicBool>, Vec<reading::Hit>, usize),
     Searched(Arc<AtomicBool>, bool, bool),
+    PictureSize(Request, crate::epub_image::Size),
+    Picture(Request, crate::epub_image::Decoded),
 }
 
 enum Work {
@@ -98,6 +101,7 @@ enum Work {
         query: String,
         cancel: Arc<AtomicBool>,
     },
+    Picture(Request),
 }
 
 pub(super) struct Worker {
@@ -177,6 +181,41 @@ impl Worker {
                                 partial: false,
                             });
                         }
+                        Work::Picture(request) => {
+                            let deadline = Instant::now() + crate::epub_image::JOB_TIME;
+                            let check = || {
+                                if request.cancel.load(Ordering::Relaxed)
+                                    || requested.load(Ordering::Relaxed)
+                                {
+                                    return Err(EpubError::Cancelled);
+                                }
+                                check(&stop, deadline)
+                            };
+                            let saved = book.decoded_bytes();
+                            book.reset_scan();
+                            let result =
+                                book.read_image_checked(&request.path, &check).ok().map_or(
+                                    crate::epub_image::Decoded::default(),
+                                    |(bytes, media_type)| {
+                                        crate::epub_image::decode(
+                                            bytes,
+                                            media_type,
+                                            request.bounds,
+                                            || check().is_err(),
+                                            |size| {
+                                                let _ = events.try_send(Event::PictureSize(
+                                                    request.clone(),
+                                                    size,
+                                                ));
+                                            },
+                                        )
+                                    },
+                                );
+                            book.resume_scan(saved);
+                            if events.send(Event::Picture(request, result)).is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
             })?;
@@ -200,6 +239,10 @@ impl Worker {
 
     pub fn search(&self, query: String, cancel: Arc<AtomicBool>) -> bool {
         self.input.try_send(Work::Search { query, cancel }).is_ok()
+    }
+
+    pub fn picture(&self, request: Request) -> bool {
+        self.input.try_send(Work::Picture(request)).is_ok()
     }
 }
 

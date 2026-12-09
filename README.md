@@ -17,7 +17,8 @@ system tasks, including the lid choice, battery warnings, and merge practice.
 In **read**, use **File › Add an EPUB…** to keep a DRM-free EPUB from the laptop,
 a USB stick, or the `WrOS` folder in Google Drive. The copy lives in Commonplace
 under a readable author and title. Open it in read to use Contents, book search,
-and bookmarks. WrOS remembers your place on this laptop.
+and bookmarks. The graphical desk shows pictures, and the text console
+shows captions and descriptions. WrOS remembers your place on this laptop.
 
 ## Startup and recovery
 

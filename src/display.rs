@@ -3,6 +3,21 @@
 mod backend;
 pub type Terminal = ratatui::Terminal<backend::Backend>;
 
+#[cfg(target_os = "linux")]
+pub type FramePictures = Vec<wros_wayland::image::Placement>;
+#[cfg(not(target_os = "linux"))]
+pub struct FramePictures;
+
+#[cfg(target_os = "linux")]
+pub fn frame_pictures(
+    terminal: &Terminal,
+) -> Option<std::rc::Rc<std::cell::RefCell<FramePictures>>> {
+    match terminal.backend() {
+        backend::Backend::Wayland(state) => Some(state.pictures.clone()),
+        _ => None,
+    }
+}
+
 pub fn init() -> std::io::Result<Terminal> {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WROS_SESSION").is_some_and(|v| v == "wayland") {

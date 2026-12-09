@@ -10,6 +10,9 @@
 - Read EPUBs offline in read. Jump from Contents, search the book, follow
   footnotes, and save named bookmarks. Last place and bookmarks stay on the
   laptop. The text console shows captions and image descriptions.
+- See EPUB pictures on the graphical desk as you scroll. A fixed page made
+  of one picture fits the pane. Other fixed pages show their text in reading
+  order with a notice about the layout.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).

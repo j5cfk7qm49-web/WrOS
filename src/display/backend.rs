@@ -23,6 +23,7 @@ pub struct WaylandState {
     queued: std::collections::VecDeque<ratatui::crossterm::event::Event>,
     ready_marked: bool,
     frame_changed: bool,
+    pub(super) pictures: std::rc::Rc<std::cell::RefCell<super::FramePictures>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -36,6 +37,7 @@ impl WaylandState {
             queued: std::collections::VecDeque::new(),
             ready_marked: false,
             frame_changed: true,
+            pictures: Default::default(),
         })
     }
 
@@ -58,6 +60,11 @@ impl WaylandState {
             return Ok(());
         };
         if let Some(slot) = self.presenter.window_mut(id) {
+            let pictures = std::mem::take(&mut *self.pictures.borrow_mut());
+            if slot.images != pictures {
+                slot.images = pictures;
+                self.frame_changed = true;
+            }
             // Even with an empty Ratatui diff, a cursor or blinking cell may have changed.
             let cursor = slot.raster.rendered_cursor;
             slot.raster.flush().map_err(io::Error::other)?;
