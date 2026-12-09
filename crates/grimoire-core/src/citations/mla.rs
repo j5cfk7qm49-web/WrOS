@@ -169,7 +169,9 @@ fn flatten(children: &[ElemChild], omit_names: bool, runs: &mut Vec<Formatted>) 
             ElemChild::Text(run) | ElemChild::Link { text: run, .. } => runs.push(run.clone()),
             ElemChild::Elem(e)
                 if omit_names
-                    && matches!(e.meta, Some(ElemMeta::Names(..) | ElemMeta::Name(..))) => {}
+                    && (matches!(e.meta, Some(ElemMeta::Name(..)))
+                        || matches!(&e.meta, Some(ElemMeta::Names(names)) if names.iter().any(|(people, _)| !people.is_empty()))) =>
+                {}
             ElemChild::Elem(e) => flatten(&e.children.0, omit_names, runs)?,
             ElemChild::Markup(_) | ElemChild::Transparent { .. } => {
                 anyhow::bail!("The MLA processor returned unsupported output.")
@@ -182,6 +184,31 @@ fn flatten(children: &[ElemChild], omit_names: bool, runs: &mut Vec<Formatted>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authorless_citation_keeps_its_title_when_author_is_suppressed() {
+        let sources =
+            Sources::parse(r#"[{"id":"shore","type":"book","title":"Shore Walks"}]"#).unwrap();
+        for page in [None, Some("12")] {
+            for suppress_author in [false, true] {
+                let result = render(
+                    &sources,
+                    &[vec![Cite {
+                        key: "shore",
+                        page,
+                        suppress_author,
+                    }]],
+                )
+                .unwrap();
+                let text: String = result.citations[0]
+                    .iter()
+                    .map(|run| run.text.as_str())
+                    .collect();
+                assert!(text.contains("Shore Walks"), "{text:?}");
+                assert_eq!(text.contains("12"), page.is_some(), "{text:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_catalogue_record_has_a_works_cited_line() {

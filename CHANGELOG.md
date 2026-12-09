@@ -9,7 +9,8 @@
   saved (#204).
 - Sign-in shows the W r O S tiles as a light row of outlines in your theme's colours (#193).
 - Works Cited sorts entries by locale and uses three hyphens (`---.`) for a
-  repeated author, as MLA 9 does.
+  repeated author, as MLA 9 does. Citations keep the title of a source with no
+  author when you select **Author named in my sentence**.
 - Grammar checks catch more, with fewer false alarms. Rules you switched off
   stay off. Live grammar checks ask for permission again after this update.
 - Study uses FSRS-7. Due dates may change when you update. If you go back to
