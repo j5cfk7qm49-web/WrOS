@@ -340,12 +340,40 @@ pkgs.testers.runNixOSTest {
             machine.succeed(f"rm -f {override}; systemctl daemon-reload; systemctl reset-failed systemd-suspend.service || true")
 
     def start_manual_lock(machine):
-        machine.send_key("ctrl-k")
-        time.sleep(0.5)
-        machine.send_chars("lock")
-        time.sleep(0.5)
-        machine.send_key("ret")
-        return machine.wait_until_succeeds(LOCKER + " -o", timeout=15).strip()
+        pid = machine.succeed("pgrep -u writer -x grimoire").strip()
+        for _ in range(10):
+            cursor = machine.succeed(
+                "journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'"
+            ).strip()
+            assert cursor, "could not mark the journal before requesting lock"
+            machine.send_key("ctrl-k")
+            time.sleep(0.5)
+            machine.send_chars("lock")
+            time.sleep(0.5)
+            machine.send_key("ret")
+            request = machine.wait_until_succeeds(
+                f"journalctl -b _PID={pid} --after-cursor={shlex.quote(cursor)} -o cat "
+                "--grep 'wros-lock: request_console_lock entered' | grep 'request_console_lock entered'",
+                timeout=5,
+            )
+            if "live=false, available=true, busy=true," not in request:
+                return machine.wait_until_succeeds(LOCKER + " -o", timeout=15).strip()
+
+            # The progress row shows the refusal. Verify it before trying the shortcut again.
+            with tempfile.TemporaryDirectory() as tmp:
+                frame = Path(tmp) / "lock-waiting.ppm"
+                for _ in range(5):
+                    scanout(machine, frame)
+                    cols, rows = lock_grid(frame, 8, 16)
+                    notice = ocr(frame, f"{cols * 8}x16+0+{(rows - 1) * 16}", 7)
+                    words = " ".join(re.findall(r"[a-z]+", notice.lower()))
+                    if "lock waiting a system request is pending" in words:
+                        break
+                    time.sleep(0.2)
+                else:
+                    raise AssertionError(f"expected the system-request lock notice, read {notice!r}")
+            time.sleep(2)
+        raise AssertionError("Grimoire was still busy after 10 manual lock attempts")
 
     with subtest("Boot into kiosk sway writing session and verify lock and idle plumbing"):
         disk_img = build_encrypted_disk(
@@ -392,8 +420,8 @@ pkgs.testers.runNixOSTest {
         wayland.fail("test -e /etc/wros/VM-DEMO-ONLY")
         wayland.fail("test -e /run/wros-live/session.json")
 
-        # Wait for first-boot wros-boot-settings theme sync to finish so Grimoire's
-        # deck.busy clears and the 1.5s startup splash has dismissed before sending Ctrl-K.
+        # Wait for first-boot theme sync and the startup splash. Other system
+        # requests may still be running when start_manual_lock sends Ctrl-K.
         wait_or_dump(
             wayland,
             "boot-theme-sync",
@@ -429,7 +457,8 @@ pkgs.testers.runNixOSTest {
             assert len(connected) == 2, outputs
             first, second = connected
             run_in_sway(wayland, f"swaymsg 'output {second} disable'")
-            run_in_sway(wayland, "swaymsg 'input type:keyboard xkb_variant colemak'")
+            # Standard XKB Colemak maps the physical Caps Lock key to Backspace.
+            run_in_sway(wayland, "swaymsg 'input type:keyboard xkb_variant colemak; input type:keyboard xkb_options caps:capslock'")
             run_in_sway(wayland, "swaymsg exec /run/current-system/sw/libexec/wros-session-lock")
             pid = wayland.wait_until_succeeds(LOCKER + " -o", timeout=15).strip()
             wait_for_form(wayland, pid)
@@ -475,7 +504,7 @@ pkgs.testers.runNixOSTest {
             wayland.send_chars(colemak_keys("writer-secret-password".upper()) + "\n")
             wayland.wait_until_fails(LOCKER, timeout=20)
             wayland.send_key("caps_lock")
-            run_in_sway(wayland, "swaymsg 'input type:keyboard xkb_variant \"\"'")
+            run_in_sway(wayland, "swaymsg 'input type:keyboard xkb_variant \"\"; input type:keyboard xkb_options \"\"'")
             run_in_sway(wayland, f"swaymsg 'focus output {first}; output {second} disable'")
 
     with subtest("Grimoire locks with its theme, blocks input, rejects wrong password and unlocks on right password"):
@@ -494,18 +523,11 @@ pkgs.testers.runNixOSTest {
             "grep -rF 'BEFORELOCKMARKER' /home/writer/Documents/Grimoire/manuscript", timeout=15,
         ))
 
-        wayland.send_key("ctrl-k")
-        time.sleep(1)
-        wayland.send_chars("lock")
-        time.sleep(1)
-        wayland.send_key("ret")
-
-        wait_or_dump(wayland, "wros-wayland-locker-first", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=15))
+        locker_pid = wait_or_dump(wayland, "wros-wayland-locker-first", lambda: start_manual_lock(wayland))
         gamma_locked = gamma_owner(wayland)
         assert gamma_locked == gamma_before_lock, f"sunsetr changed during lock: {gamma_before_lock} -> {gamma_locked}"
         wayland.fail(ASSERT_SUSPEND)
 
-        locker_pid = wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip()
         wait_for_form(wayland, locker_pid)
         wayland.screenshot("wayland-lock-active")
         check_look(wayland)
