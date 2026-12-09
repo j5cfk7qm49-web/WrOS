@@ -428,13 +428,32 @@ pkgs.testers.runNixOSTest {
             connected = sorted(o["name"] for o in outputs if not o.get("non_desktop"))
             assert len(connected) == 2, outputs
             first, second = connected
+
+            def probe_output(label):
+                time.sleep(0.1)
+                outputs = json.loads(run_in_sway(wayland, "swaymsg -t get_outputs"))
+                output = next(o for o in outputs if o["name"] == second)
+                state = {key: output.get(key) for key in ("active", "power", "dpms", "scale", "current_mode")}
+                print(f"OUTPUT PROBE {label}: {second} {json.dumps(state)}")
+
+            probe_output("unlocked initial")
             run_in_sway(wayland, f"swaymsg 'output {second} disable'")
+            probe_output("unlocked disabled")
+            for attempt in (1, 2):
+                run_in_sway(wayland, f"swaymsg 'output {second} enable'")
+                probe_output(f"unlocked enable {attempt}")
+
+            run_in_sway(wayland, f"swaymsg 'output {second} disable'")
+            probe_output("unlocked disabled before lock")
             run_in_sway(wayland, "swaymsg 'input type:keyboard xkb_variant colemak'")
             run_in_sway(wayland, "swaymsg exec /run/current-system/sw/libexec/wros-session-lock")
             pid = wayland.wait_until_succeeds(LOCKER + " -o", timeout=15).strip()
             wait_for_form(wayland, pid)
             check_look(wayland, 0)
-            run_in_sway(wayland, f"swaymsg 'output {second} enable'")
+            probe_output("locked disabled")
+            for attempt in (1, 2):
+                run_in_sway(wayland, f"swaymsg 'output {second} enable'")
+                probe_output(f"locked enable {attempt}")
             check_cover(wayland, 1)
             check_look(wayland, 1)
             run_in_sway(wayland, f"swaymsg 'output {second} disable; output {second} enable'")
