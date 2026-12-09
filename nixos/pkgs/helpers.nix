@@ -168,10 +168,10 @@ pkgs.stdenv.mkDerivation {
                      "/run/current-system/sw/bin/wros-lock-screen" \
       --replace-fail "/usr/bin/openvt" "${pkgs.kbd}/bin/openvt" \
       --replace-fail "/usr/sbin/vlock-main" "${pkgs.vlock}/sbin/vlock-main" \
-      --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
-      --replace-fail "/usr/lib/wros/swaylock-unwrapped" "${pkgs.swaylock}/bin/.swaylock-wrapped" \
+      --replace-fail "/usr/lib/wros/wros-wayland-locker" "/run/current-system/sw/bin/wros-wayland-locker" \
+      --replace-fail "/usr/libexec/wros-session" "$out/libexec/wros-session" \
+      --replace-fail "/usr/bin/python3" "${pkgs.python3}/bin/python3" \
       --replace-fail "/usr/lib/wros/sway-unwrapped" "${pkgs.sway-unwrapped}/bin/sway" \
-      --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway" \
       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \
       --replace-fail "/usr/bin/loginctl" "${pkgs.systemd}/bin/loginctl" \
       --replace-fail "/usr/bin/passwd" "${wrapperDir}/passwd" \

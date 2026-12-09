@@ -54,12 +54,29 @@ gamma.
 
 ## Lock, sleep and screen colour
 
-The installed Wayland session uses themed swaylock. Sway hides the writing
-desk and directs input to the locker. If the lock client crashes, sway keeps
-the session locked while WrOS retries. Repeated failure closes the session so
-the writer can sign in again. Before suspend, the session waits for swaylock
-to confirm that it has acquired the lock. The [console lock](CONSOLE_LOCK.md)
-uses a separate text screen on tty8.
+The installed Wayland session shows WrOS · Locked with a clock and password
+box in the writer's theme. The form shows the active keyboard layout and Caps
+Lock. Sway covers the writing desk on every output and directs input to the
+locker. If the locker crashes, sway holds that cover while WrOS restores the
+form. After three failures, WrOS ends the session and returns to sign-in.
+An oversized display can stay covered without a form. Use a display that
+shows the password box to unlock.
+
+After sway confirms the unlock, the supervisor asks sway to focus the writing
+surface before it releases waiting callers. The locker can receive Wayland
+object-deletion messages while it waits for the unlock confirmation. It waits
+for the confirmation before reporting success. The supervisor logs any focus
+request failure and completes the unlock. On a desk-initiated lock, Grimoire
+keeps input that arrives with the restored focus while it waits for the
+supervisor to exit.
+
+Manual, idle and suspend requests share a supervisor. The desk allows retries
+before it requests sleep. The swayidle hook keeps its shorter readiness wait
+while logind is preparing to sleep. Sway confirms coverage and the sleep
+service verifies a fresh reply from the locker on that compositor.
+The locker clears input and holds the lock until logind
+confirms the sleep cycle has ended. The [console lock](CONSOLE_LOCK.md) uses a
+separate text screen on tty8.
 
 Night light uses sway's output controls, so its warmth also reaches the
 lock screen. See [Warm screen](WARM_SCREEN.md).

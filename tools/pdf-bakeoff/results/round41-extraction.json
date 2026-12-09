@@ -1,0 +1,871 @@
+{
+  "pdfium": {
+    "01-latex-single": {
+      "engine": "pdfium",
+      "median_us": 2438,
+      "times_us": [
+        2396,
+        2418,
+        2438,
+        2467,
+        2585
+      ],
+      "peak_rss_kib": 16728,
+      "char_count": 520,
+      "box_count": 520,
+      "sample_box": "(162.99,743.11)-(175.10,755.90)",
+      "metrics": {
+        "cer_norm": 0.0078,
+        "dist_norm": 4,
+        "gt_norm_len": 512,
+        "cer_raw": 0.0214,
+        "dist_raw": 11,
+        "ligature_words_present": [
+          "Efficient",
+          "offline",
+          "workflows",
+          "different",
+          "profiles",
+          "unified"
+        ],
+        "ligature_words_missing": [],
+        "unicode_ligatures": [],
+        "accents_present": [
+          "café",
+          "résumé",
+          "über",
+          "niño"
+        ],
+        "has_u0002": true,
+        "has_soft_hyphen_u00ad": false,
+        "microtypography_joined": false,
+        "narrow_joined": false
+      }
+    },
+    "02-latex-twocolumn": {
+      "engine": "pdfium",
+      "median_us": 1233,
+      "times_us": [
+        1222,
+        1229,
+        1233,
+        1246,
+        1333
+      ],
+      "peak_rss_kib": 16288,
+      "char_count": 544,
+      "box_count": 544,
+      "sample_box": "(62.36,765.79)-(72.05,778.41)",
+      "metrics": {
+        "cer_norm": 0.0019,
+        "dist_norm": 1,
+        "gt_norm_len": 531,
+        "cer_raw": 0.0243,
+        "dist_raw": 13,
+        "columns_separated": true,
+        "alpha_before_gamma": true
+      }
+    },
+    "03-libreoffice-word": {
+      "engine": "pdfium",
+      "median_us": 526,
+      "times_us": [
+        504,
+        511,
+        526,
+        555,
+        599
+      ],
+      "peak_rss_kib": 15896,
+      "char_count": 272,
+      "box_count": 272,
+      "sample_box": "(56.80,766.58)-(67.90,785.19)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 265,
+        "cer_raw": 0.0112,
+        "dist_raw": 3
+      }
+    },
+    "04-zh-hans-cid": {
+      "engine": "pdfium",
+      "median_us": 738,
+      "times_us": [
+        720,
+        723,
+        738,
+        744,
+        886
+      ],
+      "peak_rss_kib": 15936,
+      "char_count": 135,
+      "box_count": 135,
+      "sample_box": "(88.80,756.68)-(98.59,768.63)",
+      "metrics": {
+        "cer_norm": 0.0077,
+        "dist_norm": 1,
+        "gt_norm_len": 130,
+        "cer_raw": 0.0303,
+        "dist_raw": 4
+      }
+    },
+    "05-zh-hant-vertical": {
+      "engine": "pdfium",
+      "median_us": 615,
+      "times_us": [
+        601,
+        614,
+        615,
+        650,
+        670
+      ],
+      "peak_rss_kib": 16272,
+      "char_count": 65,
+      "box_count": 65,
+      "sample_box": "(345.70,507.52)-(359.70,521.54)",
+      "metrics": {
+        "cer_norm": 0.0159,
+        "dist_norm": 1,
+        "gt_norm_len": 63,
+        "cer_raw": 0.0159,
+        "dist_raw": 1,
+        "cjk_exact_match": true,
+        "cjk_cer": 0.0,
+        "ext_cjk_preview": "直排繁體中文測試文件。閱讀順序由上而下，由右而左，用以驗證字元座標與直書擷取結果。第三欄文字確認引擎不會橫向拼接不同直行"
+      }
+    },
+    "06-rotated-90": {
+      "engine": "pdfium",
+      "median_us": 1096,
+      "times_us": [
+        1066,
+        1074,
+        1096,
+        1099,
+        1186
+      ],
+      "peak_rss_kib": 16272,
+      "char_count": 323,
+      "box_count": 323,
+      "sample_box": "(71.98,70.87)-(84.61,82.90)",
+      "metrics": {
+        "cer_norm": 0.1187,
+        "dist_norm": 38,
+        "gt_norm_len": 320,
+        "cer_raw": 0.1242,
+        "dist_raw": 40
+      }
+    }
+  },
+  "pdfium_chars": {
+    "01-latex-single": {
+      "engine": "pdfium_chars",
+      "median_us": 2365,
+      "times_us": [
+        2310,
+        2352,
+        2365,
+        2396,
+        2397
+      ],
+      "peak_rss_kib": 17100,
+      "char_count": 520,
+      "box_count": 520,
+      "sample_box": "(162.99,743.11)-(175.10,755.90)",
+      "metrics": {
+        "cer_norm": 0.0078,
+        "dist_norm": 4,
+        "gt_norm_len": 512,
+        "cer_raw": 0.0214,
+        "dist_raw": 11,
+        "ligature_words_present": [
+          "Efficient",
+          "offline",
+          "workflows",
+          "different",
+          "profiles",
+          "unified"
+        ],
+        "ligature_words_missing": [],
+        "unicode_ligatures": [],
+        "accents_present": [
+          "café",
+          "résumé",
+          "über",
+          "niño"
+        ],
+        "has_u0002": true,
+        "has_soft_hyphen_u00ad": false,
+        "microtypography_joined": false,
+        "narrow_joined": false
+      }
+    },
+    "02-latex-twocolumn": {
+      "engine": "pdfium_chars",
+      "median_us": 1187,
+      "times_us": [
+        1172,
+        1176,
+        1187,
+        1188,
+        1286
+      ],
+      "peak_rss_kib": 16556,
+      "char_count": 544,
+      "box_count": 544,
+      "sample_box": "(62.36,765.79)-(72.05,778.41)",
+      "metrics": {
+        "cer_norm": 0.0019,
+        "dist_norm": 1,
+        "gt_norm_len": 531,
+        "cer_raw": 0.0243,
+        "dist_raw": 13,
+        "columns_separated": true,
+        "alpha_before_gamma": true
+      }
+    },
+    "03-libreoffice-word": {
+      "engine": "pdfium_chars",
+      "median_us": 499,
+      "times_us": [
+        482,
+        484,
+        499,
+        508,
+        765
+      ],
+      "peak_rss_kib": 15880,
+      "char_count": 272,
+      "box_count": 272,
+      "sample_box": "(56.80,766.58)-(67.90,785.19)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 265,
+        "cer_raw": 0.0112,
+        "dist_raw": 3
+      }
+    },
+    "04-zh-hans-cid": {
+      "engine": "pdfium_chars",
+      "median_us": 728,
+      "times_us": [
+        684,
+        687,
+        728,
+        736,
+        872
+      ],
+      "peak_rss_kib": 16140,
+      "char_count": 135,
+      "box_count": 135,
+      "sample_box": "(88.80,756.68)-(98.59,768.63)",
+      "metrics": {
+        "cer_norm": 0.0077,
+        "dist_norm": 1,
+        "gt_norm_len": 130,
+        "cer_raw": 0.0303,
+        "dist_raw": 4
+      }
+    },
+    "05-zh-hant-vertical": {
+      "engine": "pdfium_chars",
+      "median_us": 611,
+      "times_us": [
+        603,
+        611,
+        611,
+        630,
+        714
+      ],
+      "peak_rss_kib": 16368,
+      "char_count": 65,
+      "box_count": 65,
+      "sample_box": "(345.70,507.52)-(359.70,521.54)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 63,
+        "cer_raw": 0.0,
+        "dist_raw": 0,
+        "cjk_exact_match": true,
+        "cjk_cer": 0.0,
+        "ext_cjk_preview": "直排繁體中文測試文件。閱讀順序由上而下，由右而左，用以驗證字元座標與直書擷取結果。第三欄文字確認引擎不會橫向拼接不同直行"
+      }
+    },
+    "06-rotated-90": {
+      "engine": "pdfium_chars",
+      "median_us": 1115,
+      "times_us": [
+        1077,
+        1081,
+        1115,
+        1129,
+        1183
+      ],
+      "peak_rss_kib": 16324,
+      "char_count": 323,
+      "box_count": 323,
+      "sample_box": "(71.98,70.87)-(84.61,82.90)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 320,
+        "cer_raw": 0.0093,
+        "dist_raw": 3
+      }
+    }
+  },
+  "hayro": {
+    "01-latex-single": {
+      "engine": "hayro",
+      "median_us": 1248,
+      "times_us": [
+        1203,
+        1225,
+        1248,
+        1251,
+        1342
+      ],
+      "peak_rss_kib": 9100,
+      "char_count": 442,
+      "box_count": 431,
+      "sample_box": "origin=(162.99,96.00) scale=10.00",
+      "metrics": {
+        "cer_norm": 0.0977,
+        "dist_norm": 50,
+        "gt_norm_len": 512,
+        "cer_raw": 0.1107,
+        "dist_raw": 57,
+        "ligature_words_present": [
+          "workflows",
+          "different",
+          "profiles",
+          "unified"
+        ],
+        "ligature_words_missing": [
+          "Efficient",
+          "offline"
+        ],
+        "unicode_ligatures": [],
+        "accents_present": [
+          "café",
+          "über",
+          "niño"
+        ],
+        "has_u0002": false,
+        "has_soft_hyphen_u00ad": false,
+        "microtypography_joined": false,
+        "narrow_joined": false
+      }
+    },
+    "02-latex-twocolumn": {
+      "engine": "hayro",
+      "median_us": 601,
+      "times_us": [
+        561,
+        564,
+        601,
+        614,
+        661
+      ],
+      "peak_rss_kib": 8832,
+      "char_count": 443,
+      "box_count": 441,
+      "sample_box": "origin=(62.36,73.32) scale=10.00",
+      "metrics": {
+        "cer_norm": 0.0998,
+        "dist_norm": 53,
+        "gt_norm_len": 531,
+        "cer_raw": 0.1213,
+        "dist_raw": 65,
+        "columns_separated": false,
+        "alpha_before_gamma": false
+      }
+    },
+    "03-libreoffice-word": {
+      "engine": "hayro",
+      "median_us": 181,
+      "times_us": [
+        162,
+        166,
+        181,
+        183,
+        218
+      ],
+      "peak_rss_kib": 8796,
+      "char_count": 266,
+      "box_count": 263,
+      "sample_box": "origin=(56.80,71.55) scale=10.00",
+      "metrics": {
+        "cer_norm": 0.1585,
+        "dist_norm": 42,
+        "gt_norm_len": 265,
+        "cer_raw": 0.1791,
+        "dist_raw": 48
+      }
+    },
+    "04-zh-hans-cid": {
+      "engine": "hayro",
+      "median_us": 277,
+      "times_us": [
+        235,
+        239,
+        277,
+        309,
+        357
+      ],
+      "peak_rss_kib": 8832,
+      "char_count": 117,
+      "box_count": 117,
+      "sample_box": "origin=(88.80,82.82) scale=10.00",
+      "metrics": {
+        "cer_norm": 0.6538,
+        "dist_norm": 85,
+        "gt_norm_len": 130,
+        "cer_raw": 0.6667,
+        "dist_raw": 88
+      }
+    },
+    "05-zh-hant-vertical": {
+      "engine": "hayro",
+      "median_us": 168,
+      "times_us": [
+        150,
+        155,
+        168,
+        170,
+        194
+      ],
+      "peak_rss_kib": 8676,
+      "char_count": 61,
+      "box_count": 61,
+      "sample_box": "origin=(345.70,86.10) scale=10.00",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 63,
+        "cer_raw": 0.0,
+        "dist_raw": 0,
+        "cjk_exact_match": true,
+        "cjk_cer": 0.0,
+        "ext_cjk_preview": "直排繁體中文測試文件。閱讀順序由上而下，由右而左，用以驗證字元座標與直書擷取結果。第三欄文字確認引擎不會橫向拼接不同直行"
+      }
+    },
+    "06-rotated-90": {
+      "engine": "hayro",
+      "median_us": 567,
+      "times_us": [
+        549,
+        561,
+        567,
+        610,
+        611
+      ],
+      "peak_rss_kib": 8688,
+      "char_count": 275,
+      "box_count": 274,
+      "sample_box": "origin=(70.87,81.82) scale=10.00",
+      "metrics": {
+        "cer_norm": 0.075,
+        "dist_norm": 24,
+        "gt_norm_len": 320,
+        "cer_raw": 0.0839,
+        "dist_raw": 27
+      }
+    }
+  },
+  "pdf_oxide": {
+    "01-latex-single": {
+      "engine": "pdf_oxide",
+      "median_us": 1875,
+      "times_us": [
+        1867,
+        1867,
+        1875,
+        2050,
+        2072
+      ],
+      "peak_rss_kib": 12192,
+      "char_count": 504,
+      "box_count": 504,
+      "sample_box": "(162.99,745.89,12.12x14.35)",
+      "metrics": {
+        "cer_norm": 0.0039,
+        "dist_norm": 2,
+        "gt_norm_len": 512,
+        "cer_raw": 0.0175,
+        "dist_raw": 9,
+        "ligature_words_present": [
+          "Efficient",
+          "offline",
+          "workflows",
+          "different",
+          "profiles",
+          "unified"
+        ],
+        "ligature_words_missing": [],
+        "unicode_ligatures": [],
+        "accents_present": [
+          "café",
+          "résumé",
+          "über",
+          "niño"
+        ],
+        "has_u0002": false,
+        "has_soft_hyphen_u00ad": false,
+        "microtypography_joined": true,
+        "narrow_joined": true
+      }
+    },
+    "02-latex-twocolumn": {
+      "engine": "pdf_oxide",
+      "median_us": 983,
+      "times_us": [
+        945,
+        979,
+        983,
+        1053,
+        1254
+      ],
+      "peak_rss_kib": 11160,
+      "char_count": 520,
+      "box_count": 520,
+      "sample_box": "(62.36,768.57,9.70x14.35)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 531,
+        "cer_raw": 0.0224,
+        "dist_raw": 12,
+        "columns_separated": true,
+        "alpha_before_gamma": true
+      }
+    },
+    "03-libreoffice-word": {
+      "engine": "pdf_oxide",
+      "median_us": 949,
+      "times_us": [
+        916,
+        932,
+        949,
+        1008,
+        1175
+      ],
+      "peak_rss_kib": 10800,
+      "char_count": 249,
+      "box_count": 249,
+      "sample_box": "(56.80,770.34,11.10x16.00)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 265,
+        "cer_raw": 0.0112,
+        "dist_raw": 3
+      }
+    },
+    "04-zh-hans-cid": {
+      "engine": "pdf_oxide",
+      "median_us": 687,
+      "times_us": [
+        644,
+        685,
+        687,
+        726,
+        849
+      ],
+      "peak_rss_kib": 11296,
+      "char_count": 127,
+      "box_count": 127,
+      "sample_box": "(88.80,759.07,9.79x11.96)",
+      "metrics": {
+        "cer_norm": 0.0308,
+        "dist_norm": 4,
+        "gt_norm_len": 130,
+        "cer_raw": 0.053,
+        "dist_raw": 7
+      }
+    },
+    "05-zh-hant-vertical": {
+      "engine": "pdf_oxide",
+      "median_us": 400,
+      "times_us": [
+        366,
+        394,
+        400,
+        441,
+        529
+      ],
+      "peak_rss_kib": 11360,
+      "char_count": 61,
+      "box_count": 61,
+      "sample_box": "(305.10,509.20,14.00x14.00)",
+      "metrics": {
+        "cer_norm": 0.0317,
+        "dist_norm": 2,
+        "gt_norm_len": 63,
+        "cer_raw": 0.0317,
+        "dist_raw": 2,
+        "cjk_exact_match": true,
+        "cjk_cer": 0.0,
+        "ext_cjk_preview": "直排繁體中文測試文件。閱讀順序由上而下，由右而左，用以驗證字元座標與直書擷取結果。第三欄文字確認引擎不會橫向拼接不同直行"
+      }
+    },
+    "06-rotated-90": {
+      "engine": "pdf_oxide",
+      "median_us": 1232,
+      "times_us": [
+        1167,
+        1210,
+        1232,
+        1395,
+        1414
+      ],
+      "peak_rss_kib": 11680,
+      "char_count": 317,
+      "box_count": 317,
+      "sample_box": "(106.18,767.99,0.00x10.91)",
+      "metrics": {
+        "cer_norm": 0.7156,
+        "dist_norm": 229,
+        "gt_norm_len": 320,
+        "cer_raw": 0.764,
+        "dist_raw": 246
+      }
+    }
+  },
+  "pdftotext": {
+    "01-latex-single": {
+      "engine": "pdftotext",
+      "median_us": 10291,
+      "times_us": [
+        9824,
+        10183,
+        10291,
+        10960,
+        12014
+      ],
+      "peak_rss_kib": 18056,
+      "char_count": 517,
+      "box_count": 0,
+      "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
+      "metrics": {
+        "cer_norm": 0.0078,
+        "dist_norm": 4,
+        "gt_norm_len": 512,
+        "cer_raw": 0.0233,
+        "dist_raw": 12,
+        "ligature_words_present": [
+          "Efficient",
+          "offline",
+          "workflows",
+          "different",
+          "profiles",
+          "unified"
+        ],
+        "ligature_words_missing": [],
+        "unicode_ligatures": [],
+        "accents_present": [
+          "café",
+          "résumé",
+          "über",
+          "niño"
+        ],
+        "has_u0002": false,
+        "has_soft_hyphen_u00ad": false,
+        "microtypography_joined": true,
+        "narrow_joined": true
+      }
+    },
+    "02-latex-twocolumn": {
+      "engine": "pdftotext",
+      "median_us": 9542,
+      "times_us": [
+        9302,
+        9440,
+        9542,
+        10434,
+        11508
+      ],
+      "peak_rss_kib": 18256,
+      "char_count": 537,
+      "box_count": 0,
+      "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
+      "metrics": {
+        "cer_norm": 0.049,
+        "dist_norm": 26,
+        "gt_norm_len": 531,
+        "cer_raw": 0.069,
+        "dist_raw": 37,
+        "columns_separated": false,
+        "alpha_before_gamma": true
+      }
+    },
+    "03-libreoffice-word": {
+      "engine": "pdftotext",
+      "median_us": 8998,
+      "times_us": [
+        8461,
+        8482,
+        8998,
+        9536,
+        10266
+      ],
+      "peak_rss_kib": 17752,
+      "char_count": 277,
+      "box_count": 0,
+      "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 265,
+        "cer_raw": 0.0597,
+        "dist_raw": 16
+      }
+    },
+    "04-zh-hans-cid": {
+      "engine": "pdftotext",
+      "median_us": 8889,
+      "times_us": [
+        8615,
+        8813,
+        8889,
+        9021,
+        9479
+      ],
+      "peak_rss_kib": 18024,
+      "char_count": 134,
+      "box_count": 0,
+      "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
+      "metrics": {
+        "cer_norm": 0.0077,
+        "dist_norm": 1,
+        "gt_norm_len": 130,
+        "cer_raw": 0.0303,
+        "dist_raw": 4
+      }
+    },
+    "05-zh-hant-vertical": {
+      "engine": "pdftotext",
+      "median_us": 8976,
+      "times_us": [
+        8778,
+        8858,
+        8976,
+        9089,
+        9108
+      ],
+      "peak_rss_kib": 17976,
+      "char_count": 124,
+      "box_count": 0,
+      "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
+      "metrics": {
+        "cer_norm": 1.619,
+        "dist_norm": 102,
+        "gt_norm_len": 63,
+        "cer_raw": 1.6508,
+        "dist_raw": 104,
+        "cjk_exact_match": false,
+        "cjk_cer": 0.9016,
+        "ext_cjk_preview": "第閱直三讀排欄順繁文序體字由中確上文認而測引下試擎，文不由件會右。橫而向左拼，接用不以同驗直證行字。元座標與直書擷取結果"
+      }
+    },
+    "06-rotated-90": {
+      "engine": "pdftotext",
+      "median_us": 9249,
+      "times_us": [
+        8951,
+        9081,
+        9249,
+        9425,
+        9446
+      ],
+      "peak_rss_kib": 18204,
+      "char_count": 323,
+      "box_count": 0,
+      "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
+      "metrics": {
+        "cer_norm": 0.0,
+        "dist_norm": 0,
+        "gt_norm_len": 320,
+        "cer_raw": 0.0093,
+        "dist_raw": 3
+      }
+    }
+  },
+  "pdfium_chars_cold": {
+    "01-latex-single": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 9657,
+      "times_us": [
+        9273,
+        9347,
+        9657,
+        10331,
+        10543
+      ],
+      "peak_rss_kib": 19384
+    },
+    "02-latex-twocolumn": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 8066,
+      "times_us": [
+        7768,
+        7935,
+        8066,
+        8192,
+        8297
+      ],
+      "peak_rss_kib": 17280
+    },
+    "03-libreoffice-word": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 7184,
+      "times_us": [
+        7018,
+        7044,
+        7184,
+        7487,
+        43336
+      ],
+      "peak_rss_kib": 16744
+    },
+    "04-zh-hans-cid": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 7117,
+      "times_us": [
+        6737,
+        6963,
+        7117,
+        7165,
+        7921
+      ],
+      "peak_rss_kib": 16504
+    },
+    "05-zh-hant-vertical": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 6705,
+      "times_us": [
+        6522,
+        6559,
+        6705,
+        6815,
+        6820
+      ],
+      "peak_rss_kib": 16924
+    },
+    "06-rotated-90": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 7248,
+      "times_us": [
+        7059,
+        7141,
+        7248,
+        7295,
+        19615
+      ],
+      "peak_rss_kib": 17064
+    }
+  }
+}

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  office:version="1.2" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:font-face-decls>
+    <style:font-face style:name="DejaVu Sans" svg:font-family="'DejaVu Sans'" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"/>
+  </office:font-face-decls>
+  <office:automatic-styles>
+    <style:style style:name="H1" style:family="paragraph">
+      <style:text-properties style:font-name="DejaVu Sans" fo:font-size="16pt" fo:font-weight="bold"/>
+      <style:paragraph-properties fo:margin-bottom="0.3cm"/>
+    </style:style>
+    <style:style style:name="Body" style:family="paragraph">
+      <style:text-properties style:font-name="DejaVu Sans" fo:font-size="11pt"/>
+      <style:paragraph-properties fo:margin-bottom="0.2cm"/>
+    </style:style>
+    <text:list-style style:name="Bullets">
+      <text:list-level-style-bullet text:level="1" text:bullet-char="•">
+        <style:list-level-properties text:space-before="0.5cm" text:min-label-width="0.4cm"/>
+      </text:list-level-style-bullet>
+    </text:list-style>
+    <style:style style:name="T1" style:family="table">
+      <style:table-properties style:width="15cm" table:align="margins"/>
+    </style:style>
+    <style:style style:name="T1.A" style:family="table-column">
+      <style:table-column-properties style:column-width="5cm"/>
+    </style:style>
+    <style:style style:name="T1.Cell" style:family="table-cell">
+      <style:table-cell-properties fo:padding="0.15cm" fo:border="0.5pt solid #000000"/>
+    </style:style>
+  </office:automatic-styles>
+  <office:body>
+    <office:text>
+      <text:h text:style-name="H1" text:outline-level="1">Release Checklist</text:h>
+      <text:p text:style-name="Body">Summary of candidate engines for the offline reader:</text:p>
+      <text:list text:style-name="Bullets">
+        <text:list-item><text:p text:style-name="Body">Verify character coordinates for highlights</text:p></text:list-item>
+        <text:list-item><text:p text:style-name="Body">Confirm ligature expansion and accents</text:p></text:list-item>
+        <text:list-item><text:p text:style-name="Body">Measure warm latency and peak RSS</text:p></text:list-item>
+      </text:list>
+      <text:p text:style-name="Body"/>
+      <table:table table:name="Engines" table:style-name="T1">
+        <table:table-column table:style-name="T1.A" table:number-columns-repeated="3"/>
+        <table:table-row>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">Engine</text:p></table:table-cell>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">Language</text:p></table:table-cell>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">License</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">PDFium</text:p></table:table-cell>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">C++</text:p></table:table-cell>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">Apache-2.0</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">hayro</text:p></table:table-cell>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">Rust</text:p></table:table-cell>
+          <table:table-cell table:style-name="T1.Cell"><text:p text:style-name="Body">MIT/Apache-2.0</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+    </office:text>
+  </office:body>
+</office:document>

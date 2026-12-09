@@ -27,8 +27,12 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use xkbcommon::xkb::{self, compose};
+use zeroize::Zeroizing;
 
-fn map_wayland_err(context: &str, err: wayland_client::backend::WaylandError) -> io::Error {
+pub(crate) fn map_wayland_err(
+    context: &str,
+    err: wayland_client::backend::WaylandError,
+) -> io::Error {
     match err {
         wayland_client::backend::WaylandError::Io(io_err)
             if matches!(
@@ -45,31 +49,84 @@ fn map_wayland_err(context: &str, err: wayland_client::backend::WaylandError) ->
     }
 }
 
-fn map_dispatch_err(context: &str, err: wayland_client::DispatchError) -> io::Error {
+pub(crate) fn map_dispatch_err(context: &str, err: wayland_client::DispatchError) -> io::Error {
     match err {
         wayland_client::DispatchError::Backend(wl_err) => map_wayland_err(context, wl_err),
         other => io::Error::other(format!("{context}: {other}")),
     }
 }
 
-struct ShmPool {
-    pool_id: u64,
+pub(crate) fn poll_queue<State>(
+    connection: &Connection,
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    timeout: Duration,
+    allow_empty_read: bool,
+) -> io::Result<()> {
+    queue
+        .dispatch_pending(state)
+        .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
+    connection
+        .flush()
+        .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
+
+    if let Some(guard) = connection.prepare_read() {
+        let mut pfd = libc::pollfd {
+            fd: connection.as_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            drop(guard);
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Wayland compositor disconnected",
+            ));
+        }
+        if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+            match guard.read() {
+                Ok(_) => {}
+                // The Rust backend can consume only wl_display.delete_id messages
+                // and reach WouldBlock without dispatching an event.
+                Err(wayland_client::backend::WaylandError::Io(err))
+                    if allow_empty_read && err.kind() == io::ErrorKind::WouldBlock => {}
+                Err(err) => return Err(map_wayland_err("Wayland read failed", err)),
+            }
+            queue
+                .dispatch_pending(state)
+                .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
+        } else {
+            drop(guard);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct ShmPool {
+    pub(crate) pool_id: u64,
     _file: File,
     mmap: MmapMut,
     pool: wl_shm_pool::WlShmPool,
-    buffers: [wl_buffer::WlBuffer; BUFFER_COUNT],
-    size: PixelSize,
+    pub(crate) buffers: [wl_buffer::WlBuffer; BUFFER_COUNT],
+    pub(crate) size: PixelSize,
     frame_bytes: usize,
 }
 
 impl ShmPool {
-    fn create(
+    pub(crate) fn create<State>(
         shm: &wl_shm::WlShm,
         window_id: WindowId,
         pool_id: u64,
         size: PixelSize,
-        qh: &QueueHandle<ClientState>,
-    ) -> io::Result<Self> {
+        qh: &QueueHandle<State>,
+    ) -> io::Result<Self>
+    where
+        State: Dispatch<wl_shm_pool::WlShmPool, ()>
+            + Dispatch<wl_buffer::WlBuffer, (WindowId, u64, usize)>
+            + 'static,
+    {
         let frame_bytes = buffer_bytes(size)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "frame size overflow"))?;
         let total_bytes = frame_bytes
@@ -131,13 +188,13 @@ impl ShmPool {
         })
     }
 
-    fn slot_slice_mut(&mut self, index: usize) -> Option<&mut [u8]> {
+    pub(crate) fn slot_slice_mut(&mut self, index: usize) -> Option<&mut [u8]> {
         let start = index.checked_mul(self.frame_bytes)?;
         let end = start.checked_add(self.frame_bytes)?;
         self.mmap.get_mut(start..end)
     }
 
-    fn destroy(self) {
+    pub(crate) fn destroy(self) {
         for buffer in self.buffers {
             buffer.destroy();
         }
@@ -188,6 +245,7 @@ impl Default for XkbState {
 fn load_compose_state(context: &xkb::Context) -> Option<compose::State> {
     let path = std::env::var_os("WROS_PATH_X11_COMPOSE")
         .map(std::path::PathBuf::from)
+        .or_else(|| option_env!("WROS_PATH_X11_COMPOSE").map(std::path::PathBuf::from))
         .unwrap_or_else(|| std::path::PathBuf::from("/usr/share/X11/locale/en_US.UTF-8/Compose"));
     let mut file = File::open(path).ok()?;
     let mut bytes = Vec::new();
@@ -265,6 +323,97 @@ impl XkbState {
         }
     }
 
+    pub(crate) fn forget_keymap(&mut self) {
+        self.state = None;
+        self.modifiers = Modifiers::default();
+        self.reset_compose();
+    }
+
+    pub(crate) fn layout_status(&self) -> Option<(u32, String, bool)> {
+        let state = self.state.as_ref()?;
+        let group = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+        let map = state.get_keymap();
+        let caps = state.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_EFFECTIVE);
+        Some((group, map.layout_get_name(group).to_owned(), caps))
+    }
+
+    pub(crate) fn key_symbol(&self, key: u32) -> Option<(u32, Modifiers)> {
+        let code = xkb::Keycode::new(key.checked_add(8)?);
+        let sym = self.state.as_ref()?.key_get_one_sym(code);
+        Some((sym.raw(), self.modifiers))
+    }
+
+    // Keep translated password text in one wiped scratch buffer. The receiver consumes it
+    // synchronously while dispatching wl_keyboard, without creating a WindowEvent or String.
+    pub(crate) fn with_key_text(&mut self, key: u32, receive: impl FnOnce(u32, &str, Modifiers)) {
+        let Some(code) = key.checked_add(8).map(xkb::Keycode::new) else {
+            return;
+        };
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let sym = state.key_get_one_sym(code);
+        if sym.raw() == 0xff1b {
+            self.reset_compose();
+            receive(sym.raw(), "", self.modifiers);
+            return;
+        }
+        let Some(composed) = self.compose_key(sym) else {
+            return;
+        };
+        let mut scratch = Zeroizing::new([0u8; 64]);
+        let ptr = scratch.as_mut_ptr().cast();
+        let len = if composed {
+            let Some(comp) = self.compose.as_mut() else {
+                return;
+            };
+            let len = unsafe {
+                xkb::ffi::compose::xkb_compose_state_get_utf8(
+                    comp.get_raw_ptr(),
+                    ptr,
+                    scratch.len(),
+                )
+            };
+            comp.reset();
+            len
+        } else if let Some(state) = self.state.as_ref() {
+            unsafe {
+                xkb::ffi::xkb_state_key_get_utf8(
+                    state.get_raw_ptr(),
+                    code.into(),
+                    ptr,
+                    scratch.len(),
+                )
+            }
+        } else {
+            return;
+        };
+        let text = usize::try_from(len)
+            .ok()
+            .filter(|len| *len < scratch.len())
+            .and_then(|len| std::str::from_utf8(&scratch[..len]).ok())
+            .unwrap_or_default();
+        receive(sym.raw(), text, self.modifiers);
+    }
+
+    fn compose_key(&mut self, sym: xkb::Keysym) -> Option<bool> {
+        if self.modifiers.ctrl || self.modifiers.logo {
+            self.reset_compose();
+        } else if let Some(comp) = self.compose.as_mut() {
+            comp.feed(sym);
+            match comp.status() {
+                compose::Status::Composing => return None,
+                compose::Status::Composed => return Some(true),
+                compose::Status::Cancelled => {
+                    comp.reset();
+                    return None;
+                }
+                compose::Status::Nothing => {}
+            }
+        }
+        Some(false)
+    }
+
     pub fn update_modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
         if let Some(state) = self.state.as_mut() {
             state.update_mask(depressed, latched, locked, 0, 0, group);
@@ -309,24 +458,12 @@ impl XkbState {
         };
         let mut composed_text = None;
 
-        if pressed {
-            if self.modifiers.ctrl || self.modifiers.logo {
-                self.reset_compose();
-            } else if let Some(comp) = self.compose.as_mut() {
-                comp.feed(sym);
-                match comp.status() {
-                    compose::Status::Composing => return None,
-                    compose::Status::Composed => {
-                        composed_text = comp.utf8();
-                        comp.reset();
-                    }
-                    compose::Status::Cancelled => {
-                        comp.reset();
-                        return None;
-                    }
-                    compose::Status::Nothing => {}
-                }
-            }
+        if pressed
+            && self.compose_key(sym)?
+            && let Some(comp) = self.compose.as_mut()
+        {
+            composed_text = comp.utf8();
+            comp.reset();
         }
 
         let text = composed_text.or(fallback_utf8);
@@ -614,42 +751,13 @@ impl WaylandPresenter {
 
     /// Dispatch pending Wayland events, optionally waiting up to `timeout` for readable input.
     pub fn poll_events(&mut self, timeout: Duration) -> io::Result<Vec<WindowEvent>> {
-        self.queue
-            .dispatch_pending(&mut self.state)
-            .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
-        self.connection
-            .flush()
-            .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
-
-        if let Some(guard) = self.connection.prepare_read() {
-            let mut pfd = libc::pollfd {
-                fd: self.connection.as_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-            let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
-            if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
-                drop(guard);
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "Wayland compositor disconnected",
-                ));
-            }
-            if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                guard.read().map_err(|err| {
-                    io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        format!("Wayland read failed: {err}"),
-                    )
-                })?;
-                self.queue
-                    .dispatch_pending(&mut self.state)
-                    .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
-            } else {
-                drop(guard);
-            }
-        }
+        poll_queue(
+            &self.connection,
+            &mut self.queue,
+            &mut self.state,
+            timeout,
+            false,
+        )?;
         self.present_pending()?;
         Ok(self.state.table.drain_events())
     }
