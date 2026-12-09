@@ -22,6 +22,9 @@
   stay off. Live grammar checks ask for permission again after this update.
 - Study uses FSRS-7. Due dates may change when you update. If you go back to
   rc35, it recalculates them from your review history using its scheduler.
+- The graphical start screen shows four bars beneath W r O S. A short block
+  moves in the step under way. All four bars are full when WrOS opens sign-in
+  (#194).
 - **Power › Lock** restores the WrOS logo, clock and password box in your
   theme. The status line shows the active keyboard layout and Caps Lock.
   WrOS covers newly connected displays while locked. If the form fails three
@@ -40,6 +43,11 @@
 
 - In each project where you used live grammar checks, open **Tools › Writing
   checks…**, press `l`, and press `y` to turn them back on.
+- Cold-start with Colemak. Try a wrong disk passphrase first and check that
+  the bars are empty again at the prompt. Enter the right passphrase and look
+  for the moving block and four full bars at **Opening sign-in**.
+- On another start, press Esc at the disk prompt and unlock in plain text.
+  Also try **WrOS (text start)** from the boot menu.
 - Lock in Colemak with Caps Lock on. Try a wrong password, then the right
   one. Check that the page stays covered until unlock and the desk takes the
   next key.

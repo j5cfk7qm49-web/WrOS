@@ -181,14 +181,16 @@ silences the speakers.
 4. Restart, press Esc to show the boot menu, and choose **WrOS (text start)**.
    Unlock in Colemak and sign in as usual. Check the recovery entry too.
 5. Choose a different preset in Settings › Look and keyboard › Look › Themes.
-   Wait for preparation, restart, and check its accent and border on the unlock,
-   progress and login logos. Repeat with a custom theme.
+   Wait for preparation, restart, and check the tile colours on the start and
+   sign-in screens. Repeat with a custom theme.
 6. Choose **Start screen: plain text**, wait for preparation, and restart.
 
-**Pass when:** Plymouth shows the disk prompt and startup progress. A wrong
-passphrase asks again. Esc, text start and the saved plain-text choice bring
-up systemd's text prompt. Watch for blank flashes from GRUB through sign-in.
-Note cold and warm boot times, unlock time and the handoff to the desk.
+**Pass when:** four bars stay empty and still at the disk prompt, including
+after a wrong passphrase. With the right passphrase, a short block moves in
+the active bar and all four bars are full at **Opening sign-in**. Esc, text
+start and the saved plain-text choice bring up systemd's text prompt. Watch
+for blank flashes from GRUB through sign-in. Note cold and warm boot times,
+unlock time and the handoff to the desk.
 
 ## 11. Wayland writing and display
 

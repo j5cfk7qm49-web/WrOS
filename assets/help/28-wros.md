@@ -8,9 +8,10 @@ On an installed laptop, the WrOS logo appears before the disk password screen.
 Enter your disk password at that screen. Press Esc there for the plain text
 prompt. You can also choose **WrOS (text start)** in the boot menu.
 
-The start screen shows the W r O S tiles in your theme's colours. A tile fills
-as each step finishes: W once the disk is unlocked, r once it's open, O once
-WrOS has started. The short bar under a tile fills while its step runs. The
+The start screen shows the W r O S tiles and four bars in your theme's colours.
+The bars stay still while you enter your disk password. A short block moves
+under the step under way. W fills when the disk unlocks, r when WrOS opens it,
+and O when the filesystems are ready. S fills just before sign-in opens. The
 start screen stays visible as WrOS starts from the unlocked disk. At sign-in,
 the four tiles appear in one row of outlines with full bars beneath them,
 beside the clock. Once you sign in, the same tiles wait at the top left of the
