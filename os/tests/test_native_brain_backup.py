@@ -1,11 +1,14 @@
 """Exercise encrypted Commonplace backups with a local test repository."""
 import hashlib
 import importlib.machinery
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 
 SCRIPT = Path(__file__).parents[1] / "scripts/wros-backup"
@@ -14,6 +17,31 @@ backend = importlib.machinery.SourceFileLoader("wros_brain_backup", str(SCRIPT))
 
 def checked(path, payload):
     path.write_bytes(hashlib.sha256(payload).digest() + payload)
+
+
+def minimal_epub(title="Along the Estuary", author="Mira Rao"):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as book:
+        book.writestr("mimetype", "application/epub+zip")
+        book.writestr(
+            "META-INF/container.xml",
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="book.opf"'
+            ' media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        book.writestr(
+            "book.opf",
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            f"<dc:title>{title}</dc:title><dc:creator>{author}</dc:creator></metadata>"
+            '<manifest><item id="ch" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="ch"/></spine></package>',
+        )
+        book.writestr(
+            "ch1.xhtml",
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Tide line.</p></body></html>',
+        )
+    return buffer.getvalue()
 
 
 class BrainBackup(unittest.TestCase):
@@ -73,6 +101,51 @@ class BrainBackup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid checksum"):
             self.service.backup_brain(str(self.library))
         self.assertEqual(self.service.snapshots(kind=backend.BRAIN_TAG), [])
+
+    def test_epub_backup_restores_content_entry_and_leaves_books_links_to_rc36_open(self):
+        # Filed EPUB: content-addressed entry in files/<sha256> hard-linked to
+        # Books/<Author>/<Title>.epub (same inode, one physical copy).
+        filed_bytes = minimal_epub("Along the Estuary", "Mira Rao")
+        filed_sha = hashlib.sha256(filed_bytes).hexdigest()
+        filed_content = self.library / "files" / filed_sha
+        filed_content.write_bytes(filed_bytes)
+        books_dir = self.library / "Books" / "Rao_Mira"
+        books_dir.mkdir(parents=True)
+        filed_readable = books_dir / "Along_the_Estuary.epub"
+        os.link(filed_content, filed_readable)
+        self.assertEqual(filed_content.stat().st_ino, filed_readable.stat().st_ino)
+
+        # Legacy/unfiled EPUB without a private filing map or Books/ link.
+        legacy_bytes = minimal_epub("Legacy Monograph", "A. Reader")
+        legacy_sha = hashlib.sha256(legacy_bytes).hexdigest()
+        (self.library / "files" / legacy_sha).write_bytes(legacy_bytes)
+
+        # Pinning hard-links files/<sha256> to the same inode as the readable
+        # link and skips Books/ so the snapshot stores one copy of the bytes.
+        stage = self.root / "pinned-epub"
+        stage.mkdir()
+        backend.pin_brain(self.library, stage)
+        self.assertEqual((stage / "files" / filed_sha).stat().st_ino, filed_readable.stat().st_ino)
+        self.assertEqual((stage / "files" / legacy_sha).stat().st_ino,
+                         (self.library / "files" / legacy_sha).stat().st_ino)
+        self.assertFalse((stage / "Books").exists())
+
+        self.service.configure(str(self.root / "encrypted"))
+        result = self.service.backup_brain(str(self.library), revision="c" * 64)
+        snapshot_id = result["brain_snapshots"][0]["id"]
+        target = self.root / "Documents" / "Commonplace-epub-restored"
+        with patch.object(Path, "home", return_value=self.root):
+            self.service.restore(snapshot_id, str(target))
+
+        # Both EPUB content entries restore byte-for-byte with verified SHA-256.
+        self.assertEqual((target / "files" / filed_sha).read_bytes(), filed_bytes)
+        self.assertEqual((target / "files" / legacy_sha).read_bytes(), legacy_bytes)
+        # wros-backup keeps the rc35 snapshot format: it does not back up or
+        # recreate Books/. Recreating Books/<Author>/<Title>.epub as a hard link
+        # to files/<sha256> (when x-wros-epub-filing-v1 is present in the Loro
+        # store, and omitting it when absent) happens in PagedBrain on rc36 open.
+        self.assertFalse((target / "Books").exists())
+        self.assertFalse((target / "readable").exists())
 
 
 if __name__ == "__main__":
