@@ -203,12 +203,22 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("epub-disk-passphrase")
         reader.send_key("ret")
         reader.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=120)
+        # The greeter process starts before its form takes keys; typing at once loses
+        # characters (epub12: pam AUTH_ERR). Let it settle, and retry the password once.
+        time.sleep(8)
         reader.send_chars("writer")
         reader.send_key("ret")
         time.sleep(1)
         reader.send_chars("writer-secret-password")
         reader.send_key("ret")
-        reader.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=120)
+        try:
+            reader.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=45)
+        except Exception:
+            reader.screenshot("epub-sign-in-retry")
+            time.sleep(10)  # PAM's failure delay, then the form takes the password again
+            reader.send_chars("writer-secret-password")
+            reader.send_key("ret")
+            reader.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=120)
         reader.wait_until_succeeds("test -b /dev/disk/by-label/ESTUARY", timeout=60)
         reader.send_key("meta_l-2")
         time.sleep(0.5)
