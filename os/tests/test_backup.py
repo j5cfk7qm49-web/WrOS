@@ -120,6 +120,22 @@ class DriveBooks(unittest.TestCase):
                 self.service.drive_epub_download(descriptor, str(self.base / 'escape'))
         self.assertFalse((self.base / 'escape').exists())
 
+    def test_epub_picker_ignores_a_large_or_untidy_drive_root(self):
+        folder = self.remote / 'WrOS' / 'Books'
+        folder.mkdir(parents=True)
+        (folder / 'Tide.epub').write_bytes(b'local test EPUB bytes')
+        for number in range(1100):
+            (self.remote / f'unrelated {number}.txt').write_text('x')
+        (self.remote / ('odd' + chr(10) + 'name.txt')).write_text('a name the picker would refuse')
+        (self.remote / 'WrOS' / 'star[1]*').mkdir()
+        reply = self.service.drive_epubs('drive:WrOS/Books')
+        self.assertEqual([entry['name'] for entry in reply['entries']], ['Tide.epub'])
+        dest = self.base / 'Tide.epub'
+        self.service.drive_epub_download('drive:WrOS/Books/Tide.epub', str(dest))
+        self.assertEqual(dest.read_bytes(), b'local test EPUB bytes')
+        reply = self.service.drive_epubs('drive:WrOS')
+        self.assertEqual([entry['name'] for entry in reply['entries']], ['Books', 'star[1]*'])
+
     def test_epub_picker_refuses_ambiguous_and_changed_files_and_checks_free_space(self):
         root = self.remote / 'WrOS'
         root.mkdir()
