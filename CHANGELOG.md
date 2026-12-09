@@ -4,9 +4,24 @@
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).
+- Update downloads retry when the update server's address temporarily fails to resolve.
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- WrOS moves to NixOS 26.11, which is supported until mid-2027.
+- The WrOS logo still appears before the disk password screen on the new base.
+- The native start screen stays visible as WrOS starts from the unlocked disk.
+- WrOS brings newer Linux and device firmware. The update also includes a
+  YouTube playback fix for a change on YouTube's side.
+- The graphical desk corrects the shapes of nine Chinese characters.
+- Sign-in shows the W r O S tiles as a light row of outlines in your theme's colours (#193).
+- Works Cited sorts entries by locale and uses three hyphens (`---.`) for a
+  repeated author, as MLA 9 does. Citations keep the title of a source with no
+  author when you select **Author named in my sentence**.
+- Grammar checks catch more, with fewer false alarms. Rules you switched off
+  stay off. Live grammar checks ask for permission again after this update.
+- Study uses FSRS-7. Due dates may change when you update. If you go back to
+  rc35, it recalculates them from your review history using its scheduler.
 - **Power › Lock** restores the WrOS logo, clock and password box in your
   theme. The status line shows the active keyboard layout and Caps Lock.
   WrOS covers newly connected displays while locked. If the form fails three
@@ -20,9 +35,10 @@
   before requesting sleep.
 - Grimoire keeps the first keys you type when the writing desk regains focus
   after unlock.
-
 **Please check on your laptop**
 
+- In each project where you used live grammar checks, open **Tools › Writing
+  checks…**, press `l`, and press `y` to turn them back on.
 - Lock in Colemak with Caps Lock on. Try a wrong password, then the right
   one. Check that the page stays covered until unlock and the desk takes the
   next key.

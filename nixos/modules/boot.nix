@@ -34,7 +34,6 @@ in
   # standard text passphrase prompt (fallbackToPassword is implied by systemd stage 1 in luksroot.nix).
   boot.initrd.enable = true;
   boot.initrd.systemd = {
-    enable = true;
     emergencyAccess = false;
 
     extraBin = {
@@ -156,6 +155,12 @@ in
     };
   };
 
+  # Tell the native splash why it may be stopped next. /run survives switch-root. Boot must
+  # continue if the marker can't be written, and the splash needn't be running for this to work.
+  boot.initrd.systemd.services.initrd-switch-root = lib.mkIf (!config.wros.boot.plymouth.enable) {
+    serviceConfig.ExecStartPre = [ "-/bin/touch /run/wros-boot-switch-root" ];
+  };
+
   # The start screen from the moment the password is accepted until the switch to the installed
   # system, where wros-boot-splash.service carries the bar on from the figure this one leaves in
   # /run. It starts alongside the unlock screen but waits, touching neither the console nor the
@@ -167,8 +172,8 @@ in
   # covered and this screen has given the console back before the agent reads from it.
   # It is not stopped at the switch to the installed system: it carries on through it (left out of
   # initrd-switch-root.target's isolate; argv[0] starting with "@" spares it the initrd's last kill,
-  # as Plymouth does) until wros-boot-splash.service's first frame replaces it in place, and ends
-  # by itself 8 seconds after systemd stops answering it if nothing does.
+  # as Plymouth does) until wros-boot-splash.service's first frame replaces it in place. It ends
+  # by itself if nothing replaces it within the switch-root or progress time limits.
   boot.initrd.systemd.services.wros-initrd-splash = lib.mkIf (!config.wros.boot.plymouth.enable) {
     description = "WrOS start screen: boot progress after the unlock";
     wantedBy = [ "initrd.target" ];
@@ -245,15 +250,21 @@ in
         set timeout=2
         # #165: the start picture instead of a black screen during the hidden wait. With
         # gfxpayload=keep it stays on screen into Linux until the unlock screen draws over it.
+        # background_image queues a repaint. Clear gfxterm to paint the picture now, since
+        # GRUB 2.14 skips the implicit clear on automatic boot.
         # The picture drawn for this machine's screen size (wros-boot-logo.service) when there is
         # one, else the packaged 1366x768 one: GRUB pins it to the top-left corner.
         insmod png
         if [ -f /wros-boot/boot-logo.png ]; then
-          background_image --mode normal /wros-boot/boot-logo.png
+          if background_image --mode normal /wros-boot/boot-logo.png; then
+            clear
+          fi
         elif [ -n "''${theme}" ]; then
           insmod regexp
           if regexp --set=1:wros_theme_dir '^(.*)/theme\.txt$' "''${theme}"; then
-            background_image --mode normal "''${wros_theme_dir}/boot-logo.png"
+            if background_image --mode normal "''${wros_theme_dir}/boot-logo.png"; then
+              clear
+            fi
           fi
         fi
       fi

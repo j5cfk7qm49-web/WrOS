@@ -37,8 +37,8 @@ advance and gives the resulting font its own family name. The packaged notice
 covers both source fonts. `assets/wros-startup.png` colours the owner's four-box
 WrOS sketch from `crates/wros-shell/src/logo.rs`. [Font notice](../assets/DEJAVU-LICENSE)
 
-From rc13 the native graphical session draws in GNU Unifont 18.0.01
-(`assets/fonts/unifont-18.0.01.hex.gz`, unmodified upstream file, signature
+The native graphical session draws in GNU Unifont. rc36 embeds version 18.0.02
+(`assets/fonts/unifont-18.0.02.hex.gz`, unmodified upstream file, signature
 checked against Paul Hardy's key 95D2E9AB8740D8046387FD151A09227B1F435A33).
 WrOS modifies some glyphs: at build time `crates/wros-graphics/build.rs` refits
 Unifont's two-cell symbols in U+2000–2BFF into one cell (scaled evenly and
@@ -63,6 +63,6 @@ Cook's exact 1928 Archive OCR/XML research is recorded but not ingested into run
 
 ## M7a packaged models and omitted notices
 
-Harper/Brill/POS 2.13 is now linked as an **optional disclosed local model-based grammar service**, not merely evaluated. [model-licenses.json](model-licenses.json) pins nine packaged dictionary/annotation/tagger/chunker files by hash/size and locked crate archive/VCS identity. Root Apache-2.0 notices omitted by the three Harper archives, and MIT/Apache texts omitted by five selected Burn/CubeCL/Embassy archives, are retained verbatim at their exact packaged VCS revisions; [upstream-notice-sources.json](upstream-notice-sources.json) records URLs and hashes. The generated installed Rust bundle contains them. Run `python3 tools/audit-writing-checks-assets.py` offline against the fetched locked graph; it is a verifier gate.
+Harper/Brill/POS 3.2 is now linked as an **optional disclosed local model-based grammar service**, not merely evaluated. [model-licenses.json](model-licenses.json) pins nine packaged dictionary/annotation/tagger/chunker files by hash/size and locked crate archive/VCS identity. Root Apache-2.0 notices omitted by the three Harper archives, and MIT/Apache texts omitted by five selected Burn/CubeCL/Embassy archives, are retained verbatim; the Harper notice is from an earlier revision pending verification against its packaged revision; [upstream-notice-sources.json](upstream-notice-sources.json) records URLs and hashes. The generated installed Rust bundle contains them. Run `python3 tools/audit-writing-checks-assets.py` offline against the fetched locked graph; it is a verifier gate.
 
 This is integrity/upstream-declaration review, **not independent training-data/inherited-dictionary provenance, legal clearance or complete corresponding-source certification**. `distribution_ready` remains false; the package-wide Apache declaration is not silently promoted into such an attestation. Model review is distinct from creative-prompt rights. The original supplemental lesson-40 wording is project MIT text, not imported third-party exercise content.

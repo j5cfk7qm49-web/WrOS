@@ -34,8 +34,8 @@ in
   security.sudo.wheelNeedsPassword = true;
   security.sudo.execWheelOnly = true;
 
-  # Setuid wrappers in /run/wrappers/bin: pkexec comes from security.polkit.enable and passwd from
-  # NixOS's own shadow module (nixos/modules/programs/shadow.nix). Neither is redefined here.
+  # Setuid wrappers in /run/wrappers/bin: pkexec comes from polkit.nix and passwd from
+  # NixOS's own shadow module (nixos/modules/programs/shadow.nix).
 
   # PAM services: greetd, vlock, wros-recovery
   security.pam.services.greetd = {};
