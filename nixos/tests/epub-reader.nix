@@ -67,8 +67,6 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${encryptedDisk.pythonPreamble}
-    import json
-    import shlex
     import subprocess
     import tempfile
 
@@ -172,7 +170,7 @@ pkgs.testers.runNixOSTest {
         reader.send_key("meta_l-2")
         time.sleep(0.5)
         reader.send_chars("a")
-        wait_ocr("USB stick")
+        wait_ocr(r"US[BE8] stick")  # OCR sometimes reads the B as E or 8
         reader.send_key("home")
         reader.send_key("down")
         reader.send_key("ret")
