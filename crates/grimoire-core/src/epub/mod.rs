@@ -15,6 +15,9 @@ pub mod package;
 pub mod reading;
 mod xml;
 
+#[cfg(test)]
+mod hostile_tests;
+
 pub use chapter::{
     Block, BlockKind, CHAPTER_STREAM_VERSION, ChapterStream, FigureBlock, FixedLayoutKind,
     LinkTarget, NodeAnchor, NoteTarget, Run, RunStyle, TableBlock, TableField, TableRow, VerseLine,

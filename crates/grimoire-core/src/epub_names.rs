@@ -226,6 +226,16 @@ impl Iterator for CandidateIter {
 }
 
 /// Comparison key for an existing or proposed file or directory name.
+/// Unicode 16.0.0 full default case folding (`CaseFolding.txt` status `C` + `F`,
+/// locale-independent) followed by NFC normalization.
+pub(crate) fn fold_case(s: &str) -> String {
+    let mut folded = String::with_capacity(s.len());
+    for ch in s.chars() {
+        unicode::fold(ch, &mut folded);
+    }
+    folded.nfc().collect()
+}
+
 pub fn collision_key(name: &str) -> String {
     let mut folded = String::with_capacity(name.len());
     for ch in name.nfkc() {
