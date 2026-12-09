@@ -5,8 +5,22 @@ no sudo, user and mount namespaces allowed, 2 CPUs, 7.9 GB RAM, /dev/vdb (19 GB)
 a 4 GB overlay on / and /tmp. Every round starts from here. Kept as Neon wrote it (light
 formatting only); the round prompt wins where they differ.
 
-Known limit (round 38): `neon-check.sh rust` on a changed tree does not fit. The store inputs
-take 6.8 GB of /dev/vdb and the rust-suite build needs another 7-9 GB. Round 39 slims the check.
+Since PR #216 (rounds 39-40, merged 2026-12-09) every check fits on a changed tree:
+
+| Check | Setup that works |
+|---|---|
+| `rust` | build dir on the /tmp overlay, `cores = 2`, no tmpfs (peak 3.6 GB) |
+| `driven` | `NIX_BUILD_TMPFS=5500M`, `cores = 1` (the /tmp overlay is too small) |
+| `python` | either |
+| `app` | run `nix-collect-garbage` first: its closure (LibreOffice, OpenJDK, FFmpeg) is ~6.9 GB |
+| `gates` | run `nix-collect-garbage` first: the devShell is ~5.6 GB |
+
+The Rust closure (~6.9 GB), the app closure (~6.9 GB) and the devShell (~5.6 GB) don't fit in the
+store together, so run the checks in groups (rust, driven, python), then app, then gates, with
+`nix-collect-garbage` between groups. Two `rust` tests fail only in this chroot and pass in CI:
+`wros-boot` `unlock_pty::a_console_that_goes_away_ends_with_nothing_written` (the PTY doesn't
+close) and `wros-sys` `actual_debian_findmnt_json_matches_the_storage_view_contract` (`findmnt`
+can't resolve `.` after `pivot_root`). Report them, don't fix them.
 
 Exact sequence of commands to take a fresh Neon sandbox session (Debian 12, non-root uid=1235(spark), no passwordless sudo, user+mount namespaces enabled, /dev/vdb on $HOME, 4 GiB overlay on /tmp) from nothing to running neon-check.sh:
 
