@@ -457,10 +457,20 @@ pkgs.testers.runNixOSTest {
             run_in_sway(wayland, f"swaymsg 'focus output {second}'")
             wayland.send_key("caps_lock")
             with tempfile.TemporaryDirectory() as tmp:
-                frame = scanout(wayland, Path(tmp) / "colemak.ppm", 1)
-                height = int(subprocess.check_output(["magick", str(frame), "-format", "%h", "info:"]))
-                status = ocr(frame, f"480x16+8+{(height // 16 - 3) * 16}", 7)
-                assert "Colemak" in status and "Caps Lock" in status, status
+                frame = Path(tmp) / "colemak.ppm"
+                deadline = time.monotonic() + 10
+                while True:
+                    scanout(wayland, frame, 1)
+                    _, rows = lock_grid(frame, 8, 16)
+                    status = ocr(frame, f"480x16+8+{(rows - 3) * 16}", 7)
+                    if "Colemak" in status and "Caps Lock" in status:
+                        break
+                    if time.monotonic() >= deadline:
+                        subprocess.run([
+                            "magick", str(frame), str(wayland.out_dir / "wayland-lock-fail-caps-lock.png"),
+                        ], check=False)
+                        raise AssertionError(f"lock status on scanout 1 did not show Colemak and Caps Lock: {status!r}")
+                    time.sleep(0.2)
             # Shift reverses Caps Lock while these physical keys produce Colemak letters.
             wayland.send_chars(colemak_keys("writer-secret-password".upper()) + "\n")
             wayland.wait_until_fails(LOCKER, timeout=20)
