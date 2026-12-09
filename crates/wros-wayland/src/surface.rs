@@ -122,6 +122,8 @@ impl SurfaceTable {
         }
         if self.pointer_focus == Some(id) {
             self.pointer_focus = None;
+            self.pending_events
+                .push(WindowEvent::PointerLeft { window: id });
         }
         self.windows.remove(&id.0)
     }
@@ -275,14 +277,19 @@ impl SurfaceTable {
             self.pointer_focus = Some(id);
             let cell = pixel_to_cell(x, y, slot.cell_size);
             slot.pointer_cell = cell;
-            self.pending_events
-                .push(WindowEvent::PointerMove { window: id, cell });
+            self.pending_events.push(WindowEvent::PointerMove {
+                window: id,
+                cell,
+                pixel: (x.round() as i32, y.round() as i32),
+            });
         }
     }
 
     pub fn handle_pointer_leave(&mut self, id: WindowId) {
         if self.pointer_focus == Some(id) {
             self.pointer_focus = None;
+            self.pending_events
+                .push(WindowEvent::PointerLeft { window: id });
         }
     }
 
@@ -293,8 +300,11 @@ impl SurfaceTable {
         if let Some(slot) = self.windows.get_mut(&window.0) {
             let cell = pixel_to_cell(x, y, slot.cell_size);
             slot.pointer_cell = cell;
-            self.pending_events
-                .push(WindowEvent::PointerMove { window, cell });
+            self.pending_events.push(WindowEvent::PointerMove {
+                window,
+                cell,
+                pixel: (x.round() as i32, y.round() as i32),
+            });
         }
     }
 

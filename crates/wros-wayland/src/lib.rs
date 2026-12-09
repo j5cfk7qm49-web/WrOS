@@ -140,6 +140,10 @@ pub enum WindowEvent {
     PointerMove {
         window: WindowId,
         cell: CellPos,
+        pixel: (i32, i32),
+    },
+    PointerLeft {
+        window: WindowId,
     },
     PointerButton {
         window: WindowId,
@@ -153,6 +157,23 @@ pub enum WindowEvent {
         horizontal: i32,
         cell: CellPos,
     },
+}
+
+impl WindowEvent {
+    pub fn window(&self) -> WindowId {
+        match *self {
+            Self::Resized { window, .. }
+            | Self::FocusGained { window }
+            | Self::FocusLost { window }
+            | Self::CloseRequested { window }
+            | Self::FrameDone { window }
+            | Self::PointerLeft { window }
+            | Self::Key { window, .. }
+            | Self::PointerMove { window, .. }
+            | Self::PointerButton { window, .. }
+            | Self::PointerScroll { window, .. } => window,
+        }
+    }
 }
 
 /// Translate a presenter `WindowEvent` into a Ratatui crossterm `Event` so existing
@@ -273,6 +294,8 @@ pub fn to_crossterm_event(event: &WindowEvent) -> Option<ratatui::crossterm::eve
                 modifiers: KeyModifiers::NONE,
             }))
         }
-        WindowEvent::CloseRequested { .. } | WindowEvent::FrameDone { .. } => None,
+        WindowEvent::CloseRequested { .. }
+        | WindowEvent::FrameDone { .. }
+        | WindowEvent::PointerLeft { .. } => None,
     }
 }

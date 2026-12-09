@@ -347,6 +347,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Opens the project's tagged notes beside the manuscript.",
             "keys",
         ),
+        Action::DeskPair(_) => (
+            "Arranges two views on the graphical desk.",
+            "side-by-side-views",
+        ),
         Action::SwitchDeskView(crate::app::outline::DeskView::Write) => {
             ("Returns to your writing.", "wros")
         }

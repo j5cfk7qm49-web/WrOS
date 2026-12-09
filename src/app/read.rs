@@ -159,6 +159,20 @@ pub(super) struct ReadDesk {
 }
 
 impl ReadDesk {
+    pub(super) fn has_panel(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.epub.active()
+            || self
+                .epub
+                .book
+                .as_ref()
+                .is_some_and(reader::Reader::has_panel)
+        {
+            return true;
+        }
+        self.prompt.is_some() || self.import.is_some() || self.catalogue.is_some()
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn set_epub_data_dir(&mut self, path: PathBuf) {
         self.epub.test_data = Some(path);
@@ -1011,7 +1025,13 @@ pub(crate) fn info(app: &App) -> String {
 
 pub(crate) fn epub_picture_pending(app: &App) -> bool {
     #[cfg(target_os = "linux")]
-    return app.desk_view == super::outline::DeskView::Read
+    return (app.desk_view == super::outline::DeskView::Read
+        || app.pair.mode == super::pair::Mode::Pair
+            && app
+                .pair
+                .saved
+                .as_ref()
+                .is_some_and(|pair| pair.views.contains(&super::outline::DeskView::Read)))
         && app
             .commonplace
             .read

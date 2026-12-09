@@ -345,6 +345,43 @@ impl ReadDesk {
 }
 
 impl App {
+    pub(crate) fn retire_paired_reader_pictures(&mut self) {
+        if let Some(reader) = &mut self.commonplace.read.epub.book {
+            reader.retire_pictures();
+        }
+    }
+
+    pub(crate) fn paired_epub_hash(&self) -> Option<String> {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .map(|reader| reader.media_hash().to_owned())
+    }
+
+    pub(crate) fn restore_paired_epub(&mut self, hash: &str) {
+        let Some(store) = &mut self.commonplace.store else {
+            return;
+        };
+        let read = &mut self.commonplace.read;
+        let restore = (|| -> anyhow::Result<String> {
+            let edition = store
+                .edition_with_epub(hash)
+                .map_err(anyhow::Error::msg)?
+                .context("The EPUB from the saved pair is missing. Choose a book in read.")?;
+            let file = store
+                .epub_attachments(edition)
+                .map_err(anyhow::Error::msg)?
+                .into_iter()
+                .find(|file| file.media.sha256 == hash)
+                .context("Choose a book in read.")?;
+            read.select_epub_edition(store, edition)?;
+            Ok(read.open_attached_epub(store, edition, &file))
+        })();
+        self.msg = restore.unwrap_or_else(|error| error.to_string());
+    }
+
     pub(in crate::app) fn add_an_epub(&mut self) {
         self.overlay = crate::app::Overlay::None;
         self.switch_desk_view(crate::app::outline::DeskView::Read);

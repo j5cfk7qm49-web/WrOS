@@ -1332,6 +1332,75 @@ fn outline_links_backlinks_tags_and_saved_lists_are_editable_from_the_keyboard()
     assert!(desk.info().contains("› City maps · 1 backlink"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn every_ordered_desk_pair_renders_both_compact_tiles_in_both_orientations() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Orientation;
+    let fixture = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("paired-tile-renders", true), 80, 24);
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    for first in DeskView::ALL {
+        for second in DeskView::ALL.into_iter().filter(|view| *view != first) {
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                for (view, grip) in [(first, Some(orientation)), (second, None)] {
+                    desk.app.prepare_paired_view(view).unwrap();
+                    desk.app.activate_paired_view(view);
+                    let mut term = Terminal::new(TestBackend::new(34, 10)).unwrap();
+                    term.draw(|frame| {
+                        ui::draw_desk_tile(frame, &mut desk.app, None, grip, true, false)
+                    })
+                    .unwrap();
+                    let cells = &term.backend().buffer().content;
+                    assert!(cells.iter().any(|cell| cell.symbol() != " "));
+                    let expected = match grip {
+                        Some(Orientation::Horizontal) => "│",
+                        Some(Orientation::Vertical) => "─",
+                        None => continue,
+                    };
+                    assert!(cells.iter().any(|cell| cell.symbol() == expected));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::{Command, Mode, Orientation};
+
+    let mut desk = Desk::open(book("paired-key-routing", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    let modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    desk.press(KeyEvent::new(KeyCode::Right, modifiers));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 550);
+    desk.press(KeyEvent::new(KeyCode::Down, modifiers));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 550);
+    desk.press(KeyEvent::new(KeyCode::Char('s'), modifiers));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views,
+        [DeskView::Outline, DeskView::Write]
+    );
+    desk.app.pair_command(Command::Split(Orientation::Vertical));
+    desk.press(KeyEvent::new(KeyCode::Up, modifiers));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 500);
+    desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+    desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert_eq!(desk.app.pair.mode, Mode::Pair);
+}
+
 impl Desk {
     fn open(root: PathBuf, w: u16, h: u16) -> Desk {
         let setup = Setup {

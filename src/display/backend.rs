@@ -8,6 +8,8 @@ use ratatui::{
 use std::io;
 #[cfg(target_os = "linux")]
 use std::{
+    cell::RefCell,
+    rc::Rc,
     sync::mpsc::RecvTimeoutError,
     time::{Duration, Instant},
 };
@@ -19,8 +21,10 @@ type Tty = ratatui::backend::CrosstermBackend<io::Stdout>;
 
 #[cfg(target_os = "linux")]
 pub struct WaylandState {
-    presenter: wros_wayland::Presenter,
-    queued: std::collections::VecDeque<ratatui::crossterm::event::Event>,
+    pub(super) presenter: Rc<RefCell<wros_wayland::Presenter>>,
+    pub(super) id: wros_wayland::WindowId,
+    primary: bool,
+    queued: std::collections::VecDeque<wros_wayland::WindowEvent>,
     ready_marked: bool,
     frame_changed: bool,
     pub(super) pictures: std::rc::Rc<std::cell::RefCell<super::FramePictures>>,
@@ -32,13 +36,76 @@ impl WaylandState {
         let presenter = wros_wayland::Presenter::connect_toplevel(
             wros_wayland::WindowConfig::new("wros.grimoire", "Grimoire"),
         )?;
-        Ok(Self {
+        let id = presenter
+            .primary_window()
+            .ok_or_else(|| io::Error::other("Wayland primary window missing"))?;
+        Ok(Self::new(Rc::new(RefCell::new(presenter)), id, true))
+    }
+
+    pub(super) fn new(
+        presenter: Rc<RefCell<wros_wayland::Presenter>>,
+        id: wros_wayland::WindowId,
+        primary: bool,
+    ) -> Self {
+        Self {
             presenter,
+            id,
+            primary,
             queued: std::collections::VecDeque::new(),
             ready_marked: false,
             frame_changed: true,
             pictures: Default::default(),
-        })
+        }
+    }
+
+    fn with_raster<T>(
+        &mut self,
+        action: impl FnOnce(&mut wros_graphics::Pixels) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut presenter = self.presenter.borrow_mut();
+        let slot = presenter
+            .window_mut(self.id)
+            .ok_or_else(|| io::Error::other("Wayland window closed"))?;
+        action(&mut slot.raster)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.with_raster(|r| r.hide_cursor().map_err(io::Error::other))
+    }
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.with_raster(|r| r.show_cursor().map_err(io::Error::other))
+    }
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        self.with_raster(|r| r.get_cursor_position().map_err(io::Error::other))
+    }
+    fn set_cursor_position<P: Into<Position>>(&mut self, p: P) -> io::Result<()> {
+        self.with_raster(|r| r.set_cursor_position(p).map_err(io::Error::other))
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.clear_region(ClearType::All)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        self.presenter
+            .borrow()
+            .window(self.id)
+            .map(|slot| Size::new(slot.cell_size.columns, slot.cell_size.rows))
+            .ok_or_else(|| io::Error::other("Wayland window closed"))
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        self.presenter
+            .borrow()
+            .window(self.id)
+            .map(|slot| WindowSize {
+                columns_rows: Size::new(slot.cell_size.columns, slot.cell_size.rows),
+                pixels: Size::new(
+                    u16::try_from(slot.pixels_size.width).unwrap_or(u16::MAX),
+                    u16::try_from(slot.pixels_size.height).unwrap_or(u16::MAX),
+                ),
+            })
+            .ok_or_else(|| io::Error::other("Wayland window closed"))
     }
 
     fn draw<'a, I>(&mut self, cells: I) -> io::Result<()>
@@ -47,19 +114,18 @@ impl WaylandState {
     {
         let mut cells = cells.peekable();
         self.frame_changed |= cells.peek().is_some();
-        self.presenter.draw(cells)
+        self.with_raster(|raster| raster.draw(cells).map_err(io::Error::other))
     }
 
     fn clear_region(&mut self, kind: ClearType) -> io::Result<()> {
         self.frame_changed = true;
-        self.presenter.clear_region(kind)
+        self.with_raster(|raster| raster.clear_region(kind).map_err(io::Error::other))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let Some(id) = self.presenter.primary_window() else {
-            return Ok(());
-        };
-        if let Some(slot) = self.presenter.window_mut(id) {
+        let id = self.id;
+        let mut presenter = self.presenter.borrow_mut();
+        if let Some(slot) = presenter.window_mut(id) {
             let pictures = std::mem::take(&mut *self.pictures.borrow_mut());
             if slot.images != pictures {
                 slot.images = pictures;
@@ -72,19 +138,18 @@ impl WaylandState {
                 cursor != slot.raster.rendered_cursor || !slot.raster.always_redraw_list.is_empty();
         }
         if self.frame_changed {
-            let _ = self.presenter.present(id)?;
+            let _ = presenter.present(id)?;
             self.frame_changed = false;
         }
+        drop(presenter);
         self.maybe_mark_ready();
         Ok(())
     }
 
     fn maybe_mark_ready(&mut self) {
-        if !self.ready_marked
-            && self
-                .presenter
-                .primary_window()
-                .is_some_and(|id| self.presenter.first_frame_committed(id))
+        if self.primary
+            && !self.ready_marked
+            && self.presenter.borrow().first_frame_committed(self.id)
         {
             crate::session::mark_ready();
             self.ready_marked = true;
@@ -94,16 +159,16 @@ impl WaylandState {
     fn receive(
         &mut self,
         wait: Duration,
-    ) -> Result<io::Result<ratatui::crossterm::event::Event>, RecvTimeoutError> {
+    ) -> Result<io::Result<super::InputEvent>, RecvTimeoutError> {
         wait_for_wayland_input(wait, |remaining| self.receive_once(remaining))
     }
 
     fn receive_once(
         &mut self,
         wait: Duration,
-    ) -> Result<io::Result<ratatui::crossterm::event::Event>, RecvTimeoutError> {
+    ) -> Result<io::Result<super::InputEvent>, RecvTimeoutError> {
         if let Some(ev) = self.queued.pop_front() {
-            return Ok(Ok(ev));
+            return Ok(Ok(super::InputEvent::Wayland(ev)));
         }
         // poll(2) uses whole milliseconds. A positive sub-millisecond wait still blocks.
         let timeout = if wait.is_zero() {
@@ -111,26 +176,27 @@ impl WaylandState {
         } else {
             wait.max(Duration::from_millis(1))
         };
-        match self.presenter.poll_events(timeout) {
+        let pending = self.presenter.borrow_mut().poll_events(timeout);
+        match pending {
             Ok(events) => {
-                for ev in &events {
+                for ev in events {
                     match ev {
                         wros_wayland::WindowEvent::FrameDone { .. } => {
                             self.maybe_mark_ready();
                         }
-                        wros_wayland::WindowEvent::CloseRequested { .. } => {
+                        wros_wayland::WindowEvent::CloseRequested { window }
+                            if window == self.id =>
+                        {
                             return Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
                         }
                         _ => {
-                            if let Some(ct) = wros_wayland::to_crossterm_event(ev) {
-                                self.queued.push_back(ct);
-                            }
+                            self.queued.push_back(ev);
                         }
                     }
                 }
                 self.queued
                     .pop_front()
-                    .map(Ok)
+                    .map(|event| Ok(super::InputEvent::Wayland(event)))
                     .ok_or(std::sync::mpsc::RecvTimeoutError::Timeout)
             }
             Err(err) => {
@@ -273,7 +339,7 @@ impl Backend {
     pub fn suspend(&mut self) -> io::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(wl) => wl.presenter.drain_input(),
+            Self::Wayland(wl) => wl.presenter.borrow_mut().drain_input(),
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
             Self::Window(window) => window.paused(true),
             Self::Tty(backend) => {
@@ -289,7 +355,7 @@ impl Backend {
     pub fn resume_window(&mut self) -> io::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(wl) => wl.presenter.drain_input(),
+            Self::Wayland(wl) => wl.presenter.borrow_mut().drain_input(),
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
             Self::Window(window) => window.paused(false),
             Self::Tty(_) => Ok(()),
@@ -299,13 +365,14 @@ impl Backend {
     pub fn receive(
         &mut self,
         wait: std::time::Duration,
-    ) -> Result<io::Result<ratatui::crossterm::event::Event>, std::sync::mpsc::RecvTimeoutError>
-    {
+    ) -> Result<io::Result<super::InputEvent>, std::sync::mpsc::RecvTimeoutError> {
         match self {
             #[cfg(target_os = "linux")]
             Self::Wayland(wl) => wl.receive(wait),
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
-            Self::Window(window) => window.receive(wait),
+            Self::Window(window) => window
+                .receive(wait)
+                .map(|e| e.map(super::InputEvent::Terminal)),
             Self::Tty(_) => {
                 let _ = wait;
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
@@ -319,6 +386,7 @@ impl Backend {
             Self::Wayland(wl) => {
                 let _ = wl
                     .presenter
+                    .borrow_mut()
                     .poll_events(std::time::Duration::from_millis(50));
                 Ok(())
             }
@@ -337,7 +405,7 @@ macro_rules! delegate {
         match $self {
             Backend::Tty(backend) => backend.$method($($arg),*),
             #[cfg(target_os = "linux")]
-            Backend::Wayland(wl) => wl.presenter.$method($($arg),*),
+            Backend::Wayland(wl) => wl.$method($($arg),*),
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
             Backend::Window(window) => window.pixels.$method($($arg),*),
         }

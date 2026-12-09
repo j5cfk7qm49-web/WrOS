@@ -18,7 +18,7 @@ pub(super) struct Bookmark {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Record {
     version: u32,
-    hash: String,
+    pub(super) hash: String,
     pub last: Option<Place>,
     pub bookmarks: Vec<Bookmark>,
 }

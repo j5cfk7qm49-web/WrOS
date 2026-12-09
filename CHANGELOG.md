@@ -13,6 +13,9 @@
 - See EPUB pictures on the graphical desk as you scroll. A fixed page made
   of one picture fits the pane. Other fixed pages show their text in reading
   order with a notice about the layout.
+- Pair Write, read, Outline or Study on the graphical desk. Swap the views,
+  change orientation, or drag the divider. Each project remembers its pair,
+  and Ctrl-D expands the active view and brings the pair back.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).

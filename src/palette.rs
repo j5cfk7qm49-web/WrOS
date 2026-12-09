@@ -8,6 +8,7 @@ use grimoire_core::project::Kind;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     OutlineBeside,
+    DeskPair(crate::app::pair::Command),
     SwitchDeskView(crate::app::outline::DeskView),
     OpenWidget(crate::gauges::Widget),
     Settings,
@@ -370,7 +371,9 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("Move down", "Alt ↓", Action::MoveDown),
         Entry::new("Scene history", "H", Action::History),
         Entry::new(
-            if app.focus_mode {
+            if app.pair.mode != crate::app::pair::Mode::Solo {
+                "Toggle focus mode"
+            } else if app.focus_mode {
                 "Leave focus mode"
             } else {
                 "Focus mode"
@@ -543,6 +546,16 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Entry::new("Write", "Super+1", Action::SwitchDeskView(DeskView::Write)),
         );
     }
+    v.extend(
+        app.pair
+            .choices(app.desk_view)
+            .into_iter()
+            .filter_map(|command| {
+                let (name, keys) = command.text();
+                (command != crate::app::pair::Command::Focus)
+                    .then(|| Entry::new(name, keys, Action::DeskPair(command)))
+            }),
+    );
     if app.selection_in_trash() {
         v.insert(
             0,

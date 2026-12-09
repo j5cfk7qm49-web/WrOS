@@ -39,6 +39,51 @@ pub fn draw_with_pictures(
     motion: Option<(&mut crate::motion::Motion, bool)>,
     pictures: Option<&mut crate::display::FramePictures>,
 ) -> bool {
+    let area = f.area();
+    draw_surface(f, app, motion, pictures, area, false, false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn draw_desk_tile(
+    f: &mut Frame,
+    app: &mut App,
+    pictures: Option<&mut crate::display::FramePictures>,
+    grip: Option<crate::app::pair::Orientation>,
+    compact: bool,
+    fullscreen: bool,
+) {
+    use crate::app::pair::Orientation;
+    let mut area = f.area();
+    if let Some(grip) = grip {
+        let (divider, mark) = match grip {
+            Orientation::Horizontal => {
+                area.width = area.width.saturating_sub(1);
+                (Rect::new(area.right(), area.y, 1, area.height), "│")
+            }
+            Orientation::Vertical => {
+                area.height = area.height.saturating_sub(1);
+                (Rect::new(area.x, area.bottom(), area.width, 1), "─")
+            }
+        };
+        let style = Style::default().fg(app.theme.dim);
+        for row in divider.y..divider.bottom() {
+            for col in divider.x..divider.right() {
+                f.buffer_mut().set_string(col, row, mark, style);
+            }
+        }
+    }
+    draw_surface(f, app, None, pictures, area, compact, fullscreen);
+}
+
+fn draw_surface(
+    f: &mut Frame,
+    app: &mut App,
+    motion: Option<(&mut crate::motion::Motion, bool)>,
+    pictures: Option<&mut crate::display::FramePictures>,
+    area: Rect,
+    compact: bool,
+    fullscreen: bool,
+) -> bool {
     // Cloned once per frame so sub-renderers can read the theme while `app`
     // stays mutably borrowed for scroll and rect bookkeeping.
     let mut t = if app.linux_console {
@@ -51,7 +96,7 @@ pub fn draw_with_pictures(
         // every theme's dark selection shade turns black there: use its own blue.
         t.sel = ratatui::style::Color::Blue;
     }
-    app.screen = (f.area().width, f.area().height);
+    app.screen = (area.width, area.height);
     app.check_focus_mode();
     app.clear_view_rects();
     app.pins.board_hits.borrow_mut().clear();
@@ -60,7 +105,7 @@ pub fn draw_with_pictures(
     // In focus mode the menu can still appear over the first line of prose.
     app.bar_hits.borrow_mut().clear();
     let nonwriting_view = app.desk_view != DeskView::Write;
-    let focused = app.focus_mode && !nonwriting_view;
+    let focused = fullscreen || app.focus_mode && !nonwriting_view;
     let warning = if focused {
         focus_warning(app, &t)
     } else {
@@ -72,7 +117,7 @@ pub fn draw_with_pictures(
         Constraint::Length(u16::from(!focused || warning.is_some())),
         Constraint::Length(u16::from(!focused)),
     ])
-    .areas(f.area());
+    .areas(area);
     app.rect_scene = Rect::default();
     app.view_hits.clear();
     app.widget_hits.clear();
@@ -93,7 +138,7 @@ pub fn draw_with_pictures(
             _ => {}
         }
     } else {
-        draw_write(f, app, main, &t);
+        draw_write(f, app, main, &t, compact);
     }
     let now = Instant::now();
     if focused {
@@ -121,10 +166,7 @@ pub fn draw_with_pictures(
                     ..
                 }
         ) {
-        Rect {
-            height: 1,
-            ..f.area()
-        }
+        Rect { height: 1, ..area }
     } else {
         bar
     };
@@ -139,7 +181,7 @@ pub fn draw_with_pictures(
     if matches!(app.overlay, Overlay::None) {
         app.caret = None;
     } else {
-        let mut overlay_area = f.area();
+        let mut overlay_area = area;
         if matches!(app.overlay, Overlay::Bar { .. }) {
             overlay_area.height = info.y.saturating_sub(overlay_area.y);
         }
@@ -158,9 +200,9 @@ pub fn draw_with_pictures(
     });
     // The top bar uses the selection colour as a ground for its tiles.
     let content = Rect {
-        y: f.area().y.saturating_add(top.height),
-        height: f.area().height.saturating_sub(top.height),
-        ..f.area()
+        y: area.y.saturating_add(top.height),
+        height: area.height.saturating_sub(top.height),
+        ..area
     };
     keep_highlights_legible(f.buffer_mut(), &t, content);
     if t.is_rainbow() {
@@ -169,7 +211,7 @@ pub fn draw_with_pictures(
     animating
 }
 
-fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
+fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme, compact: bool) {
     let edit_area = if app.focus_mode {
         // Focus mode: the prose alone. No tree, clearing or music, and
         // nothing left behind for a click to land on.
@@ -177,7 +219,7 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
         app.create_hits.clear();
         app.scene_visible = false;
         main
-    } else if app.deck.state.current().outline && main.width >= MIN_LEFT + MIN_EDIT {
+    } else if !compact && app.deck.state.current().outline && main.width >= MIN_LEFT + MIN_EDIT {
         draw_left(f, app, main, t)
     } else {
         app.rect_tree = Rect::default();
@@ -190,19 +232,20 @@ fn draw_write(f: &mut Frame, app: &mut App, main: Rect, t: &Theme) {
     };
 
     let edit_area = crate::app::pins::sidebar(f, app, edit_area, t);
-    let edit_area = if app.commonplace.side_visible && !app.focus_mode && edit_area.height >= 12 {
-        let split = if edit_area.width >= 75 {
-            Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+    let edit_area =
+        if app.commonplace.side_visible && !app.focus_mode && !compact && edit_area.height >= 12 {
+            let split = if edit_area.width >= 75 {
+                Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+            } else {
+                Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
+            };
+            let [write, outline] = split.areas(edit_area);
+            app.commonplace.side_area = outline;
+            write
         } else {
-            Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
+            app.commonplace.select_side(false);
+            edit_area
         };
-        let [write, outline] = split.areas(edit_area);
-        app.commonplace.side_area = outline;
-        write
-    } else {
-        app.commonplace.select_side(false);
-        edit_area
-    };
 
     // Editable documents have independent contexts. Wide terminals put them
     // side by side; 80x24 remains useful by stacking prose vertically. Hidden

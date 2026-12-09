@@ -37,6 +37,9 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 
 ## View
 
+- **Pair with Write**, **Pair with read**, **Pair with Outline** and **Pair with Study** choose the companion. **Focus other view**, **Swap sides** and **Close side-by-side** manage the pair.
+- **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** arrange it.
+- **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** apply in the matching orientation. **Toggle focus mode** gives the active view the screen or restores the pair. See *Side-by-side views*.
 - The W r O S tiles switch views: **Write** (`Super+1`) returns to the manuscript, **read** (`Super+2`) shows works and editions, **Outline** (`Super+3`) opens your personal outline, and **Study** (`Super+4`) opens cards. You can also use **Find anything**.
 - In read, press `F` to edit the active filter. An empty filter shows all works. Use `Page Up` and `Page Down` when the list spans several pages.
 - **Study** opens cards made in Outline notes. Press Enter to reveal an answer, then choose a grade from 0 to 5. Press F for a tag or saved search. The S tile takes its theme colour when cards are due, and the upper bottom bar shows how many are left today. When updating from rc35, Study keeps your review history and uses it to work out new due dates.

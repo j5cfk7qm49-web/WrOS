@@ -787,6 +787,8 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
     let graphical = display::graphical(terminal) || session::composited();
     let mut splash = splash::Splash::new(graphical, app.deck.state.low_power);
     let mut early_input = None;
+    #[cfg(target_os = "linux")]
+    let mut desk = display::desk::Desk::new(terminal, app);
 
     #[cfg(target_os = "linux")]
     let mut events = display::start_input(terminal)?;
@@ -967,20 +969,31 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         let mut animating = false;
         let mut splash_wait = None;
         #[cfg(target_os = "linux")]
+        if splash.is_none() {
+            desk.tick(terminal, app);
+        }
+        #[cfg(target_os = "linux")]
         let pictures = display::frame_pictures(terminal);
-        if let Err(e) = draw_frame(terminal, |f| {
-            splash_wait = splash
-                .as_mut()
-                .and_then(|splash| splash.draw(f, Instant::now()));
-            if splash_wait.is_none() {
-                #[cfg(target_os = "linux")]
-                let mut layer = pictures.as_ref().map(|layer| layer.borrow_mut());
-                #[cfg(target_os = "linux")]
-                let layer = layer.as_deref_mut();
-                #[cfg(not(target_os = "linux"))]
-                let layer = None;
-                animating = ui::draw_with_pictures(f, app, Some((&mut motion, graphical)), layer);
-            }
+        #[cfg(target_os = "linux")]
+        let pair_draw = desk.draw(terminal, app);
+        #[cfg(not(target_os = "linux"))]
+        let pair_draw = None;
+        if let Err(e) = pair_draw.unwrap_or_else(|| {
+            draw_frame(terminal, |f| {
+                splash_wait = splash
+                    .as_mut()
+                    .and_then(|splash| splash.draw(f, Instant::now()));
+                if splash_wait.is_none() {
+                    #[cfg(target_os = "linux")]
+                    let mut layer = pictures.as_ref().map(|layer| layer.borrow_mut());
+                    #[cfg(target_os = "linux")]
+                    let layer = layer.as_deref_mut();
+                    #[cfg(not(target_os = "linux"))]
+                    let layer = None;
+                    animating =
+                        ui::draw_with_pictures(f, app, Some((&mut motion, graphical)), layer);
+                }
+            })
         }) {
             save_or_rescue(app);
             return Err(e.into());
@@ -1012,7 +1025,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
 
         let tick = if let Some(wait) = splash_wait {
             wait
-        } else if app::read::epub_picture_pending(app) {
+        } else if app::read::epub_picture_pending(app) || app.pair.pending {
             FAST_TICK
         } else if app.deck.state.low_power && !spectrum && app.reading.is_none() {
             Duration::from_secs(1)
@@ -1056,6 +1069,10 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
                 }
                 return Ok(());
             }
+        };
+        #[cfg(target_os = "linux")]
+        let Some(ev) = desk.input(terminal, app, ev) else {
+            continue;
         };
         if splash_wait.is_some() {
             if splash::dismisses(&ev) {
@@ -1325,6 +1342,21 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         return false;
     }
     if matches!(app.overlay, Overlay::None) {
+        if app.pair.mode != app::pair::Mode::Solo
+            && !app.pair_modal()
+            && k.modifiers == KeyModifiers::CONTROL
+            && k.code == KeyCode::Char('d')
+        {
+            app.toggle_focus_mode();
+            return false;
+        }
+        if app.pair.saved.is_some()
+            && !app.pair_modal()
+            && let Some(command) = app::pair::Command::from_key(k)
+        {
+            app.pair_command(command);
+            return false;
+        }
         let chord = match k.code {
             KeyCode::F(n @ 10..=12) if k.modifiers.is_empty() => Some(format!("F{n}")),
             KeyCode::Char(c)

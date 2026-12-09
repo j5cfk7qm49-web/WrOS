@@ -46,6 +46,7 @@ pub(crate) mod lexicon;
 pub(crate) mod milestones;
 pub(crate) mod outline;
 pub(crate) mod overlays;
+pub(crate) mod pair;
 pub(crate) mod pins;
 pub(crate) mod productivity;
 pub(crate) mod project_names;
@@ -218,6 +219,7 @@ pub struct App {
     pub workflow: workflow::Workflow,
     pub views: documents::Views,
     pub desk_view: outline::DeskView,
+    pub pair: pair::State,
     pub commonplace: outline::CommonplaceDesk,
     pub project: Project,
     pub visible: Vec<usize>,
@@ -1100,6 +1102,7 @@ impl App {
             workflow,
             views,
             desk_view: outline::DeskView::default(),
+            pair: Default::default(),
             commonplace: outline::CommonplaceDesk::default(),
             project,
             visible,
@@ -2604,7 +2607,6 @@ impl App {
                     | Action::Corkboard
                     | Action::NextTk
                     | Action::NextDraft
-                    | Action::FocusMode
                     | Action::ToggleOutline
                     | Action::TogglePins
                     | Action::ToggleSecondary
@@ -2613,6 +2615,12 @@ impl App {
                     | Action::EditSecondary(_)
                     | Action::Beside(_)
             )
+        {
+            return Some("Switch to Write to use this project command.");
+        }
+        if matches!(action, Action::FocusMode)
+            && self.desk_view != outline::DeskView::Write
+            && self.pair.mode == pair::Mode::Solo
         {
             return Some("Switch to Write to use this project command.");
         }
@@ -2651,6 +2659,7 @@ impl App {
         self.overlay = Overlay::None;
         match action {
             Action::OutlineBeside => self.toggle_outline_beside(),
+            Action::DeskPair(command) => self.pair_command(command),
             Action::SwitchDeskView(view) => self.switch_desk_view(view),
             Action::OpenWidget(kind) => self.open_widget(kind),
             Action::NewScene | Action::NewChapter | Action::NewPart | Action::NewFolder => {
@@ -6401,6 +6410,10 @@ impl App {
 
     /// Ctrl-D: show just the prose and any urgent warnings, or return to the desk.
     pub fn toggle_focus_mode(&mut self) {
+        if self.pair.available && self.pair.mode != pair::Mode::Solo {
+            self.pair_command(pair::Command::Focus);
+            return;
+        }
         if self.focus_mode {
             self.focus_mode = false;
             self.msg = "focus mode off".into();

@@ -179,8 +179,19 @@ impl App {
                     "",
                     Action::OutlineBeside,
                 )];
+                rows.extend(
+                    self.pair
+                        .choices(self.desk_view)
+                        .into_iter()
+                        .map(|command| {
+                            let (name, keys) = command.text();
+                            BarRow::new(name, keys, Action::DeskPair(command))
+                        }),
+                );
                 if self.desk_view == DeskView::Write {
-                    if writing || self.focus_mode {
+                    if self.pair.mode == crate::app::pair::Mode::Solo
+                        && (writing || self.focus_mode)
+                    {
                         rows.push(BarRow::new(
                             if self.focus_mode {
                                 "Leave focus mode"

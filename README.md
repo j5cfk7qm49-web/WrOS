@@ -19,6 +19,8 @@ a USB stick, or the `WrOS` folder in Google Drive. The copy lives in Commonplace
 under a readable author and title. Open it in read to use Contents, book search,
 and bookmarks. The graphical desk shows pictures, and the text console
 shows captions and descriptions. WrOS remembers your place on this laptop.
+On the graphical desk, the View menu pairs any two of Write, read, Outline
+and Study. Use Ctrl-D to expand one view and restore the pair.
 
 ## Startup and recovery
 

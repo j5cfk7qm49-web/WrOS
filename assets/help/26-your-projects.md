@@ -66,6 +66,8 @@ The draft itself is never changed. When you import from the shelf, the new proje
 Use the **read** tile or Super+2 to find the editions and EPUB attachments
 kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. See
 *Read an EPUB* for filing, edition details and the copy from Google Drive.
+Use View to pair two views on the graphical desk. Each project remembers
+its own arrangement on this laptop. See *Side-by-side views*.
 
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off.
 

@@ -67,6 +67,8 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${encryptedDisk.pythonPreamble}
+    import json
+    import shlex
     import subprocess
     import tempfile
 
@@ -91,6 +93,62 @@ pkgs.testers.runNixOSTest {
                 return
             time.sleep(0.3)
         raise AssertionError(f"screen did not show {pattern!r}:\n{text}")
+
+    def sway(arguments):
+        command = "SWAYSOCK=$(echo /run/user/1000/sway-ipc.*.sock) swaymsg " + arguments
+        return reader.succeed("su -s /bin/sh writer -c " + shlex.quote(command))
+
+    def find_action(action):
+        reader.send_key("ctrl-k")
+        time.sleep(0.25)
+        reader.send_chars(action)
+        time.sleep(0.25)
+        reader.send_key("ret")
+
+    def siblings(node):
+        children = node.get("nodes", [])
+        ids = {"wros.grimoire", "wros.grimoire.companion"}
+        if {child.get("app_id") for child in children} == ids:
+            primary, companion = children
+            if primary["app_id"] != "wros.grimoire":
+                return None
+            assert primary["pid"] == companion["pid"]
+            return node, primary, companion
+        for child in children:
+            found = siblings(child)
+            if found is not None:
+                return found
+        return None
+
+    def wait_pair(layout, ratio=None, focus=None, fullscreen=False):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            tree = json.loads(sway("-t get_tree"))
+            pair = siblings(tree)
+            if pair is not None:
+                parent, first, second = pair
+                a, b = first["rect"], second["rect"]
+                focused = first if focus == 0 else second
+                if (focus is None or focused["focused"]) and parent["layout"] == layout:
+                    if fullscreen and focused["fullscreen_mode"] != 0:
+                        return pair
+                    if not fullscreen and first["fullscreen_mode"] == second["fullscreen_mode"] == 0:
+                        coord, extent = ("x", "width") if layout == "splith" else ("y", "height")
+                        if a[coord] + a[extent] == b[coord]:
+                            if ratio is None or abs(a[extent] / (a[extent] + b[extent]) - ratio) < .015:
+                                assert min(a["width"], b["width"]) >= 34 * 8
+                                assert min(a["height"], b["height"]) >= 10 * 16
+                                return pair
+            time.sleep(.2)
+        raise AssertionError(f"no {layout} siblings at {ratio} focus={focus}: {tree}")
+
+    def wait_solo():
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if "wros.grimoire.companion" not in sway("-t get_tree"):
+                return
+            time.sleep(.2)
+        raise AssertionError("companion stayed mapped")
 
     with subtest("Import a local illustrated EPUB from removable USB in sway"):
         disk = build_encrypted_disk(
@@ -129,6 +187,66 @@ pkgs.testers.runNixOSTest {
         wait_ocr("the waterline")
         wait_picture()
         reader.screenshot("epub-inline-picture")
+
+    with subtest("Pair the book with Write, resize and swap the two views"):
+        find_action("Pair with Write")
+        _, first, _ = wait_pair("splith", .50, focus=0)
+        wait_picture()
+        reader.screenshot("epub-two-panes")
+        reader.send_key("ctrl-alt-right")
+        _, first, _ = wait_pair("splith", .55)
+        reader.send_key("ctrl-alt-down")
+        wait_pair("splith", .55)
+        rect = first["rect"]
+        x = rect["x"] + rect["width"] - 4
+        y = rect["y"] + rect["height"] // 2
+        cursor = "seat seat0 cursor"
+        sway(shlex.quote(f"{cursor} set {x} {y}; {cursor} press button1"))
+        sway(shlex.quote(f"{cursor} set {x - 85} {y}"))
+        sway(shlex.quote(f"{cursor} release button1"))
+        wait_pair("splith", .55 - 89 / (rect["width"] / .55))
+        find_action("Split top-bottom")
+        wait_pair("splitv")
+        find_action("Set split to 60:40")
+        wait_pair("splitv", .60, focus=0)
+        reader.send_key("ctrl-alt-s")
+        wait_pair("splitv", .60, focus=1)
+        reader.screenshot("epub-top-bottom")
+        reader.send_key("ctrl-d")
+        wait_pair("splitv", focus=1, fullscreen=True)
+        reader.send_key("ctrl-d")
+        wait_pair("splitv", .60, focus=1)
+
+    with subtest("Keep the draft and both sides covered through lock and unlock"):
+        reader.send_key("ctrl-alt-tab")
+        wait_pair("splitv", .60, focus=0)
+        find_action("Scene One")
+        reader.send_chars("Paired draft remains editable.")
+        reader.wait_until_succeeds("grep -rF 'Paired draft remains editable.' /home/writer/Documents/Grimoire/manuscript")
+        find_action("lock")
+        reader.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=20)
+        reader.screenshot("epub-pair-locked")
+        reader.send_chars("DO_NOT_WRITE_WHILE_LOCKED_wrongpass\n")
+        time.sleep(3)
+        reader.fail("grep -rF 'DO_NOT_WRITE_WHILE_LOCKED' /home/writer/Documents")
+        reader.send_chars("writer-secret-password\n")
+        reader.wait_until_fails("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=30)
+        wait_pair("splitv", .60, focus=0)
+
+    with subtest("Remember the arrangement independently for each project"):
+        find_action("New project")
+        wait_ocr("New project")
+        reader.send_chars("Tidal Field Notes")
+        reader.send_key("ret")
+        reader.wait_until_succeeds("test -f '/home/writer/Documents/Tidal Field Notes/.grimoire/novel.toml' || test -d '/home/writer/Documents/Tidal Field Notes/manuscript'")
+        wait_solo()
+        find_action("Grimoire")
+        wait_pair("splitv", .60, focus=0)
+        reader.send_key("meta_l-2")
+        wait_pair("splitv", .60, focus=1)
+        wait_ocr("the waterline")
+        find_action("Close side-by-side")
+        wait_solo()
 
     with subtest("Fit the fixed picture page and retain the text alternative on a console"):
         reader.send_chars("]")

@@ -35,7 +35,8 @@ use commands::Command;
 
 const PAGE_SIZE: u16 = 32;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DeskView {
     #[default]
     Write,
@@ -805,6 +806,16 @@ impl App {
 
     fn open_outline_beside(&mut self) -> anyhow::Result<()> {
         self.commonplace.select_side(false);
+        self.prepare_project_outline()?;
+        self.desk_view = DeskView::Write;
+        self.commonplace.side_visible = true;
+        self.commonplace.select_side(true);
+        self.focus_mode = false;
+        self.msg.clear();
+        Ok(())
+    }
+
+    fn prepare_project_outline(&mut self) -> anyhow::Result<()> {
         let date = Local::now().date_naive();
         self.commonplace.open_today(date)?;
         let store = self
@@ -847,15 +858,17 @@ impl App {
                 details_scroll: 0,
             });
         }
-        self.desk_view = DeskView::Write;
-        self.commonplace.side_visible = true;
-        self.commonplace.select_side(true);
-        self.focus_mode = false;
-        self.msg.clear();
         Ok(())
     }
 
     pub fn switch_desk_view(&mut self, view: DeskView) {
+        if self.pair.mode != super::pair::Mode::Solo && self.pair_modal() {
+            return;
+        }
+        if self.pair.switch(self.desk_view, view) {
+            self.activate_paired_view(view);
+            return;
+        }
         self.commonplace.select_side(false);
         if view == self.desk_view {
             return;
@@ -893,6 +906,84 @@ impl App {
         if let Some(notice) = reader_notice {
             self.msg = notice;
         }
+    }
+
+    pub(crate) fn prepare_paired_view(&mut self, view: DeskView) -> anyhow::Result<()> {
+        self.commonplace.select_side(false);
+        match view {
+            DeskView::Read => {
+                self.commonplace.refresh_read()?;
+            }
+            DeskView::Outline if !self.pair.outline_ready => {
+                if self
+                    .commonplace
+                    .outline
+                    .as_ref()
+                    .is_none_or(|outline| outline.draft.is_none())
+                {
+                    self.prepare_project_outline()?;
+                    self.commonplace.outline = self.commonplace.other_outline.take();
+                }
+                self.pair.outline_ready = true;
+            }
+            DeskView::Study => {
+                self.commonplace.refresh_study()?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn activate_paired_view(&mut self, view: DeskView) {
+        if self.desk_view != view {
+            self.tree_drag = None;
+            self.desk_view = view;
+        }
+    }
+
+    pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
+        use super::pair::Command;
+        if let Command::PairWith(other) = command {
+            if !self.pair.available
+                && [self.desk_view, other].contains(&DeskView::Write)
+                && [self.desk_view, other].contains(&DeskView::Outline)
+            {
+                self.switch_desk_view(DeskView::Write);
+                if !self.commonplace.side_visible {
+                    self.toggle_outline_beside();
+                }
+                if let Some(message) = self.pair.command(command, self.desk_view) {
+                    self.msg = message.into();
+                }
+                return;
+            }
+            let prepared = if self.pair.available && self.desk_view == DeskView::Outline {
+                self.prepare_paired_view(DeskView::Outline)
+            } else {
+                Ok(())
+            };
+            if self.pair.available
+                && let Err(error) = prepared.and_then(|()| self.prepare_paired_view(other))
+            {
+                self.msg = format!("Could not open {} · {error}", other.label());
+                return;
+            }
+        }
+        if let Some(message) = self.pair.command(command, self.desk_view) {
+            self.msg = message.into();
+        }
+        if self.pair.mode != super::pair::Mode::Solo {
+            self.focus_mode = false;
+        }
+    }
+
+    pub(crate) fn pair_modal(&self) -> bool {
+        self.overlay != Overlay::None
+            || match self.desk_view {
+                DeskView::Read => self.commonplace.read.has_panel(),
+                DeskView::Outline | DeskView::Study => self.has_active_desk_editor(),
+                DeskView::Write => false,
+            }
     }
 
     pub(crate) fn commonplace_store_if_present(
@@ -965,7 +1056,14 @@ impl App {
     }
 
     pub(super) fn tick_read(&mut self) {
-        let show_preview = self.desk_view == DeskView::Read && self.overlay == Overlay::None;
+        let show_preview = (self.desk_view == DeskView::Read
+            || self.pair.mode == super::pair::Mode::Pair
+                && self
+                    .pair
+                    .saved
+                    .as_ref()
+                    .is_some_and(|pair| pair.views.contains(&DeskView::Read)))
+            && self.overlay == Overlay::None;
         if let Some(store) = &mut self.commonplace.store
             && let Some(result) = self.commonplace.read.poll(store, show_preview)
         {

@@ -138,6 +138,18 @@ impl Reader {
         self.pictures.busy()
     }
 
+    pub(super) fn media_hash(&self) -> &str {
+        &self.record.hash
+    }
+
+    pub(super) fn has_panel(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    pub(super) fn retire_pictures(&mut self) {
+        self.pictures.cancel();
+    }
+
     fn contents(&self) -> Vec<ContentsRow> {
         let Some(info) = &self.info else {
             return Vec::new();

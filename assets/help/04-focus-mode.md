@@ -2,6 +2,9 @@
 
 ## Focus mode
 
+On the graphical desk, Ctrl-D in a pair gives the active view the whole
+screen. Ctrl-D again brings both views back. See *Side-by-side views*.
+
 `Ctrl-D` gives the scene the whole screen. A line at the bottom appears only for a failed save, a conflict or an imminent low-battery sleep. `Ctrl-D` again (*Leave focus mode*) brings the bars and panes back. Both are on the *View* menu and in `Ctrl-K` too.
 
 A soft chime sounds when the Pomodoro starts a break or returns to writing. Turn it off under *Settings › Writing › Editor › Pomodoro chime*.

@@ -96,6 +96,9 @@ impl Inode {
 }
 
 impl PagedBrain {
+    pub fn edition_with_epub(&self, hash: &str) -> Result<Option<EditionKey>> {
+        Ok(self.epub_owner(hash, false)?.map(|(key, _)| key))
+    }
     pub fn epub_attachments(&mut self, key: EditionKey) -> Result<Vec<EpubAttachment>> {
         let edition = self.edition(key)?.ok_or("Choose a Library edition first")?;
         edition
