@@ -321,6 +321,23 @@ pub fn parse_xhtml_chapter(
     )
 }
 
+#[cfg(test)]
+pub(super) fn normalized_bytes(
+    chapter_path: &str,
+    xhtml: &str,
+    fixed_layout: bool,
+    archive_entries: &HashSet<String>,
+) -> Result<usize, EpubError> {
+    parse_in_archive_measured(
+        chapter_path,
+        xhtml,
+        fixed_layout,
+        &|path| archive_entries.contains(path),
+        &|| Ok(()),
+    )
+    .map(|(_, bytes)| bytes)
+}
+
 pub(super) fn parse_in_archive(
     chapter_path: &str,
     xhtml: &str,
@@ -328,6 +345,17 @@ pub(super) fn parse_in_archive(
     archive_contains: &dyn Fn(&str) -> bool,
     check: &dyn Fn() -> Result<(), EpubError>,
 ) -> Result<ChapterStream, EpubError> {
+    parse_in_archive_measured(chapter_path, xhtml, fixed_layout, archive_contains, check)
+        .map(|(stream, _)| stream)
+}
+
+fn parse_in_archive_measured(
+    chapter_path: &str,
+    xhtml: &str,
+    fixed_layout: bool,
+    archive_contains: &dyn Fn(&str) -> bool,
+    check: &dyn Fn() -> Result<(), EpubError>,
+) -> Result<(ChapterStream, usize), EpubError> {
     let mut parser = BoundedXml::new(xhtml);
     let mut budget = Budget::new();
 
@@ -1155,17 +1183,20 @@ pub(super) fn parse_in_archive(
 
     let layout = classify_fixed_layout(fixed_layout, &blocks);
 
-    Ok(ChapterStream {
-        version: CHAPTER_STREAM_VERSION,
-        path: chapter_path.to_owned(),
-        layout,
-        blocks,
-        notes,
-        ids,
-        directions,
-        package_steps: None,
-        text_steps,
-    })
+    Ok((
+        ChapterStream {
+            version: CHAPTER_STREAM_VERSION,
+            path: chapter_path.to_owned(),
+            layout,
+            blocks,
+            notes,
+            ids,
+            directions,
+            package_steps: None,
+            text_steps,
+        },
+        budget.normalized_bytes,
+    ))
 }
 
 fn record_id(

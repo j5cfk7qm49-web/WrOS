@@ -4,7 +4,7 @@
 //! only the ranges recorded in that index, through the same Rust Deflate and
 //! CRC stack used by the workspace's ZIP library.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 
 use flate2::{Crc, Decompress, FlushDecompress, Status};
@@ -430,6 +430,7 @@ fn preflight_central_directory<R: Read + Seek>(
     }
 
     local_headers.sort_unstable_by_key(|(_, _, info)| info.local_offset);
+    let mut seen_folded = HashSet::with_capacity(local_headers.len());
     for (i, (normalized, raw_name, info)) in local_headers.iter().enumerate() {
         // Bound all local reads by the next entry as well as the directory.
         let boundary = local_headers
@@ -447,7 +448,9 @@ fn preflight_central_directory<R: Read + Seek>(
                 "first ZIP entry must be the stored EPUB media type".into(),
             ));
         }
-        if entries.insert(normalized.clone(), entry).is_some() {
+        // OCF 3.3 §3.1.2: full Unicode default case folding (Unicode 16.0.0 C + F).
+        let folded = crate::epub_names::fold_case(normalized);
+        if !seen_folded.insert(folded) || entries.insert(normalized.clone(), entry).is_some() {
             return Err(EpubError::Damaged(format!(
                 "duplicate archive path `{normalized}`"
             )));
