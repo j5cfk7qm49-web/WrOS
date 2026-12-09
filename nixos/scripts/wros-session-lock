@@ -248,6 +248,7 @@ def run_attempt(pidfd, child, channel, waiters):
                     select.select([pidfd], [], [], 0.01)
                     continue
                 return b'U' if unlocked and result.si_code == os.CLD_EXITED and result.si_status == 0 else b'F'
+            ready_for_sleep = False
             for event in events:
                 if event == ord('D'):
                     return b'D'
@@ -259,8 +260,7 @@ def run_attempt(pidfd, child, channel, waiters):
                         deadline = time.monotonic() + WATCHDOG
                 elif event == ord('R') and locked and readiness_request:
                     readiness_request = False
-                    if retired(child) is None and alive(pidfd):
-                        waiters.send(b'L', b'S')
+                    ready_for_sleep = True
                 elif event == ord('B') and locked:
                     locked = False
                     unlocking = True
@@ -271,6 +271,8 @@ def run_attempt(pidfd, child, channel, waiters):
                     unlocked = True
                 else:
                     return b'F'
+            if ready_for_sleep and locked and retired(child) is None and alive(pidfd):
+                waiters.send(b'L', b'S')
         elif retired(child) is not None:
             # Drain the private channel before considering the exit status.
             continue
@@ -339,6 +341,38 @@ def supervise(runtime, wayland, first, ipc, pid, pidfd, listener, lease):
     return 1
 
 
+def watch_owner(done, ipc, pidfd):
+    if os.read(done, 1) != b'X':
+        _log('lock supervisor disappeared; ending the writing session')
+        terminate_compositor(ipc, pidfd)
+    return 0
+
+
+def run_owner(runtime, wayland, display, ipc, pid, pidfd, listener, lease):
+    # Only the owner holds the pipe's write end. Even a SIGKILL closes it. The
+    # separate watcher has only the original compositor handles and the read end.
+    read, done = os.pipe()
+    with os.fdopen(done, 'wb', buffering=0) as completion:
+        with os.fdopen(read, 'rb') as reader:
+            fds = (reader.fileno(), ipc.fileno(), pidfd)
+            watcher = subprocess.Popen(
+                [sys.executable, '-I', str(Path(__file__).resolve()), '--watch-owner',
+                 *(str(fd) for fd in fds)],
+                pass_fds=fds, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+        try:
+            result = supervise(runtime, wayland, display, ipc, pid, pidfd, listener, lease)
+            completion.write(b'X')
+            return result
+        finally:
+            completion.close()
+            try:
+                watcher.wait(timeout=REAP)
+            except subprocess.TimeoutExpired:
+                pass
+
+
 def run_lock(suspend_wait=None):
     if os.geteuid() == 0 or is_live_session():
         return 1
@@ -398,7 +432,7 @@ def join_or_start(rendezvous, lease, display, ipc, pidfd, pid, wayland, suspend)
         listener.listen(32)
         if not suspend:
             try:
-                return supervise(wayland.parent, wayland, display, ipc, pid, pidfd, listener, lease)
+                return run_owner(wayland.parent, wayland, display, ipc, pid, pidfd, listener, lease)
             finally:
                 rendezvous.unlink(missing_ok=True)
         # A suspend-first caller leaves a foreground owner in this logind session.
@@ -415,6 +449,10 @@ def join_or_start(rendezvous, lease, display, ipc, pidfd, pid, wayland, suspend)
 
 def main(args):
     try:
+        if len(args) == 4 and args[0] == '--watch-owner' and os.geteuid() != 0:
+            done, ipc_fd, pidfd = map(int, args[1:4])
+            with socket.socket(fileno=ipc_fd) as ipc:
+                return watch_owner(done, ipc, pidfd)
         if len(args) == 9 and args[0] == '--owner' and os.geteuid() != 0:
             listener_fd, lease, display_fd, ipc_fd, pidfd, pid = map(int, args[1:7])
             wayland, rendezvous = map(Path, args[7:9])
@@ -422,7 +460,7 @@ def main(args):
                   socket.socket(fileno=display_fd) as display,
                   socket.socket(fileno=ipc_fd) as ipc):
                 try:
-                    return supervise(wayland.parent, wayland, display, ipc, pid, pidfd, listener, lease)
+                    return run_owner(wayland.parent, wayland, display, ipc, pid, pidfd, listener, lease)
                 finally:
                     rendezvous.unlink(missing_ok=True)
         if not args:

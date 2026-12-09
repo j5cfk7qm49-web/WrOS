@@ -149,7 +149,7 @@ pkgs.testers.runNixOSTest {
         run_in_sway(machine, "swaymsg 'seat seat0 cursor set 100 8; seat seat0 cursor press button1; seat seat0 cursor release button1'")
 
     def scanout(machine, path, head=None):
-        suffix = "" if head is None else f" wros-display {head}"
+        suffix = f" wros-display {head or 0}" if TWO_OUTPUTS else ""
         machine.send_monitor_command(f"screendump {path}{suffix}")
         return path
 
@@ -304,25 +304,78 @@ pkgs.testers.runNixOSTest {
             pw_ocr = ocr(frame, f"{10 * cell_w}x{cell_h}+{field_x + cell_w}+{field_y}", 7, scale)
             print(f"password label OCR (informational): {pw_ocr!r}")
 
-    def check_cover(machine, head=None):
-        with tempfile.TemporaryDirectory() as tmp:
-            frame = scanout(machine, Path(tmp) / "cover.ppm", head)
+    def covered_frame(frame, scale):
+        with frame.open("rb") as ppm:
+            assert ppm.readline() == b"P6\n"
+            width, height = map(int, ppm.readline().split())
+            assert ppm.readline() == b"255\n"
+            pixels = bytearray(ppm.read())
+        assert len(pixels) == width * height * 3
+        stride = width * 3
+        # click_through_lock parks the cursor at (100, 8). Mask its small bounding box.
+        for y in range(40):
+            start = y * stride + 96 * 3
+            pixels[start:start + 48 * 3] = bytes(48 * 3)
+        if not any(pixels):
+            return True
+
+        cell_w, cell_h = 8 * scale, 16 * scale
+        cols, rows = width // cell_w, height // cell_h
+        logo_cols, header_rows = logo_size(cols, rows)
+        header_cols = logo_cols + 43 if cols >= logo_cols + 43 and header_rows >= 9 else logo_cols
+        header_x = (cols - header_cols) // 2
+        field_cols = min(cols - 2, 48)
+        field_x = (cols - field_cols) // 2
+
+        # Check every pixel of the rendered frame. The default theme provides the
+        # ink colours and the remaining raster is black outside the lock widgets.
+        ink = {(0, 0, 0), (255, 255, 255), (108, 108, 122), (222, 220, 212),
+               (70, 70, 84), (214, 173, 96), (75, 63, 44)}
+        if not set(zip(pixels[::3], pixels[1::3], pixels[2::3])) <= ink:
+            return False
+        for y in range(height):
+            row = pixels[y * stride:(y + 1) * stride]
+            cell_y = y // cell_h
+            if cell_y < header_rows:
+                regions = [(header_x, header_x + header_cols)]
+            elif cell_y == header_rows or rows - 3 <= cell_y < rows:
+                regions = [(0, cols)]
+            elif cell_y < rows:
+                regions = [(0, 1), (cols - 1, cols)]
+                if header_rows + 4 <= cell_y < header_rows + 7 or header_rows + 8 <= cell_y < header_rows + 11:
+                    regions.insert(1, (field_x, field_x + field_cols))
+            else:
+                regions = []
+            end = 0
+            for left, right in regions:
+                if any(row[end:left * cell_w * 3]):
+                    return False
+                end = right * cell_w * 3
+            if any(row[end:]):
+                return False
+
+        def cell_has_ink(x, y):
+            start = y * cell_h * stride + x * cell_w * 3
+            return any(any(pixels[i:i + cell_w * 3]) for i in range(start, start + cell_h * stride, stride))
+
+        # A cropped lock can have the right colours and title. Require the lock
+        # panel border at both sides and across the bottom of the scanout too.
+        return (all(cell_has_ink(x, rows - 1) for x in range(cols))
+                and all(cell_has_ink(x, y) for x in (0, cols - 1) for y in range(header_rows, rows))
+                and all(matches_glyph(frame, (2 + col) * cell_w, header_rows * cell_h, scale, glyph)
+                        for col, (_, glyph) in enumerate(TITLE_GLYPHS)))
+
+    def check_cover(machine, head=None, frame=None, scale=None):
+        if frame is None:
             scale = output_scale(machine, head)
-            cell_w, cell_h = 8 * scale, 16 * scale
-            cols, rows = lock_grid(frame, cell_w, cell_h)
-            _, header_rows = logo_size(cols, rows)
-            if matches_glyph(frame, 2 * cell_w, header_rows * cell_h, scale, W_GLYPH):
-                return
-            # click_through_lock leaves the pointer at (100, 8), so skip the columns it covers.
-            corner = rgb(frame, "96x96+0+0") + rgb(frame, "128x96+128+0")
-            if not all(corner[i:i + 3] == corner[:3] for i in range(0, len(corner), 3)):
-                subprocess.run([
-                    "magick", str(frame), str(machine.out_dir / f"wayland-lock-fail-cover-{head or 0}.png"),
-                ], check=False)
-                raise AssertionError(
-                    f"desk visible without the lock on scanout {head or 0}, "
-                    f"{cols}x{rows} cells at scale {scale}, title at ({2 * cell_w}, {header_rows * cell_h})"
-                )
+            with tempfile.TemporaryDirectory() as tmp:
+                check_cover(machine, head, scanout(machine, Path(tmp) / "cover.ppm", head), scale)
+            return
+        if not covered_frame(frame, scale):
+            subprocess.run([
+                "magick", str(frame), str(machine.out_dir / f"wayland-lock-fail-cover-{head or 0}.png"),
+            ], check=False)
+            raise AssertionError(f"scanout {head or 0} is neither fully blank nor covered by the lock form")
 
     def probe_logind_cycle(machine, pid, fail, submit_during_sleep=True):
         # Keep the real ExecStartPre and substitute only the sleep payload. This
@@ -330,10 +383,14 @@ pkgs.testers.runNixOSTest {
         override_dir = "/run/systemd/system/systemd-suspend.service.d"
         override = f"{override_dir}/99-test-cycle.conf"
         marker = "/run/wros-tested-sleep"
-        payload = f"touch {marker}; sleep 3; exit {int(fail)}"
+        release = "/run/wros-release-tested-sleep"
+        payload = (f'touch {marker}; timeout 20 /bin/sh -c "until test -f {release}; do sleep 0.1; done"'
+                   f" || exit 125; exit {int(fail)}")
         config = f"[Service]\nExecStart=\nExecStart=/bin/sh -c '{payload}'\n"
+        preparing = ("busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
+                     "org.freedesktop.login1.Manager PreparingForSleep")
         machine.succeed(
-            f"rm -f {marker}; mkdir -p {override_dir}; "
+            f"rm -f {marker} {release}; mkdir -p {override_dir}; "
             f"printf %s {shlex.quote(config)} > {override}; systemctl daemon-reload"
         )
         try:
@@ -341,16 +398,29 @@ pkgs.testers.runNixOSTest {
             machine.succeed("systemctl suspend")
             machine.wait_until_succeeds(f"test -f {marker}", timeout=15)
             if submit_during_sleep:
+                cursor = machine.succeed(
+                    "journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'"
+                ).strip()
+                assert cursor, "could not mark the journal before Enter"
+                assert machine.succeed(preparing).strip() == "b true"
                 machine.send_key("ret")
+                assert machine.succeed(preparing).strip() == "b true"
+            machine.succeed(f"touch {release}")
             machine.wait_until_succeeds(
-                "busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
-                "org.freedesktop.login1.Manager PreparingForSleep | grep -Fx 'b false' >/dev/null",
-                timeout=15,
+                f"{preparing} | grep -Fx 'b false' >/dev/null", timeout=15,
             )
+            if submit_during_sleep:
+                lines = machine.succeed(
+                    f"journalctl --sync && journalctl -b -o cat _PID={pid} --after-cursor={shlex.quote(cursor)}"
+                )
+                assert "checking password" not in lines, f"Enter during sleep started PAM: {lines}"
             assert machine.succeed(LOCKER + " -o").strip() == pid
             check_cover(machine)
         finally:
-            machine.succeed(f"rm -f {override}; systemctl daemon-reload; systemctl reset-failed systemd-suspend.service || true")
+            machine.succeed(
+                f"touch {release}; rm -f {override}; systemctl daemon-reload; "
+                "systemctl reset-failed systemd-suspend.service || true"
+            )
 
     def start_manual_lock(machine):
         pid = machine.succeed("pgrep -u writer -x grimoire").strip()
@@ -475,6 +545,7 @@ pkgs.testers.runNixOSTest {
             run_in_sway(wayland, "swaymsg exec /run/current-system/sw/libexec/wros-session-lock")
             pid = wayland.wait_until_succeeds(LOCKER + " -o", timeout=15).strip()
             wait_for_form(wayland, pid)
+            click_through_lock(wayland)
             check_look(wayland, 0)
             run_in_sway(wayland, f"swaymsg 'output {second} enable'")
             check_cover(wayland, 1)
@@ -485,9 +556,15 @@ pkgs.testers.runNixOSTest {
             run_in_sway(wayland, f"swaymsg 'output {second} scale 1'")
             run_in_sway(wayland, f"swaymsg 'output {second} power off; output {second} power on'")
             check_look(wayland, 1)
-            wayland.succeed(f"kill -KILL {pid}")
-            check_cover(wayland, 0)
-            check_cover(wayland, 1)
+            scales = [output_scale(wayland, head) for head in (0, 1)]
+            with tempfile.TemporaryDirectory() as tmp:
+                started = time.monotonic()
+                wayland.succeed(f"kill -KILL {pid}")
+                frames = [scanout(wayland, Path(tmp) / f"restart-{head}.ppm", head) for head in (0, 1)]
+                elapsed = time.monotonic() - started
+                assert elapsed < 0.3, f"scanout captures took {elapsed:.3f}s, outside the locker retry gap"
+                for head, frame in enumerate(frames):
+                    check_cover(wayland, head, frame, scales[head])
             wayland.wait_until_succeeds(
                 f"replacement=$({LOCKER} -o); test -n \"$replacement\" && test \"$replacement\" != {pid}",
                 timeout=15,
@@ -600,8 +677,8 @@ pkgs.testers.runNixOSTest {
         wait_for_form(wayland, first_pid)
         wayland.send_chars("LEAKED_BEFORE_CRASH\n")
         wayland.wait_until_succeeds(f"journalctl -b _PID={first_pid} --grep 'checking password'", timeout=10)
-        wayland.succeed(f"kill -KILL {first_pid}")
         click_through_lock(wayland)
+        wayland.succeed(f"kill -KILL {first_pid}")
         check_cover(wayland)
         wayland.send_chars("LEAKED_DURING_RESTART")
         check_cover(wayland)
@@ -798,6 +875,7 @@ pkgs.testers.runNixOSTest {
         prev_pid = wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip()
         # A stopped locker is still covered. The watchdog must retire it.
         wait_for_form(wayland, prev_pid)
+        click_through_lock(wayland)
         wayland.succeed(f"kill -STOP {prev_pid}")
         check_cover(wayland)
         wait_or_dump(
@@ -825,13 +903,36 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "wros-wayland-locker-3crash-grimoire-exit", lambda: wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30))
         wait_or_dump(wayland, "wros-wayland-locker-3crash-greeter", lambda: wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60))
 
-    with subtest("A compositor crash while locked requires fresh sign-in"):
+    def sign_in_again(machine):
         time.sleep(2)
-        wayland.send_chars("writer\n")
+        machine.send_chars("writer\n")
         time.sleep(0.5)
-        wayland.send_chars("writer-secret-password\n")
-        wayland.wait_until_succeeds("pgrep -u writer -x grimoire && test -f /run/user/1000/wros-session-ready", timeout=60)
+        machine.send_chars("writer-secret-password\n")
+        machine.wait_until_succeeds("pgrep -u writer -x grimoire && test -f /run/user/1000/wros-session-ready", timeout=60)
         time.sleep(2)
+
+    with subtest("Killing the lock supervisor keeps the desk covered and returns to sign-in"):
+        sign_in_again(wayland)
+        pid = start_manual_lock(wayland)
+        wait_for_form(wayland, pid)
+        click_through_lock(wayland)
+        owner = wayland.succeed(f"awk '$1 == \"PPid:\" {{print $2}}' /proc/{pid}/status").strip()
+        watcher = wayland.succeed(f"pgrep -P {owner} -f 'wros-session-lock --watch-owner'").strip()
+        # Hold only the recovery process so we can sample the compositor after
+        # the owner and its locker have died, before the transition to sign-in.
+        wayland.succeed(f"kill -STOP {watcher}")
+        try:
+            wayland.succeed(f"kill -KILL {owner}")
+            wayland.wait_until_fails(LOCKER, timeout=10)
+            check_cover(wayland)
+        finally:
+            wayland.succeed(f"kill -CONT {watcher}")
+        wayland.wait_until_fails("pgrep -u writer -x sway", timeout=15)
+        wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=20)
+        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+
+    with subtest("A compositor crash while locked requires fresh sign-in"):
+        sign_in_again(wayland)
         pid = start_manual_lock(wayland)
         wait_for_form(wayland, pid)
         wayland.succeed("pkill -KILL -u writer -x sway")

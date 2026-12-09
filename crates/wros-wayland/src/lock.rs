@@ -34,6 +34,7 @@ use xkbcommon::xkb::keysyms;
 mod tests;
 
 const OUTPUT_PIXEL_BUDGET: u64 = 24_000_000;
+const BUFFER_RELEASE_WAIT: Duration = Duration::from_secs(1);
 
 /// Input is delivered synchronously from the focused lock surface, never as queued text.
 pub trait LockInput {
@@ -94,6 +95,10 @@ struct LockSurface {
 }
 
 impl LockSurface {
+    fn logical_size(&self) -> Option<PixelSize> {
+        self.pending.map(|pending| pending.logical).or(self.logical)
+    }
+
     fn destroy(self) {
         self.role.destroy();
         self.surface.destroy();
@@ -124,6 +129,7 @@ struct State<I> {
     held_edit: Option<HeldEdit>,
     input: I,
     accepting_input: bool,
+    input_sync: Option<u64>,
     phase: Phase,
     next_pool: u64,
     completed_sync: u64,
@@ -195,9 +201,13 @@ impl<I: LockInput + 'static> State<I> {
 
     fn accepts_keys(&self) -> bool {
         self.phase == Phase::Locked
-            && self.accepting_input
+            && self.input_ready()
             && self.group.is_some()
             && self.focused_form()
+    }
+
+    fn input_ready(&self) -> bool {
+        self.accepting_input && self.input_sync.is_none()
     }
 
     fn repeat_edit(&mut self, now: Instant) {
@@ -228,6 +238,7 @@ pub struct LockPresenter<I: LockInput + 'static> {
     connection: Connection,
     queue: EventQueue<State<I>>,
     state: State<I>,
+    release_deadline: Option<Instant>,
 }
 
 impl<I: LockInput + 'static> LockPresenter<I> {
@@ -249,6 +260,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             held_edit: None,
             input,
             accepting_input: false,
+            input_sync: None,
             phase: Phase::Pending,
             next_pool: 0,
             completed_sync: 0,
@@ -257,6 +269,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             connection,
             queue,
             state,
+            release_deadline: None,
         })
     }
 
@@ -280,11 +293,24 @@ impl<I: LockInput + 'static> LockPresenter<I> {
         self.state.accepting_input = accepting;
     }
 
+    pub fn block_input_until_sync(&mut self, serial: u64) {
+        self.state.input_sync = Some(serial);
+    }
+
+    pub fn input_ready(&self) -> bool {
+        self.state.input_ready()
+    }
+
     pub fn repeat_timeout(&self) -> Option<Duration> {
         self.state
             .held_edit
             .as_ref()
             .map(|held| held.next.saturating_duration_since(Instant::now()))
+    }
+
+    pub fn paint_timeout(&self) -> Option<Duration> {
+        self.release_deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
     pub fn repeat_edit(&mut self) {
@@ -326,6 +352,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
         let mut painted = 0;
         let mut unsupported = 0;
         let mut unsupported_focus = None;
+        let mut awaiting_release = false;
         let mut pixels = self
             .state
             .outputs
@@ -333,26 +360,41 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             .filter_map(|output| output.surface.as_ref()?.pool.as_ref())
             .map(|pool| pixels_in(pool.size))
             .sum::<u64>();
+        // Drop stale allocations before painting so waiting outputs can use the freed
+        // budget regardless of iteration order. The compositor still owns the cover.
+        for output in self.state.outputs.values_mut() {
+            if let Some(surface) = &mut output.surface
+                && !surface.committed
+                && let (Some(logical), Some(pool)) = (surface.logical_size(), surface.pool.as_ref())
+            {
+                let previous = pixels_in(pool.size);
+                if fitting_size(
+                    logical,
+                    output.scale,
+                    OUTPUT_PIXEL_BUDGET - (pixels - previous),
+                )
+                .is_none()
+                    && let Some(pool) = surface.pool.take()
+                {
+                    pool.destroy();
+                    surface.terminal = None;
+                    surface.ring = BufferRing::new();
+                    pixels -= previous;
+                }
+            }
+        }
         for (&name, output) in &mut self.state.outputs {
             let Some(surface) = &mut output.surface else {
                 continue;
             };
-            let Some(logical) = surface
-                .pending
-                .map(|pending| pending.logical)
-                .or(surface.logical)
-            else {
+            let Some(logical) = surface.logical_size() else {
                 continue;
             };
             // Reserve the frames already in use. A new output can use scale 1 or
             // wait behind the compositor's cover without displacing those forms.
             let previous = surface.pool.as_ref().map_or(0, |pool| pixels_in(pool.size));
             let available = OUTPUT_PIXEL_BUDGET - (pixels - previous);
-            let Some((physical, scale)) = [output.scale, 1].into_iter().find_map(|scale| {
-                physical_size(logical, scale)
-                    .filter(|&size| pixels_in(size) <= available)
-                    .map(|size| (size, scale))
-            }) else {
+            let Some((physical, scale)) = fitting_size(logical, output.scale, available) else {
                 unsupported += 1;
                 if self.state.phase == Phase::Locked && self.state.focus == Some(name) {
                     unsupported_focus = Some(name);
@@ -386,11 +428,12 @@ impl<I: LockInput + 'static> LockPresenter<I> {
                 surface.terminal = Some(terminal);
                 surface.ring = BufferRing::new();
             }
-            let (Some(pool), Some(terminal), Some(index)) = (
-                surface.pool.as_mut(),
-                surface.terminal.as_mut(),
-                surface.ring.acquire(),
-            ) else {
+            let (Some(pool), Some(terminal)) = (surface.pool.as_mut(), surface.terminal.as_mut())
+            else {
+                continue;
+            };
+            let Some(index) = surface.ring.acquire() else {
+                awaiting_release = true;
                 continue;
             };
             terminal
@@ -421,6 +464,15 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             if !self.state.outputs.iter().any(|(&other, output)| {
                 other != name && output.surface.as_ref().is_some_and(|form| form.committed)
             }) {
+                if awaiting_release {
+                    let now = Instant::now();
+                    let deadline = self
+                        .release_deadline
+                        .get_or_insert(now + BUFFER_RELEASE_WAIT);
+                    if now < *deadline {
+                        return Ok(painted);
+                    }
+                }
                 return Err(io::Error::other("no lock output fits the rendering budget"));
             }
             // Sway refocuses a mapped form when the old role is destroyed. A fresh
@@ -439,6 +491,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
         } else if unsupported != 0 && unsupported == self.state.outputs.len() {
             return Err(io::Error::other("no lock output fits the rendering budget"));
         }
+        self.release_deadline = None;
         Ok(painted)
     }
 
@@ -453,7 +506,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
     }
 
     pub fn can_unlock(&self) -> bool {
-        self.state.phase == Phase::Locked && self.state.accepting_input && self.state.focused_form()
+        self.state.phase == Phase::Locked && self.input_ready() && self.state.focused_form()
     }
 
     /// The caller must have a current PAM success. The compositor acknowledgement, focused
@@ -491,6 +544,14 @@ impl<I: LockInput + 'static> AsFd for LockPresenter<I> {
 
 fn pixels_in(size: PixelSize) -> u64 {
     u64::from(size.width) * u64::from(size.height)
+}
+
+fn fitting_size(logical: PixelSize, scale: u32, available: u64) -> Option<(PixelSize, u32)> {
+    [scale, 1].into_iter().find_map(|scale| {
+        physical_size(logical, scale)
+            .filter(|&size| pixels_in(size) <= available)
+            .map(|size| (size, scale))
+    })
 }
 
 fn physical_size(logical: PixelSize, scale: u32) -> Option<PixelSize> {
@@ -703,7 +764,12 @@ impl<I: LockInput + 'static> Dispatch<wl_callback::WlCallback, Sync> for State<I
         _: &QueueHandle<Self>,
     ) {
         match sync {
-            Sync::Heartbeat(serial) => state.completed_sync = *serial,
+            Sync::Heartbeat(serial) => {
+                state.completed_sync = *serial;
+                if state.input_sync == Some(*serial) {
+                    state.input_sync = None;
+                }
+            }
             Sync::Unlock if state.phase == Phase::Unlocking => state.phase = Phase::Unlocked,
             Sync::Unlock => state.phase = Phase::Failed,
         }

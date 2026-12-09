@@ -185,7 +185,6 @@ struct Locker {
     next_heartbeat: Instant,
     suspend_query: bool,
     suspend_sync: Option<u64>,
-    resume_sync: Option<u64>,
 }
 
 fn step<T>(name: &'static str, result: io::Result<T>) -> Result<T, &'static str> {
@@ -205,7 +204,8 @@ impl Locker {
         if let Some(attempt) = &mut self.attempt {
             attempt.cancel()?;
         }
-        self.resume_sync = Some(self.sync());
+        let serial = self.sync();
+        self.presenter.block_input_until_sync(serial);
         Ok(())
     }
 
@@ -217,6 +217,7 @@ impl Locker {
     }
 
     fn dispatch(&mut self) -> io::Result<()> {
+        self.presenter.set_accepting_input(!self.logind.preparing());
         self.presenter.dispatch().inspect_err(|error| {
             if error.kind() == io::ErrorKind::BrokenPipe {
                 let _ = self.control.write_all(b"D");
@@ -284,7 +285,6 @@ impl Locker {
                     // Focus and layout can change while the logind call is in flight.
                     step("dispatch Wayland after PAM", self.dispatch())?;
                     if !self.logind.preparing()
-                        && self.resume_sync.is_none()
                         && !self.presenter.input().invalidated
                         && self.presenter.can_unlock()
                     {
@@ -309,8 +309,9 @@ impl Locker {
         }
         if self.presenter.input().submit {
             step("check sleep before PAM", self.refresh_sleep())?;
+            let input_ready = self.presenter.input_ready();
             let entry = self.presenter.input();
-            if entry.submit && !self.logind.preparing() && self.resume_sync.is_none() {
+            if entry.submit && !self.logind.preparing() && input_ready {
                 entry.submit = false;
                 entry.checking = true;
                 entry.dirty = true;
@@ -343,9 +344,6 @@ impl Locker {
 
     fn progress(&mut self) -> io::Result<()> {
         let done = self.presenter.completed_sync();
-        if self.resume_sync.is_some_and(|serial| done >= serial) {
-            self.resume_sync = None;
-        }
         if self.heartbeat.is_some_and(|serial| done >= serial) {
             self.heartbeat = None;
             self.control.write_all(b"H")?;
@@ -377,8 +375,6 @@ impl Locker {
             if step("process logind events", self.logind.events())? {
                 step("invalidate input for sleep", self.invalidate_input())?;
             }
-            self.presenter
-                .set_accepting_input(!self.logind.preparing() && self.resume_sync.is_none());
             let dispatch_step = if self.presenter.phase() == Phase::Unlocking {
                 "wait for Wayland unlock confirmation"
             } else {
@@ -454,9 +450,15 @@ impl Locker {
         } else {
             1000
         };
-        let timeout = self.presenter.repeat_timeout().map_or(timeout, |repeat| {
-            (repeat.as_nanos().div_ceil(1_000_000)).min(timeout as u128) as i32
-        });
+        let timeout = self
+            .presenter
+            .repeat_timeout()
+            .into_iter()
+            .chain(self.presenter.paint_timeout())
+            .min()
+            .map_or(timeout, |wait| {
+                (wait.as_nanos().div_ceil(1_000_000)).min(timeout as u128) as i32
+            });
         if unsafe { libc::poll(poll.as_mut_ptr(), poll.len() as libc::nfds_t, timeout) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -584,7 +586,6 @@ pub fn run() -> io::Result<i32> {
         next_heartbeat: Instant::now(),
         suspend_query: false,
         suspend_sync: None,
-        resume_sync: None,
     };
     match locker.run(&user, &home) {
         Ok(()) => Ok(0),

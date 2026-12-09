@@ -12,6 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+// The guard starts its 1.5 s budget before connecting. Allow that full budget
+// here for validation, nonce receipt and the compositor round trip together.
+const PROOF_WINDOW: Duration = Duration::from_millis(1500);
+
 pub struct Listener {
     socket: UnixListener,
     path: PathBuf,
@@ -60,6 +64,7 @@ impl Listener {
         if rc < 0 || len as usize != size_of::<libc::ucred>() || creds.uid != 0 || creds.pid <= 0 {
             return Ok(None);
         }
+        let deadline = Instant::now() + PROOF_WINDOW;
         if send_wayland_fd(&stream, wayland).is_err() {
             return Ok(None);
         }
@@ -67,7 +72,7 @@ impl Listener {
             stream,
             nonce: [0; 32],
             received: 0,
-            deadline: Instant::now() + Duration::from_secs(1),
+            deadline,
             sync: None,
         }))
     }
@@ -160,7 +165,7 @@ mod tests {
             stream,
             nonce: [0; 32],
             received: 0,
-            deadline: Instant::now() + Duration::from_secs(1),
+            deadline: Instant::now() + PROOF_WINDOW,
             sync: None,
         };
         assert!(challenge.read_nonce().unwrap());

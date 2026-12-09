@@ -59,8 +59,10 @@ box in the writer's theme. The form shows the active keyboard layout and Caps
 Lock. Sway covers the writing desk on every output and directs input to the
 locker. If the locker crashes, sway holds that cover while WrOS restores the
 form. After three failures, WrOS ends the session and returns to sign-in.
-An oversized display can stay covered without a form. Use a display that
-shows the password box to unlock.
+If the supervisor itself stops, a separate watcher ends the session while
+sway still covers the desk. An oversized display can stay covered without a
+form, freeing room for a form on another display. Use a display that shows
+the password box to unlock.
 
 After sway confirms the unlock, the supervisor asks sway to focus the writing
 surface before it releases waiting callers. The locker can receive Wayland
@@ -74,9 +76,9 @@ Manual, idle and suspend requests share a supervisor. The desk allows retries
 before it requests sleep. The swayidle hook keeps its shorter readiness wait
 while logind is preparing to sleep. Sway confirms coverage and the sleep
 service verifies a fresh reply from the locker on that compositor.
-The locker clears input and holds the lock until logind
-confirms the sleep cycle has ended. The [console lock](CONSOLE_LOCK.md) uses a
-separate text screen on tty8.
+The locker clears input and waits for logind to confirm the sleep cycle has
+ended. It accepts fresh input as soon as sway completes the resume check.
+The [console lock](CONSOLE_LOCK.md) uses a separate text screen on tty8.
 
 Night light uses sway's output controls, so its warmth also reaches the
 lock screen. See [Warm screen](WARM_SCREEN.md).
