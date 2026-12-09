@@ -55,7 +55,7 @@ let
       (src + "/crates/wros-shell")
       (src + "/crates/wros-graphics")
       (src + "/crates/crossterm-upstream")
-      (src + "/assets/fonts/unifont-18.0.01.hex.gz")
+      (src + "/assets/fonts/unifont-18.0.02.hex.gz")
       (src + "/assets/fonts/wros-narrow.txt")
     ] ++ map (member: src + "/crates/${member}/Cargo.toml") otherMembers);
   };
@@ -74,6 +74,8 @@ let
                     version ? defaultVersion, src ? rustSrc, postPatch ? "" }:
     rustPlatform.buildRustPackage ({
       inherit pname version doCheck postFixup src postPatch;
+      # Keep the Cargo-selected native libraries, including the bundled SQLite in Brain.
+      dontCargoUseSystemLibs = true;
       cargoLock = {
         lockFile = src + "/Cargo.lock";
       };
@@ -146,6 +148,7 @@ let
   mkRustSuite = { pname, commands, extraNativeBuildInputs ? [], pathEnv ? paths.rustPathEnv }: rustPlatform.buildRustPackage ({
     inherit pname;
     inherit version;
+    dontCargoUseSystemLibs = true;
     # The packages' sources, plus the gamma-control protocol and test server the
     # compositor-warmth tests build (kept out of rustSrc so the shipped packages don't rebuild).
     src = lib.fileset.toSource {

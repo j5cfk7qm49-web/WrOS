@@ -173,6 +173,7 @@ EOF
 in
 {
   security.polkit.enable = true;
+  security.polkit.enablePkexecWrapper = true;
 
   environment.systemPackages = [ wrosPolkitPolicies ];
 

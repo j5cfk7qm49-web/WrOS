@@ -1,12 +1,12 @@
 # GNU Unifont in WrOS
 
-- Release: GNU Unifont 18.0.01 (signed 2026-09-16)
-- File: `unifont-18.0.01.hex.gz`, unmodified, from
-  https://unifoundry.com/pub/unifont/unifont-18.0.01/font-builds/unifont-18.0.01.hex.gz
-- SHA-256: `e66385c79a0b8b24a466f3129930e08a966a935b4bf3b28c6bb17a9df9bf791d`
-- Signature: `unifont-18.0.01.hex.gz.sig`, good signature from
+- Release: GNU Unifont 18.0.02 (signed 2026-12-01 UTC)
+- File: `unifont-18.0.02.hex.gz`, unmodified, from
+  https://unifoundry.com/pub/unifont/unifont-18.0.02/font-builds/unifont-18.0.02.hex.gz
+- SHA-256: `d3ce17bd594725ae99c2b15b964852d3c697f041c24cb977ea263dbef8363b7c`
+- Signature: `unifont-18.0.02.hex.gz.sig`, good signature from
   "Paul Hardy <unifoundry@unifoundry.com>", key
-  `95D2 E9AB 8740 D804 6387 FD15 1A09 227B 1F43 5A33`, checked 2026-11-13.
+  `95D2 E9AB 8740 D804 6387 FD15 1A09 227B 1F43 5A33`, checked 2026-12-04.
 - Debian 13's `fonts-unifont` is an older release; WrOS embeds its own copy,
   so no system package is needed.
 - License: SIL Open Font License 1.1 (`UNIFONT-OFL-1.1.txt`, copied from the
@@ -32,5 +32,5 @@ and italic as a one-pixel lean above the middle of a lowercase letter, since
 Unifont has one weight and no italic.
 
 To update: download the new `font-builds/unifont-X.hex.gz` and its `.sig`,
-verify the signature, replace the file, change the name in `build.rs`, and
-re-run the width test.
+verify the signature, replace the file, update the versioned filename
+references, and re-run the width test.

@@ -1,19 +1,20 @@
 # WrOS (Writer's OS)
 
-WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.05 writing appliance built around Grimoire. It is an independent project, not endorsed by NaNoWriMo. This is a development foundation, not a complete production OS.
+WrOS (formerly codenamed WritingDeck OS) is an offline-first NixOS 26.11 writing appliance built around Grimoire. It is an independent project, not endorsed by NaNoWriMo. This is a development foundation, not a complete production OS.
 
 ## Starting WrOS
 
-WrOS shows the start screen while it opens. On an installed laptop, enter your
-disk password there. Press Esc at that prompt for the plain text prompt. You
-can also choose **WrOS (text start)** in the boot menu.
+On an installed laptop, the WrOS logo appears before the disk password screen.
+Enter your disk password at that screen. Press Esc there for the plain text
+prompt. You can also choose **WrOS (text start)** in the boot menu.
 
 The start screen shows the W r O S tiles in your theme's colours. A tile fills
 as each step finishes: W once the disk is unlocked, r once it's open, O once
-WrOS has started. The short bar under a tile fills while its step runs. At
-sign-in, the four tiles appear in one row of outlines with full bars beneath
-them, beside the clock. Once you sign in, the same tiles wait at the top left
-of the desk.
+WrOS has started. The short bar under a tile fills while its step runs. The
+start screen stays visible as WrOS starts from the unlocked disk. At sign-in,
+the four tiles appear in one row of outlines with full bars beneath them,
+beside the clock. Once you sign in, the same tiles wait at the top left of the
+desk.
 
 At sign-in, use your local account password. Choose **Console session** for
 one sign-in at the text desk. WrOS opens the console desk if the graphical
@@ -21,6 +22,9 @@ desk cannot start. After two failed starts, open **Settings › System › Displ
 and turn **Graphical session** on to try again.
 
 ## The writing desk
+
+The graphical desk uses GNU Unifont 18.0.02, which corrects the shapes of
+nine Chinese characters.
 
 WrOS opens your selected workspace. Press `Esc` for the menu bar or `Ctrl-K`
 to find an action or document. Open **Tools › Progress** for goals, calendar,
@@ -92,15 +96,17 @@ Open Settings › System › Storage › Mounted filesystems. It shows mount pat
 and capacity. Open Settings › Updates and recovery › Updates.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
 update bundle by path** for an offline NixOS update bundle. Settings shows how
-much has downloaded and when WrOS is checking the files. If the download stops
-partway, choose **Check for WrOS updates** again to carry on where it stopped.
+much has downloaded and when WrOS is checking the files. WrOS retries temporary
+connection problems during a download. If the download still stops partway,
+choose **Check for WrOS updates** again to carry on where it stopped.
 To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. Settings shows when WrOS is
 unpacking the update or preparing firmware. Any checks or unpacking left after
 you restart appear on the start screen, followed by **Setting up the boot
 entry**. These steps name the work in progress without guessing how long it
-will take. The HP Stream uses its built-in
+will take. WrOS rc36 brings newer firmware for supported devices. The HP Stream
+uses its built-in
 Gemini Lake graphics firmware. Other laptops using the same driver may need the
 full Intel graphics firmware. An online update can download
 extra firmware then. If staging stops because that download was interrupted,

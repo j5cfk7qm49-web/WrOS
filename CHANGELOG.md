@@ -4,9 +4,16 @@
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).
+- Update downloads retry when the update server's address temporarily fails to resolve.
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- WrOS moves to NixOS 26.11, which is supported until mid-2027.
+- The WrOS logo still appears before the disk password screen on the new base.
+- The native start screen stays visible as WrOS starts from the unlocked disk.
+- WrOS brings newer Linux and device firmware. The update also includes a
+  YouTube playback fix for a change on YouTube's side.
+- The graphical desk corrects the shapes of nine Chinese characters.
 - Sign-in shows the W r O S tiles as a light row of outlines in your theme's colours (#193).
 - Works Cited sorts entries by locale and uses three hyphens (`---.`) for a
   repeated author, as MLA 9 does. Citations keep the title of a source with no
