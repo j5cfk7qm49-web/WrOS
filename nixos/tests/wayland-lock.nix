@@ -658,7 +658,12 @@ pkgs.testers.runNixOSTest {
 
         probe_logind_cycle(wayland, lock_pid, fail=False)
         probe_logind_cycle(wayland, lock_pid, fail=True)
-        if wayland.execute("grep -w mem /sys/power/state >/dev/null && test -w /sys/class/rtc/rtc0/wakealarm")[0] == 0:
+        # A real suspend and resume, on one output only. With QEMU's two-head virtio-vga the guest
+        # restores its scanout (kernel CRTC active with a new framebuffer) but QEMU keeps showing
+        # the boot console on head 0, so the later cover checks would read a stale screen
+        # (ci/vm-lockprobe2). The one-output test covers suspend; HARDWARE_CHECKLIST step 8 covers
+        # sleep and wake with two displays.
+        if not TWO_OUTPUTS and wayland.execute("grep -w mem /sys/power/state >/dev/null && test -w /sys/class/rtc/rtc0/wakealarm")[0] == 0:
             wayland.succeed("rtcwake -m no -s 8 && systemctl suspend")
             wayland.wait_until_succeeds("journalctl -b -k --grep 'PM: suspend exit'", timeout=30)
             assert wayland.succeed(LOCKER + " -o").strip() == lock_pid
@@ -675,117 +680,111 @@ pkgs.testers.runNixOSTest {
         wait_or_dump(wayland, "wros-wayland-locker-suspend-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=30))
         wayland.fail(ASSERT_SUSPEND)
 
-    # QEMU's virtio-gpu stalls when the outputs are powered off with a second head present:
-    # the kernel's commit worker waits in virtio_gpu_queue_ctrl_sgs for the host, and sway
-    # stops answering IPC (wayland-lock-outputs, ci/vm-lock8). The one-output test covers
-    # screen-off and idle lock; idle blanking with two displays is step 8 of
-    # docs/HARDWARE_CHECKLIST.md.
-    if not TWO_OUTPUTS:
-        with subtest("swayidle screen-off and idle lock fire cleanly inside writing sway"):
-            wayland_display, swaysock = writer_sway_env(wayland)
-            # Start the short-timeout swayidle from inside sway, so its locker lands in the writer's
-            # session the way the real swayidle's does. A script avoids nesting quotes in swaymsg exec.
-            test_idle_script = (
-                "#!/bin/sh\n"
-                "exec ${pkgs.swayidle}/bin/swayidle -d -w "
-                "timeout 2 '${pkgs.sway}/bin/swaymsg \"output * power off\"' "
-                "resume '/run/current-system/sw/libexec/wros-outputs-on' "
-                "timeout 4 '${pkgs.sway}/bin/swaymsg exec /run/current-system/sw/libexec/wros-session-lock' "
-                "</dev/null >/run/user/1000/test-swayidle.log 2>&1\n"
-            )
-            wayland.succeed(
-                f"printf %s {shlex.quote(test_idle_script)} > /run/wros-test-swayidle.sh"
-                " && chmod 755 /run/wros-test-swayidle.sh"
-            )
-            run_in_sway(wayland, "swaymsg exec /run/wros-test-swayidle.sh")
-            test_idle_pid = wayland.wait_until_succeeds(
-                "pgrep -u writer -f '^[^ ]*swayidle[^ ]* -d -w timeout 2 ' -o", timeout=15
-            ).strip()
-            try:
-                def outputs_off():
-                    # sway can miss one IPC reply while it powers off two scanouts. Keep polling,
-                    # and log it so a real hang still shows up as "never powered off" below.
-                    wayland_display, swaysock = writer_sway_env(wayland)
-                    inner = (
-                        f"XDG_RUNTIME_DIR=/run/user/1000 WROS_SWAY_SESSION=1 "
-                        f"WAYLAND_DISPLAY={shlex.quote(wayland_display)} "
-                        f"SWAYSOCK={shlex.quote(swaysock)} swaymsg -t get_outputs"
-                    )
-                    status, raw = wayland.execute(f"su -s /bin/sh writer -c {shlex.quote(inner)}")
-                    if status != 0:
-                        print(f"swaymsg get_outputs failed during power-off (exit {status}): {raw.strip()}")
-                        return False
-                    outs = json.loads(raw)
-                    active = [o for o in outs if o.get("active", True)]
-                    return bool(active) and all(not o.get("dpms", True) for o in active)
-
-                def wait_active_outputs_off():
-                    for _ in range(30):
-                        if outputs_off():
-                            return
-                        time.sleep(0.5)
-                    raise Exception(
-                        f"active outputs never powered off: {run_in_sway(wayland, 'swaymsg -t get_outputs')}"
-                    )
-
-                wait_or_dump(wayland, "swayidle-dpms-off", wait_active_outputs_off)
-                wait_or_dump(wayland, "swayidle-lock", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=15))
-                wayland.fail(ASSERT_SUSPEND)
-
-                # Input wakes the output while wros-wayland-locker keeps the session locked.
-                # Keep pressing a key while polling: with a 2 s idle timeout, swayidle would power the
-                # outputs off again between one input and the next check.
-                def outputs_back_on_after_input():
-                    check = (
-                        f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')}"
-                        " | grep '\"dpms\": true' >/dev/null"
-                    )
-                    for _ in range(15):
-                        # A plain key: in sway 1.12 a modifier pressed alone (Shift) is not idle
-                        # activity, and Esc only clears what was typed into wros-wayland-locker.
-                        wayland.send_key("esc")
-                        time.sleep(0.5)
-                        if wayland.execute(check)[0] == 0:
-                            return
-                        time.sleep(0.5)
-                    print(wayland.execute("tail -n 80 /run/user/1000/test-swayidle.log")[1])
-                    raise Exception("outputs never came back on after input")
-
-                wait_or_dump(wayland, "swayidle-dpms-on", outputs_back_on_after_input)
-                idle_lock_pid = wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip()
-                # Supervised idle lock must restart if wros-wayland-locker is killed, without unlocking.
-                wayland.succeed("pkill -KILL -u writer -f '^[^ ]*/wros-wayland-locker( |$)'")
-                wait_or_dump(
-                    wayland,
-                    "swayidle-lock-restart",
-                    lambda: wayland.wait_until_succeeds(
-                        f"pid=$(pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o); test -n \"$pid\" && test \"$pid\" != {idle_lock_pid}",
-                        timeout=30,
-                    ),
+    with subtest("swayidle screen-off and idle lock fire cleanly inside writing sway"):
+        wayland_display, swaysock = writer_sway_env(wayland)
+        # Start the short-timeout swayidle from inside sway, so its locker lands in the writer's
+        # session the way the real swayidle's does. A script avoids nesting quotes in swaymsg exec.
+        test_idle_script = (
+            "#!/bin/sh\n"
+            "exec ${pkgs.swayidle}/bin/swayidle -d -w "
+            "timeout 2 '${pkgs.sway}/bin/swaymsg \"output * power off\"' "
+            "resume '/run/current-system/sw/libexec/wros-outputs-on' "
+            "timeout 4 '${pkgs.sway}/bin/swaymsg exec /run/current-system/sw/libexec/wros-session-lock' "
+            "</dev/null >/run/user/1000/test-swayidle.log 2>&1\n"
+        )
+        wayland.succeed(
+            f"printf %s {shlex.quote(test_idle_script)} > /run/wros-test-swayidle.sh"
+            " && chmod 755 /run/wros-test-swayidle.sh"
+        )
+        run_in_sway(wayland, "swaymsg exec /run/wros-test-swayidle.sh")
+        test_idle_pid = wayland.wait_until_succeeds(
+            "pgrep -u writer -f '^[^ ]*swayidle[^ ]* -d -w timeout 2 ' -o", timeout=15
+        ).strip()
+        try:
+            def outputs_off():
+                # sway can miss one IPC reply while it powers off two scanouts. Keep polling,
+                # and log it so a real hang still shows up as "never powered off" below.
+                wayland_display, swaysock = writer_sway_env(wayland)
+                inner = (
+                    f"XDG_RUNTIME_DIR=/run/user/1000 WROS_SWAY_SESSION=1 "
+                    f"WAYLAND_DISPLAY={shlex.quote(wayland_display)} "
+                    f"SWAYSOCK={shlex.quote(swaysock)} swaymsg -t get_outputs"
                 )
-                restarted_pid = wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip()
-                pids_before = set(wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'").splitlines())
-                # A subsequent before-sleep --suspend while idle lock is active must stay a single locker.
-                run_in_sway(wayland, "/run/current-system/sw/libexec/wros-session-lock --suspend </dev/null >/dev/null 2>&1")
-                pids_after = set(wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'").splitlines())
-                assert restarted_pid in pids_after and pids_after == pids_before, (
-                    f"expected single idle locker {restarted_pid} ({pids_before}), got {pids_after}"
-                )
-                probe_logind_cycle(wayland, restarted_pid, fail=False, submit_during_sleep=False)
-                wayland.fail(ASSERT_SUSPEND)
-            finally:
-                wayland.execute(f"kill {test_idle_pid} 2>/dev/null || true")
+                status, raw = wayland.execute(f"su -s /bin/sh writer -c {shlex.quote(inner)}")
+                if status != 0:
+                    print(f"swaymsg get_outputs failed during power-off (exit {status}): {raw.strip()}")
+                    return False
+                outs = json.loads(raw)
+                active = [o for o in outs if o.get("active", True)]
+                return bool(active) and all(not o.get("dpms", True) for o in active)
 
-            # Submit once the screen is awake. Enter during sleep may be discarded.
-            run_in_sway(wayland, "/run/current-system/sw/libexec/wros-outputs-on")
-            wait_outputs_power(wayland, True, "idle-lock-after-resume")
-            wayland.send_chars("wrong-password\n")
-            wait_or_dump(wayland, "swayidle-password-rejected", lambda: wayland.wait_until_succeeds(
-                f"journalctl -b _PID={restarted_pid} --grep 'password rejected'", timeout=10,
-            ))
-            wayland.send_chars("writer-secret-password\n")
-            wait_or_dump(wayland, "swayidle-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=30))
+            def wait_active_outputs_off():
+                for _ in range(30):
+                    if outputs_off():
+                        return
+                    time.sleep(0.5)
+                raise Exception(
+                    f"active outputs never powered off: {run_in_sway(wayland, 'swaymsg -t get_outputs')}"
+                )
+
+            wait_or_dump(wayland, "swayidle-dpms-off", wait_active_outputs_off)
+            wait_or_dump(wayland, "swayidle-lock", lambda: wayland.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=15))
             wayland.fail(ASSERT_SUSPEND)
+
+            # Input wakes the output while wros-wayland-locker keeps the session locked.
+            # Keep pressing a key while polling: with a 2 s idle timeout, swayidle would power the
+            # outputs off again between one input and the next check.
+            def outputs_back_on_after_input():
+                check = (
+                    f"su -s /bin/sh writer -c {shlex.quote(f'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={wayland_display} SWAYSOCK={swaysock} swaymsg -t get_outputs')}"
+                    " | grep '\"dpms\": true' >/dev/null"
+                )
+                for _ in range(15):
+                    # A plain key: in sway 1.12 a modifier pressed alone (Shift) is not idle
+                    # activity, and Esc only clears what was typed into wros-wayland-locker.
+                    wayland.send_key("esc")
+                    time.sleep(0.5)
+                    if wayland.execute(check)[0] == 0:
+                        return
+                    time.sleep(0.5)
+                print(wayland.execute("tail -n 80 /run/user/1000/test-swayidle.log")[1])
+                raise Exception("outputs never came back on after input")
+
+            wait_or_dump(wayland, "swayidle-dpms-on", outputs_back_on_after_input)
+            idle_lock_pid = wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip()
+            # Supervised idle lock must restart if wros-wayland-locker is killed, without unlocking.
+            wayland.succeed("pkill -KILL -u writer -f '^[^ ]*/wros-wayland-locker( |$)'")
+            wait_or_dump(
+                wayland,
+                "swayidle-lock-restart",
+                lambda: wayland.wait_until_succeeds(
+                    f"pid=$(pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o); test -n \"$pid\" && test \"$pid\" != {idle_lock_pid}",
+                    timeout=30,
+                ),
+            )
+            restarted_pid = wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip()
+            pids_before = set(wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'").splitlines())
+            # A subsequent before-sleep --suspend while idle lock is active must stay a single locker.
+            run_in_sway(wayland, "/run/current-system/sw/libexec/wros-session-lock --suspend </dev/null >/dev/null 2>&1")
+            pids_after = set(wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'").splitlines())
+            assert restarted_pid in pids_after and pids_after == pids_before, (
+                f"expected single idle locker {restarted_pid} ({pids_before}), got {pids_after}"
+            )
+            probe_logind_cycle(wayland, restarted_pid, fail=False, submit_during_sleep=False)
+            wayland.fail(ASSERT_SUSPEND)
+        finally:
+            wayland.execute(f"kill {test_idle_pid} 2>/dev/null || true")
+
+        # Submit once the screen is awake. Enter during sleep may be discarded.
+        run_in_sway(wayland, "/run/current-system/sw/libexec/wros-outputs-on")
+        wait_outputs_power(wayland, True, "idle-lock-after-resume")
+        wayland.send_chars("wrong-password\n")
+        wait_or_dump(wayland, "swayidle-password-rejected", lambda: wayland.wait_until_succeeds(
+            f"journalctl -b _PID={restarted_pid} --grep 'password rejected'", timeout=10,
+        ))
+        wayland.send_chars("writer-secret-password\n")
+        wait_or_dump(wayland, "swayidle-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=30))
+        wayland.fail(ASSERT_SUSPEND)
 
     with subtest("Three consecutive wros-wayland-locker crashes exit sway cleanly back to greetd without unlocking"):
         time.sleep(2)
