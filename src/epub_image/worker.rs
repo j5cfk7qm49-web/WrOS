@@ -6,7 +6,7 @@ use std::os::fd::FromRawFd;
 use grimoire_core::epub::limits::MAX_IMAGE_BYTES;
 use image::{ColorType, ImageDecoder, ImageFormat, ImageReader, Limits};
 
-use super::protocol::{MAX_EDGE, fit, invalid, source_pixels, words, write_words};
+use super::protocol::{MAX_EDGE, fit, invalid, source_pixels_for_format, words, write_words};
 
 const SCRATCH: usize = 32 * 1024 * 1024;
 const ADDRESS_SPACE: usize = 96 * 1024 * 1024;
@@ -55,7 +55,7 @@ fn decode_request(mut input: impl Read, mut output: impl Write) -> io::Result<()
     reader.limits(limits);
     let decoder = reader.into_decoder().map_err(io::Error::other)?;
     let source = decoder.dimensions();
-    source_pixels(source).ok_or_else(invalid)?;
+    source_pixels_for_format(code, source).ok_or_else(invalid)?;
     write_words(&mut output, &[source.0, source.1])?;
     let size = fit(source, bounds);
     let raw_len = usize::try_from(decoder.total_bytes()).map_err(io::Error::other)?;

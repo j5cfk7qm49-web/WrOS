@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use grimoire_core::epub::limits::MAX_IMAGE_BYTES;
 use image::codecs::{gif::GifEncoder, jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder};
-use image::{ExtendedColorType, Frame, ImageEncoder, RgbaImage};
+use image::{Delay, ExtendedColorType, Frame, ImageEncoder, RgbaImage};
 
 fn read_vmhwm_kib(pid: u32) -> Option<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -157,6 +157,24 @@ fn encode_gif_rgba8(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
     out
 }
 
+/// Builds a GIF whose logical screen is `w x h` while frame 0 is cropped to
+/// `(left=1, top=0, width=w-1, height=h)`, forcing `image`'s GIF decoder down
+/// its worst-case double-buffered RGBA path.
+fn encode_gif_cropped_rgba8(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let fw = w - 1;
+    let pixels = rgba.repeat((fw as usize) * (h as usize));
+    let frame = Frame::from_parts(
+        RgbaImage::from_raw(fw, h, pixels).unwrap(),
+        1,
+        0,
+        Delay::from_numer_denom_ms(0, 1),
+    );
+    let mut out = Vec::new();
+    GifEncoder::new(&mut out).encode_frame(frame).unwrap();
+    out[6..8].copy_from_slice(&(w as u16).to_le_bytes());
+    out
+}
+
 fn encode_webp_rgba8(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
     let pixels = rgba.repeat((w as usize) * (h as usize));
     let mut out = Vec::new();
@@ -286,29 +304,51 @@ fn worst_case_8192_edge_pictures_for_all_four_codecs() {
     assert!(run.status.success(), "JPEG RGB8 8192x976 failed");
     assert_eq!(header(&run.response[..20]), [8192, 976, 800, 95, 3200]);
 
-    // GIF at 8192x512 (16 MiB RGBA raw + 4 MiB indexed frame buffer) fits inside scratch/AS.
-    let gif_fit = encode_gif_rgba8(8192, 512, [64, 128, 192, 255]);
+    // Double-buffered codecs (GIF and WebP) are capped at 3.5M source pixels so
+    // even worst-case cropped GIF and transform-encoded WebP fit inside 32 MiB.
+    let gif_fit = encode_gif_rgba8(8192, 427, [64, 128, 192, 255]);
     let run = run_worker_measured(3, &gif_fit, (800, 600));
-    assert!(run.status.success(), "GIF 8192x512 failed");
-    assert_eq!(header(&run.response[..20]), [8192, 512, 800, 50, 3200]);
+    assert!(run.status.success(), "GIF 8192x427 failed");
+    assert_eq!(header(&run.response[..20]), [8192, 427, 800, 41, 3200]);
 
-    // GIF at 8192x976 (30.5 MiB raw + ~7.6 MiB indexed frame buffer) exceeds the worker's
-    // scratch/AS ceiling and is contained (non-zero exit, no hang, no partial bitmap).
-    let gif_big = encode_gif_rgba8(8192, 976, [64, 128, 192, 255]);
-    let run = run_worker_measured(3, &gif_big, (800, 600));
-    assert!(!run.status.success(), "GIF 8192x976 unexpectedly succeeded");
-    assert!(run.response.len() <= 8);
+    let gif_cropped = encode_gif_cropped_rgba8(8192, 427, [64, 128, 192, 255]);
+    let run = run_worker_measured(3, &gif_cropped, (800, 600));
+    assert!(run.status.success(), "GIF cropped 8192x427 failed");
+    assert_eq!(header(&run.response[..20]), [8192, 427, 800, 41, 3200]);
 
-    // WebP lossless at 8192x512 and 8192x976 (untransformed VP8L from image::WebPEncoder).
-    let webp_fit = encode_webp_rgba8(8192, 512, [64, 128, 192, 255]);
+    // Over 3.5M source pixels: worker refuses cleanly (exit 1, not killed by signal, no probe).
+    for h in [428u32, 976] {
+        let gif_over = encode_gif_rgba8(8192, h, [64, 128, 192, 255]);
+        let run = run_worker_measured(3, &gif_over, (800, 600));
+        assert_eq!(
+            run.status.code(),
+            Some(1),
+            "GIF 8192x{h} should exit 1 cleanly"
+        );
+        assert!(
+            run.response.is_empty(),
+            "GIF 8192x{h} should refuse before probe"
+        );
+    }
+
+    let webp_fit = encode_webp_rgba8(8192, 427, [64, 128, 192, 255]);
     let run = run_worker_measured(4, &webp_fit, (800, 600));
-    assert!(run.status.success(), "WebP lossless 8192x512 failed");
-    assert_eq!(header(&run.response[..20]), [8192, 512, 800, 50, 3200]);
+    assert!(run.status.success(), "WebP lossless 8192x427 failed");
+    assert_eq!(header(&run.response[..20]), [8192, 427, 800, 41, 3200]);
 
-    let webp_big = encode_webp_rgba8(8192, 976, [64, 128, 192, 255]);
-    let run = run_worker_measured(4, &webp_big, (800, 600));
-    assert!(run.status.success(), "WebP lossless 8192x976 failed");
-    assert_eq!(header(&run.response[..20]), [8192, 976, 800, 95, 3200]);
+    for h in [428u32, 976] {
+        let webp_over = encode_webp_rgba8(8192, h, [64, 128, 192, 255]);
+        let run = run_worker_measured(4, &webp_over, (800, 600));
+        assert_eq!(
+            run.status.code(),
+            Some(1),
+            "WebP 8192x{h} should exit 1 cleanly"
+        );
+        assert!(
+            run.response.is_empty(),
+            "WebP 8192x{h} should refuse before probe"
+        );
+    }
 }
 
 #[test]
@@ -318,6 +358,31 @@ fn output_capped_at_two_million_pixels_with_checked_four_byte_storage() {
     assert!(run.status.success(), "4000x2000 PNG failed");
     assert_eq!(header(&run.response[..20]), [4000, 2000, 2000, 1000, 8000]);
     assert_eq!(run.response.len(), 20 + 2_000_000 * 4);
+
+    for (code, name, bytes) in [
+        (
+            3u32,
+            "GIF 3500x1000",
+            encode_gif_rgba8(3500, 1000, [10, 20, 30, 255]),
+        ),
+        (
+            4u32,
+            "WebP 3500x1000",
+            encode_webp_rgba8(3500, 1000, [10, 20, 30, 255]),
+        ),
+    ] {
+        let run = run_worker_measured(code, &bytes, (3500, 1000));
+        assert!(run.status.success(), "{name} failed");
+        let hdr = header(&run.response[..20]);
+        assert_eq!((hdr[0], hdr[1]), (3500, 1000));
+        let (out_w, out_h, stride) = (hdr[2], hdr[3], hdr[4]);
+        assert!(
+            out_w * out_h <= 2_000_000,
+            "{name} exceeded 2M output pixels: {out_w}x{out_h}"
+        );
+        assert_eq!(stride, out_w * 4);
+        assert_eq!(run.response.len(), 20 + (out_w * out_h * 4) as usize);
+    }
 }
 
 #[test]
@@ -469,15 +534,27 @@ fn print_picture_budget_table() {
             (800, 600),
         ),
         (
-            "GIF 8192x976",
+            "GIF full 8192x427 (3.5M)",
+            3,
+            encode_gif_rgba8(8192, 427, [64, 128, 192, 255]),
+            (800, 600),
+        ),
+        (
+            "GIF cropped 8192x427 (3.5M)",
+            3,
+            encode_gif_cropped_rgba8(8192, 427, [64, 128, 192, 255]),
+            (800, 600),
+        ),
+        (
+            "GIF 8192x976 (>3.5M)",
             3,
             encode_gif_rgba8(8192, 976, [64, 128, 192, 255]),
             (800, 600),
         ),
         (
-            "WebP lossless 8192x512",
+            "WebP lossless 8192x427 (3.5M)",
             4,
-            encode_webp_rgba8(8192, 512, [64, 128, 192, 255]),
+            encode_webp_rgba8(8192, 427, [64, 128, 192, 255]),
             (800, 600),
         ),
         (
