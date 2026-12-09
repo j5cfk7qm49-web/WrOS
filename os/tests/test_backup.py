@@ -161,6 +161,193 @@ class DriveBooks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'duplicate names'):
                 self.service.drive_epubs('drive:WrOS')
 
+    def test_epub_picker_lists_nested_folders_and_imports_from_subfolder(self):
+        shelf = self.remote / 'WrOS' / 'Books' / 'Fiction' / 'Shelf'
+        shelf.mkdir(parents=True)
+        (self.remote / 'WrOS' / 'Books' / 'Fiction' / 'Empty').mkdir()
+        payload = b'nested subfolder EPUB bytes'
+        (shelf / 'Tide.epub').write_bytes(payload)
+        (shelf / 'Notes.md').write_text('not an epub')
+
+        top = self.service.drive_epubs('drive:WrOS')
+        self.assertEqual(top['entries'], [
+            {'name': 'Books', 'path': 'drive:WrOS/Books', 'is_dir': True},
+        ])
+        mid = self.service.drive_epubs('drive:WrOS/Books/Fiction')
+        self.assertEqual(mid['entries'], [
+            {'name': 'Empty', 'path': 'drive:WrOS/Books/Fiction/Empty', 'is_dir': True},
+            {'name': 'Shelf', 'path': 'drive:WrOS/Books/Fiction/Shelf', 'is_dir': True},
+        ])
+        leaf = self.service.drive_epubs('drive:WrOS/Books/Fiction/Shelf')
+        self.assertEqual(leaf['entries'], [
+            {'name': 'Tide.epub', 'path': 'drive:WrOS/Books/Fiction/Shelf/Tide.epub', 'is_dir': False},
+        ])
+        dest = self.base / 'nested' / 'Tide.epub'
+        dest.parent.mkdir()
+        result = self.service.drive_epub_download(
+            'drive:WrOS/Books/Fiction/Shelf/Tide.epub', str(dest))
+        self.assertEqual(result, {'size': len(payload)})
+        self.assertEqual(dest.read_bytes(), payload)
+
+    def test_epub_download_cancelled_before_publication_leaves_no_partial_file(self):
+        folder = self.remote / 'WrOS' / 'Books'
+        folder.mkdir(parents=True)
+        payload = b'A' * (192 * 1024)
+        (folder / 'Long.epub').write_bytes(payload)
+        out_dir = self.base / 'cancelled-out'
+        out_dir.mkdir()
+        target = out_dir / 'Long.epub'
+
+        # 1. rclone cat terminated mid-stream after emitting one chunk.
+        real_popen = subprocess.Popen
+
+        def killed_cat(args, **kwargs):
+            if len(args) > 1 and args[1] == 'cat':
+                return real_popen(
+                    [sys.executable, '-c',
+                     'import os, signal, sys; sys.stdout.buffer.write(b"A" * 65536); '
+                     'sys.stdout.buffer.flush(); os.kill(os.getpid(), signal.SIGTERM)'],
+                    **kwargs,
+                )
+            return real_popen(args, **kwargs)
+
+        with mock.patch.object(module.subprocess, 'Popen', side_effect=killed_cat):
+            with self.assertRaises(ValueError):
+                self.service.drive_epub_download('drive:WrOS/Books/Long.epub', str(target))
+        self.assertFalse(target.exists())
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+        # 2. Caller cancels mid-download (after first 64 KiB chunk is written to staging).
+        with mock.patch.object(module, 'progress', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.service.drive_epub_download('drive:WrOS/Books/Long.epub', str(target))
+        self.assertFalse(target.exists())
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_epub_picker_refuses_when_drive_is_unlinked_or_offline_and_writes_nothing(self):
+        out_dir = self.base / 'offline-out'
+        out_dir.mkdir()
+        target = out_dir / 'Tide.epub'
+
+        # 1. Drive not linked: refused before invoking rclone.
+        saved_google = self.service.google.read_bytes()
+        self.service.google.unlink()
+        with mock.patch.object(module.subprocess, 'Popen') as popen:
+            with self.assertRaisesRegex(ValueError, 'Connect Google Drive first'):
+                self.service.drive_epubs('drive:WrOS')
+            with self.assertRaisesRegex(ValueError, 'Connect Google Drive first'):
+                self.service.drive_epub_download('drive:WrOS/Tide.epub', str(target))
+            popen.assert_not_called()
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+        # 2. Drive linked but offline: clear refusal, offline state recorded, nothing written.
+        module.write_private(self.service.google, saved_google, exclusive=True)
+        real_popen = subprocess.Popen
+
+        marker = self.base / 'offline-rclone-wrote'
+        kinds = []
+        real_classify = module.rclone_failure_kind
+
+        def record_kind(err_text):
+            kind = real_classify(err_text)
+            kinds.append(kind)
+            return kind
+
+        def offline_rclone(args, **kwargs):
+            return real_popen(
+                [sys.executable, '-c',
+                 'import pathlib, sys; '
+                 'sys.stderr.write("dial tcp: lookup www.googleapis.com: no such host\\n"); '
+                 'sys.stderr.flush(); '
+                 'pathlib.Path(sys.argv[1]).open("a", encoding="utf-8").write("wrote\\n"); '
+                 'sys.exit(1)',
+                 str(marker)],
+                **kwargs,
+            )
+
+        with (mock.patch.object(module.subprocess, 'Popen', side_effect=offline_rclone),
+              mock.patch.object(module, 'rclone_failure_kind', side_effect=record_kind)):
+            with self.assertRaisesRegex(ValueError, 'Google Drive could not be reached'):
+                self.service.drive_epubs('drive:WrOS')
+            self.assertEqual(self.service.google_meta['state'], 'offline')
+            with self.assertRaisesRegex(ValueError, 'Google Drive could not be reached'):
+                self.service.drive_epub_download('drive:WrOS/Tide.epub', str(target))
+        self.assertEqual(marker.read_text(encoding='utf-8').splitlines(), ['wrote', 'wrote'])
+        self.assertEqual(kinds, ['offline', 'offline'])
+        self.assertFalse(target.exists())
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_epub_picker_refuses_duplicate_subfolder_names_and_hostile_descriptors(self):
+        folder = self.remote / 'WrOS' / 'Books'
+        folder.mkdir(parents=True)
+        (folder / 'Tide.epub').write_bytes(b'real epub')
+        out_dir = self.base / 'hostile-out'
+        out_dir.mkdir()
+        target = out_dir / 'Tide.epub'
+
+        # 1. Duplicate file name inside a subfolder.
+        real_popen = subprocess.Popen
+
+        def duplicate_in_subfolder(args, **kwargs):
+            if len(args) > 1 and args[1] == 'lsjson' and args[-1] == 'wros-google:WrOS/Books':
+                rows = json.dumps([
+                    {'Path': 'Tide.epub', 'Name': 'Tide.epub', 'IsDir': False, 'Size': 9},
+                    {'Path': 'Tide.epub', 'Name': 'Tide.epub', 'IsDir': False, 'Size': 9},
+                ])
+                return real_popen([sys.executable, '-c', f'print({rows!r})'], **kwargs)
+            return real_popen(args, **kwargs)
+
+        with mock.patch.object(module.subprocess, 'Popen', side_effect=duplicate_in_subfolder):
+            with self.assertRaisesRegex(ValueError, 'duplicate names'):
+                self.service.drive_epubs('drive:WrOS/Books')
+            with self.assertRaisesRegex(ValueError, 'duplicate names'):
+                self.service.drive_epub_download('drive:WrOS/Books/Tide.epub', str(target))
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+        # 2. Control characters in descriptor: refused before invoking rclone.
+        with mock.patch.object(module.subprocess, 'Popen') as popen:
+            for descriptor in (
+                'drive:WrOS/\x00Tide.epub',
+                'drive:WrOS/Books\n/Tide.epub',
+                'drive:WrOS/Books\r/Tide.epub',
+                'drive:WrOS/\x1fTide.epub',
+            ):
+                with self.subTest(control=descriptor):
+                    with self.assertRaisesRegex(ValueError, 'Invalid Google Drive'):
+                        self.service.drive_epubs(descriptor)
+                    with self.assertRaisesRegex(ValueError, 'Invalid Google Drive'):
+                        self.service.drive_epub_download(descriptor, str(target))
+            popen.assert_not_called()
+
+        # 3. Unicode look-alikes of '/': never cross WrOS boundary or traverse into subfolders.
+        with mock.patch.object(module.subprocess, 'Popen') as popen:
+            for slash in ('\u2215', '\u2044', '\uff0f'):
+                descriptor = f'drive:WrOS{slash}Books{slash}Tide.epub'
+                with self.subTest(lookalike_root=descriptor):
+                    with self.assertRaisesRegex(ValueError, 'WrOS folder'):
+                        self.service.drive_epubs(descriptor)
+                    with self.assertRaisesRegex(ValueError, 'WrOS folder'):
+                        self.service.drive_epub_download(descriptor, str(target))
+            popen.assert_not_called()
+        for slash in ('\u2215', '\u2044', '\uff0f'):
+            descriptor = f'drive:WrOS/Books{slash}Tide.epub'
+            with self.subTest(lookalike_sub=descriptor):
+                with self.assertRaisesRegex(ValueError, 'Choose an EPUB file'):
+                    self.service.drive_epub_download(descriptor, str(target))
+
+        # 4. Trailing '.': path segment '.' refused pre-rclone; trailing dot on filename refused.
+        with mock.patch.object(module.subprocess, 'Popen') as popen:
+            for descriptor in ('drive:WrOS/.', 'drive:WrOS/Books/.'):
+                with self.subTest(trailing_dot_segment=descriptor):
+                    with self.assertRaisesRegex(ValueError, 'unsafe part'):
+                        self.service.drive_epubs(descriptor)
+                    with self.assertRaisesRegex(ValueError, 'unsafe part'):
+                        self.service.drive_epub_download(descriptor, str(target))
+            popen.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'Choose an EPUB file'):
+            self.service.drive_epub_download('drive:WrOS/Books/Tide.epub.', str(target))
+        self.assertEqual(list(out_dir.iterdir()), [])
+
 
 class EncryptedBackup(unittest.TestCase):
     def setUp(self):
