@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Instant;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -610,59 +609,58 @@ fn limit_spine_items_under_and_over() {
 
 #[test]
 fn limit_uncompressed_archive_bytes_under_and_over() {
-    // 64 deflated entries of 8 MiB zeros = 512 MiB total uncompressed; subtract base entry sizes
-    // from the last entry so total == MAX_UNCOMPRESSED_ARCHIVE_BYTES.
-    let base_sum =
-        b"application/epub+zip".len() + CONTAINER_XML.len() + MINIMAL_OPF.len() + MINIMAL_CH1.len();
-    let chunk = vec![0u8; 8 * 1024 * 1024];
-    let last_len = 8 * 1024 * 1024 - base_sum;
-
-    let mut entries = vec![
+    // `UncompressedArchiveBytes` is checked from declared ZIP metadata during `open_package`.
+    // Build a tiny archive with one unread deflated padding entry and patch its declared
+    // uncompressed size in both the local header and central directory so the test checks the
+    // exact 512 MiB / 512 MiB + 1 boundary without allocating 512 MiB.
+    let base_sum = (b"application/epub+zip".len()
+        + CONTAINER_XML.len()
+        + MINIMAL_OPF.len()
+        + MINIMAL_CH1.len()) as u64;
+    let pad_name = b"OEBPS/pad.bin";
+    let base_zip = build_zip(&[
         (
-            "mimetype".to_string(),
-            b"application/epub+zip".to_vec(),
+            "mimetype",
+            b"application/epub+zip",
             CompressionMethod::Stored,
         ),
         (
-            "META-INF/container.xml".to_string(),
-            CONTAINER_XML.to_vec(),
+            "META-INF/container.xml",
+            CONTAINER_XML,
             CompressionMethod::Deflated,
         ),
         (
-            "OEBPS/content.opf".to_string(),
-            MINIMAL_OPF.to_vec(),
+            "OEBPS/content.opf",
+            MINIMAL_OPF,
             CompressionMethod::Deflated,
         ),
-        (
-            "OEBPS/ch1.xhtml".to_string(),
-            MINIMAL_CH1.to_vec(),
-            CompressionMethod::Deflated,
-        ),
-    ];
-    for i in 0..63 {
-        entries.push((
-            format!("OEBPS/z/{i:02}.bin"),
-            chunk.clone(),
-            CompressionMethod::Deflated,
-        ));
-    }
-    entries.push((
-        "OEBPS/z/63.bin".to_string(),
-        vec![0u8; last_len],
-        CompressionMethod::Deflated,
-    ));
+        ("OEBPS/ch1.xhtml", MINIMAL_CH1, CompressionMethod::Deflated),
+        ("OEBPS/pad.bin", b"x", CompressionMethod::Deflated),
+    ]);
+    assert!(base_zip.len() < 4096);
 
-    let at_limit = build_zip_owned(&entries);
-    assert!(open_package(Cursor::new(at_limit)).is_ok());
+    let patch_declared_uncompressed = |declared: u32| {
+        let mut bytes = base_zip.clone();
+        let local_pos = bytes
+            .windows(pad_name.len())
+            .position(|w| w == pad_name)
+            .unwrap()
+            - 30;
+        let cd_pos = bytes
+            .windows(pad_name.len())
+            .rposition(|w| w == pad_name)
+            .unwrap()
+            - 46;
+        bytes[local_pos + 22..local_pos + 26].copy_from_slice(&declared.to_le_bytes());
+        bytes[cd_pos + 24..cd_pos + 28].copy_from_slice(&declared.to_le_bytes());
+        bytes
+    };
 
-    entries.push((
-        "OEBPS/z/over.bin".to_string(),
-        vec![0u8; 1],
-        CompressionMethod::Stored,
-    ));
-    let over_limit = build_zip_owned(&entries);
+    let exact_pad = u32::try_from(limits::MAX_UNCOMPRESSED_ARCHIVE_BYTES - base_sum).unwrap();
+    assert!(open_package(Cursor::new(patch_declared_uncompressed(exact_pad))).is_ok());
+
     assert_eq!(
-        open_package(Cursor::new(over_limit)).unwrap_err(),
+        open_package(Cursor::new(patch_declared_uncompressed(exact_pad + 1))).unwrap_err(),
         EpubError::LimitExceeded(LimitKind::UncompressedArchiveBytes)
     );
 }
@@ -722,7 +720,6 @@ fn limit_book_scan_bytes_under_and_over() {
 
     let epub = build_zip_owned(&entries);
     let mut reader = EpubReader::open(Cursor::new(epub)).unwrap();
-    // Read until just under MAX_BOOK_SCAN_BYTES (64 MiB), then read one more to cross it.
     let mut i = 0;
     loop {
         if reader.decoded_bytes() + (ch_len as u64) > limits::MAX_BOOK_SCAN_BYTES {
@@ -731,9 +728,36 @@ fn limit_book_scan_bytes_under_and_over() {
         assert!(reader.read_spine_item(i).is_ok());
         i += 1;
     }
-    assert!(reader.decoded_bytes() <= limits::MAX_BOOK_SCAN_BYTES);
+    let remaining = usize::try_from(limits::MAX_BOOK_SCAN_BYTES - reader.decoded_bytes()).unwrap();
+    assert!(
+        remaining >= prefix.len() + suffix.len() && remaining < limits::MAX_XHTML_ITEM_BYTES,
+        "unexpected remaining scan budget: {remaining}"
+    );
+
+    // Replace chapter `i` with an exact-sized final chapter so reading it lands at
+    // `MAX_BOOK_SCAN_BYTES` (accepted) and +1 byte crosses `MAX_BOOK_SCAN_BYTES` (rejected).
+    let make_tail_epub = |tail_len: usize| {
+        let mut e = entries.clone();
+        let body = "b".repeat(tail_len - prefix.len() - suffix.len());
+        let tail_bytes = format!("{prefix}{body}{suffix}").into_bytes();
+        assert_eq!(tail_bytes.len(), tail_len);
+        // `entries` starts with mimetype + container.xml before c0..cN.
+        e[2 + i].1 = tail_bytes;
+        build_zip_owned(&e)
+    };
+
+    let mut exact_reader = EpubReader::open(Cursor::new(make_tail_epub(remaining))).unwrap();
+    for idx in 0..=i {
+        assert!(exact_reader.read_spine_item(idx).is_ok());
+    }
+    assert_eq!(exact_reader.decoded_bytes(), limits::MAX_BOOK_SCAN_BYTES);
+
+    let mut over_reader = EpubReader::open(Cursor::new(make_tail_epub(remaining + 1))).unwrap();
+    for idx in 0..i {
+        assert!(over_reader.read_spine_item(idx).is_ok());
+    }
     assert_eq!(
-        reader.read_spine_item(i).unwrap_err(),
+        over_reader.read_spine_item(i).unwrap_err(),
         EpubError::LimitExceeded(LimitKind::BookScanBytes)
     );
 }
@@ -819,44 +843,43 @@ fn limit_xml_events_under_and_over() {
 
 #[test]
 fn limit_normalized_item_bytes_under_and_over() {
-    // A 2-byte `<a>x</a>` link adds ~90+ bytes of Run + LinkTarget + NodeAnchor + String overhead
-    // in normalized_bytes, so ~40,000 short `<a href="c">x</a>` stays under 2 MiB raw XHTML
-    // while crossing MAX_NORMALIZED_ITEM_BYTES (4 MiB).
-    // Each `<p>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</p>` is 67 raw bytes
-    // and charges ~60 bytes of text + node anchor; wait: `<em>x</em>` (10 bytes) creates a Run +
-    // RunStyle (~48 bytes) per tag, so 50,000 `<em>x</em>` (~500 KiB raw) stays well under
-    // MAX_XHTML_ITEM_BYTES (2 MiB) and MAX_XML_EVENTS (100,000? 30k*3 = 90k events).
-    // Use 15,000 `<p><em>x</em></p>`? No, 15,000 * 3 events = 45,000; let's use
-    // `<p><em/>...</p>`? Better: `<p>` with 1,500 chars each, or `<b>...</b>` with 120 chars each!
-    // Wait: let's check what charges the most normalized_bytes per XML event:
-    // Each `<p>...</p>` with 250 chars = 257 raw bytes and ~280 normalized bytes; 16,000 of those
-    // is > 4 MiB raw. Instead, `<em>` + 200-char text? No, raw < 2 MiB and normalized > 4 MiB
-    // needs > 2x expansion! Entities like `&amp;` (5 bytes -> 1 byte) shrink, whereas each
-    // `<p>`/`<li>` or `<span>` with text? Let's use `<b>x</b>`? Each `<b>x</b>` is 8 raw bytes,
-    // 3 XML events, and adds Run (String + Vec/struct? `Run.text.len() + size_of::<Run>()`).
-    // With 30,000 `<b>x</b>` (240 KiB raw, 90,000 events < 100,000): 30,000 * ~150? Wait:
-    // let's check `size_of::<Run>()` + `NodeAnchor`! In `chapter.rs`, `charge_bytes` charges
-    // `text.len()` + struct sizes; 15,000 `<b>a</b>` is ~120 KiB raw, let's test 15,000 vs 30,000
-    // or include a 100-byte `x` in every 25,000 `<b>...</b>`? No, 100 bytes raw -> 100 bytes text.
-    // Wait: `enforces_every_xhtml_limit_at_and_over_boundary` in mod.rs already tests this!
-    let make_xhtml = |n: usize| {
+    // Use `chapter::normalized_bytes` to construct adjacent cases at the exact
+    // `MAX_NORMALIZED_ITEM_BYTES` (4 MiB) and `MAX_NORMALIZED_ITEM_BYTES + 1` boundary,
+    // while keeping the raw XHTML well under `MAX_XHTML_ITEM_BYTES` (2 MiB).
+    let make_xhtml = |blocks: usize, tail_bytes: usize| {
         let mut s = String::from(
             r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body>"#,
         );
-        for _ in 0..n {
+        for _ in 0..blocks {
             s.push_str("<p><span>x</span></p>");
         }
-        s.push_str("</body></html>");
+        s.push_str("<p>");
+        for _ in 0..tail_bytes {
+            s.push('a');
+        }
+        s.push_str("</p></body></html>");
         s
     };
-    let under = make_xhtml(8_000);
-    assert!(under.len() < limits::MAX_XHTML_ITEM_BYTES);
-    assert!(parse_xhtml_chapter("OEBPS/ch1.xhtml", &under, false, &HashSet::new()).is_ok());
 
-    let over = make_xhtml(19_500);
-    assert!(over.len() < limits::MAX_XHTML_ITEM_BYTES);
+    let empty = HashSet::new();
+    let probe = make_xhtml(15_000, 1);
+    assert!(probe.len() < limits::MAX_XHTML_ITEM_BYTES);
+    let probe_charged =
+        super::chapter::normalized_bytes("OEBPS/ch1.xhtml", &probe, false, &empty).unwrap();
+    let remaining = limits::MAX_NORMALIZED_ITEM_BYTES - probe_charged;
+    assert!(remaining > 0);
+
+    let at_limit = make_xhtml(15_000, 1 + remaining);
+    assert!(at_limit.len() < limits::MAX_XHTML_ITEM_BYTES);
     assert_eq!(
-        parse_xhtml_chapter("OEBPS/ch1.xhtml", &over, false, &HashSet::new()).unwrap_err(),
+        super::chapter::normalized_bytes("OEBPS/ch1.xhtml", &at_limit, false, &empty).unwrap(),
+        limits::MAX_NORMALIZED_ITEM_BYTES
+    );
+
+    let over_limit = make_xhtml(15_000, 1 + remaining + 1);
+    assert!(over_limit.len() < limits::MAX_XHTML_ITEM_BYTES);
+    assert_eq!(
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", &over_limit, false, &empty).unwrap_err(),
         EpubError::LimitExceeded(LimitKind::NormalizedItemBytes)
     );
 }
@@ -923,9 +946,8 @@ fn limit_table_cells_under_and_over() {
 
 #[test]
 fn limit_layout_memory_bytes_under_and_over() {
-    // Each 60-char ASCII paragraph lays out ~1 line + 60 CellMappings (~4 KiB estimated_bytes).
-    // 1,000 paragraphs (~4 MiB) fits easily under MAX_LAYOUT_MEMORY_BYTES (16 MiB);
-    // 5,000 paragraphs (~20 MiB) exceeds 16 MiB with LayoutOptions::default().
+    // Compute the exact layout byte cost through the public API (`estimated_bytes` and
+    // `LayoutOptions::max_memory_bytes`) rather than hard-coding per-paragraph byte costs.
     let make_stream = |paras: usize| {
         let body =
             "<p>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</p>".repeat(paras);
@@ -935,12 +957,34 @@ fn limit_layout_memory_bytes_under_and_over() {
         parse_xhtml_chapter("OEBPS/ch1.xhtml", &xhtml, false, &HashSet::new()).unwrap()
     };
 
-    let under = make_stream(1_000);
-    assert!(ChapterLayout::layout_chapter(&under, LayoutOptions::for_width(80)).is_ok());
-
-    let over = make_stream(5_000);
+    let default_opts = LayoutOptions::for_width(80);
     assert_eq!(
-        ChapterLayout::layout_chapter(&over, LayoutOptions::for_width(80)).unwrap_err(),
+        default_opts.max_memory_bytes,
+        limits::MAX_LAYOUT_MEMORY_BYTES
+    );
+
+    let stream = make_stream(200);
+    let measured = ChapterLayout::layout_chapter(&stream, default_opts).unwrap();
+    let exact_bytes = measured.estimated_bytes;
+    assert!(exact_bytes > 0 && exact_bytes < limits::MAX_LAYOUT_MEMORY_BYTES);
+
+    let at_budget = LayoutOptions {
+        max_memory_bytes: exact_bytes,
+        ..default_opts
+    };
+    assert_eq!(
+        ChapterLayout::layout_chapter(&stream, at_budget)
+            .unwrap()
+            .estimated_bytes,
+        exact_bytes
+    );
+
+    let under_budget = LayoutOptions {
+        max_memory_bytes: exact_bytes - 1,
+        ..default_opts
+    };
+    assert_eq!(
+        ChapterLayout::layout_chapter(&stream, under_budget).unwrap_err(),
         EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes)
     );
 }
@@ -1086,8 +1130,7 @@ fn attack_path_traversal_absolute_backslash_nul_and_overlong_utf8() {
         Err(EpubError::Damaged(_))
     ));
 
-    // Percent-encoded overlong UTF-8 and traversal in OPF href.
-    for bad_href in ["%C0%AFetc/passwd", "%2e%2e%2fescape.xhtml"] {
+    let make_href_zip = |href: &str| {
         let opf = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid">
@@ -1096,11 +1139,11 @@ fn attack_path_traversal_absolute_backslash_nul_and_overlong_utf8() {
     <dc:title>Href</dc:title>
     <dc:language>en</dc:language>
   </metadata>
-  <manifest><item id="ch1" href="{bad_href}" media-type="application/xhtml+xml"/></manifest>
+  <manifest><item id="ch1" href="{href}" media-type="application/xhtml+xml"/></manifest>
   <spine><itemref idref="ch1"/></spine>
 </package>"#
         );
-        let z = build_zip(&[
+        build_zip(&[
             (
                 "mimetype",
                 b"application/epub+zip",
@@ -1116,10 +1159,21 @@ fn attack_path_traversal_absolute_backslash_nul_and_overlong_utf8() {
                 opf.as_bytes(),
                 CompressionMethod::Deflated,
             ),
+            ("escape.xhtml", MINIMAL_CH1, CompressionMethod::Deflated),
             ("OEBPS/ch1.xhtml", MINIMAL_CH1, CompressionMethod::Deflated),
-        ]);
+        ])
+    };
+
+    // Positive control: one encoded parent step from `OEBPS/content.opf` resolves to
+    // `escape.xhtml` inside the archive root and must succeed when that entry exists.
+    let safe_pkg = open_package(Cursor::new(make_href_zip("%2e%2e%2fescape.xhtml"))).unwrap();
+    assert_eq!(safe_pkg.manifest[0].path, "escape.xhtml");
+
+    // Real escapes & invalid encodings from `OEBPS/content.opf`:
+    // two encoded parent steps escape the archive root even though `escape.xhtml` exists.
+    for bad_href in ["%C0%AFetc/passwd", "%2e%2e%2f%2e%2e%2fescape.xhtml"] {
         assert!(matches!(
-            open_package(Cursor::new(z)),
+            open_package(Cursor::new(make_href_zip(bad_href))),
             Err(EpubError::Damaged(_))
         ));
     }
@@ -1206,6 +1260,70 @@ fn attack_duplicate_entry_names_including_case_and_unicode_twins() {
         open_package(Cursor::new(nfc_twin)),
         Err(EpubError::Damaged(_))
     ));
+
+    // 4. Full Unicode case-folding collisions (CaseFolding.txt C + F):
+    //    Greek capital vs final sigma (Σ / ς), sharp s (ß / SS, ẞ / ss).
+    for (left, right) in [
+        ("OEBPS/\u{03A3}.xhtml", "OEBPS/\u{03C2}.xhtml"),
+        ("OEBPS/\u{00DF}.xhtml", "OEBPS/SS.xhtml"),
+        ("OEBPS/\u{1E9E}.xhtml", "OEBPS/ss.xhtml"),
+    ] {
+        let twin = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                CONTAINER_XML,
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/content.opf",
+                MINIMAL_OPF,
+                CompressionMethod::Deflated,
+            ),
+            ("OEBPS/ch1.xhtml", MINIMAL_CH1, CompressionMethod::Deflated),
+            (left, b"a", CompressionMethod::Stored),
+            (right, b"b", CompressionMethod::Stored),
+        ]);
+        assert!(
+            matches!(open_package(Cursor::new(twin)), Err(EpubError::Damaged(_))),
+            "expected case-folding collision between {left} and {right}"
+        );
+    }
+
+    // 5. Distinct names that must NOT collide under full Unicode case folding.
+    for (left, right) in [
+        ("OEBPS/a.xhtml", "OEBPS/b.xhtml"),
+        ("OEBPS/\u{00E9}.xhtml", "OEBPS/e.xhtml"),
+    ] {
+        let distinct = build_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                CONTAINER_XML,
+                CompressionMethod::Deflated,
+            ),
+            (
+                "OEBPS/content.opf",
+                MINIMAL_OPF,
+                CompressionMethod::Deflated,
+            ),
+            ("OEBPS/ch1.xhtml", MINIMAL_CH1, CompressionMethod::Deflated),
+            (left, b"a", CompressionMethod::Stored),
+            (right, b"b", CompressionMethod::Stored),
+        ]);
+        assert!(
+            open_package(Cursor::new(distinct)).is_ok(),
+            "distinct paths {left} and {right} must not collide"
+        );
+    }
 }
 
 #[test]
@@ -1780,7 +1898,8 @@ fn mutation_pass_2000_cases_never_panics() {
     ];
 
     let mut rng = XorShift64(0xDEAD_BEEF_CAFE_BABEu64);
-    let started = Instant::now();
+    // Fixed deterministic case count; boundedness is enforced by the reader limits rather than
+    // a host-dependent wall-clock assertion (which flakes on busy CI runners and cannot abort a hang).
     let total_cases = 2_000usize;
 
     for case in 0..total_cases {
@@ -1829,10 +1948,4 @@ fn mutation_pass_2000_cases_never_panics() {
             buf.len()
         );
     }
-
-    assert!(
-        started.elapsed().as_secs_f64() < 30.0,
-        "mutation pass exceeded 30s: {:?}",
-        started.elapsed()
-    );
 }

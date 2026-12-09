@@ -448,7 +448,8 @@ fn preflight_central_directory<R: Read + Seek>(
                 "first ZIP entry must be the stored EPUB media type".into(),
             ));
         }
-        let folded: String = normalized.chars().flat_map(char::to_lowercase).collect();
+        // OCF 3.3 §3.1.2: full Unicode default case folding (Unicode 16.0.0 C + F).
+        let folded = crate::epub_names::fold_case(normalized);
         if !seen_folded.insert(folded) || entries.insert(normalized.clone(), entry).is_some() {
             return Err(EpubError::Damaged(format!(
                 "duplicate archive path `{normalized}`"
