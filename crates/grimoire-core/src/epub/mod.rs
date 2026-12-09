@@ -610,9 +610,15 @@ mod tests {
             ),
             ("OEBPS/content.opf", opf, CompressionMethod::Deflated),
             ("OEBPS/toc.ncx", ncx, CompressionMethod::Deflated),
-            ("OEBPS/ch1.xhtml", b"<html/>", CompressionMethod::Deflated),
+            (
+                "OEBPS/ch1.xhtml",
+                br#"<html><body><h1 id="c1">Chapter 1</h1><span id="p12"/><p id="passage">The tide turned.</p></body></html>"#,
+                CompressionMethod::Deflated,
+            ),
         ]);
-        let pkg = open_package(Cursor::new(bytes)).unwrap();
+        let mut book = EpubReader::open(Cursor::new(bytes)).unwrap();
+        let chapter = book.read_spine_item(0).unwrap();
+        let pkg = book.package();
         assert_eq!(pkg.version, EpubVersion::V2);
         assert_eq!(
             pkg.metadata.creators[0].file_as.as_deref(),
@@ -623,6 +629,11 @@ mod tests {
         assert_eq!(pkg.toc[0].path.as_deref(), Some("OEBPS/ch1.xhtml"));
         assert_eq!(pkg.page_list.len(), 1);
         assert_eq!(pkg.page_list[0].label, "12");
+        let passage = &chapter.ids["passage"];
+        assert_eq!(
+            suggest_locator(pkg, &chapter, passage, passage),
+            SuggestedLocator::PrintedPage("12".into())
+        );
     }
 
     #[test]

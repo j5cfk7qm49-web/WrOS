@@ -293,14 +293,14 @@ pub fn parse_wros_locator_note(inner: &str) -> Option<CiteLocator> {
         } else {
             return None;
         };
-        if decoded.trim().is_empty() || decoded.len() > MAX_LOCATOR_BYTES {
+        if !valid_locator_label(&decoded) {
             return None;
         }
         return Some(CiteLocator::Chapter(decoded));
     }
     if let Some(page_raw) = rest.strip_prefix("page ") {
         let decoded = parse_json_locator_string(page_raw)?;
-        if decoded.trim().is_empty() || decoded.len() > MAX_LOCATOR_BYTES {
+        if !valid_locator_label(&decoded) {
             return None;
         }
         return Some(CiteLocator::Page(decoded));
@@ -321,15 +321,39 @@ fn valid_chapter_token(token: &str) -> bool {
         && token.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+pub(crate) fn valid_locator_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.len() <= MAX_LOCATOR_BYTES
+        && !label.chars().any(char::is_control)
+}
+
 fn encode_json_locator_string(label: &str) -> Result<String, &'static str> {
-    if label.trim().is_empty() {
-        return Err("Locator label cannot be empty");
-    }
-    if label.len() > MAX_LOCATOR_BYTES {
-        return Err("Locator label exceeds 64 UTF-8 bytes");
+    if !valid_locator_label(label) {
+        return Err("Enter a locator label of at most 64 UTF-8 bytes with no control characters");
     }
     let json = serde_json::to_string(label).map_err(|_| "Could not encode locator label")?;
-    Ok(json.replace('%', "\\u0025"))
+    // Keep the note in citation-eligible prose even when a printed label
+    // contains code ticks, an HTML tag, a link or a literal note fence.
+    let mut encoded = String::with_capacity(json.len());
+    for c in json.chars() {
+        encoded.push_str(match c {
+            '%' => r"\u0025",
+            '&' => r"\u0026",
+            '*' => r"\u002A",
+            '<' => r"\u003C",
+            '>' => r"\u003E",
+            '[' => r"\u005B",
+            ']' => r"\u005D",
+            '_' => r"\u005F",
+            '`' => r"\u0060",
+            '~' => r"\u007E",
+            _ => {
+                encoded.push(c);
+                continue;
+            }
+        });
+    }
+    Ok(encoded)
 }
 
 /// Format an rc35-compatible citation marker (with an adjacent `%%wros-locator v1 ...%%`
@@ -493,6 +517,25 @@ mod tests {
         assert!(marks[0].items.is_err());
         assert_eq!(marks[1].items.as_ref().unwrap()[0].key, "ok");
         assert!(marks[2].items.is_err());
+    }
+
+    #[test]
+    fn literal_page_labels_round_trip_even_with_markdown_punctuation() {
+        let label = CiteLocator::Page("α [Note] `v` <a> 50%".into());
+        let marker = format_citation_with_locator("rao2023", true, Some(&label)).unwrap();
+        let prepared = PreparedCitations::from_raw(&format!("Rao writes {marker}."));
+        let markers = prepared.markers();
+        let citation = &markers[0].items.as_ref().unwrap()[0];
+        assert_eq!(citation.locator.as_ref(), Some(&label));
+        assert!(citation.suppress_author);
+        assert!(
+            format_citation_with_locator("rao2023", false, Some(&CiteLocator::Page("1\n2".into())))
+                .is_err()
+        );
+        assert_eq!(
+            parse_wros_locator_note(r#"wros-locator v1 page "1\n2""#),
+            None
+        );
     }
 
     #[test]

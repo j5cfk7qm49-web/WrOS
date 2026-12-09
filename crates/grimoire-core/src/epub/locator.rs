@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::chapter::{BlockKind, ChapterStream, NodeAnchor};
 use super::package::Package;
+use crate::citations::{MAX_LOCATOR_BYTES, valid_locator_label};
 
 /// Suggested locator for a contiguous quote selection inside one EPUB spine item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,14 +89,15 @@ pub fn suggest_locator(
             },
             None => Vec::new(),
         };
+        let label = valid_locator_label(label).then_some(label);
         pages
             .entry(path)
             .and_modify(|previous| {
-                if *previous != Some(label) {
+                if *previous != label {
                     *previous = None;
                 }
             })
-            .or_insert(Some(label));
+            .or_insert(label);
     }
 
     if !pages.is_empty() || usable_elsewhere {
@@ -115,12 +117,16 @@ pub fn suggest_locator(
                 .next_back()
                 .and_then(|(_, label)| *label)
         };
-        return match (covers(start), covers(end)) {
+        let (first, last) = if start_order <= end_order {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        return match (covers(first), covers(last)) {
             (Some(a), Some(b)) if a == b => SuggestedLocator::PrintedPage(a.to_owned()),
-            (Some(a), Some(b)) if start_order <= end_order => {
+            (Some(a), Some(b)) if a.len() + '–'.len_utf8() + b.len() <= MAX_LOCATOR_BYTES => {
                 SuggestedLocator::PrintedPage(format!("{a}–{b}"))
             }
-            (Some(a), Some(b)) => SuggestedLocator::PrintedPage(format!("{b}–{a}")),
             _ => SuggestedLocator::None,
         };
     }
@@ -427,6 +433,38 @@ mod tests {
         assert_eq!(
             suggest_locator(&pkg, &ch, before, after),
             SuggestedLocator::PrintedPage("41–42".into())
+        );
+    }
+
+    #[test]
+    fn a_page_range_must_fit_the_manuscript_locator_budget() {
+        let ch = parse_ch(
+            "chapter.xhtml",
+            r#"<html><body>
+            <h1>Chapter 3</h1><p id="first">First page</p><p id="last">Last page</p>
+            </body></html>"#,
+        );
+        let labels = [("first", "α".repeat(20)), ("last", "β".repeat(20))];
+        let pkg = make_pkg(
+            &["chapter.xhtml"],
+            vec![],
+            labels
+                .iter()
+                .map(|(id, label)| PageTarget {
+                    label: label.clone(),
+                    path: ch.path.clone(),
+                    fragment: Some((*id).into()),
+                })
+                .collect(),
+        );
+        let (first, last) = (&ch.ids["first"], &ch.ids["last"]);
+        assert_eq!(
+            suggest_locator(&pkg, &ch, first, first),
+            SuggestedLocator::PrintedPage(labels[0].1.clone())
+        );
+        assert_eq!(
+            suggest_locator(&pkg, &ch, first, last),
+            SuggestedLocator::None
         );
     }
 

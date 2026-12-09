@@ -13,6 +13,9 @@
 - See EPUB pictures on the graphical desk as you scroll. A fixed page made
   of one picture fits the pane. Other fixed pages show their text in reading
   order with a notice about the layout.
+- MLA 9 Word and PDF exports can use a chapter or a literal printed page
+  label from a citation's private note. Rc35 still reads the ordinary
+  citation and Works Cited.
 - Pair Write, read, Outline or Study on the graphical desk. Swap the views,
   change orientation, or drag the divider. Each project remembers its pair,
   and Ctrl-D expands the active view and brings the pair back.
