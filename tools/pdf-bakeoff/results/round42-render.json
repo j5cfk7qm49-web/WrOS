@@ -10,15 +10,15 @@
         "stride": 1368,
         "buf_bytes": 2642976,
         "pixel_bytes": 2639112,
-        "median_us": 5729,
+        "median_us": 5633,
         "times_us": [
-          4410,
-          4725,
-          5729,
-          6092,
-          6111
+          4460,
+          4717,
+          5633,
+          5681,
+          6327
         ],
-        "peak_rss_kib": 24304
+        "peak_rss_kib": 24576
       },
       "pdfium_rgba": {
         "engine": "pdfium",
@@ -29,15 +29,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 13041,
+        "median_us": 12991,
         "times_us": [
-          12187,
-          12814,
-          13041,
-          14066,
-          15411
+          12080,
+          12693,
+          12991,
+          13452,
+          15911
         ],
-        "peak_rss_kib": 37104
+        "peak_rss_kib": 37708
       },
       "pdfium_rgba_cold": {
         "engine": "pdfium_cold",
@@ -48,15 +48,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 27118,
+        "median_us": 23916,
         "times_us": [
-          23743,
-          25746,
-          27118,
-          31913,
-          69356
+          22921,
+          23602,
+          23916,
+          24769,
+          26591
         ],
-        "peak_rss_kib": 37212
+        "peak_rss_kib": 37656
       },
       "hayro_rgba": {
         "engine": "hayro",
@@ -67,15 +67,15 @@
         "stride": 5464,
         "buf_bytes": 10550984,
         "pixel_bytes": 10550984,
-        "median_us": 12966,
+        "median_us": 12107,
         "times_us": [
-          12486,
-          12708,
-          12966,
-          13036,
-          15734
+          11675,
+          11758,
+          12107,
+          13390,
+          15821
         ],
-        "peak_rss_kib": 31160
+        "peak_rss_kib": 31416
       },
       "pdftoppm_gray": {
         "engine": "pdftoppm",
@@ -86,15 +86,15 @@
         "stride": 1366,
         "buf_bytes": 2639129,
         "pixel_bytes": 2639112,
-        "median_us": 19834,
+        "median_us": 19366,
         "times_us": [
-          18562,
-          19253,
-          19834,
-          21169,
-          25844
+          18954,
+          19189,
+          19366,
+          20539,
+          23103
         ],
-        "peak_rss_kib": 22776
+        "peak_rss_kib": 23204
       },
       "pdftoppm_rgb": {
         "engine": "pdftoppm",
@@ -105,15 +105,15 @@
         "stride": 4098,
         "buf_bytes": 7917353,
         "pixel_bytes": 7917336,
-        "median_us": 19876,
+        "median_us": 21168,
         "times_us": [
-          19460,
-          19737,
-          19876,
-          20414,
-          24471
+          21098,
+          21115,
+          21168,
+          21855,
+          23940
         ],
-        "peak_rss_kib": 27896
+        "peak_rss_kib": 28432
       }
     },
     "02-latex-twocolumn@1366": {
@@ -126,15 +126,15 @@
         "stride": 1368,
         "buf_bytes": 2642976,
         "pixel_bytes": 2639112,
-        "median_us": 3919,
+        "median_us": 3613,
         "times_us": [
-          3848,
-          3882,
-          3919,
-          4289,
-          4589
+          3599,
+          3608,
+          3613,
+          4197,
+          4470
         ],
-        "peak_rss_kib": 21264
+        "peak_rss_kib": 21324
       },
       "pdfium_rgba": {
         "engine": "pdfium",
@@ -145,15 +145,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 11522,
+        "median_us": 11227,
         "times_us": [
-          10721,
-          10823,
-          11522,
-          11878,
-          14277
+          10301,
+          10498,
+          11227,
+          11570,
+          13388
         ],
-        "peak_rss_kib": 36804
+        "peak_rss_kib": 37160
       },
       "pdfium_rgba_cold": {
         "engine": "pdfium_cold",
@@ -164,15 +164,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 21889,
+        "median_us": 19522,
         "times_us": [
-          21012,
-          21597,
-          21889,
-          51421,
-          104120
+          18467,
+          18678,
+          19522,
+          21399,
+          24576
         ],
-        "peak_rss_kib": 36764
+        "peak_rss_kib": 37160
       },
       "hayro_rgba": {
         "engine": "hayro",
@@ -183,15 +183,15 @@
         "stride": 5464,
         "buf_bytes": 10550984,
         "pixel_bytes": 10550984,
-        "median_us": 11485,
+        "median_us": 10886,
         "times_us": [
-          10863,
-          11085,
-          11485,
-          14183,
-          17324
+          10456,
+          10630,
+          10886,
+          11207,
+          13815
         ],
-        "peak_rss_kib": 30488
+        "peak_rss_kib": 30788
       },
       "pdftoppm_gray": {
         "engine": "pdftoppm",
@@ -202,15 +202,15 @@
         "stride": 1366,
         "buf_bytes": 2639129,
         "pixel_bytes": 2639112,
-        "median_us": 17518,
+        "median_us": 17945,
         "times_us": [
-          17262,
-          17387,
-          17518,
-          18360,
-          23223
+          17782,
+          17921,
+          17945,
+          19265,
+          21386
         ],
-        "peak_rss_kib": 22496
+        "peak_rss_kib": 22876
       },
       "pdftoppm_rgb": {
         "engine": "pdftoppm",
@@ -221,15 +221,15 @@
         "stride": 4098,
         "buf_bytes": 7917353,
         "pixel_bytes": 7917336,
-        "median_us": 19594,
+        "median_us": 21695,
         "times_us": [
-          19452,
-          19504,
-          19594,
-          20312,
-          22212
+          20853,
+          21485,
+          21695,
+          23357,
+          23796
         ],
-        "peak_rss_kib": 27648
+        "peak_rss_kib": 28092
       }
     },
     "03-libreoffice-word@1366": {
@@ -242,15 +242,15 @@
         "stride": 1368,
         "buf_bytes": 2642976,
         "pixel_bytes": 2639112,
-        "median_us": 3303,
+        "median_us": 3669,
         "times_us": [
-          3121,
-          3138,
-          3303,
-          3837,
-          4256
+          3594,
+          3598,
+          3669,
+          3985,
+          4232
         ],
-        "peak_rss_kib": 21184
+        "peak_rss_kib": 21536
       },
       "pdfium_rgba": {
         "engine": "pdfium",
@@ -261,15 +261,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 11604,
+        "median_us": 11948,
         "times_us": [
-          10018,
-          10362,
-          11604,
-          12966,
-          18354
+          11210,
+          11435,
+          11948,
+          12742,
+          14341
         ],
-        "peak_rss_kib": 36532
+        "peak_rss_kib": 36968
       },
       "pdfium_rgba_cold": {
         "engine": "pdfium_cold",
@@ -280,15 +280,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 30876,
+        "median_us": 19491,
         "times_us": [
-          24225,
-          28459,
-          30876,
-          32065,
-          37081
+          17862,
+          18405,
+          19491,
+          20346,
+          23338
         ],
-        "peak_rss_kib": 36624
+        "peak_rss_kib": 37136
       },
       "hayro_rgba": {
         "engine": "hayro",
@@ -299,15 +299,15 @@
         "stride": 5464,
         "buf_bytes": 10550984,
         "pixel_bytes": 10550984,
-        "median_us": 11144,
+        "median_us": 12009,
         "times_us": [
-          9988,
-          10067,
-          11144,
-          13991,
-          18283
+          11863,
+          11938,
+          12009,
+          13675,
+          16119
         ],
-        "peak_rss_kib": 31340
+        "peak_rss_kib": 31044
       },
       "pdftoppm_gray": {
         "engine": "pdftoppm",
@@ -318,15 +318,15 @@
         "stride": 1366,
         "buf_bytes": 2639129,
         "pixel_bytes": 2639112,
-        "median_us": 16455,
+        "median_us": 15054,
         "times_us": [
-          15441,
-          16127,
-          16455,
-          18332,
-          22336
+          14289,
+          14479,
+          15054,
+          16326,
+          18594
         ],
-        "peak_rss_kib": 22308
+        "peak_rss_kib": 22808
       },
       "pdftoppm_rgb": {
         "engine": "pdftoppm",
@@ -337,15 +337,15 @@
         "stride": 4098,
         "buf_bytes": 7917353,
         "pixel_bytes": 7917336,
-        "median_us": 19008,
+        "median_us": 16855,
         "times_us": [
-          18711,
-          18838,
-          19008,
-          19572,
-          22059
+          16762,
+          16773,
+          16855,
+          17823,
+          20832
         ],
-        "peak_rss_kib": 27400
+        "peak_rss_kib": 27832
       }
     },
     "04-zh-hans-cid@1366": {
@@ -358,15 +358,15 @@
         "stride": 1368,
         "buf_bytes": 2642976,
         "pixel_bytes": 2639112,
-        "median_us": 4048,
+        "median_us": 4424,
         "times_us": [
-          2782,
-          3954,
-          4048,
-          4495,
-          4724
+          3074,
+          4309,
+          4424,
+          5089,
+          5463
         ],
-        "peak_rss_kib": 21864
+        "peak_rss_kib": 22028
       },
       "pdfium_rgba": {
         "engine": "pdfium",
@@ -377,15 +377,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 12349,
+        "median_us": 12862,
         "times_us": [
-          5180,
-          5805,
-          12349,
-          13899,
-          16856
+          5856,
+          6300,
+          12862,
+          14542,
+          16609
         ],
-        "peak_rss_kib": 37480
+        "peak_rss_kib": 37576
       },
       "pdfium_rgba_cold": {
         "engine": "pdfium_cold",
@@ -396,15 +396,15 @@
         "stride": 5464,
         "buf_bytes": 10556448,
         "pixel_bytes": 10556448,
-        "median_us": 33661,
+        "median_us": 21052,
         "times_us": [
-          26216,
-          32503,
-          33661,
-          34020,
-          86488
+          19662,
+          20047,
+          21052,
+          23008,
+          24498
         ],
-        "peak_rss_kib": 37456
+        "peak_rss_kib": 37820
       },
       "hayro_rgba": {
         "engine": "hayro",
@@ -415,15 +415,15 @@
         "stride": 5464,
         "buf_bytes": 10550984,
         "pixel_bytes": 10550984,
-        "median_us": 11792,
+        "median_us": 13404,
         "times_us": [
-          10914,
-          10916,
-          11792,
-          13265,
-          17449
+          12279,
+          12561,
+          13404,
+          15089,
+          16586
         ],
-        "peak_rss_kib": 30916
+        "peak_rss_kib": 31040
       },
       "pdftoppm_gray": {
         "engine": "pdftoppm",
@@ -434,15 +434,15 @@
         "stride": 1366,
         "buf_bytes": 2639129,
         "pixel_bytes": 2639112,
-        "median_us": 16382,
+        "median_us": 16000,
         "times_us": [
-          15730,
-          16173,
-          16382,
-          16550,
-          21290
+          15315,
+          15729,
+          16000,
+          16578,
+          18183
         ],
-        "peak_rss_kib": 22784
+        "peak_rss_kib": 23148
       },
       "pdftoppm_rgb": {
         "engine": "pdftoppm",
@@ -453,15 +453,15 @@
         "stride": 4098,
         "buf_bytes": 7917353,
         "pixel_bytes": 7917336,
-        "median_us": 17607,
+        "median_us": 17374,
         "times_us": [
-          17011,
-          17215,
-          17607,
-          18939,
-          21684
+          17266,
+          17327,
+          17374,
+          17854,
+          18708
         ],
-        "peak_rss_kib": 27928
+        "peak_rss_kib": 28248
       }
     },
     "05-zh-hant-vertical@1366": {
@@ -474,15 +474,15 @@
         "stride": 1368,
         "buf_bytes": 2651184,
         "pixel_bytes": 2647308,
-        "median_us": 2089,
+        "median_us": 2153,
         "times_us": [
-          2053,
-          2085,
-          2089,
-          3933,
-          4578
+          2117,
+          2148,
+          2153,
+          3747,
+          4213
         ],
-        "peak_rss_kib": 21344
+        "peak_rss_kib": 21324
       },
       "pdfium_rgba": {
         "engine": "pdfium",
@@ -493,15 +493,15 @@
         "stride": 5464,
         "buf_bytes": 10589232,
         "pixel_bytes": 10589232,
-        "median_us": 5771,
+        "median_us": 5461,
         "times_us": [
-          5091,
-          5180,
-          5771,
-          12915,
-          15292
+          5242,
+          5279,
+          5461,
+          11763,
+          14195
         ],
-        "peak_rss_kib": 37116
+        "peak_rss_kib": 37156
       },
       "pdfium_rgba_cold": {
         "engine": "pdfium_cold",
@@ -512,15 +512,15 @@
         "stride": 5464,
         "buf_bytes": 10589232,
         "pixel_bytes": 10589232,
-        "median_us": 29951,
+        "median_us": 20134,
         "times_us": [
-          25727,
-          26320,
-          29951,
-          39806,
-          43630
+          19549,
+          19697,
+          20134,
+          22061,
+          24958
         ],
-        "peak_rss_kib": 37000
+        "peak_rss_kib": 37324
       },
       "hayro_rgba": {
         "engine": "hayro",
@@ -531,15 +531,15 @@
         "stride": 5464,
         "buf_bytes": 10589232,
         "pixel_bytes": 10589232,
-        "median_us": 10768,
+        "median_us": 10247,
         "times_us": [
-          10383,
-          10416,
-          10768,
-          10791,
-          12734
+          9798,
+          9899,
+          10247,
+          10967,
+          13774
         ],
-        "peak_rss_kib": 30796
+        "peak_rss_kib": 30636
       },
       "pdftoppm_gray": {
         "engine": "pdftoppm",
@@ -550,15 +550,15 @@
         "stride": 1366,
         "buf_bytes": 2648691,
         "pixel_bytes": 2648674,
-        "median_us": 14529,
+        "median_us": 15269,
         "times_us": [
-          13724,
-          13784,
-          14529,
-          16110,
-          20683
+          14586,
+          14889,
+          15269,
+          16113,
+          18892
         ],
-        "peak_rss_kib": 22256
+        "peak_rss_kib": 22736
       },
       "pdftoppm_rgb": {
         "engine": "pdftoppm",
@@ -569,15 +569,15 @@
         "stride": 4098,
         "buf_bytes": 7946039,
         "pixel_bytes": 7946022,
-        "median_us": 17769,
+        "median_us": 17313,
         "times_us": [
-          15774,
-          16249,
-          17769,
-          18240,
-          20701
+          17064,
+          17107,
+          17313,
+          17816,
+          19688
         ],
-        "peak_rss_kib": 27392
+        "peak_rss_kib": 27912
       }
     },
     "06-rotated-90@1366": {
@@ -590,15 +590,15 @@
         "stride": 1368,
         "buf_bytes": 1321488,
         "pixel_bytes": 1319556,
-        "median_us": 2618,
+        "median_us": 2560,
         "times_us": [
-          2531,
-          2535,
-          2618,
-          2634,
-          2995
+          2477,
+          2507,
+          2560,
+          2734,
+          2943
         ],
-        "peak_rss_kib": 18772
+        "peak_rss_kib": 19004
       },
       "pdfium_rgba": {
         "engine": "pdfium",
@@ -609,15 +609,15 @@
         "stride": 5464,
         "buf_bytes": 5278224,
         "pixel_bytes": 5278224,
-        "median_us": 6214,
+        "median_us": 6031,
         "times_us": [
-          6082,
-          6203,
-          6214,
-          6934,
-          9085
+          5837,
+          5930,
+          6031,
+          6602,
+          8273
         ],
-        "peak_rss_kib": 26548
+        "peak_rss_kib": 26800
       },
       "pdfium_rgba_cold": {
         "engine": "pdfium_cold",
@@ -628,15 +628,15 @@
         "stride": 5464,
         "buf_bytes": 5278224,
         "pixel_bytes": 5278224,
-        "median_us": 18859,
+        "median_us": 14010,
         "times_us": [
-          15824,
-          18241,
-          18859,
-          19845,
-          28305
+          13250,
+          13497,
+          14010,
+          15318,
+          17561
         ],
-        "peak_rss_kib": 26528
+        "peak_rss_kib": 26972
       },
       "hayro_rgba": {
         "engine": "hayro",
@@ -647,15 +647,15 @@
         "stride": 5464,
         "buf_bytes": 5272760,
         "pixel_bytes": 5272760,
-        "median_us": 6042,
+        "median_us": 5780,
         "times_us": [
-          5451,
-          6018,
-          6042,
-          6044,
-          7333
+          5671,
+          5757,
+          5780,
+          5797,
+          7284
         ],
-        "peak_rss_kib": 19896
+        "peak_rss_kib": 20080
       },
       "pdftoppm_gray": {
         "engine": "pdftoppm",
@@ -666,15 +666,15 @@
         "stride": 1366,
         "buf_bytes": 1319572,
         "pixel_bytes": 1319556,
-        "median_us": 13770,
+        "median_us": 13925,
         "times_us": [
-          13584,
-          13748,
-          13770,
-          13928,
-          16114
+          13860,
+          13910,
+          13925,
+          14445,
+          15634
         ],
-        "peak_rss_kib": 19952
+        "peak_rss_kib": 20536
       },
       "pdftoppm_rgb": {
         "engine": "pdftoppm",
@@ -685,15 +685,15 @@
         "stride": 4098,
         "buf_bytes": 3958684,
         "pixel_bytes": 3958668,
-        "median_us": 15233,
+        "median_us": 14969,
         "times_us": [
-          14933,
-          15148,
-          15233,
-          15323,
-          16615
+          14782,
+          14968,
+          14969,
+          14974,
+          15858
         ],
-        "peak_rss_kib": 22472
+        "peak_rss_kib": 23020
       }
     },
     "01-latex-single@2732": {
@@ -720,15 +720,15 @@
         "stride": 10928,
         "buf_bytes": 42225792,
         "pixel_bytes": 42225792,
-        "median_us": 53164,
+        "median_us": 58699,
         "times_us": [
-          51200,
-          51690,
-          53164,
-          53815,
-          57900
+          57752,
+          58495,
+          58699,
+          59586,
+          60661
         ],
-        "peak_rss_kib": 99268
+        "peak_rss_kib": 99676
       },
       "pdfium_rgba_cold": {
         "engine": "pdfium_cold",
@@ -739,15 +739,15 @@
         "stride": 10928,
         "buf_bytes": 42225792,
         "pixel_bytes": 42225792,
-        "median_us": 92833,
+        "median_us": 64091,
         "times_us": [
-          88457,
-          90038,
-          92833,
-          96466,
-          102876
+          61518,
+          63698,
+          64091,
+          64190,
+          67908
         ],
-        "peak_rss_kib": 99232
+        "peak_rss_kib": 99592
       },
       "hayro_rgba": {
         "engine": "hayro",
@@ -758,15 +758,15 @@
         "stride": 10928,
         "buf_bytes": 42214864,
         "pixel_bytes": 42214864,
-        "median_us": 51461,
+        "median_us": 63092,
         "times_us": [
-          49234,
-          50641,
-          51461,
-          58237,
-          65937
+          61786,
+          61806,
+          63092,
+          63282,
+          64065
         ],
-        "peak_rss_kib": 93648
+        "peak_rss_kib": 93884
       },
       "pdftoppm_gray": {
         "engine": "pdftoppm",
@@ -777,15 +777,15 @@
         "stride": 2732,
         "buf_bytes": 10556465,
         "pixel_bytes": 10556448,
-        "median_us": 35225,
+        "median_us": 33386,
         "times_us": [
-          33553,
-          33763,
-          35225,
-          37353,
-          42528
+          32868,
+          33118,
+          33386,
+          35246,
+          38465
         ],
-        "peak_rss_kib": 38332
+        "peak_rss_kib": 38740
       },
       "pdftoppm_rgb": {
         "engine": "pdftoppm",
@@ -796,15 +796,15 @@
         "stride": 8196,
         "buf_bytes": 31669361,
         "pixel_bytes": 31669344,
-        "median_us": 42117,
+        "median_us": 45086,
         "times_us": [
-          38958,
-          39780,
-          42117,
-          45923,
-          55285
+          44496,
+          44903,
+          45086,
+          46198,
+          50578
         ],
-        "peak_rss_kib": 58928
+        "peak_rss_kib": 59376
       }
     }
   },
@@ -959,21 +959,21 @@
       "pdfium": {
         "outcome": "clean error",
         "returncode": 1,
-        "elapsed_ms": 9.6,
+        "elapsed_ms": 8.7,
         "stderr": "Error: PdfiumLibraryInternalError(FormatError)",
         "stdout": ""
       },
       "hayro": {
         "outcome": "clean error",
         "returncode": 1,
-        "elapsed_ms": 2.0,
+        "elapsed_ms": 2.1,
         "stderr": "Error: \"hayro Pdf::new failed: Invalid\"",
         "stdout": ""
       },
       "pdftoppm": {
         "outcome": "clean error",
         "returncode": 1,
-        "elapsed_ms": 10.4,
+        "elapsed_ms": 10.2,
         "stderr": "Syntax Error: Invalid XRef entry 0 | Syntax Error: Missing 'endstream' or incorrect stream length | Syntax Error: Couldn't find trailer dictionary",
         "stdout": ""
       }
@@ -982,21 +982,21 @@
       "pdfium": {
         "outcome": "partial render (1.42% dark px)",
         "returncode": 0,
-        "elapsed_ms": 31.3,
+        "elapsed_ms": 57.4,
         "stderr": "",
-        "stdout": "{\"engine\":\"pdfium\",\"mode\":\"rgba\",\"width\":1366,\"height\":1932,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10556448,\"pixel_bytes\":10556448,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":37328}"
+        "stdout": "{\"engine\":\"pdfium\",\"mode\":\"rgba\",\"width\":1366,\"height\":1932,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10556448,\"pixel_bytes\":10556448,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":37304}"
       },
       "hayro": {
         "outcome": "partial render (1.21% dark px)",
         "returncode": 0,
-        "elapsed_ms": 27.7,
+        "elapsed_ms": 53.9,
         "stderr": "",
-        "stdout": "{\"engine\":\"hayro\",\"mode\":\"rgba\",\"width\":1366,\"height\":1931,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10550984,\"pixel_bytes\":10550984,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":30772}"
+        "stdout": "{\"engine\":\"hayro\",\"mode\":\"rgba\",\"width\":1366,\"height\":1931,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10550984,\"pixel_bytes\":10550984,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":31052}"
       },
       "pdftoppm": {
         "outcome": "partial render (1.21% dark px)",
         "returncode": 0,
-        "elapsed_ms": 25.0,
+        "elapsed_ms": 25.6,
         "stderr": "Syntax Error (100005): Illegal character '>'",
         "stdout": ""
       }
@@ -1005,21 +1005,21 @@
       "pdfium": {
         "outcome": "partial render (blank white)",
         "returncode": 0,
-        "elapsed_ms": 23.9,
+        "elapsed_ms": 79.3,
         "stderr": "",
-        "stdout": "{\"engine\":\"pdfium\",\"mode\":\"rgba\",\"width\":1366,\"height\":1932,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10556448,\"pixel_bytes\":10556448,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":35592}"
+        "stdout": "{\"engine\":\"pdfium\",\"mode\":\"rgba\",\"width\":1366,\"height\":1932,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10556448,\"pixel_bytes\":10556448,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":36184}"
       },
       "hayro": {
         "outcome": "partial render (blank white)",
         "returncode": 0,
-        "elapsed_ms": 26.5,
+        "elapsed_ms": 45.2,
         "stderr": "",
-        "stdout": "{\"engine\":\"hayro\",\"mode\":\"rgba\",\"width\":1366,\"height\":1931,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10550984,\"pixel_bytes\":10550984,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":28724}"
+        "stdout": "{\"engine\":\"hayro\",\"mode\":\"rgba\",\"width\":1366,\"height\":1931,\"bpp\":4,\"stride\":5464,\"buf_bytes\":10550984,\"pixel_bytes\":10550984,\"median_us\":0,\"times_us\":[],\"peak_rss_kib\":28732}"
       },
       "pdftoppm": {
         "outcome": "partial render (blank white)",
         "returncode": 0,
-        "elapsed_ms": 19.9,
+        "elapsed_ms": 17.6,
         "stderr": "",
         "stdout": ""
       }

@@ -136,12 +136,12 @@ def run_pdftoppm(
 
 
 def run_pdfium_cold_render(
-    binary: Path, width: int, pdf_path: Path, out_path: Path, runs: int = 5
+    binary: Path, width: int, pdf_path: Path, runs: int = 5
 ) -> dict:
-    """Measure PDFium RGBA cold-start per fresh process (includes process start-up and libpdfium load)."""
+    """Measure PDFium RGBA cold-start per fresh process (excludes raster write via `-`)."""
     measured = measure_cli(
         binary,
-        [str(binary), "render", "pdfium", "rgba", str(width), str(pdf_path), str(out_path), "0"],
+        [str(binary), "render", "pdfium", "rgba", str(width), str(pdf_path), "-", "0"],
         runs=runs,
     )
     return {
@@ -340,7 +340,7 @@ def main() -> None:
 
     out_dir = prepare_private_out_dir(args.out, "pdf-bakeoff-render-")
     comp_dir = out_dir / "comparisons"
-    for d in [out_dir / "pdfium", out_dir / "pdfium_cold", out_dir / "hayro", out_dir / "pdftoppm", comp_dir]:
+    for d in [out_dir / "pdfium", out_dir / "hayro", out_dir / "pdftoppm", comp_dir]:
         d.mkdir(parents=True, exist_ok=True)
 
     render_results = {}
@@ -358,8 +358,7 @@ def main() -> None:
                 args.bin, "pdfium", mode, width, pdf_path, out_path, runs=args.runs
             )
 
-        cold_out = out_dir / "pdfium_cold" / f"{fixture}-{width}-rgba.raw"
-        cold_res = run_pdfium_cold_render(args.bin, width, pdf_path, cold_out, runs=args.runs)
+        cold_res = run_pdfium_cold_render(args.bin, width, pdf_path, runs=args.runs)
         if "width" in render_results[key]["pdfium_rgba"]:
             cold_res["width"] = render_results[key]["pdfium_rgba"]["width"]
             cold_res["height"] = render_results[key]["pdfium_rgba"]["height"]

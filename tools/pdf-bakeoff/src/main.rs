@@ -1,4 +1,4 @@
-use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro::hayro_interpret::kurbo::{BezPath, Point, Rect};
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::{
@@ -31,10 +31,25 @@ struct ExtractResult {
     sample_box: Option<String>,
 }
 
+fn is_vertical_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3000..=0x30FF
+            | 0x3400..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE1F
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x2FA1F
+    )
+}
+
 struct HayroTextDevice {
     out: String,
     last_pos: Option<Point>,
     last_font_size: f64,
+    last_char: Option<char>,
+    prev_run_single_glyph: bool,
     char_count: usize,
     box_count: usize,
     sample_box: Option<String>,
@@ -46,9 +61,92 @@ impl HayroTextDevice {
             out: String::new(),
             last_pos: None,
             last_font_size: 10.0,
+            last_char: None,
+            prev_run_single_glyph: false,
             char_count: 0,
             box_count: 0,
             sample_box: None,
+        }
+    }
+
+    fn push_glyph(
+        &mut self,
+        origin: Point,
+        coeffs: [f64; 6],
+        writing_mode: WritingMode,
+        single_glyph_run: bool,
+        bf: Option<BfString>,
+    ) {
+        let scale = (coeffs[0] * coeffs[0] + coeffs[1] * coeffs[1])
+            .sqrt()
+            .max((coeffs[2] * coeffs[2] + coeffs[3] * coeffs[3]).sqrt());
+        let font_size = if scale > 0.5 {
+            scale
+        } else {
+            self.last_font_size
+        };
+        self.last_font_size = font_size;
+
+        let cur_first_char = match &bf {
+            Some(BfString::Char(c)) => Some(*c),
+            Some(BfString::String(s)) => s.chars().next(),
+            None => None,
+        };
+        let cur_last_char = match &bf {
+            Some(BfString::Char(c)) => Some(*c),
+            Some(BfString::String(s)) => s.chars().last(),
+            None => None,
+        };
+
+        if let Some(prev) = self.last_pos {
+            let dy = (origin.y - prev.y).abs();
+            let dx = origin.x - prev.x;
+            let is_vertical_run =
+                writing_mode == WritingMode::Vertical || coeffs[1].abs() > coeffs[0].abs();
+            let is_upright_cjk_col = single_glyph_run
+                && self.prev_run_single_glyph
+                && self.last_char.is_some_and(is_vertical_cjk_char)
+                && cur_first_char.is_some_and(is_vertical_cjk_char);
+            let same_vertical_col = (is_vertical_run || is_upright_cjk_col)
+                && dx.abs() <= font_size * 0.35
+                && dy > font_size * 0.6
+                && dy <= font_size * 1.8;
+            if dy > font_size * 0.6 && !same_vertical_col {
+                if !self.out.ends_with('\n') && !self.out.is_empty() {
+                    self.out.push('\n');
+                }
+            } else if dy <= font_size * 0.6
+                && dx > font_size * 0.85
+                && !self.out.ends_with(' ')
+                && !self.out.ends_with('\n')
+            {
+                self.out.push(' ');
+            }
+        }
+        self.last_pos = Some(origin);
+        self.prev_run_single_glyph = single_glyph_run;
+
+        if let Some(bf) = bf {
+            match bf {
+                BfString::Char(c) => {
+                    self.out.push(c);
+                    self.char_count += 1;
+                }
+                BfString::String(s) => {
+                    self.char_count += s.chars().count();
+                    self.out.push_str(&s);
+                }
+            }
+            if cur_last_char.is_some() {
+                self.last_char = cur_last_char;
+            }
+            self.box_count += 1;
+            if self.sample_box.is_none() {
+                self.sample_box = Some(format!(
+                    "origin=({:.2},{:.2}) scale={:.2}",
+                    origin.x, origin.y, font_size
+                ));
+            }
         }
     }
 }
@@ -75,58 +173,20 @@ impl<'a> Device<'a> for HayroTextDevice {
         props: DrawProps<'a>,
         _draw_mode: &DrawMode,
     ) {
-        for g in glyph_run.glyphs() {
+        let writing_mode = glyph_run.writing_mode();
+        let glyphs = glyph_run.glyphs();
+        let single_glyph_run = glyphs.len() == 1;
+        for g in glyphs {
             let full_tf = props.transform * g.transform();
             let origin = full_tf * Point::ZERO;
             let coeffs = full_tf.as_coeffs();
-            let scale = (coeffs[0] * coeffs[0] + coeffs[1] * coeffs[1])
-                .sqrt()
-                .max((coeffs[2] * coeffs[2] + coeffs[3] * coeffs[3]).sqrt());
-            let font_size = if scale > 0.5 {
-                scale
-            } else {
-                self.last_font_size
-            };
-            self.last_font_size = font_size;
-
-            if let Some(prev) = self.last_pos {
-                let dy = (origin.y - prev.y).abs();
-                let dx = origin.x - prev.x;
-                let same_vertical_col =
-                    dx.abs() <= font_size * 0.35 && dy > font_size * 0.6 && dy <= font_size * 1.8;
-                if dy > font_size * 0.6 && !same_vertical_col {
-                    if !self.out.ends_with('\n') && !self.out.is_empty() {
-                        self.out.push('\n');
-                    }
-                } else if dy <= font_size * 0.6
-                    && dx > font_size * 0.85
-                    && !self.out.ends_with(' ')
-                    && !self.out.ends_with('\n')
-                {
-                    self.out.push(' ');
-                }
-            }
-            self.last_pos = Some(origin);
-
-            if let Some(bf) = g.as_unicode() {
-                match bf {
-                    BfString::Char(c) => {
-                        self.out.push(c);
-                        self.char_count += 1;
-                    }
-                    BfString::String(s) => {
-                        self.char_count += s.chars().count();
-                        self.out.push_str(&s);
-                    }
-                }
-                self.box_count += 1;
-                if self.sample_box.is_none() {
-                    self.sample_box = Some(format!(
-                        "origin=({:.2},{:.2}) scale={:.2}",
-                        origin.x, origin.y, font_size
-                    ));
-                }
-            }
+            self.push_glyph(
+                origin,
+                coeffs,
+                writing_mode,
+                single_glyph_run,
+                g.as_unicode(),
+            );
         }
     }
 }
@@ -630,5 +690,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "render" => cmd_render(&args[2..]),
         "measure-cli" => cmd_measure_cli(&args[2..]),
         other => Err(format!("unknown subcommand: {other}").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stacked_horizontal_lines_keep_newline() {
+        let mut dev = HayroTextDevice::new();
+        let horizontal = [10.0, 0.0, 0.0, -10.0, 0.0, 0.0];
+        dev.push_glyph(
+            Point::new(100.0, 100.0),
+            horizontal,
+            WritingMode::Horizontal,
+            true,
+            Some(BfString::Char('A')),
+        );
+        dev.push_glyph(
+            Point::new(100.0, 112.0),
+            horizontal,
+            WritingMode::Horizontal,
+            true,
+            Some(BfString::Char('A')),
+        );
+        assert_eq!(dev.out, "A\nA");
+    }
+
+    #[test]
+    fn vertical_writing_mode_and_rotated_matrix_join_column() {
+        let mut dev_v = HayroTextDevice::new();
+        let horizontal = [10.0, 0.0, 0.0, -10.0, 0.0, 0.0];
+        dev_v.push_glyph(
+            Point::new(100.0, 100.0),
+            horizontal,
+            WritingMode::Vertical,
+            true,
+            Some(BfString::Char('A')),
+        );
+        dev_v.push_glyph(
+            Point::new(100.0, 112.0),
+            horizontal,
+            WritingMode::Vertical,
+            true,
+            Some(BfString::Char('B')),
+        );
+        assert_eq!(dev_v.out, "AB");
+
+        let mut dev_rot = HayroTextDevice::new();
+        let rotated_90 = [0.0, 10.0, -10.0, 0.0, 0.0, 0.0];
+        dev_rot.push_glyph(
+            Point::new(100.0, 100.0),
+            rotated_90,
+            WritingMode::Horizontal,
+            true,
+            Some(BfString::Char('A')),
+        );
+        dev_rot.push_glyph(
+            Point::new(100.0, 112.0),
+            rotated_90,
+            WritingMode::Horizontal,
+            true,
+            Some(BfString::Char('B')),
+        );
+        assert_eq!(dev_rot.out, "AB");
+    }
+
+    #[test]
+    fn fixture_05_vertical_chinese_extracts_at_zero_cer() {
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/superpowers/specs/pdf-fixtures");
+        let pdf_bytes = fs::read(fixtures.join("05-zh-hant-vertical.pdf"))
+            .expect("read 05-zh-hant-vertical.pdf");
+        let gt = fs::read_to_string(fixtures.join("05-zh-hant-vertical.txt"))
+            .expect("read 05-zh-hant-vertical.txt");
+        let extracted = extract_hayro(&pdf_bytes).expect("extract_hayro on fixture 05");
+
+        let norm = |s: &str| -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") };
+        assert_eq!(norm(&extracted.text), norm(&gt));
     }
 }

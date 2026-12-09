@@ -54,7 +54,7 @@ Use LaTeX papers, Word PDFs, JBIG2 and CCITT scans, Chinese CID-font PDFs, and h
 
 Measured on December 8 and 9, 2026 in a 2-vCPU, 7 GiB RAM x86_64 Linux sandbox, not on the HP Stream. Library timings are medians of 5 warm in-process runs after 1 warmup in a fresh process per case (`VmHWM`); CLI and cold-start rows are medians of 5 fresh processes measured through `pdf-bakeoff measure-cli` (`wait4`). Versions: WrOS pinned `nixpkgs` (`dd3cfcaf`) `pkgs.pdfium` `8110` (`158.0.8110.1`), `pdfium-render 0.9.7`, `hayro 0.10.0`, `pdf_oxide 0.3.78`, Poppler `26.11.0`, and pinned Rust `1.100.1`. Fixtures and ground truth live in [pdf-fixtures/](pdf-fixtures/README.md); the standalone benchmark harness and recorded JSON results live in [tools/pdf-bakeoff/](../../../tools/pdf-bakeoff/README.md).
 
-Following review of the harness, four measurement fixes updated the numbers below: dropping the warmup raster before the timed render loop lowered PDFium and `hayro` peak RSS by one page (~4–10 MiB at 1366 px and ~40 MiB at 2732 px), making `hayro`'s custom text device vertical-aware lowered its fixture 05 `CER_norm` from `0.9206` to `0.0000`, measuring Poppler through `pdf-bakeoff measure-cli` removed the Python driver from `wait4` (~1 MiB lower Poppler RSS), and PDFium cold-start per process was added alongside the labeled Poppler CLI rows. None of these changes alter the recommendation or implementation rules.
+Following review of the harness, measurement fixes updated the numbers below: dropping the warmup raster before the timed render loop lowered PDFium and `hayro` peak RSS by one page (~4–10 MiB at 1366 px and ~40 MiB at 2732 px), restricting `hayro`'s vertical-column rule to vertical writing runs (and consecutive single-glyph upright CJK columns such as fixture 05) keeps stacked horizontal lines separated while holding fixture 05 `CER_norm` at `0.0000`, measuring Poppler through `pdf-bakeoff measure-cli` removed the Python driver from `wait4` (~1 MiB lower Poppler RSS), and PDFium cold-start per process was added alongside the labeled Poppler CLI rows with `-` as the cold render output path so cold timing excludes raster writes. None of these changes alter the recommendation or implementation rules.
 
 ### Packaging (row 2)
 
@@ -71,14 +71,14 @@ Character error rate (`CER_norm`) is Levenshtein distance over ground-truth leng
 
 | Engine | 01 LaTeX 1-col | 02 LaTeX 2-col | 03 LibreOffice | 04 ZH-Hans CID | 05 ZH-Hant Vert | 06 Rotated 90 | Char boxes | Median / RSS |
 |---|---|---|---|---|---|---|---|---|
-| PDFium (`text.chars()`, warm) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `0.63–2.48 ms` / `15.5–16.1 MiB` |
-| PDFium (`text.chars()`, cold process) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `7.30–9.78 ms` / `16.0–17.0 MiB` (includes start-up) |
-| PDFium (`text.all()`, warm) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0159` | `0.1187` | Yes | `0.64–2.38 ms` / `15.4–16.1 MiB` |
-| `pdf_oxide` (warm) | `0.0039` | `0.0000` | `0.0000` | `0.0308` | `0.0317` | `0.7156` | Yes (`extract_chars`) | `0.40–1.95 ms` / `10.4–11.9 MiB` |
-| `hayro` (custom device, warm) | `0.0977` | `0.0998` | `0.1585` | `0.6538` | `0.0000` | `0.0750` | Low-level glyph affine | `0.16–1.31 ms` / `8.3–8.9 MiB` |
-| `pdftotext` (Poppler CLI, includes start-up) | `0.0078` | `0.0490` | `0.0000` | `0.0077` | `1.6190` | `0.0000` | CLI `-bbox` only | `8.74–11.68 ms` / `16.8–17.2 MiB` |
+| PDFium (`text.chars()`, warm) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `0.50–2.37 ms` / `15.5–16.7 MiB` |
+| PDFium (`text.chars()`, cold process) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `6.71–9.66 ms` / `16.1–18.9 MiB` (includes start-up) |
+| PDFium (`text.all()`, warm) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0159` | `0.1187` | Yes | `0.53–2.44 ms` / `15.5–16.3 MiB` |
+| `pdf_oxide` (warm) | `0.0039` | `0.0000` | `0.0000` | `0.0308` | `0.0317` | `0.7156` | Yes (`extract_chars`) | `0.40–1.88 ms` / `10.5–11.9 MiB` |
+| `hayro` (custom device, warm) | `0.0977` | `0.0998` | `0.1585` | `0.6538` | `0.0000` | `0.0750` | Low-level glyph affine | `0.17–1.25 ms` / `8.5–8.9 MiB` |
+| `pdftotext` (Poppler CLI, includes start-up) | `0.0078` | `0.0490` | `0.0000` | `0.0077` | `1.6190` | `0.0000` | CLI `-bbox` only | `8.89–10.29 ms` / `17.3–17.8 MiB` |
 
-PDFium with `text.chars()` was the only engine to handle all six fixtures cleanly: ligatures (`fi`, `fl`, `ffi`) expanded to letters, accents stayed intact, two columns stayed separated, vertical Traditional Chinese kept top-to-bottom right-to-left order, and the 90-degree rotated page extracted without loss. Even in a fresh process per page (including `libpdfium.so` load), PDFium `text.chars()` (`7.30–9.78 ms`) matched or beat `pdftotext` (`8.74–11.68 ms`). `pdf_oxide` scrambled the rotated page (`0.7156` CER) and dropped spaces at CJK/Latin transitions. `pdftotext` merged the two column headings and read vertical Chinese horizontally across columns.
+PDFium with `text.chars()` was the only engine to handle all six fixtures cleanly: ligatures (`fi`, `fl`, `ffi`) expanded to letters, accents stayed intact, two columns stayed separated, vertical Traditional Chinese kept top-to-bottom right-to-left order, and the 90-degree rotated page extracted without loss. Even in a fresh process per page (including `libpdfium.so` load), PDFium `text.chars()` (`6.71–9.66 ms`) matched or beat `pdftotext` (`8.89–10.29 ms`). `pdf_oxide` scrambled the rotated page (`0.7156` CER) and dropped spaces at CJK/Latin transitions. `pdftotext` merged the two column headings and read vertical Chinese horizontally across columns.
 
 ### Rendering and robustness
 
@@ -86,11 +86,11 @@ Page 1 rendered at fit-width `1366 px` across all six fixtures and at `2732 px` 
 
 | Engine / mode | 1366 px median | 1366 px peak RSS | 2732 px (01) | Quality vs `pdftoppm -gray` | Damaged PDFs (3 cases) |
 |---|---|---|---|---|---|
-| PDFium RGBA (`BGRA` reversed, warm) | `5.77–13.04 ms` (`5.8–12.3 ms` CJK) | `25.9–36.6 MiB` | `53.16 ms` / `96.9 MiB` | MAD `0.597–0.934`, `0.485–0.848%` > 32 | Clean error / recovered / blank white; 0 crashes |
-| PDFium RGBA (cold process, includes start-up) | `18.86–33.66 ms` | `25.9–36.6 MiB` | `92.83 ms` / `96.9 MiB` | Same raster as warm PDFium RGBA | Same as above |
-| PDFium native gray (`Gray`, warm) | `2.09–5.73 ms` (broken) | `18.3–23.7 MiB` | `SIGTRAP` crash (signal 5) | Blank text (draws vector rules only) | Not usable |
-| `hayro` RGBA (only mode, warm) | `6.04–12.97 ms` (`10.8–11.8 ms` CJK) | `19.4–30.6 MiB` | `51.46 ms` / `91.5 MiB` | MAD `0.320–0.704`, `0.353–0.688%` > 32 | Clean error / recovered / blank white; 0 crashes |
-| `pdftoppm` gray (CLI, includes start-up, ref) | `13.77–19.83 ms` | `19.5–22.2 MiB` | `35.23 ms` / `37.4 MiB` | Reference (`1366x1932`, `1366x966`) | Clean error / recovered / blank white; 0 crashes |
+| PDFium RGBA (`BGRA` reversed, warm) | `5.46–12.99 ms` (`5.5–12.9 ms` CJK) | `26.2–36.8 MiB` | `58.70 ms` / `97.3 MiB` | MAD `0.597–0.934`, `0.485–0.848%` > 32 | Clean error / recovered / blank white; 0 crashes |
+| PDFium RGBA (cold process, includes start-up, no disk write) | `14.01–23.92 ms` | `26.3–36.9 MiB` | `64.09 ms` / `97.3 MiB` | Same raster as warm PDFium RGBA | Same as above |
+| PDFium native gray (`Gray`, warm) | `2.15–5.63 ms` (broken) | `18.6–24.0 MiB` | `SIGTRAP` crash (signal 5) | Blank text (draws vector rules only) | Not usable |
+| `hayro` RGBA (only mode, warm) | `5.78–13.40 ms` (`10.2–13.4 ms` CJK) | `19.6–30.7 MiB` | `63.09 ms` / `91.7 MiB` | MAD `0.320–0.704`, `0.353–0.688%` > 32 | Clean error / recovered / blank white; 0 crashes |
+| `pdftoppm` gray (CLI, includes start-up, ref) | `13.93–19.37 ms` | `20.1–22.7 MiB` | `33.39 ms` / `37.8 MiB` | Reference (`1366x1932`, `1366x966`) | Clean error / recovered / blank white; 0 crashes |
 
 Side-by-side visual checks on fixtures 01, 04, 05 and 06 showed crisp Latin, CJK, vertical Traditional Chinese and rotated text in both PDFium RGBA and `hayro` RGBA, with sub-1% edge-hinting differences from `pdftoppm`. Neither engine saves enough RAM (`~5–6 MiB` apart at both 1x and 2x zoom) to justify splitting extraction and rendering across two engines.
 

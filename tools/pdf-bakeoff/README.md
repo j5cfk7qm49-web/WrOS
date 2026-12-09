@@ -15,6 +15,7 @@ From WrOS's pinned `nixpkgs` (`dd3cfcafd3168dacca0c76edcb40f60247041ade` in `fla
 
 ```sh
 cd tools/pdf-bakeoff
+cargo test
 cargo build --release
 ```
 
@@ -44,7 +45,7 @@ Both Python runners default to a fresh private (`0700`) temporary directory crea
 python3 run_bakeoff.py
 ```
 
-3. Round 42 page rendering, quality comparison, and damaged-PDF robustness bake-off (outputs `render_results.json` and comparison PNGs in a fresh `pdf-bakeoff-render-*` temp dir by default):
+3. Round 42 page rendering, quality comparison, and damaged-PDF robustness bake-off (outputs `render_results.json` and comparison PNGs in a fresh `pdf-bakeoff-render-*` temp dir by default; cold-start trials pass `-` as the output path so timing excludes raster writes, while warm trials save the rasters used for quality comparison):
 
 ```sh
 python3 run_render_bakeoff.py
