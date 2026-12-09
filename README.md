@@ -14,6 +14,10 @@ tutorial to create a separate practice project. The 50 lessons cover writing and
 system tasks, including the lid choice, battery warnings, and merge practice.
 [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) · [Tutorial](docs/TUTORIAL.md)
 
+In **read**, use **File › Add an EPUB…** to keep a DRM-free EPUB from the laptop,
+a USB stick, or the `WrOS` folder in Google Drive. The copy lives in Commonplace
+under a readable author and title.
+
 ## Startup and recovery
 
 WrOS starts with Plymouth on an installed system or live USB. The installed

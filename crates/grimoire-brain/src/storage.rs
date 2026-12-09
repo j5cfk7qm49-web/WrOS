@@ -287,7 +287,11 @@ impl<S: Replica> Journal<S> {
         self.save_update_inner(bytes, false)
     }
 
-    fn save_update_inner(&mut self, bytes: &[u8], already_publishing: bool) -> Result<(), StorageError> {
+    fn save_update_inner(
+        &mut self,
+        bytes: &[u8],
+        already_publishing: bool,
+    ) -> Result<(), StorageError> {
         let saved = next_number(self.journal_tail).and_then(|number| {
             let _guard = if already_publishing {
                 None

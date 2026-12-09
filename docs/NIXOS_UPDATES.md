@@ -162,6 +162,11 @@ that generation with only the packages needed in early boot, such as graphics,
 under `/wros-firmware/`. Writing the archive requires leaving at least 64 MiB
 free on `/boot`. **Go back** boots the previous generation with its own set.
 
+The compatibility check from rc36 to rc35 includes a Commonplace that has filed
+an EPUB. The content-addressed attachment still uses rc35's `files/<sha256>`
+location and backup format. Check attachment listing, edition edits and an
+encrypted backup before returning to rc36.
+
 For a direct online update from rc32 or earlier, the signed system closure carries
 the HP Stream's seed (`rtw88`, `i915-glk`, `sof`) alongside the common wireless
 regulatory database. The old updater imports the seed with the system. The

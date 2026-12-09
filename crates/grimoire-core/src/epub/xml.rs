@@ -244,7 +244,7 @@ pub(crate) fn resolve_general_ref(r: &BytesRef<'_>) -> Result<String, EpubError>
 }
 
 /// Strip terminal control characters and bidi overrides from untrusted text labels.
-pub(crate) fn sanitize_label(input: &str) -> String {
+pub fn sanitize_label(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut prev_space = false;
     for ch in input.chars() {

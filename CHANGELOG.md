@@ -2,6 +2,12 @@
 
 ## 0.1.0~rc36 · In development
 
+- Add DRM-free EPUBs to Commonplace from the laptop, USB, or the `WrOS` folder
+  in Google Drive. The edition keeps the original filename, and Commonplace
+  files a checked copy under `Books` by author and title. Corrections update the
+  filename and duplicate imports can share a copy. Go back to rc35 can still
+  list and back up the attachments.
+
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).
 - Switching projects, closing the window or quitting now gives Google Drive a

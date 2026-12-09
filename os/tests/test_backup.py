@@ -99,6 +99,52 @@ class DriveBooks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '1,000'):
                 self.service.drive_books('drive:WrOS')
 
+    def test_epub_picker_lists_and_copies_one_file_from_local_fake_drive(self):
+        folder = self.remote / 'WrOS' / 'Books'
+        folder.mkdir(parents=True)
+        (folder / 'Tide.epub').write_bytes(b'local test EPUB bytes')
+        (folder / 'Notes.md').write_text('Exclude me')
+        (folder / 'Download.acsm').write_text('DRM ticket')
+        (folder / 'More').mkdir()
+        reply = self.service.drive_epubs('drive:WrOS/Books')
+        self.assertEqual([entry['name'] for entry in reply['entries']],
+                         ['More', 'Download.acsm', 'Tide.epub'])
+        dest = self.base / 'Tide.epub'
+        result = self.service.drive_epub_download('drive:WrOS/Books/Tide.epub', str(dest))
+        self.assertEqual(result, {'size': len(b'local test EPUB bytes')})
+        self.assertEqual(dest.read_bytes(), (folder / 'Tide.epub').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'DRM download ticket'):
+            self.service.drive_epub_download('drive:WrOS/Books/Download.acsm', str(self.base / 'ticket'))
+        for descriptor in ('drive:Other/Tide.epub', 'drive:WrOS//Tide.epub', 'drive:WrOS/../Tide.epub'):
+            with self.assertRaises(ValueError):
+                self.service.drive_epub_download(descriptor, str(self.base / 'escape'))
+        self.assertFalse((self.base / 'escape').exists())
+
+    def test_epub_picker_refuses_ambiguous_and_changed_files_and_checks_free_space(self):
+        root = self.remote / 'WrOS'
+        root.mkdir()
+        (root / 'Tide.epub').write_bytes(b'water')
+        target = self.base / 'Tide.epub'
+        with mock.patch.object(module.shutil, 'disk_usage', return_value=mock.Mock(free=512 * 1024**2)):
+            with self.assertRaisesRegex(ValueError, '512 MiB'):
+                self.service.drive_epub_download('drive:WrOS/Tide.epub', str(target))
+        with mock.patch.object(self.service, '_epub_folder_listing', return_value={
+            'Tide.epub': {'IsDir': False, 'Size': 5, 'Hashes': {'MD5': '0' * 32}},
+        }):
+            with self.assertRaisesRegex(ValueError, 'changed while'):
+                self.service.drive_epub_download('drive:WrOS/Tide.epub', str(target))
+        self.assertFalse(target.exists())
+        child = subprocess.Popen
+
+        def duplicate_listing(args, **kwargs):
+            self.assertEqual(args[1], 'lsjson')
+            rows = json.dumps([{'Path': 'WrOS', 'Name': 'WrOS', 'IsDir': True}] * 2)
+            return child([sys.executable, '-c', f'print({rows!r})'], **kwargs)
+
+        with mock.patch.object(module.subprocess, 'Popen', side_effect=duplicate_listing):
+            with self.assertRaisesRegex(ValueError, 'duplicate names'):
+                self.service.drive_epubs('drive:WrOS')
+
 
 class EncryptedBackup(unittest.TestCase):
     def setUp(self):

@@ -315,8 +315,12 @@ fn every_bar_row_says_what_it_does_and_has_a_help_topic() {
 fn nothing_in_ctrl_k_is_missing_from_the_bar() {
     use crate::app::shell::{Route, page_actions};
 
-    let d = everything_offered("bar-ctrlk");
-    let on_bar: Vec<A> = all_rows(&d.app)
+    let mut d = everything_offered("bar-ctrlk");
+    let mut rows = all_rows(&d.app);
+    d.app.desk_view = crate::app::outline::DeskView::Read;
+    rows.extend(all_rows(&d.app));
+    d.app.desk_view = crate::app::outline::DeskView::Write;
+    let on_bar: Vec<A> = rows
         .into_iter()
         .map(|(_, r)| r.action)
         .chain(page_actions(&d.app, Route::WritingEditor))
@@ -1240,7 +1244,7 @@ fn resolves(app: &App, title: Title, segments: &[&str]) -> Result<(), String> {
 
 #[test]
 fn every_path_in_help_and_the_tutorial_is_a_real_menu_path() {
-    let d = everything_offered("bar-help-paths");
+    let mut d = everything_offered("bar-help-paths");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut texts: Vec<(String, String)> = std::fs::read_dir(root.join("assets/help"))
         .unwrap()
@@ -1325,11 +1329,15 @@ fn every_path_in_help_and_the_tutorial_is_a_real_menu_path() {
             }
             seen += 1;
             if let Err(e) = resolves(&d.app, Title::ALL[title], &path) {
-                wrong.push(format!(
-                    "{name}: {} › {}: {e}",
-                    titles[title],
-                    path.join(" › ")
-                ));
+                d.app.desk_view = crate::app::outline::DeskView::Read;
+                if resolves(&d.app, Title::ALL[title], &path).is_err() {
+                    wrong.push(format!(
+                        "{name}: {} › {}: {e}",
+                        titles[title],
+                        path.join(" › ")
+                    ));
+                }
+                d.app.desk_view = crate::app::outline::DeskView::Write;
             }
         }
     }

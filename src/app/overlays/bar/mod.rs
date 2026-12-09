@@ -93,6 +93,10 @@ impl App {
         let rows = match title {
             Title::File => {
                 let mut rows = vec![];
+                #[cfg(target_os = "linux")]
+                if self.desk_view == DeskView::Read {
+                    rows.push(BarRow::new("Add an EPUB…", write_key("A"), Action::AddEpub));
+                }
                 if !self.conflicts().is_empty() {
                     rows.push(BarRow::new("Settle conflicts…", "", Action::Conflicts));
                 }
@@ -500,6 +504,10 @@ impl App {
     /// Where `action` lives on the bar, as "Tools › Notes" (Find anything
     /// shows it, so searching teaches the menus).
     pub fn bar_path(&self, action: &Action) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if *action == Action::AddEpub {
+            return Some("File in read".into());
+        }
         for title in Title::ALL {
             for row in self.bar_rows(title) {
                 if row.action == *action {

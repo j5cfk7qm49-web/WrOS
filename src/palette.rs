@@ -64,6 +64,8 @@ pub enum Action {
     MlaPaperDetails,
     AddProjectSource,
     ImportProjectSources,
+    #[cfg(target_os = "linux")]
+    AddEpub,
     /// Every conflict copy in the book, to settle.
     Conflicts,
     NextTk,
@@ -423,6 +425,8 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("MLA 9 paper details…", "", Action::MlaPaperDetails),
         Entry::new("Add a source…", "", Action::AddProjectSource),
         Entry::new("Import sources…", "", Action::ImportProjectSources),
+        #[cfg(target_os = "linux")]
+        Entry::new("Add an EPUB…", "", Action::AddEpub),
         Entry::new("Footnotes · browse and jump", "", Action::Footnotes),
         Entry::new("Read footnote at caret", "", Action::FootnoteAtCaret),
         Entry::new(

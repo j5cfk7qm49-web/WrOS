@@ -2868,6 +2868,8 @@ impl App {
             Action::ProjectSourcesConflict => self.open_sources_conflict(),
             Action::AddProjectSource => self.add_project_source(),
             Action::ImportProjectSources => self.import_project_sources(),
+            #[cfg(target_os = "linux")]
+            Action::AddEpub => self.add_an_epub(),
             Action::MlaPaperDetails => self.open_paper_details(None),
             Action::Conflicts => self.open_conflicts(),
             Action::NextTk => self.next_tk(),

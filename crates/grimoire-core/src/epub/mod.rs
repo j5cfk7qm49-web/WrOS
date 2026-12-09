@@ -30,6 +30,7 @@ pub use package::{
     Creator, EpubVersion, ManifestItem, Metadata, NavPoint, Package, PageTarget, SpineItem,
     open_package,
 };
+pub use xml::sanitize_label as display_label;
 
 /// Preflighted EPUB reader that keeps one [`archive::SafeArchive`] open so
 /// spine items share the same archive validation and 64 MiB scan budget.

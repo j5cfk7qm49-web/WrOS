@@ -23,6 +23,12 @@ use crate::schema::{FieldSpec, SavedQuery};
 use crate::search;
 use crate::storage::{Journal, sync_directory};
 
+#[cfg(target_os = "linux")]
+mod epub;
+
+#[cfg(target_os = "linux")]
+pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
+
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
 pub use crate::search::NoteDetails;
@@ -61,6 +67,8 @@ impl PagedBrain {
         let db = cache.join(LIVE_DB);
         let mut brain = Self::open_at(&library.join("store"), &db, device)?;
         brain.library_root = Some(library.to_owned());
+        #[cfg(target_os = "linux")]
+        brain.recover_epub_publication()?;
         brain.readable = Some(ReadableWorker::start(db, library.join("readable"))?);
         Ok(brain)
     }
@@ -203,6 +211,13 @@ impl PagedBrain {
         self.refresh_view()?;
         let current = library_projection::edition(&self.view, key)?
             .ok_or("This Library edition is no longer available")?;
+        #[cfg(target_os = "linux")]
+        if current
+            .bibliography
+            .contains_key(crate::library::EPUB_FILING_FIELD)
+        {
+            return self.save_epub_edition(key, current, edition, None);
+        }
         if current != edition {
             let edit = self.local_edit(Change::PutEdition { key, edition })?;
             self.append(edit)?;
@@ -212,6 +227,23 @@ impl PagedBrain {
 
     pub fn attach_media(&mut self, key: EditionKey, source: &Path) -> Result<Media> {
         self.edition(key)?.ok_or("Choose a Library edition first")?;
+        #[cfg(target_os = "linux")]
+        if crate::library::epub::is_epub(source) || crate::library::epub::is_download_ticket(source)
+        {
+            let staged = crate::library::epub::stage_local(
+                self.library_root()?,
+                source.parent().ok_or("Choose an EPUB file")?,
+                source,
+                &std::sync::atomic::AtomicBool::new(false),
+                |_, _| {},
+            )?;
+            return match self.import_epub(EpubDestination::Existing(key), &staged, false)? {
+                EpubImport::Saved { media, .. } => Ok(media),
+                EpubImport::Duplicate { .. } => {
+                    Err("This EPUB is attached to another edition".into())
+                }
+            };
+        }
         let media = import_media(self.library_root()?, source)?;
         self.record_media(key, media.clone())?;
         Ok(media)

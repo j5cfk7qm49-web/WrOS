@@ -117,8 +117,12 @@ impl fmt::Display for EpubError {
             Self::DrmProtected(_) => {
                 f.write_str("This book is protected by DRM. WrOS can open a DRM-free EPUB.")
             }
-            Self::NotAnEpub(reason) => write!(f, "Not an EPUB: {reason}"),
-            Self::Damaged(reason) => write!(f, "Damaged EPUB: {reason}"),
+            Self::NotAnEpub(reason) => {
+                write!(f, "Not an EPUB: {}", super::xml::sanitize_label(reason))
+            }
+            Self::Damaged(reason) => {
+                write!(f, "Damaged EPUB: {}", super::xml::sanitize_label(reason))
+            }
             Self::LimitExceeded(limit) => write!(f, "EPUB exceeds safety limit: {limit}"),
         }
     }

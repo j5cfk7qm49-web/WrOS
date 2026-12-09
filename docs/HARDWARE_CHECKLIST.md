@@ -23,6 +23,12 @@ date, and anything odd. "Pass" means every line under **Pass when** held.
 **Pass when:** no character is lost, doubled or out of order; the cursor never
 lags behind your typing; moving around feels no slower than on AC.
 
+For EPUB filing, use a DRM-free sample on a removable USB stick. Open **read**,
+choose **Add an EPUB…**, and confirm the import with Wi-Fi off. Repeat with
+Cancel during copying. Verify the completed book appears under Commonplace's
+`Books/`, the cancelled copy leaves no attachment, and WrOS releases the
+USB mount after either outcome.
+
 ## 2. Lid, lock and sleep
 
 1. On battery, type a sentence in the disposable project and close the lid

@@ -459,6 +459,11 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
     };
     if matches!(version, EpubVersion::Other(_)) {
         return Err(EpubError::Damaged(
+            "WrOS needs an EPUB 2 or 3 publication".into(),
+        ));
+    }
+    if matches!(version, EpubVersion::Other(_)) {
+        return Err(EpubError::Damaged(
             "unsupported EPUB package version".into(),
         ));
     }

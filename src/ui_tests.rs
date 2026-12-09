@@ -198,6 +198,73 @@ fn study_cards_use_a_saved_search_and_never_type_into_the_manuscript() {
     assert_eq!(events[0].1.grade, 5);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
+    use grimoire_core::export::{ExportOptions, Scope, export};
+
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let project = book("epub-attach", true);
+    fs::write(first_scene(&project), "The tide turned.").unwrap();
+    let mut desk = Desk::open(project, 100, 28);
+    let generated = export(
+        &desk.app.project,
+        &ExportOptions {
+            docx: false,
+            pdf: false,
+            epub: true,
+            markdown: false,
+            paperback: false,
+            paperback_pdf: false,
+            trim: None,
+            parts: None,
+            scope: Scope::Whole,
+        },
+    )
+    .unwrap();
+    let epub = generated
+        .files
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
+        .unwrap();
+    desk.app
+        .commonplace
+        .set_paths(library.clone(), data.path().join("cache"));
+    desk.menu(&["Tools", "Notes", "read"]);
+    desk.key(KeyCode::Char('a'));
+    assert!(desk.shows("ADD AN EPUB"));
+    assert_eq!(desk.app.help_context(), "read-an-epub");
+    desk.key(KeyCode::Esc);
+    desk.typed("nAlong the Estuary");
+    desk.key(KeyCode::Enter);
+    desk.typed("eauthor = Rao, Mira");
+    desk.key(KeyCode::Enter);
+    desk.key(KeyCode::Char('m'));
+    desk.typed(epub.to_str().unwrap());
+    desk.key(KeyCode::Enter);
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.app.tick_import();
+        desk.draw();
+        if desk.shows("Attach to the selected edition") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(desk.shows("Attach to the selected edition"));
+    desk.key(KeyCode::Enter);
+    let filed = library.join("Books/Rao_Mira/Along_the_Estuary.epub");
+    assert!(filed.is_file());
+    desk.typed("etitle = Tidal Notes");
+    desk.key(KeyCode::Enter);
+    assert!(desk.shows("Books/Rao_Mira/Tidal_Notes.epub"));
+    assert!(filed.is_file());
+    desk.key(KeyCode::Enter);
+    assert!(!filed.exists());
+    assert!(library.join("Books/Rao_Mira/Tidal_Notes.epub").is_file());
+}
+
 #[test]
 fn read_adds_editions_and_edits_the_selected_record_without_rewriting_the_work() {
     let folder = tempfile::tempdir().unwrap();

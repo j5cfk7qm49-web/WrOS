@@ -31,6 +31,11 @@ Use rclone `copy`/versioned immutable destinations for initial backup evaluation
 
 ## Readable Google Drive sync
 
+**Add an EPUB…** copies one book from the linked account's `WrOS` folder into
+Commonplace. Commonplace's encrypted backup still stores the edition and its
+content-addressed file. The readable path under `Books/` is a second name for
+the same bytes, recreated from the checked attachment when needed.
+
 Per project, opt-in: Settings › Backups and accounts › Backups › **Sync this project with Google Drive (readable files)**.
 The project's Markdown files are copied, unencrypted, to `WrOS/<project>/` in the connected
 Drive, and edits made there come back. The app syncs when the project opens, 90 seconds

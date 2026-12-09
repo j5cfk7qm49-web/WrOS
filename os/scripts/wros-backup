@@ -29,6 +29,8 @@ import uuid
 MAX_FILES = 100_000
 MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
+EPUB_MAX_BYTES = 128 * 1024**2
+EPUB_FREE_BYTES = 512 * 1024**2
 MANIFEST = '.wros-backup-manifest.json'
 # Phone linking (os/scripts/wros-link.py): its module, and WrOS's own Google clients, which a
 # release build puts into the package from a file kept out of the repository.
@@ -1611,6 +1613,127 @@ class Service:
                 pass
         return {'entries': entries}
 
+    def _epub_listing(self, folder):
+        """Return a bounded listing for one folder, including names of ineligible files."""
+        arguments = ['lsjson', '--hash', '--hash-type', 'MD5', '--drive-skip-gdocs',
+                     '--drive-skip-shortcuts', 'wros-google:' + folder]
+        with tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(['/usr/bin/rclone', *arguments], env=self.env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=errors) as process:
+                timer = threading.Timer(60, process.kill)
+                timer.start()
+                try:
+                    payload = process.stdout.read(MAX_JSON + 1)
+                    require(len(payload) <= MAX_JSON, 'Google Drive folder response is too large.')
+                    status = process.wait()
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+            if status != 0:
+                errors.seek(0)
+                kind = 'not-found' if status in (3, 4) else rclone_failure_kind(
+                    errors.read(65536).decode('utf-8', errors='replace'))
+                self._record_google_failure(kind)
+        rows = json.loads(payload)
+        require(isinstance(rows, list) and len(rows) <= 1000, 'Google Drive folder exceeds 1,000 supported entries.')
+        entries = {}
+        for row in rows:
+            require(isinstance(row, dict), 'Invalid Google Drive entry metadata.')
+            name = row.get('Name')
+            require(isinstance(name, str) and name not in ('', '.', '..')
+                    and row.get('Path') == name and len(name.encode('utf-8')) <= 255
+                    and not any(c in '/\\' or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name),
+                    'Unsupported Google Drive entry name.')
+            require(name not in entries, 'Google Drive has duplicate names. Rename one of the items first.')
+            entries[name] = row
+        return entries
+
+    def _epub_remote(self, descriptor):
+        sub = self._validate_drive_subpath(descriptor, require_item=True)
+        require(descriptor == 'drive:' + sub and (sub == 'WrOS' or sub.startswith('WrOS/')),
+                'Choose an EPUB from the WrOS folder in Google Drive.')
+        require(self.google.exists() or self.google.is_symlink(), 'Connect Google Drive first.')
+        private_file(self.google)
+        return sub
+
+    def _epub_folder_listing(self, sub):
+        folder = ''
+        for name in sub.split('/'):
+            entry = self._epub_listing(folder).get(name)
+            require(entry is not None and entry.get('IsDir') is True,
+                    'The selected Google Drive folder is missing.')
+            folder = f'{folder}/{name}' if folder else name
+        return self._epub_listing(folder)
+
+    def drive_epubs(self, folder):
+        sub = self._epub_remote(folder)
+        entries = [
+            {'name': name, 'path': f'drive:{sub}/{name}', 'is_dir': row.get('IsDir') is True}
+            for name, row in self._epub_folder_listing(sub).items()
+            if row.get('IsDir') is True or name.lower().endswith(('.epub', '.acsm'))
+        ]
+        return {'entries': sorted(entries, key=lambda row: (not row['is_dir'], row['name'].casefold()))}
+
+    def drive_epub_download(self, remote, destination):
+        sub = self._epub_remote(remote)
+        require('/' in sub, 'Choose one EPUB in Google Drive.')
+        folder, name = sub.rsplit('/', 1)
+        require(not name.lower().endswith('.acsm'),
+                'This is a DRM download ticket. WrOS needs the actual DRM-free EPUB.')
+        row = self._epub_folder_listing(folder).get(name)
+        require(name.lower().endswith('.epub') and row is not None and row.get('IsDir') is False,
+                'Choose an EPUB file in the WrOS folder.')
+        size = row.get('Size')
+        require(type(size) is int and 0 <= size <= EPUB_MAX_BYTES, 'EPUB exceeds the 128 MiB limit.')
+        hashes = row.get('Hashes') or {}
+        require(isinstance(hashes, dict), 'Invalid Google Drive file fingerprint.')
+        digest = next((value for kind, value in hashes.items() if kind.lower() == 'md5'), '')
+        require(isinstance(digest, str) and re.fullmatch(r'[0-9a-fA-F]{32}', digest),
+                'Google Drive did not provide a fingerprint for this EPUB.')
+        target = safe_new_path(destination)
+        require(not target.is_relative_to(self.state.resolve()),
+                'Choose a destination outside backup state and credentials.')
+        require(shutil.disk_usage(target.parent).free >= EPUB_FREE_BYTES + size,
+                'Keep at least 512 MiB free in Commonplace to add an EPUB.')
+        received = 0
+        hashed = hashlib.md5()
+        arguments = ['cat', '--count', str(EPUB_MAX_BYTES + 1), '--drive-skip-gdocs',
+                     '--drive-skip-shortcuts', 'wros-google:' + sub]
+        with tempfile.TemporaryFile() as errors, tempfile.NamedTemporaryFile(dir=target.parent) as staging:
+            with subprocess.Popen(['/usr/bin/rclone', *arguments], env=self.env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=errors) as process:
+                timer = threading.Timer(1800, process.kill)
+                timer.start()
+                try:
+                    while chunk := process.stdout.read(64 * 1024):
+                        received += len(chunk)
+                        require(received <= EPUB_MAX_BYTES, 'EPUB exceeds the 128 MiB limit.')
+                        require(received <= size, 'The EPUB changed while it was being downloaded.')
+                        require(shutil.disk_usage(target.parent).free >= EPUB_FREE_BYTES + len(chunk),
+                                'Keep at least 512 MiB free in Commonplace to add an EPUB.')
+                        staging.write(chunk)
+                        hashed.update(chunk)
+                        progress('Copying the EPUB from Google Drive', received / max(size, 1))
+                    status = process.wait()
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+            if status != 0:
+                errors.seek(0)
+                self._record_google_failure(rclone_failure_kind(errors.read(65536).decode('utf-8', errors='replace')))
+            require(received == size and hashed.hexdigest() == digest.lower(),
+                    'The EPUB changed while it was being downloaded.')
+            staging.flush()
+            os.fsync(staging.fileno())
+            os.link(staging.name, target)
+        return {'size': received}
+
     def _check_copy(self, sub, payload_path):
         """The staged copy matches Google Drive, or nothing is kept."""
         if payload_path.is_dir():
@@ -1788,6 +1911,10 @@ def dispatch(service, request):
         return service.drive_books(request['folder'])
     if operation == 'drive-materialize':
         return service.drive_materialize(request['remote'], request['destination'], request.get('project'))
+    if operation == 'drive-epubs':
+        return service.drive_epubs(request['folder'])
+    if operation == 'drive-epub-download':
+        return service.drive_epub_download(request['remote'], request['destination'])
     raise ValueError('Unsupported backup operation.')
 
 

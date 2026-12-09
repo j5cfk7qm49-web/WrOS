@@ -230,6 +230,11 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         Action::ProjectSourcesConflict => ("Review source changes from Google Drive.", "compile"),
         Action::MlaPaperDetails => ("Set the paper heading and select MLA 9 layout.", "compile"),
         Action::AddProjectSource => ("Enter the details for a project source.", "compile"),
+        #[cfg(target_os = "linux")]
+        Action::AddEpub => (
+            "Copy an EPUB from this laptop, a USB stick or the WrOS folder in Google Drive.",
+            "read-an-epub",
+        ),
         Action::ImportProjectSources => {
             ("Preview and import CSL-JSON or BibTeX sources.", "compile")
         }

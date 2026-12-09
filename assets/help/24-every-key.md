@@ -70,6 +70,12 @@ to look up an ISBN. A lookup waits for you to review and add the result.
 From a work, B adds an edition, E edits its details, and M attaches a file
 to the selected edition. Enter the full file path.
 
+Press A to open **Add an EPUB…**. Enter on an edition opens its EPUB, asks
+which one to open, or opens the import picker. In the picker, use the arrows
+to choose a source or folder and Enter to continue. Esc cancels the copy
+or goes back. During new edition review, E edits a field and Enter applies
+it. Enter confirms a reviewed import, reference or filename correction.
+
 Type @ at the start of a word in Outline to link a Commonplace edition, or in
 Write to cite it. Type @@ for a plain @. When you see “Details changed.
 Update?”, choose Enter to accept the preview or K to keep the details

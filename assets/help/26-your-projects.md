@@ -63,6 +63,10 @@ The draft itself is never changed. When you import from the shelf, the new proje
 
 ## Switching projects
 
+Use the **read** tile or Super+2 to find the editions and EPUB attachments
+kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. See
+*Read an EPUB* for filing, edition details and the copy from Google Drive.
+
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off.
 
 - *Import a project…* brings a copy into *~/Documents* from Google Drive, a USB stick or a folder on this laptop. Pick folders with the arrow keys and `Enter`, then pick a project. The copy is checked before it opens; the source stays as it was. Drafts come in here too.
