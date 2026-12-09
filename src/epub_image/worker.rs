@@ -6,9 +6,8 @@ use std::os::fd::FromRawFd;
 use grimoire_core::epub::limits::MAX_IMAGE_BYTES;
 use image::{ColorType, ImageDecoder, ImageFormat, ImageReader, Limits};
 
-use super::protocol::{MAX_EDGE, fit, invalid, source_pixels_for_format, words, write_words};
+use super::protocol::{MAX_EDGE, SCRATCH, fit, fits_scratch, invalid, words, write_words};
 
-const SCRATCH: usize = 32 * 1024 * 1024;
 const ADDRESS_SPACE: usize = 96 * 1024 * 1024;
 
 fn allocation(size: usize) -> io::Result<Vec<u8>> {
@@ -52,19 +51,21 @@ fn decode_request(mut input: impl Read, mut output: impl Write) -> io::Result<()
     limits.max_image_width = Some(MAX_EDGE);
     limits.max_image_height = Some(MAX_EDGE);
     limits.max_alloc = Some((SCRATCH - bytes.len()) as u64);
-    reader.limits(limits);
-    let decoder = reader.into_decoder().map_err(io::Error::other)?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
     let source = decoder.dimensions();
-    source_pixels_for_format(code, source).ok_or_else(invalid)?;
+    if !fits_scratch(code, source, bytes.len()) {
+        return Err(invalid());
+    }
     write_words(&mut output, &[source.0, source.1])?;
     let size = fit(source, bounds);
     let raw_len = usize::try_from(decoder.total_bytes()).map_err(io::Error::other)?;
-    if raw_len
-        .checked_add(bytes.len())
-        .is_none_or(|total| total > SCRATCH)
-    {
-        return Err(invalid());
-    }
+    let remaining = SCRATCH
+        .checked_sub(bytes.len())
+        .and_then(|left| left.checked_sub(raw_len))
+        .ok_or_else(invalid)?;
+    limits.max_alloc = Some(remaining as u64);
+    decoder.set_limits(limits).map_err(io::Error::other)?;
     let color = decoder.color_type();
     let mut raw = allocation(raw_len)?;
     decoder.read_image(&mut raw).map_err(io::Error::other)?;

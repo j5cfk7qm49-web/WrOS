@@ -12,7 +12,7 @@ use wros_wayland::image::Bitmap;
 
 mod protocol;
 pub use protocol::{MAX_OUTPUT_PIXELS, Size, fit};
-use protocol::{invalid, source_pixels_for_format, words, write_words};
+use protocol::{fits_scratch, invalid, source_pixels_for_format, words, write_words};
 
 pub const JOB_TIME: Duration = Duration::from_millis(500);
 static DECODER: Mutex<()> = Mutex::new(());
@@ -132,7 +132,7 @@ fn decode_with_worker(
         return result;
     };
     if let Some(size) = header_size(code, &bytes)
-        && source_pixels_for_format(code, size).is_none()
+        && !fits_scratch(code, size, bytes.len())
     {
         return result;
     }
@@ -344,7 +344,10 @@ mod tests {
             assert_eq!(source_pixels_for_format(code, (4001, 2000)), None);
             assert_eq!(source_pixels_for_format(code, (u32::MAX, 2)), None);
         }
-        // Double-buffered codecs (GIF=3, WebP=4) are capped at 3.5M source pixels.
+        // Double-buffered codecs (GIF=3, WebP=4) are capped at 3.5M source pixels
+        // and must also fit 8 * source_pixels + input_len + DOUBLE_BUFFERED_OVERHEAD <= SCRATCH.
+        let max_input_at_cap =
+            protocol::SCRATCH - 8 * 3_500_000 - protocol::DOUBLE_BUFFERED_OVERHEAD;
         for code in [3, 4] {
             assert_eq!(source_pixels_for_format(code, (8192, 427)), Some(3_497_984));
             assert_eq!(
@@ -354,6 +357,9 @@ mod tests {
             assert_eq!(source_pixels_for_format(code, (8192, 428)), None);
             assert_eq!(source_pixels_for_format(code, (8192, 976)), None);
             assert_eq!(source_pixels_for_format(code, (8193, 1)), None);
+            assert!(fits_scratch(code, (3500, 1000), max_input_at_cap));
+            assert!(!fits_scratch(code, (3500, 1000), max_input_at_cap + 1));
+            assert!(!fits_scratch(code, (3500, 1000), MAX_IMAGE_BYTES));
         }
 
         // Largest proportional fit without enlargement, capped at 2M output pixels.
@@ -397,6 +403,26 @@ mod tests {
             ("image/png", vec![0; 16], (100, 0)),
             ("image/gif", gif_header(8192, 428), (800, 600)),
             ("image/gif", gif_header(8192, 976), (800, 600)),
+            (
+                "image/gif",
+                {
+                    // 3500x1000 (at the 3.5M cap) with a 4 MiB incompressible payload:
+                    // 8 * 3.5M + 4 MiB + overhead exceeds 32 MiB SCRATCH, refused before spawn.
+                    let mut large = gif_header(3500, 1000);
+                    large.resize(4 * 1024 * 1024, 0x5a);
+                    large
+                },
+                (800, 600),
+            ),
+            (
+                "image/webp",
+                {
+                    let mut large = webp_vp8l_header(3500, 1000);
+                    large.resize(4 * 1024 * 1024, 0x5a);
+                    large
+                },
+                (800, 600),
+            ),
             ("image/webp", webp_vp8l_header(8192, 428), (800, 600)),
             ("image/webp", webp_vp8l_header(8192, 976), (800, 600)),
             ("image/webp", webp_vp8x_header(8192, 976), (800, 600)),

@@ -244,20 +244,36 @@ class DriveBooks(unittest.TestCase):
         module.write_private(self.service.google, saved_google, exclusive=True)
         real_popen = subprocess.Popen
 
+        marker = self.base / 'offline-rclone-wrote'
+        kinds = []
+        real_classify = module.rclone_failure_kind
+
+        def record_kind(err_text):
+            kind = real_classify(err_text)
+            kinds.append(kind)
+            return kind
+
         def offline_rclone(args, **kwargs):
             return real_popen(
                 [sys.executable, '-c',
-                 'import sys; sys.stderr.write("dial tcp: lookup www.googleapis.com: no such host\n"); '
-                 'sys.exit(1)'],
+                 'import pathlib, sys; '
+                 'sys.stderr.write("dial tcp: lookup www.googleapis.com: no such host\\n"); '
+                 'sys.stderr.flush(); '
+                 'pathlib.Path(sys.argv[1]).open("a", encoding="utf-8").write("wrote\\n"); '
+                 'sys.exit(1)',
+                 str(marker)],
                 **kwargs,
             )
 
-        with mock.patch.object(module.subprocess, 'Popen', side_effect=offline_rclone):
+        with (mock.patch.object(module.subprocess, 'Popen', side_effect=offline_rclone),
+              mock.patch.object(module, 'rclone_failure_kind', side_effect=record_kind)):
             with self.assertRaisesRegex(ValueError, 'Google Drive could not be reached'):
                 self.service.drive_epubs('drive:WrOS')
             self.assertEqual(self.service.google_meta['state'], 'offline')
             with self.assertRaisesRegex(ValueError, 'Google Drive could not be reached'):
                 self.service.drive_epub_download('drive:WrOS/Tide.epub', str(target))
+        self.assertEqual(marker.read_text(encoding='utf-8').splitlines(), ['wrote', 'wrote'])
+        self.assertEqual(kinds, ['offline', 'offline'])
         self.assertFalse(target.exists())
         self.assertEqual(list(out_dir.iterdir()), [])
 

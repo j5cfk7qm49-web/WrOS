@@ -9,6 +9,11 @@ const MAX_SOURCE_PIXELS: u32 = 8_000_000;
 /// inside the worker's 32 MiB `RLIMIT_DATA` budget.
 pub const MAX_DOUBLE_BUFFERED_PIXELS: u32 = 3_500_000;
 pub const MAX_OUTPUT_PIXELS: u32 = 2_000_000;
+pub const SCRATCH: usize = 32 * 1024 * 1024;
+/// Measured table and runtime heap overhead for double-buffered GIF/WebP
+/// decoding inside the worker's 32 MiB `RLIMIT_DATA` budget (LZW/Huffman
+/// tables, internal decoder state, and allocator overhead).
+pub const DOUBLE_BUFFERED_OVERHEAD: usize = 4 * 1024 * 1024;
 pub type Size = (u32, u32);
 
 pub fn invalid() -> io::Error {
@@ -22,6 +27,24 @@ pub fn source_pixels_for_format(code: u32, (width, height): Size) -> Option<u32>
         _ => MAX_SOURCE_PIXELS,
     };
     (width <= MAX_EDGE && height <= MAX_EDGE && (1..=limit).contains(&pixels)).then_some(pixels)
+}
+
+/// Checks dimensional/pixel limits and, for double-buffered codecs (GIF and
+/// WebP), verifies that `8 * source_pixels + input_len + DOUBLE_BUFFERED_OVERHEAD`
+/// fits within `SCRATCH` so large compressed inputs near the pixel cap are
+/// refused cleanly instead of hitting the worker's `RLIMIT_DATA` limit.
+pub fn fits_scratch(code: u32, size: Size, input_len: usize) -> bool {
+    let Some(pixels) = source_pixels_for_format(code, size) else {
+        return false;
+    };
+    match code {
+        3 | 4 => (pixels as usize)
+            .checked_mul(8)
+            .and_then(|buffers| buffers.checked_add(input_len))
+            .and_then(|total| total.checked_add(DOUBLE_BUFFERED_OVERHEAD))
+            .is_some_and(|total| total <= SCRATCH),
+        _ => true,
+    }
 }
 
 /// Largest proportional result fitting the box and the pixel cap, without enlargement.

@@ -510,6 +510,134 @@ fn hostile_pictures_bomb_truncated_animated_cmyk_16bit_and_type_mismatch() {
     assert_eq!(worker(4, &anim_gif, (64, 64)), (false, vec![])); // GIF sent as WebP
 }
 
+/// Builds a valid, decodable GIF with logical screen `w x h` and a cropped
+/// first frame `(left=1, top=0, width=w-1, height=h)` encoded with uncompressed
+/// 9-bit LZW literal codes (clear code every 254 pixels) so the compressed
+/// payload is ~1.13 bytes/pixel (~3.95 MiB for 3500x1000).
+fn encode_gif_incompressible_cropped(w: u16, h: u16) -> Vec<u8> {
+    let fw = w - 1;
+    let total_pixels = usize::from(fw) * usize::from(h);
+    let mut out = Vec::with_capacity(total_pixels + total_pixels / 6 + 1024);
+    // Header + Logical Screen Descriptor (256-color global palette).
+    out.extend_from_slice(b"GIF89a");
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&h.to_le_bytes());
+    out.push(0xf7); // GCT flag, color res 8, size = 2^(7+1) = 256
+    out.push(0); // bg color index
+    out.push(0); // pixel aspect ratio
+    // 256-entry RGB global color table.
+    for i in 0..=255u8 {
+        out.extend_from_slice(&[i, i.wrapping_mul(3), i.wrapping_mul(7)]);
+    }
+    // Image Descriptor: cropped to left=1, top=0, width=fw, height=h.
+    out.push(0x2c);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&fw.to_le_bytes());
+    out.extend_from_slice(&h.to_le_bytes());
+    out.push(0x00); // no local color table, not interlaced
+    // LZW Minimum Code Size = 8 (9-bit codes while <= 254 symbols follow each clear code).
+    out.push(8);
+
+    let mut sub_block = Vec::with_capacity(255);
+    let mut bit_buf: u32 = 0;
+    let mut bit_count: u32 = 0;
+    let mut emit_code = |code: u16, out: &mut Vec<u8>| {
+        bit_buf |= u32::from(code) << bit_count;
+        bit_count += 9;
+        while bit_count >= 8 {
+            sub_block.push((bit_buf & 0xff) as u8);
+            bit_buf >>= 8;
+            bit_count -= 8;
+            if sub_block.len() == 255 {
+                out.push(255);
+                out.extend_from_slice(&sub_block);
+                sub_block.clear();
+            }
+        }
+    };
+
+    const CLEAR: u16 = 256;
+    const EOI: u16 = 257;
+    let mut emitted = 0usize;
+    let mut state: u32 = 0x1234_5678;
+    while emitted < total_pixels {
+        emit_code(CLEAR, &mut out);
+        let chunk = (total_pixels - emitted).min(254);
+        for _ in 0..chunk {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            emit_code(((state >> 24) & 0xff) as u16, &mut out);
+        }
+        emitted += chunk;
+    }
+    emit_code(EOI, &mut out);
+    if bit_count > 0 {
+        sub_block.push((bit_buf & 0xff) as u8);
+    }
+    if !sub_block.is_empty() {
+        out.push(sub_block.len() as u8);
+        out.extend_from_slice(&sub_block);
+    }
+    out.push(0x00); // block terminator
+    out.push(0x3b); // GIF trailer
+    out
+}
+
+/// Inserts valid GIF comment extension blocks before the trailer to pad a valid
+/// GIF to at least `target_len` bytes.
+fn pad_gif_with_comments(mut gif: Vec<u8>, target_len: usize) -> Vec<u8> {
+    assert_eq!(gif.pop(), Some(0x3b), "GIF must end with trailer");
+    if gif.len() + 1 < target_len {
+        gif.push(0x21); // Extension Introducer
+        gif.push(0xfe); // Comment Label
+        while gif.len() + 2 < target_len {
+            let chunk = (target_len - gif.len() - 2).min(255);
+            gif.push(chunk as u8);
+            gif.resize(gif.len() + chunk, b'x');
+        }
+        gif.push(0x00); // block terminator
+    }
+    gif.push(0x3b); // GIF trailer
+    gif
+}
+
+#[test]
+fn large_incompressible_gif_near_cap_is_refused_cleanly_never_killed() {
+    // 3500x1000 logical screen with 3499x1000 cropped frame and ~3.95 MiB
+    // incompressible LZW stream: 8 * 3.5M + input + overhead > 32 MiB SCRATCH.
+    let large_gif = encode_gif_incompressible_cropped(3500, 1000);
+    assert!(
+        large_gif.len() > 3_900_000 && large_gif.len() <= MAX_IMAGE_BYTES,
+        "unexpected incompressible GIF size: {}",
+        large_gif.len()
+    );
+    let run = run_worker_measured(3, &large_gif, (800, 600));
+    assert_eq!(
+        run.status.code(),
+        Some(1),
+        "large incompressible GIF near 3.5M cap must exit 1 cleanly, not be killed: {:?}",
+        run.status
+    );
+    assert!(
+        run.response.is_empty(),
+        "refused GIF must not emit probe bytes"
+    );
+
+    // A cropped 3500x1000 GIF whose input size fits within the remaining scratch
+    // headroom (1.3 MB < 32 MiB - 28M - 4 MiB overhead) still decodes cleanly.
+    let fitting_gif = pad_gif_with_comments(
+        encode_gif_cropped_rgba8(3500, 1000, [64, 128, 192, 255]),
+        1_300_000,
+    );
+    let run = run_worker_measured(3, &fitting_gif, (800, 600));
+    assert!(
+        run.status.success(),
+        "cropped 3500x1000 GIF inside scratch headroom failed: {:?}",
+        run.status
+    );
+    assert_eq!(header(&run.response[..20]), [3500, 1000, 800, 228, 3200]);
+}
+
 /// Run with: `cargo test --test epub_pictures print_picture_budget_table -- --ignored --nocapture`
 #[test]
 #[ignore]
