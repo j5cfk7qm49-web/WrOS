@@ -522,6 +522,15 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Grimoire locks with its theme, blocks input, rejects wrong password and unlocks on right password"):
         grimoire_pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
+        # Display changes in the outputs case restart night light. Take the baseline once one
+        # sunsetr has stayed up for two seconds, so the check below covers only the lock.
+        wayland.wait_until_succeeds(
+            "a=$(pgrep -x sunsetr); sleep 2; b=$(pgrep -x sunsetr); "
+            "test -n \"$a\" && test \"$a\" = \"$b\" && test $(echo \"$a\" | wc -l) -eq 1",
+            timeout=30,
+        )
+        gamma_before_lock = gamma_owner(wayland)
+        assert gamma_before_lock, "expected one live sunsetr before locking"
 
         # Use the same writable scene for the click before locking and after unlocking.
         wayland.send_key("ctrl-k")
