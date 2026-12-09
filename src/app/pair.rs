@@ -456,12 +456,30 @@ mod tests {
         assert_eq!(state.mode, Mode::Pair);
     }
 
-    struct RemoveOnDrop(Vec<PathBuf>);
-    impl Drop for RemoveOnDrop {
-        fn drop(&mut self) {
-            for path in &self.0 {
-                let _ = std::fs::remove_file(path);
-            }
+    const TEST_DIR: &str = "GRIMOIRE_PAIR_TEST_DIR";
+
+    fn with_isolated_data_dir(test: &str, run: impl FnOnce(&Path)) {
+        // paths::set_data_dir is process-wide. Give each persistence test its
+        // own child process and temporary data directory so parallel tests
+        // cannot redirect or remove data_dir mid-test.
+        if let Some(base) = std::env::var_os(TEST_DIR) {
+            let base = PathBuf::from(base);
+            grimoire_core::paths::set_data_dir(base.join("data"));
+            run(&base);
+        } else {
+            let base = tempfile::tempdir().unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{module}::{test}"), "--nocapture"])
+                .env(TEST_DIR, base.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
         }
     }
 
@@ -659,106 +677,130 @@ mod tests {
 
     #[test]
     fn switching_projects_and_restarting_restores_each_projects_arrangement() {
-        let tmp = tempfile::tempdir().unwrap();
-        let alpha = tmp.path().join("alpha");
-        let beta = tmp.path().join("beta");
-        std::fs::create_dir_all(&alpha).unwrap();
-        std::fs::create_dir_all(&beta).unwrap();
-        let _cleanup = RemoveOnDrop(vec![path(&alpha), path(&beta)]);
+        with_isolated_data_dir(
+            "switching_projects_and_restarting_restores_each_projects_arrangement",
+            |base| {
+                let alpha = base.join("alpha");
+                let beta = base.join("beta");
+                std::fs::create_dir_all(&alpha).unwrap();
+                std::fs::create_dir_all(&beta).unwrap();
+                assert!(path(&alpha).starts_with(base.join("data")));
+                assert!(path(&beta).starts_with(base.join("data")));
 
-        let mut state = State {
-            available: true,
-            ..State::default()
-        };
-        assert!(state.use_project(&alpha));
-        assert_eq!(state.mode, Mode::Solo);
-        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
-        state.command(Command::Split(Orientation::Vertical), DeskView::Write);
-        state.command(Command::Preset(600), DeskView::Write);
-        state.command(Command::Other, DeskView::Write);
-        state.saved.as_mut().unwrap().book = Some("b".repeat(64));
-        let alpha_pair = state.saved.clone().unwrap();
-        state.confirmation().unwrap();
-        assert!(!state.pending);
+                let mut state = State {
+                    available: true,
+                    ..State::default()
+                };
+                assert!(state.use_project(&alpha));
+                assert_eq!(state.mode, Mode::Solo);
+                state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+                state.command(Command::Split(Orientation::Vertical), DeskView::Write);
+                state.command(Command::Preset(600), DeskView::Write);
+                state.command(Command::Other, DeskView::Write);
+                state.saved.as_mut().unwrap().book = Some("b".repeat(64));
+                let alpha_pair = state.saved.clone().unwrap();
+                state.confirmation().unwrap();
+                assert!(!state.pending);
+                assert!(path(&alpha).is_file());
 
-        // Switching to beta starts solo, then saves its own distinct arrangement.
-        assert!(state.use_project(&beta));
-        assert_eq!(state.mode, Mode::Solo);
-        assert_eq!(state.saved, None);
-        state.command(Command::PairWith(DeskView::Outline), DeskView::Study);
-        state.command(Command::Preset(700), DeskView::Study);
-        let beta_pair = state.saved.clone().unwrap();
-        state.confirmation().unwrap();
+                // Switching to beta starts solo, then saves its own distinct arrangement.
+                assert!(state.use_project(&beta));
+                assert_eq!(state.mode, Mode::Solo);
+                assert_eq!(state.saved, None);
+                state.command(Command::PairWith(DeskView::Outline), DeskView::Study);
+                state.command(Command::Preset(700), DeskView::Study);
+                let beta_pair = state.saved.clone().unwrap();
+                state.confirmation().unwrap();
+                assert!(path(&beta).is_file());
 
-        // Switching back to alpha restores alpha's arrangement.
-        assert!(state.use_project(&alpha));
-        assert_eq!(state.mode, Mode::Pair);
-        assert!(state.pending);
-        assert_eq!(state.saved.as_ref(), Some(&alpha_pair));
-        assert!(!state.use_project(&alpha));
+                // Switching back to alpha restores alpha's arrangement.
+                assert!(state.use_project(&alpha));
+                assert_eq!(state.mode, Mode::Pair);
+                assert!(state.pending);
+                assert_eq!(state.saved.as_ref(), Some(&alpha_pair));
+                assert!(!state.use_project(&alpha));
 
-        // A fresh State (restart) restores each project's persisted arrangement.
-        let mut restarted = State {
-            available: true,
-            ..State::default()
-        };
-        assert!(restarted.use_project(&alpha));
-        assert_eq!(restarted.mode, Mode::Pair);
-        assert_eq!(restarted.saved.as_ref(), Some(&alpha_pair));
-        assert!(restarted.use_project(&beta));
-        assert_eq!(restarted.mode, Mode::Pair);
-        assert_eq!(restarted.saved.as_ref(), Some(&beta_pair));
+                // A fresh State (restart) restores each project's persisted arrangement.
+                let mut restarted = State {
+                    available: true,
+                    ..State::default()
+                };
+                assert!(restarted.use_project(&alpha));
+                assert_eq!(restarted.mode, Mode::Pair);
+                assert_eq!(restarted.saved.as_ref(), Some(&alpha_pair));
+                assert!(restarted.use_project(&beta));
+                assert_eq!(restarted.mode, Mode::Pair);
+                assert_eq!(restarted.saved.as_ref(), Some(&beta_pair));
+            },
+        );
     }
 
     #[test]
     fn closing_companion_leaves_solo_and_ignores_stale_pair_commands() {
-        let tmp = tempfile::tempdir().unwrap();
-        let project = tmp.path().join("closing");
-        std::fs::create_dir_all(&project).unwrap();
-        let _cleanup = RemoveOnDrop(vec![path(&project)]);
+        with_isolated_data_dir(
+            "closing_companion_leaves_solo_and_ignores_stale_pair_commands",
+            |base| {
+                let project = base.join("closing");
+                std::fs::create_dir_all(&project).unwrap();
+                let record_path = path(&project);
+                assert!(record_path.starts_with(base.join("data")));
 
-        let mut state = State {
-            available: true,
-            ..State::default()
-        };
-        state.use_project(&project);
-        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
-        state.confirmation().unwrap();
+                let mut state = State {
+                    available: true,
+                    ..State::default()
+                };
+                state.use_project(&project);
+                state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+                state.confirmation().unwrap();
+                let saved_before_close: Record =
+                    serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+                assert_eq!(saved_before_close.version, 1);
+                assert!(saved_before_close.pair.is_some());
 
-        state.command(Command::Close, DeskView::Write);
-        assert_eq!(state.saved, None);
-        assert_eq!(state.mode, Mode::Solo);
-        assert!(state.pending);
-        state.confirmation().unwrap();
-        assert!(!state.pending);
+                state.command(Command::Close, DeskView::Write);
+                assert_eq!(state.saved, None);
+                assert_eq!(state.mode, Mode::Solo);
+                assert!(state.pending);
+                state.confirmation().unwrap();
+                assert!(!state.pending);
 
-        // Non-PairWith commands and drags after closing are no-ops.
-        for cmd in [
-            Command::Other,
-            Command::Swap,
-            Command::Close,
-            Command::Split(Orientation::Vertical),
-            Command::Preset(600),
-            Command::Move(Direction::Right),
-            Command::Focus,
-        ] {
-            assert_eq!(state.command(cmd, DeskView::Write), None);
-            assert_eq!(state.mode, Mode::Solo);
-            assert_eq!(state.saved, None);
-            assert!(!state.pending);
-        }
-        state.drag(600);
-        assert_eq!(state.saved, None);
-        assert!(!state.pending);
+                // Prove the closed state was actually written to disk (not a missing file).
+                let saved_after_close: Record = serde_json::from_slice(
+                    &std::fs::read(&record_path).expect("closed record must exist on disk"),
+                )
+                .unwrap();
+                assert_eq!(saved_after_close.version, 1);
+                assert_eq!(saved_after_close.pair, None);
 
-        // Restarting after close stays solo.
-        let mut restarted = State {
-            available: true,
-            ..State::default()
-        };
-        restarted.use_project(&project);
-        assert_eq!(restarted.saved, None);
-        assert_eq!(restarted.mode, Mode::Solo);
+                // Non-PairWith commands and drags after closing are no-ops.
+                for cmd in [
+                    Command::Other,
+                    Command::Swap,
+                    Command::Close,
+                    Command::Split(Orientation::Vertical),
+                    Command::Preset(600),
+                    Command::Move(Direction::Right),
+                    Command::Focus,
+                ] {
+                    assert_eq!(state.command(cmd, DeskView::Write), None);
+                    assert_eq!(state.mode, Mode::Solo);
+                    assert_eq!(state.saved, None);
+                    assert!(!state.pending);
+                }
+                state.drag(600);
+                assert_eq!(state.saved, None);
+                assert!(!state.pending);
+
+                // Restarting after close stays solo.
+                let mut restarted = State {
+                    available: true,
+                    ..State::default()
+                };
+                restarted.use_project(&project);
+                assert_eq!(restarted.saved, None);
+                assert_eq!(restarted.mode, Mode::Solo);
+            },
+        );
     }
 
     #[test]
