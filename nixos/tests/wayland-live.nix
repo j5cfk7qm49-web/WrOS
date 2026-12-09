@@ -69,7 +69,7 @@ pkgs.testers.runNixOSTest {
         assert "wros-session-lock" not in idle_conf, idle_conf
         live.fail("su -s /bin/sh wros-live -c '/run/current-system/sw/libexec/wros-session-lock'")
         live.fail("su -s /bin/sh wros-live -c '/run/current-system/sw/libexec/wros-session-lock --suspend'")
-        live.fail("pgrep -u wros-live -x swaylock")
+        live.fail("pgrep -u wros-live -f '^[^ ]*/wros-wayland-locker( |$)'")
         live.succeed("pgrep -u wros-live -x sway")
 
         # Gate on the live prompt marker (above); capture screenshot and print OCR for the record.

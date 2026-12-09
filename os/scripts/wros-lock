@@ -1,11 +1,14 @@
 #!/usr/bin/python3 -I
 """Fixed local-console handoff through openvt; no password handling."""
+from contextlib import ExitStack
+import array
 import ctypes
 import fcntl
 import os
 from pathlib import Path
 import resource
 import select
+import socket
 import stat
 import struct
 import subprocess
@@ -21,10 +24,11 @@ UNIT = 'wros-console-lock.service'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8',
        'HOME': '/nonexistent', 'TERM': 'linux'}
 LOCKERS = {'wros': '/usr/lib/wros/wros-lock-screen', 'vlock': '/usr/sbin/vlock-main'}
-SWAY = '/usr/bin/sway'
 SWAY_UNWRAPPED = '/usr/lib/wros/sway-unwrapped'
-SWAYLOCK_UNWRAPPED = '/usr/lib/wros/swaylock-unwrapped'
-SWAYLOCK = '/usr/bin/swaylock'
+WAYLAND_LOCKER = '/usr/lib/wros/wros-wayland-locker'
+SESSION_LAUNCHER = '/usr/libexec/wros-session'
+SESSION_PYTHON = '/usr/bin/python3'
+SO_PEERPIDFD = 77  # Linux x86_64
 # openvt -w reports every child's ending as a success (NixOS's kbd: exit 3, SIGKILL and SIGSEGV
 # all give 0), so its status proves nothing. An unlock is proven by this root-only file instead,
 # which the worker creates empty. WrOS's text lock screen opens it while
@@ -278,136 +282,212 @@ def lock_service_owns(locker, proc_root=Path('/proc')):
     return (proc_root / str(locker) / 'cgroup').read_text().strip() == '0::/system.slice/' + UNIT
 
 
-def _read_proc_nofollow(path, limit=65536):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+def _read_proc_nofollow(directory, name, limit):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return None
+        require(stat.S_ISREG(os.fstat(fd).st_mode))
         return os.read(fd, limit)
     finally:
         os.close(fd)
 
 
-def _proc_live_uid(entry, proc_root):
-    """Return (pid, uid) for a live, non-root, non-zombie/non-stopped process, or None."""
-    try:
-        st = entry.lstat()
-        if not stat.S_ISDIR(st.st_mode):
-            return None
-        raw_stat = _read_proc_nofollow(entry / 'stat', 4096)
-        raw_status = _read_proc_nofollow(entry / 'status', 16384)
-        if not raw_stat or not raw_status:
-            return None
-        fields = raw_stat.rsplit(b')', 1)[1].split()
-        if not fields or fields[0] not in (b'R', b'S', b'D'):
-            return None
-        status_text = raw_status.decode('ascii', errors='replace')
-        users = next(line.split()[1:] for line in status_text.splitlines() if line.startswith('Uid:'))
-        if len(users) != 4 or len(set(users)) != 1 or not users[0].isdigit():
-            return None
-        uid = int(users[0])
-        if not (0 < uid < 2**31):
-            return None
-        if proc_root == Path('/proc') and st.st_uid != uid:
-            return None
-        return int(entry.name), uid
-    except (OSError, ValueError, IndexError, StopIteration):
-        return None
+def _wayland_process(stack, pid, proc_root):
+    directory = os.open(proc_root / str(pid), os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    stack.callback(os.close, directory)
+    return directory
+
+
+def _proc_stat(directory):
+    return _read_proc_nofollow(directory, 'stat', 4096).rsplit(b')', 1)[1].split()
+
+
+def _alive(pidfd):
+    return not select.select([pidfd], [], [], 0)[0]
+
+
+def _matches_process(directory, uid, executable=None):
+    fields = _proc_stat(directory)
+    status = _read_proc_nofollow(directory, 'status', 16384)
+    users = next((line.split()[1:] for line in status.splitlines() if line.startswith(b'Uid:')), ())
+    # PR_SET_DUMPABLE changes proc directory ownership. Use the process's four kernel UIDs.
+    return (fields[0] in (b'R', b'S', b'D') and users == [str(uid).encode()] * 4
+            and (executable is None or os.path.samestat(
+                os.stat('exe', dir_fd=directory), Path(executable).stat())))
+
+
+def _pinned_peer(stream, stack, proc_root, executable):
+    pid, uid, _ = struct.unpack('iII', stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    require(pid > 1 and 0 < uid < 2**31)
+    # SO_PEERPIDFD pins the peer of this connection, even if the numeric PID is recycled.
+    pidfd, = struct.unpack('i', stream.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD, 4))
+    stack.callback(os.close, pidfd)
+    require(_alive(pidfd))
+    directory = _wayland_process(stack, pid, proc_root)
+    require(_matches_process(directory, uid, executable) and _alive(pidfd))
+    return pid, uid, pidfd, directory
+
+
+def _writing_sway(directory, uid, proc_root):
+    command = _read_proc_nofollow(directory, 'cmdline', 8192).rstrip(b'\0').split(b'\0')
+    if command[1:] != [b'--unsupported-gpu', b'--config', b'/etc/wros/sway-writing.conf']:
+        return False
+    # The packaged sway wrapper may introduce a dbus-run-session parent. Stay on
+    # this real process's same-UID ancestry when looking for the launcher.
+    current = directory
+    with ExitStack() as stack:
+        for _ in range(8):
+            parent = int(_proc_stat(current)[1])
+            if parent <= 1:
+                break
+            handle = os.pidfd_open(parent)
+            stack.callback(os.close, handle)
+            current = _wayland_process(stack, parent, proc_root)
+            if not _alive(handle) or not _matches_process(current, uid):
+                break
+            argv = _read_proc_nofollow(current, 'cmdline', 8192).rstrip(b'\0').split(b'\0')
+            if (len(argv) >= 3 and argv[1] == b'-I'
+                    and Path(os.fsdecode(argv[2])).is_absolute()
+                    and _matches_process(current, uid, SESSION_PYTHON)
+                    and os.path.samefile(os.fsdecode(argv[2]), SESSION_LAUNCHER)
+                    and _alive(handle)):
+                return True
+    return False
 
 
 def _session_fields(sid):
-    fields = query(['/usr/bin/loginctl', '--no-pager', 'show-session', sid,
+    fields = _wayland_query(['/usr/bin/loginctl', '--no-pager', 'show-session', sid,
         '-p', 'User', '-p', 'Active', '-p', 'Remote', '-p', 'TTY', '-p', 'VTNr',
         '-p', 'Seat', '-p', 'Type', '-p', 'Class'])
     return dict(line.split('=', 1) for line in fields.splitlines() if '=' in line)
 
 
-def wayland_swaylock_active(
-    proc_root=Path('/proc'),
-    sway_paths=None,
-    swaylock_paths=None,
-    session_lookup=caller_session,
-    session_info=_session_fields,
-):
-    """True when a live packaged swaylock and sway share the writer's active tty1 Wayland session."""
+def _wayland_query(arguments):
+    result = subprocess.run(arguments, stdin=subprocess.DEVNULL, capture_output=True, env=ENV,
+                            timeout=0.5, check=True)
+    require(len(result.stdout) <= 8192)
+    return result.stdout.decode('ascii').strip()
+
+
+def _preparing_for_sleep():
+    value = _wayland_query(['/usr/bin/busctl', '--system', '--timeout=500ms', 'get-property',
+        'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager',
+        'PreparingForSleep'])
+    return value == 'b true'
+
+
+def _wayland_peer(stream, stack, proc_root):
+    size = array.array('i').itemsize
+    tag, ancillary, flags, _ = stream.recvmsg(1, socket.CMSG_SPACE(size), socket.MSG_CMSG_CLOEXEC)
+    fds = array.array('i')
+    for level, kind, data in ancillary:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(data[:len(data) - len(data) % size])
+    # Close every received fd on rejection too. Do not keep the compositor connection
+    # alive on the locker's behalf after reading its peer identity.
     try:
-        raw_lock = (swaylock_paths if swaylock_paths is not None
-                    else (Path(SWAYLOCK_UNWRAPPED), Path(SWAYLOCK)))
-        lock_bins = []
-        for candidate in raw_lock:
-            candidate = Path(candidate)
-            if not candidate.exists():
-                continue
-            trusted_file(candidate, True)
-            lock_bins.append(candidate)
-        if not lock_bins:
-            return False
+        require(tag == b'V' and not flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC) and len(fds) == 1)
+        with socket.fromfd(fds[0], socket.AF_UNIX, socket.SOCK_STREAM) as wayland:
+            return _pinned_peer(wayland, stack, proc_root, SWAY_UNWRAPPED)
+    finally:
+        for fd in fds:
+            os.close(fd)
 
-        raw_sway = sway_paths if sway_paths is not None else (Path(SWAY_UNWRAPPED), Path(SWAY))
-        sway_bins = []
-        for candidate in raw_sway:
-            candidate = Path(candidate)
-            if not candidate.exists():
-                continue
-            trusted_file(candidate, True)
-            sway_bins.append(candidate)
-        if not sway_bins:
-            return False
 
-        entries = list(proc_root.iterdir())
-    except (OSError, ValueError):
+def _proof_sockets(runtime, deadline):
+    for directory in runtime.iterdir():
+        if time.monotonic() >= deadline:
+            break
+        if not directory.name.isascii() or not directory.name.isdecimal():
+            continue
+        try:
+            info = directory.lstat()
+            uid = int(directory.name)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+                continue
+            for path in directory.iterdir():
+                if time.monotonic() >= deadline:
+                    break
+                if not path.name.startswith('wros-lock-proof-'):
+                    continue
+                suffix = path.name.removeprefix('wros-lock-proof-')
+                if suffix.isascii() and suffix.isdecimal() and stat.S_ISSOCK(path.lstat().st_mode):
+                    yield path, int(suffix), uid
+        except (OSError, ValueError):
+            continue
+
+
+def _exact_reply(stream, nonce, deadline):
+    reply = bytearray()
+    while len(reply) < len(nonce):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        stream.settimeout(remaining)
+        data = stream.recv(len(nonce) - len(reply))
+        if not data:
+            return False
+        reply.extend(data)
+    return reply == nonce
+
+
+def wayland_lock_active(proc_root=Path('/proc'), runtime=Path('/run/user'),
+                        session_lookup=caller_session, session_info=_session_fields):
+    """Check a live compositor-confirmed lock and latch it for this logind sleep cycle."""
+    deadline = time.monotonic() + 1.5
+    try:
+        if not _preparing_for_sleep():
+            return False
+        for binary in (WAYLAND_LOCKER, SWAY_UNWRAPPED, SESSION_LAUNCHER, SESSION_PYTHON):
+            trusted_file(binary, executable=True)
+        with ExitStack() as verified:
+            candidate = None
+            for path, expected_pid, expected_uid in _proof_sockets(runtime, deadline):
+                with ExitStack() as stack:
+                    stream = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+                    try:
+                        stream.settimeout(min(0.3, max(0.001, deadline - time.monotonic())))
+                        stream.connect(str(path))
+                        lock_pid, uid, locker, ld = _pinned_peer(stream, stack, proc_root, WAYLAND_LOCKER)
+                        require((lock_pid, uid) == (expected_pid, expected_uid))
+                        sway_pid, sway_uid, sway, sd = _wayland_peer(stream, stack, proc_root)
+                        require(uid == sway_uid and _writing_sway(sd, uid, proc_root))
+                        sid = session_lookup(lock_pid)
+                        require(session_lookup(sway_pid) == sid
+                                and session_allowed(session_info(sid), uid, composited=True))
+                        require(_alive(locker) and _alive(sway))
+                    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+                        continue
+                    if candidate is not None:
+                        return False
+                    verified.enter_context(stack.pop_all())
+                    candidate = (stream, locker, ld, lock_pid, sway, sd, sway_pid, sid, uid)
+            if candidate is None or time.monotonic() >= deadline:
+                return False
+            stream, locker, ld, lock_pid, sway, sd, sway_pid, sid, uid = candidate
+            nonce = os.urandom(32)
+            stream.sendall(nonce)
+            return (_exact_reply(stream, nonce, deadline)
+                    and _alive(locker) and _alive(sway)
+                    and _matches_process(ld, uid, WAYLAND_LOCKER)
+                    and _matches_process(sd, uid, SWAY_UNWRAPPED)
+                    and session_lookup(lock_pid) == sid == session_lookup(sway_pid)
+                    and session_allowed(session_info(sid), uid, composited=True)
+                    and _preparing_for_sleep() and _alive(locker) and _alive(sway))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return False
-
-    sway_by_uid = {}
-    locks = []
-    for entry in entries:
-        if not entry.name.isascii() or not entry.name.isdecimal():
-            continue
-        info = _proc_live_uid(entry, proc_root)
-        if info is None:
-            continue
-        pid, uid = info
-        exe = entry / 'exe'
-        try:
-            if not exe.is_symlink():
-                continue
-            is_lock = any(os.path.samefile(exe, b) for b in lock_bins)
-            is_sway = False if is_lock else any(os.path.samefile(exe, s) for s in sway_bins)
-        except OSError:
-            continue
-        if is_sway:
-            sway_by_uid.setdefault(uid, []).append(pid)
-        elif is_lock:
-            try:
-                env = _read_proc_nofollow(entry / 'environ', 65536)
-            except OSError:
-                continue
-            if env and any(item.startswith(b'WAYLAND_DISPLAY=') and len(item) > len(b'WAYLAND_DISPLAY=')
-                           for item in env.split(b'\0')):
-                locks.append((pid, uid))
-
-    for lock_pid, uid in locks:
-        sway_pids = sway_by_uid.get(uid)
-        if not sway_pids:
-            continue
-        try:
-            sid = session_lookup(lock_pid)
-            if not any(session_lookup(spid) == sid for spid in sway_pids):
-                continue
-            values = session_info(sid)
-            if session_allowed(values, uid, composited=True):
-                return True
-        except (OSError, ValueError, subprocess.SubprocessError):
-            continue
-    return False
 
 
 def assert_suspend():
     proof = RUN / 'suspend'
-    if not proof.exists() and not proof.is_symlink() and wayland_swaylock_active():
+    check_wayland = not proof.exists() and not proof.is_symlink()
+    if check_wayland and wayland_lock_active():
         return 0
-    trusted_file(proof)
+    try:
+        trusted_file(proof)
+    except FileNotFoundError:
+        if check_wayland:
+            log_failure('refused', LockRefused('Wayland lock could not be verified'))
+        raise
     parent, locker = map(int, proof.read_text().split())
     require(parent > 1 and locker > 1)
     require(query(['/usr/bin/systemctl', 'show', '--value', '-p', 'ActiveState', UNIT]) == 'active')

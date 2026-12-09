@@ -157,11 +157,22 @@ It waits while a system request or backup is still running.
 
 Choose **Power › Lock** on an installed laptop. **Lock writing session** is also
 in **Settings › System › Battery and power**. WrOS saves first. If saving needs
-your attention, finish that and try again. The lock screen hides your work
-and uses your colours and keyboard layout. Enter your local account password
-to get back to the same place, ready to type or click. In the console session,
-a separate text screen asks for your password. If the locker keeps failing,
-sign in again to reopen your work.
+your attention, finish that and try again. **WrOS · Locked** shows the logo,
+clock and a password box in your theme. The status line shows the active
+keyboard layout and tells you when Caps Lock is on. Type your local account
+password and press Enter to get back to the same place. Esc or Ctrl+U clears
+the box, even with Caps Lock on. Hold Backspace or Delete to erase more than
+one character.
+After a wrong password, wait briefly for the box to be ready and try again.
+
+If the form stops working, your page stays covered while WrOS brings it back.
+When it comes back, enter your password to return to the same page.
+After three failures, sign in again to reopen your saved work. A monitor you
+plug in while locked is covered too. A monitor that comes back on while locked
+shows the lock screen. If a display stays blank, use the password box on the
+laptop screen. When you choose Sleep, WrOS can retry a slow-starting lock
+before it asks the laptop to sleep. In the console session, a separate text
+screen asks for your password.
 
 In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. If a system task
@@ -186,7 +197,8 @@ The W r O S tiles switch between Write, read, Outline and Study. Click a tile,
 or press Super+1 through Super+4. From the menus, Left from File reaches the
 tiles. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away. Unlock to return to where you were writing.
+Lock saves and locks right away. After you unlock, keep typing where you left
+off.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open

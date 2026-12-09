@@ -132,6 +132,7 @@ class Launcher:
         # The login screen's session switcher asked for the console, for this login only.
         self.login_console = login_console
         self.popen = popen
+        self.entered_graphical = False
         self.startup_timeout = startup_timeout
         self.poll_interval = poll_interval
         self.monotonic = monotonic
@@ -235,10 +236,11 @@ class Launcher:
                 return self._run_bounded_compositor(command, env, ready)
             self.run(command, env=env, stdin=subprocess.DEVNULL, check=False)
         except OSError:
-            return False
+            return self.entered_graphical
         finally:
+            self.entered_graphical |= ready.exists() and not ready.is_symlink()
             self.display_handoff('finish-compositor')
-        return ready.exists() and not ready.is_symlink()
+        return self.entered_graphical
 
     def _run_bounded_compositor(self, command, env, ready):
         popen = self.popen or subprocess.Popen
@@ -272,6 +274,7 @@ class Launcher:
                 return False
             self.sleep(self.poll_interval)
         if drawn:
+            self.entered_graphical = True
             proc.wait()
             return True
         return False
@@ -307,7 +310,7 @@ class Launcher:
             self.execve(GRIMOIRE, [GRIMOIRE], env)
             return 1
         if kind in ('foot', 'wgpu', 'wayland'):
-            if self.graphical(kind):
+            if self.graphical(kind) or self.entered_graphical:
                 self.set_failures(0, kind)
                 return 0
             count = self.failures(kind) + 1
@@ -362,7 +365,8 @@ def main():
         return launcher.start()
     except Exception as error:  # noqa: BLE001 - writing must always open somewhere
         log(f'WROS_SESSION launcher error: {type(error).__name__}')
-        launcher.console(None)
+        if not launcher.entered_graphical:
+            launcher.console(None)
         return 1
 
 

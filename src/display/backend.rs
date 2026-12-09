@@ -8,9 +8,12 @@ use ratatui::{
 use std::io;
 #[cfg(target_os = "linux")]
 use std::{
+    collections::VecDeque,
     sync::mpsc::RecvTimeoutError,
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+use {ratatui::crossterm::event::Event, wros_wayland::WindowEvent};
 
 #[cfg(all(target_os = "linux", feature = "gui-drm"))]
 type Tty = wros_graphics::Screen<io::Stdout>;
@@ -20,7 +23,8 @@ type Tty = ratatui::backend::CrosstermBackend<io::Stdout>;
 #[cfg(target_os = "linux")]
 pub struct WaylandState {
     presenter: wros_wayland::Presenter,
-    queued: std::collections::VecDeque<ratatui::crossterm::event::Event>,
+    queued: VecDeque<Event>,
+    lock_input: Option<LockInput>,
     ready_marked: bool,
     frame_changed: bool,
 }
@@ -33,7 +37,8 @@ impl WaylandState {
         )?;
         Ok(Self {
             presenter,
-            queued: std::collections::VecDeque::new(),
+            queued: VecDeque::new(),
+            lock_input: None,
             ready_marked: false,
             frame_changed: true,
         })
@@ -106,21 +111,7 @@ impl WaylandState {
         };
         match self.presenter.poll_events(timeout) {
             Ok(events) => {
-                for ev in &events {
-                    match ev {
-                        wros_wayland::WindowEvent::FrameDone { .. } => {
-                            self.maybe_mark_ready();
-                        }
-                        wros_wayland::WindowEvent::CloseRequested { .. } => {
-                            return Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
-                        }
-                        _ => {
-                            if let Some(ct) = wros_wayland::to_crossterm_event(ev) {
-                                self.queued.push_back(ct);
-                            }
-                        }
-                    }
-                }
+                self.queue_events(events)?;
                 self.queued
                     .pop_front()
                     .map(Ok)
@@ -134,6 +125,50 @@ impl WaylandState {
                 }
             }
         }
+    }
+
+    fn queue_events(&mut self, events: Vec<WindowEvent>) -> Result<(), RecvTimeoutError> {
+        for event in &events {
+            match event {
+                WindowEvent::FrameDone { .. } => self.maybe_mark_ready(),
+                WindowEvent::CloseRequested { .. } => {
+                    return Err(RecvTimeoutError::Disconnected);
+                }
+                _ => {
+                    if self
+                        .lock_input
+                        .as_mut()
+                        .is_none_or(|lock| lock.accepts(event, &mut self.queued))
+                        && let Some(event) = wros_wayland::to_crossterm_event(event)
+                    {
+                        self.queued.push_back(event);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LockInput {
+    refocused: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl LockInput {
+    fn accepts(&mut self, event: &WindowEvent, queued: &mut VecDeque<Event>) -> bool {
+        // The compositor can restore focus before the locker child exits.
+        match event {
+            WindowEvent::FocusGained { .. } => self.refocused = true,
+            WindowEvent::FocusLost { .. } => {
+                self.refocused = false;
+                queued.clear();
+            }
+            _ => {}
+        }
+        self.refocused
     }
 }
 
@@ -282,11 +317,31 @@ impl Backend {
     pub fn resume_window(&mut self) -> io::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
+            Self::Wayland(wl) if wl.lock_input.is_some() => {
+                let events = wl.presenter.poll_events(Duration::ZERO)?;
+                wl.queue_events(events).map_err(|_| {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "Wayland window closed")
+                })?;
+                wl.lock_input = None;
+                Ok(())
+            }
+            #[cfg(target_os = "linux")]
             Self::Wayland(wl) => wl.presenter.drain_input(),
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
             Self::Window(window) => window.paused(false),
             Self::Tty(_) => Ok(()),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn prepare_wayland_lock(&mut self) -> io::Result<()> {
+        if let Self::Wayland(wl) = self {
+            // Establish the boundary before starting the locker, including any old focus events.
+            wl.presenter.poll_events(Duration::ZERO)?;
+            wl.queued.clear();
+            wl.lock_input = Some(LockInput::default());
+        }
+        Ok(())
     }
 
     pub fn receive(
@@ -310,9 +365,11 @@ impl Backend {
         match self {
             #[cfg(target_os = "linux")]
             Self::Wayland(wl) => {
-                let _ = wl
-                    .presenter
-                    .poll_events(std::time::Duration::from_millis(50));
+                if let Ok(events) = wl.presenter.poll_events(Duration::from_millis(50))
+                    && wl.lock_input.is_some()
+                {
+                    let _ = wl.queue_events(events);
+                }
                 Ok(())
             }
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
@@ -389,6 +446,55 @@ impl ratatui::backend::Backend for Backend {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_handoff_keeps_keys_sent_with_restored_focus() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use wros_wayland::{
+            Modifiers, PixelSize, PointerButton, WindowConfig, surface::SurfaceTable,
+        };
+
+        let mut table = SurfaceTable::new();
+        let window = table
+            .open_window(
+                WindowConfig::new("wros.grimoire", "Grimoire"),
+                PixelSize {
+                    width: 640,
+                    height: 400,
+                },
+            )
+            .unwrap();
+        table.handle_keyboard_enter(window);
+        table.drain_events(); // The initial focus was already handled before the lock request.
+
+        let mut handoff = LockInput::default();
+        let mut queued = VecDeque::new();
+        table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+        table.handle_keyboard_leave(window);
+        table.handle_key('y'.into(), Some("y".into()), Modifiers::default(), true);
+        table.handle_pointer_enter(window, 8.0, 8.0);
+        table.handle_pointer_button(PointerButton::Left, true);
+        table.handle_keyboard_enter(window);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+
+        // One poll while waiting for the child can see both the lock and the unlock.
+        for event in table.drain_events() {
+            if handoff.accepts(&event, &mut queued)
+                && let Some(event) = wros_wayland::to_crossterm_event(&event)
+            {
+                queued.push_back(event);
+            }
+        }
+        assert_eq!(
+            queued,
+            [
+                Event::FocusGained,
+                Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE)),
+            ]
+        );
+    }
 
     #[test]
     fn wayland_housekeeping_keeps_waiting_for_input() {

@@ -20,7 +20,7 @@ WATCH: list[str] = [
     'kbd', 'e2fsprogs', 'dosfstools', 'gptfdisk', 'parted', 'kmod', 'shadow', 'sudo',
     'less', 'nano', 'pciutils', 'usbutils',
     # Sign-in, session, input, display and power.
-    'greetd', 'sway', 'wlroots_0_20', 'swaylock', 'swayidle', 'foot', 'vlock', 'linux-pam', 'polkit',
+    'greetd', 'sway', 'wlroots_0_20', 'swayidle', 'foot', 'vlock', 'linux-pam', 'polkit',
     'dbus', 'dbus-broker', 'xdg-desktop-portal', 'xdg-desktop-portal-gtk', 'xdg-desktop-portal-wlr',
     'libinput', 'libevdev', 'libdrm', 'libxkbcommon', 'xkeyboard_config', 'libx11',
     'wayland', 'mesa', 'libGL', 'seatd', 'vulkan-loader', 'sunsetr', 'wluma',
