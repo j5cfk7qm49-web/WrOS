@@ -61,6 +61,7 @@ pub(crate) fn poll_queue<State>(
     queue: &mut EventQueue<State>,
     state: &mut State,
     timeout: Duration,
+    allow_empty_read: bool,
 ) -> io::Result<()> {
     queue
         .dispatch_pending(state)
@@ -85,9 +86,14 @@ pub(crate) fn poll_queue<State>(
             ));
         }
         if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
-            guard
-                .read()
-                .map_err(|err| map_wayland_err("Wayland read failed", err))?;
+            match guard.read() {
+                Ok(_) => {}
+                // The Rust backend can consume only wl_display.delete_id messages
+                // and reach WouldBlock before the unlock sync callback arrives.
+                Err(wayland_client::backend::WaylandError::Io(err))
+                    if allow_empty_read && err.kind() == io::ErrorKind::WouldBlock => {}
+                Err(err) => return Err(map_wayland_err("Wayland read failed", err)),
+            }
             queue
                 .dispatch_pending(state)
                 .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
@@ -744,7 +750,13 @@ impl WaylandPresenter {
 
     /// Dispatch pending Wayland events, optionally waiting up to `timeout` for readable input.
     pub fn poll_events(&mut self, timeout: Duration) -> io::Result<Vec<WindowEvent>> {
-        poll_queue(&self.connection, &mut self.queue, &mut self.state, timeout)?;
+        poll_queue(
+            &self.connection,
+            &mut self.queue,
+            &mut self.state,
+            timeout,
+            false,
+        )?;
         self.present_pending()?;
         Ok(self.state.table.drain_events())
     }

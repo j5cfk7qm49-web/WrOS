@@ -165,6 +165,7 @@ the box. Hold Backspace or Delete to erase more than one character.
 After a wrong password, wait briefly for the box to be ready and try again.
 
 If the form stops working, your page stays covered while WrOS brings it back.
+When it comes back, enter your password to return to the same page.
 After three failures, sign in again to reopen your saved work. A monitor you
 plug in while locked is covered too. A monitor that comes back on while locked
 shows the lock screen. If a display stays blank, use the password box on the

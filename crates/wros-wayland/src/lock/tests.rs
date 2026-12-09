@@ -368,6 +368,11 @@ fn pending_lock_cannot_unlock_and_success_requires_its_own_sync() {
     f.dispatch();
     assert_eq!(f.client.completed_sync(), 10);
     assert_eq!(f.client.phase(), Phase::Unlocking);
+    // Surface and lock deletions can arrive in a read before the unlock callback.
+    f.event(1, 1, &[f.lock]); // wl_display.delete_id
+    f.event(1, 1, &[f.surface]);
+    f.dispatch();
+    assert_eq!(f.client.phase(), Phase::Unlocking);
     f.event(sync.arg(0), 0, &[1]);
     f.dispatch();
     assert_eq!(f.client.phase(), Phase::Unlocked);

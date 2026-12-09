@@ -292,11 +292,13 @@ impl<I: LockInput + 'static> LockPresenter<I> {
     }
 
     pub fn dispatch(&mut self) -> io::Result<()> {
+        let unlocking = self.state.phase == Phase::Unlocking;
         poll_queue(
             &self.connection,
             &mut self.queue,
             &mut self.state,
             Duration::ZERO,
+            unlocking,
         )
     }
 
