@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "pdf-bakeoff"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_7881", "thread_safe"] }
+hayro = "0.10.0"
+hayro-interpret = "0.10.0"
+hayro-syntax = "0.10.0"
+pdf_oxide = "0.3.78"

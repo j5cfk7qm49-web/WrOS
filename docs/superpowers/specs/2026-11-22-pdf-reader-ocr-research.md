@@ -52,14 +52,14 @@ Use LaTeX papers, Word PDFs, JBIG2 and CCITT scans, Chinese CID-font PDFs, and h
 
 ## Sandbox evidence (December 2026)
 
-Measured on December 8 and 9, 2026 in a 2-vCPU, 7 GiB RAM x86_64 Linux sandbox, not on the HP Stream. All timings are medians of 5 warm runs after 1 warmup in a fresh process per case (peak RSS from `VmHWM` or `wait4`). Versions: WrOS pinned `nixpkgs` (`dd3cfcaf`) `pkgs.pdfium` `8110` (`158.0.8110.1`), `pdfium-render 0.9.7`, `hayro 0.10.0`, `pdf_oxide 0.3.78`, Poppler `26.11.0`, and pinned Rust `1.100.1`. Fixtures and ground truth live in [pdf-fixtures/](pdf-fixtures/README.md).
+Measured on December 8 and 9, 2026 in a 2-vCPU, 7 GiB RAM x86_64 Linux sandbox, not on the HP Stream. All timings are medians of 5 warm runs after 1 warmup in a fresh process per case (peak RSS from `VmHWM` or `wait4`). Versions: WrOS pinned `nixpkgs` (`dd3cfcaf`) `pkgs.pdfium` `8110` (`158.0.8110.1`), `pdfium-render 0.9.7`, `hayro 0.10.0`, `pdf_oxide 0.3.78`, Poppler `26.11.0`, and pinned Rust `1.100.1`. Fixtures and ground truth live in [pdf-fixtures/](pdf-fixtures/README.md); the standalone benchmark harness and recorded JSON results live in [tools/pdf-bakeoff/](../../../tools/pdf-bakeoff/README.md).
 
 ### Packaging (row 2)
 
 | Component | Version | Licence | Closure / build notes |
 |---|---|---|---|
 | `pkgs.pdfium` (nixpkgs) | `8110` (`158.0.8110.1`) | Apache-2.0 AND BSD-3-Clause AND MIT | Built from source (`pdf_enable_v8 = false`), cached on `cache.nixos.org`. `4.9 MiB` NAR (`libpdfium.so` is `5.1 MB`), `138.1 MiB` total closure (33 shared desktop/system paths). |
-| `pdfium-render` | `0.9.7` | MIT OR Apache-2.0 | Builds on Rust `1.100.1`. Use `features = ["pdfium_7881", "thread_safe"]`. Dynamic smoke test against the Nix store `libpdfium.so` passed (`520` chars and boxes on fixture 01). |
+| `pdfium-render` | `0.9.7` | MIT OR Apache-2.0 | Builds on Rust `1.100.1`. Use `default-features = false, features = ["pdfium_7881", "thread_safe"]`. Dynamic smoke test against the Nix store `libpdfium.so` passed (`520` chars and boxes on fixture 01). |
 | `hayro` | `0.10.0` | Apache-2.0 OR MIT | Pure Rust, builds on Rust `1.100.1` with no extra system libraries. Renderer only; no built-in text extraction or reading order. |
 | `pdf_oxide` | `0.3.78` | MIT OR Apache-2.0 | Pure Rust (default features), builds on Rust `1.100.1` with no extra system libraries. Text and character boxes only; no page renderer. |
 
@@ -92,9 +92,9 @@ Side-by-side visual checks on fixtures 01, 04, 05 and 06 showed crisp Latin, CJK
 
 ### Implementation rules for rc37
 
-1. Pin `pdfium-render 0.9.7` with `features = ["pdfium_7881", "thread_safe"]`. Disabling `thread_safe` segfaults `doc.pages().get(0)` against nixpkgs `pdfium-8110`; `pdfium_7881` is the highest flag `<= 8110`.
-2. Extract text via `page.text()?.chars()` (or `FPDFText_GetText`), never `page.text()?.all()`. In `0.9.7`, `.all()` passes rotated `page_size()` to `FPDFText_GetBoundedText` in unrotated coordinates and clips rotated pages.
-3. Strip `U+0002` (STX) when joining extracted text. PDFium emits `U+0002` at soft-hyphen line breaks while keeping hard hyphens intact.
+1. Pin `pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_7881", "thread_safe"] }`. `default-features = false` is required because the default `pdfium_latest` feature (`pdfium_8179` in `0.9.7`) conflicts with `pdfium_7881` at compile time (`E0428` duplicate `FPDF_OBJECT_*` definitions). Disabling `thread_safe` segfaults `doc.pages().get(0)` against nixpkgs `pdfium-8110`; `pdfium_7881` is the highest flag `<= 8110`.
+2. Extract text via `page.text()?.chars()`, never `page.text()?.all()`. In `0.9.7`, `.all()` passes rotated `page_size()` to `FPDFText_GetBoundedText` in unrotated coordinates and clips rotated pages. Avoid mixing raw `FPDFText_GetText` with per-character logic, because `FPDFText_GetText` emits `U+FFFE` at line-break hyphens where `text.chars()` (`FPDFText_GetUnicode`) emits `U+0002`.
+3. Do not unconditionally strip `U+0002` (STX). On `07-hard-hyphen-break.pdf`, PDFium emits the same `U+0002` (with `is_hyphen() == true`, `is_generated() == false`, a hyphen glyph box at the right margin, and no line break) for both soft-hyphenated words (`interna-` / `tionalization`) and real hyphenated compounds broken at a line end (`well-` / `known`); only mid-line hyphens (`self-contained`, `read-only`) remain `U+002D` with `is_hyphen() == false`. Stripping `U+0002` turns `well-known` into `wellknown`. Keep the marker (or `is_hyphen()` flag), its glyph box, and the line-break boundary in the canonical text layer so rc37 can decide how search, copy, and reflow treat line-break hyphens.
 4. Never use `PdfBitmapFormat::Gray` on `pdfium-8110`. Render into `PdfBitmapFormat::BGRA` (with `set_reverse_byte_order(true)` for RGBA and optional `use_grayscale_rendering(true)`), then downsample to 1-byte grayscale in Rust if storing a compact cache.
 5. Tile or viewport-clip at 2x+ zoom. Full-page `2732x3864` RGBA peaks near `137 MiB` RSS; rendering only the visible `1366x768` viewport tile keeps zoom memory low on the HP Stream.
 
