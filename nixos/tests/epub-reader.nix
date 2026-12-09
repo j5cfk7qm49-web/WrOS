@@ -69,6 +69,7 @@ pkgs.testers.runNixOSTest {
     ${encryptedDisk.pythonPreamble}
     import subprocess
     import tempfile
+    from typing import cast
 
     def wait_picture():
         # The fixture uses a flat green absent from the text and the default theme.
@@ -95,6 +96,35 @@ pkgs.testers.runNixOSTest {
     def sway(arguments):
         command = "SWAYSOCK=$(echo /run/user/1000/sway-ipc.*.sock) swaymsg " + arguments
         return reader.succeed("su -s /bin/sh writer -c " + shlex.quote(command))
+
+    def drag_divider(x, y, end_x, end_y, output):
+        # Sway's IPC cursor commands rebase the pointer. While the button is down,
+        # that path skips motion delivery. QEMU's USB tablet sends guest input for
+        # the press, motion and release, including motion through the pointer grab.
+        mice = reader.send_monitor_command("info mice")
+        tablet = re.search(r"Mouse #(\d+): QEMU (?:HID|USB) Tablet", mice)
+        assert tablet is not None, mice
+        reader.send_monitor_command(f"mouse_set {tablet[1]}")
+        qmp = reader.qmp_client
+        assert qmp is not None
+
+        def send_input(*events):
+            # The driver's type annotation only covers string arguments. QMP takes JSON.
+            qmp.send("input-send-event", cast(dict[str, str], {"events": list(events)}))
+
+        def move(px, py):
+            # QEMU's absolute mouse coordinates run from 0 to 0x7fff.
+            ax = round((px - output["x"]) * 0x7fff / output["width"])
+            ay = round((py - output["y"]) * 0x7fff / output["height"])
+            send_input(
+                {"type": "abs", "data": {"axis": "x", "value": ax}},
+                {"type": "abs", "data": {"axis": "y", "value": ay}},
+            )
+
+        move(x, y)
+        send_input({"type": "btn", "data": {"button": "left", "down": True}})
+        move(end_x, end_y)
+        send_input({"type": "btn", "data": {"button": "left", "down": False}})
 
     def find_action(action):
         reader.send_key("ctrl-k")
@@ -191,23 +221,23 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Pair the book with Write, resize and swap the two views"):
         find_action("Pair with Write")
-        _, first, _ = wait_pair("splith", .50, focus=0)
+        wait_pair("splith", .50, focus=0)
         wait_picture()
         reader.screenshot("epub-two-panes")
         reader.send_key("ctrl-alt-right")
-        _, first, _ = wait_pair("splith", .55)
+        parent, first, _ = wait_pair("splith", .55)
         reader.send_key("ctrl-alt-down")
         wait_pair("splith", .55)
         rect = first["rect"]
         x = rect["x"] + rect["width"] - 4
         y = rect["y"] + rect["height"] // 2
-        cursor = "seat seat0 cursor"
-        sway(shlex.quote(f"{cursor} set {x} {y}; {cursor} press button1"))
-        sway(shlex.quote(f"{cursor} set {x - 85} {y}"))
-        sway(shlex.quote(f"{cursor} release button1"))
-        wait_pair("splith", .55 - 89 / (rect["width"] / .55))
+        output, = [screen["rect"] for screen in json.loads(sway("-t get_outputs")) if screen["active"]]
+        end_x = x - 85
+        ratio = (end_x - rect["x"]) / parent["rect"]["width"]
+        drag_divider(x, y, end_x, y, output)
+        wait_pair("splith", ratio)
         find_action("Split top-bottom")
-        wait_pair("splitv")
+        wait_pair("splitv", ratio)  # The release keeps the new ratio when the orientation changes.
         find_action("Set split to 60:40")
         wait_pair("splitv", .60, focus=0)
         reader.send_key("ctrl-alt-s")
@@ -225,6 +255,7 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("Paired draft remains editable.")
         reader.wait_until_succeeds("grep -rF 'Paired draft remains editable.' /home/writer/Documents/Grimoire/manuscript")
         find_action("lock")
+        # Use swaylock until the wros-wayland-locker changes in PR #205 merge.
         reader.wait_until_succeeds("pgrep -u writer -f '^[^ ]*/swaylock( |$)'", timeout=20)
         reader.screenshot("epub-pair-locked")
         reader.send_chars("DO_NOT_WRITE_WHILE_LOCKED_wrongpass\n")

@@ -5,6 +5,8 @@ Open **read** with the r tile or Super+2. Choose a work and press Enter to see i
 ## Read a book
 
 Use Up and Down to scroll a line, and Page Up and Page Down to move a screen.
+Press End to go to the last screen of the section. Long sections open and
+scroll the same way as short ones.
 Press [ or ] for the previous or next section. Press **t** for **Contents**.
 Choose an entry with the arrows and press Enter to jump.
 
@@ -31,6 +33,8 @@ from a note or goes back to the edition.
 
 Press **v** to put a caret at the first visible text. Use the arrows to move it.
 Hold Shift with an arrow to select. Esc clears the caret and selection.
+Resizing read keeps your selection. If you scroll while the text reflows, read
+applies the movement when the new lines are ready.
 
 ## Quote into a draft
 
@@ -52,6 +56,11 @@ Press **Enter** to save the source record to project sources and insert the
 quote and citation into your draft as one Undo step. In a side-by-side pair with
 Write, focus moves to your draft for the edit. Undo removes the quote and
 citation while keeping the source record in your project.
+
+If the Write cursor is inside a `%%` private note, press Esc to close the
+preview and move the cursor outside the note. An unmatched `%%` can also stop
+WrOS from inserting a chapter locator. Add the closing `%%` or remove the
+stray `%%` in Write. Then return to read and open **Quote into draft…** again.
 
 ## Find a passage
 

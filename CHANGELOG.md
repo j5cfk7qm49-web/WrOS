@@ -2,6 +2,9 @@
 
 ## 0.1.0~rc36 · In development
 
+- Open and read long EPUB sections on the HP Stream. End goes to the last
+  screen of the current section.
+
 - Add DRM-free EPUBs to Commonplace from the laptop, USB, or the `WrOS` folder
   in Google Drive. The edition keeps the original filename, and Commonplace
   files a checked copy under `Books` by author and title. Corrections update the
@@ -16,7 +19,10 @@
 - Select a passage in an open EPUB and press `q` (or choose **Quote into
   draft…** from **View**) to preview the exact words, edition source, inline or
   block quote style, and suggested printed page or chapter locator, then insert
-  the quote and citation into Write as one Undo step.
+  the quote and citation into Write as one Undo step. Selections stay in place
+  when the reader is resized, including in long sections. Move the Write cursor
+  outside private notes before quoting. Close any unmatched `%%` if a chapter
+  locator is refused.
 - MLA 9 Word and PDF exports can use a chapter or a literal printed page
   label from a citation's private note. Rc35 still reads the ordinary
   citation and Works Cited.

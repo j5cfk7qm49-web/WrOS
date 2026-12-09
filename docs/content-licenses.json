@@ -13,7 +13,7 @@
       "license": "MIT",
       "edition": "0.1.0-dev",
       "file": "crates/grimoire-core/assets/wros/tutorial.json",
-      "sha256": "61ca6f6d7e0894b3c292b242024899547e511bc10cb96c46594e2359e78f76ae",
+      "sha256": "3825ceb0670df0d7cfcc6ec8e9f443f2049cc8f04375b0d134cd90b0ec070d69",
       "item_count": 50,
       "license_notice": "LICENSE",
       "modifications": "Original 39 lessons, supplemental grammar lesson 40 and ten further WrOS lessons. Completion follows an action in the app or an observed system event. The merge practice uses original sample paragraphs."

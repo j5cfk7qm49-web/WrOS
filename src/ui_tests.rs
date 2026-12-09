@@ -14050,6 +14050,274 @@ fn select_words(desk: &mut Desk, steps: usize) {
 }
 
 #[cfg(target_os = "linux")]
+fn wait_for_epub_layout(desk: &mut Desk, measure: usize) {
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.draw();
+        if !desk.app.epub_is_loading() && desk.app.epub_layout_measure() == Some(measure) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!(
+        "EPUB layout did not settle at measure {measure}: {:?}",
+        desk.rows()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_scroll_during_width_reflow_lands_at_the_scrolled_place() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-scroll-reflow", true), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub_path = data.path().join("tide.epub");
+    let body: String = (1..=150)
+        .map(|i| format!("<p>Passage {i:03} marks the tide.</p>"))
+        .collect();
+    write_test_epub(
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", &body)],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        None,
+        "Passage 001",
+    );
+
+    desk.term.backend_mut().resize(70, 35);
+    desk.draw();
+    assert!(desk.app.epub_is_loading());
+    desk.key(KeyCode::PageDown);
+    desk.key(KeyCode::Down);
+    assert!(desk.app.epub_is_loading());
+    wait_for_epub_layout(&mut desk, 68);
+    assert!(!desk.shows("Passage 001"));
+    let during_reflow = desk.rows();
+
+    desk.key(KeyCode::Up);
+    desk.key(KeyCode::PageUp);
+    assert!(desk.shows("Passage 001"));
+    desk.key(KeyCode::PageDown);
+    desk.key(KeyCode::Down);
+    assert_eq!(desk.rows(), during_reflow);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_crosses_a_window_and_exports_after_the_media_is_deleted() {
+    use grimoire_core::export::{ExportOptions, Scope, export};
+
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let project = book("epub-quote-window", true);
+    fs::write(first_scene(&project), "---\ntitle: Essay\n---\n\n").unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(library.clone(), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub_path = data.path().join("tide.epub");
+    let mut body = String::from("<h1>Chapter 3</h1>");
+    for i in 1..=150 {
+        body.push_str(&format!("<p>Passage {i:03} marks the tide.</p>"));
+    }
+    write_test_epub(
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        "",
+        &[("ch3.xhtml", &body)],
+    );
+    desk.key(KeyCode::Tab);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        Some("2019"),
+        "Passage 001",
+    );
+
+    desk.key(KeyCode::Char('v'));
+    let first = 36;
+    for _ in 0..first {
+        desk.key(KeyCode::Down);
+    }
+    assert!(!desk.app.epub_is_loading());
+    let mut end = first;
+    while end < 100 && !desk.app.epub_is_loading() {
+        desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        end += 1;
+    }
+    assert!(
+        desk.app.epub_is_loading(),
+        "selection must request the next window"
+    );
+    wait_for_epub_layout(&mut desk, 76);
+
+    let first_text = format!("Passage {first:03} marks the tide.");
+    let last_text = format!("Passage {:03} marks the tide.", end - 1);
+    desk.key(KeyCode::Char('q'));
+    assert!(
+        desk.rows()
+            .iter()
+            .any(|row| row.contains("Source: ") && row.contains("Tide Table"))
+    );
+    let preview_source = |desk: &Desk| {
+        desk.rows()
+            .iter()
+            .find_map(|row| {
+                let (_, source) = row.split_once("Source: ")?;
+                let (record, _) = source.split_once(" · ")?;
+                Some(record.to_owned())
+            })
+            .unwrap_or_else(|| panic!("preview must show the source key: {:?}", desk.rows()))
+    };
+    let source = preview_source(&desk);
+    assert!(desk.shows(&first_text));
+    assert!(desk.shows("Value: [3]"));
+    for _ in 0..15 {
+        desk.key(KeyCode::PageDown);
+    }
+    assert!(desk.shows(&last_text));
+
+    desk.term.backend_mut().resize(70, 35);
+    desk.draw();
+    assert!(desk.app.epub_is_loading());
+    wait_for_epub_layout(&mut desk, 68);
+    assert_eq!(preview_source(&desk), source);
+    for _ in 0..15 {
+        desk.key(KeyCode::PageDown);
+    }
+    assert!(desk.shows(&last_text));
+    for _ in 0..15 {
+        desk.key(KeyCode::PageUp);
+    }
+    assert!(desk.shows(&first_text));
+    assert!(desk.shows("Value: [3]"));
+    desk.key(KeyCode::Enter);
+    assert!(!matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    desk.press(key_named("Super+1"));
+    let inserted = desk.app.editor.text();
+    for i in first..end {
+        assert!(inserted.contains(&format!("Passage {i:03} marks the tide.")));
+    }
+    assert!(!inserted.contains(&format!("Passage {end:03}")));
+    desk.ctrl('z');
+    assert!(desk.app.editor.text().trim().is_empty());
+    desk.ctrl('y');
+    assert_eq!(desk.app.editor.text(), inserted);
+    desk.ctrl('s');
+    assert!(
+        fs::read_to_string(first_scene(&project))
+            .unwrap()
+            .contains(&last_text)
+    );
+    assert!(desk.app.try_quit());
+
+    fs::remove_file(epub_path).unwrap();
+    fs::remove_file(library.join("Books/Rao_Mira/Tide_Table.epub")).unwrap();
+    let backups: Vec<_> = fs::read_dir(library.join("files"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(backups.len(), 1);
+    fs::remove_file(&backups[0]).unwrap();
+
+    let mut reopened = Desk::open(project, 120, 35);
+    assert_eq!(reopened.app.editor.text().trim(), inserted.trim());
+    reopened.app.project.meta.export_profile = "mla-9".into();
+    reopened.app.project.meta.mla = grimoire_core::project::MlaDetails {
+        name: "A. Writer".into(),
+        surname: "Writer".into(),
+        instructor: "Prof. Gray".into(),
+        course: "Literature".into(),
+        date: "9 December 2026".into(),
+    };
+    let report = export(
+        &reopened.app.project,
+        &ExportOptions {
+            docx: true,
+            pdf: false,
+            epub: false,
+            markdown: false,
+            paperback: false,
+            paperback_pdf: false,
+            trim: None,
+            parts: None,
+            scope: Scope::Whole,
+        },
+    )
+    .unwrap();
+    let word = grimoire_core::import::read(&report.files[0]).unwrap();
+    let word_text = word
+        .shape
+        .parts
+        .iter()
+        .flat_map(|part| &part.chapters)
+        .flat_map(|chapter| &chapter.scenes)
+        .map(|scene| scene.body.as_str());
+    let word = std::iter::once(word.before.as_str())
+        .chain(word_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (typst, pdf) = report.mla_document.unwrap();
+    // Typst writes each styled run as its own `#text(..., "run")`. Join the runs' text so a
+    // citation split across runs reads as it prints.
+    let typst_text = typst
+        .split("#text(")
+        .skip(1)
+        .filter_map(|run| {
+            // The run's text follows its last named argument: `weight:"regular","text")`.
+            let start = run.find("\",\"")? + 3;
+            let end = start + run[start..].find("\")")?;
+            Some(&run[start..end])
+        })
+        .collect::<String>();
+    for (format, text) in [("Word", &word), ("Typst", &typst_text)] {
+        for expected in [&first_text, &last_text, "(Rao, ch. 3)", "Tide Table"] {
+            assert!(
+                text.contains(expected),
+                "missing {expected:?} from {format}: {text}"
+            );
+        }
+    }
+    if grimoire_core::pdf::has_typst() {
+        grimoire_core::pdf::typst(&typst, &pdf).unwrap();
+        assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+        match std::process::Command::new("pdftotext")
+            .arg(&pdf)
+            .arg("-")
+            .output()
+        {
+            Ok(output) => {
+                assert!(output.status.success());
+                let text = String::from_utf8(output.stdout).unwrap();
+                for expected in [&first_text, &last_text, "(Rao, ch. 3)", "Tide Table"] {
+                    assert!(text.contains(expected), "missing {expected:?} from PDF");
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("could not read the exported PDF: {error}"),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn epub_quote_without_write_target_keeps_selection_and_prompts_writer() {
     let data = tempfile::tempdir().unwrap();
@@ -14671,23 +14939,7 @@ fn epub_quote_preview_scroll_clamps_and_width_reflow_keeps_selection() {
         desk.app.epub_is_loading(),
         "resizing below 78 columns must start a width-only reflow reload"
     );
-    for _ in 0..200 {
-        desk.app.tick_deck();
-        desk.draw();
-        if !desk.app.epub_is_loading() && desk.app.epub_layout_measure() == Some(68) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(
-        !desk.app.epub_is_loading(),
-        "width-only reflow did not finish in time"
-    );
-    assert_eq!(
-        desk.app.epub_layout_measure(),
-        Some(68),
-        "reloaded chapter must use the narrower 68-cell measure"
-    );
+    wait_for_epub_layout(&mut desk, 68);
     assert!(
         desk.app.epub_has_selection(),
         "width-only reflow must preserve logical EPUB selection"

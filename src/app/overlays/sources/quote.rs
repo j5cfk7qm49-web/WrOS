@@ -1869,20 +1869,20 @@ mod tests {
             .expect("caption line");
 
         // 1. Selecting `Li` in `[Image: Lighthouse]` (bytes 8..=9) quotes `Li` and NOT the caption.
-        let l_pos = alt_line.cells[8].logical.clone();
-        let i_pos = alt_line.cells[9].logical.clone();
+        let l_pos = alt_line.logical_position(&alt_line.cells[8]);
+        let i_pos = alt_line.logical_position(&alt_line.cells[9]);
         let ex_li = extract_quote(&chapter, &l_pos, &i_pos).unwrap();
         assert_eq!(ex_li.plain, "Li");
 
         // 2. Selecting from `[` (byte 0) through `h` (byte 11) strips `[Image: ` and quotes `Ligh`.
-        let bracket_pos = alt_line.cells[0].logical.clone();
-        let h_pos = alt_line.cells[11].logical.clone();
+        let bracket_pos = alt_line.logical_position(&alt_line.cells[0]);
+        let h_pos = alt_line.logical_position(&alt_line.cells[11]);
         let ex_prefix = extract_quote(&chapter, &bracket_pos, &h_pos).unwrap();
         assert_eq!(ex_prefix.plain, "Ligh");
 
         // 3. Selecting `harbor` in the caption quotes only `harbor` (not the alt text).
-        let cap_h = cap_line.cells[4].logical.clone();
-        let cap_r = cap_line.cells[9].logical.clone();
+        let cap_h = cap_line.logical_position(&cap_line.cells[4]);
+        let cap_r = cap_line.logical_position(&cap_line.cells[9]);
         let ex_cap = extract_quote(&chapter, &cap_h, &cap_r).unwrap();
         assert_eq!(ex_cap.plain, "harbor");
     }

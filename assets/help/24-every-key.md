@@ -77,7 +77,8 @@ or goes back. During new edition review, E edits a field and Enter applies
 it. Enter confirms a reviewed import, reference or filename correction.
 
 In an open EPUB, Up and Down scroll. Page Up and Page Down move a screen
-or move through a list. [ and ] turn sections. `t` opens Contents. Tab
+or move through a list. End goes to the last screen of the section.
+[ and ] turn sections. `t` opens Contents. Tab
 and Shift-Tab choose a link, Enter follows it, and Backspace goes back.
 Ctrl-F opens Find in book. Enter searches or jumps to the selected match.
 `n` and Shift-N step through matches. `b` opens Bookmarks and Shift-B
