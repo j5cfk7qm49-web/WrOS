@@ -176,9 +176,12 @@ pkgs.testers.runNixOSTest {
         reader.send_key("ret")
         wait_ocr(r"Estuary\.epub")
         reader.send_key("ret")
-        wait_ocr("New work and edition")
+        # The first row, "New work and edition", is highlighted and OCR cannot read it.
+        # The next screen only appears on the new-work path, which proves the choice.
+        wait_ocr("Type to filter editions")
         reader.send_key("ret")
-        wait_ocr("Review the new EPUB edition")
+        # Box titles sit in the border and OCR can't read them; wait for the footer instead.
+        wait_ocr("Enter Add EPUB")
         reader.send_key("ret")
         reader.wait_until_succeeds("test -f /home/writer/Documents/Commonplace/Books/Rao_Mira/Along_the_Estuary.epub")
         reader.send_key("ret")
@@ -233,7 +236,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Remember the arrangement independently for each project"):
         find_action("New project")
-        wait_ocr("New project")
+        wait_ocr(r"What.s it called")  # the New project box's prompt; its title is in the border
         reader.send_chars("Tidal Field Notes")
         reader.send_key("ret")
         reader.wait_until_succeeds("test -f '/home/writer/Documents/Tidal Field Notes/.grimoire/novel.toml' || test -d '/home/writer/Documents/Tidal Field Notes/manuscript'")
