@@ -20,7 +20,6 @@ pkgs.testers.runNixOSTest {
     imports = [ ../modules/plymouth.nix ];
     _module.args = { wrosRoot = ../..; wrosPkgs = wrosPackages; };
     wros.boot.plymouth.enable = true;
-    boot.initrd.systemd.enable = true;
     boot.initrd.kernelModules = [ "bochs" ];
     boot.kernelParams = [ "plymouth.ignore-serial-consoles" "plymouth.force-scale=1" ];
     systemd.services."getty@tty1".enable = false;

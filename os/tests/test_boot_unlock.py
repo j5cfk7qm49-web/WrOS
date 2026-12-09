@@ -467,7 +467,7 @@ class PlymouthPlanTests(unittest.TestCase):
 
     def test_the_start_up_tiles_use_the_writing_desk_letter_pixels(self):
         script = (ROOT / 'nixos/plymouth/wros.script.in').read_text(encoding='utf-8')
-        with gzip.open(ROOT / 'assets/fonts/unifont-18.0.01.hex.gz', 'rt', encoding='ascii') as font:
+        with gzip.open(ROOT / 'assets/fonts/unifont-18.0.02.hex.gz', 'rt', encoding='ascii') as font:
             glyphs = dict(line.strip().split(':') for line in font)
         for i, letter in enumerate('WrOS'):
             rows = bytes.fromhex(glyphs[f'{ord(letter):04X}'])[3:15]
