@@ -38,10 +38,10 @@ Use LaTeX papers, Word PDFs, JBIG2 and CCITT scans, Chinese CID-font PDFs, and h
 | # | Measure on the HP Stream |
 |---|---|
 | 1 | CPU SKU, instruction flags, RAM and storage. |
-| 2 | PDFium library build and matching Rust feature, successful binding and a packaged render/extract smoke test. |
+| 2 | PDFium library build and matching Rust feature, successful binding and a packaged render/extract smoke test. (sandbox evidence below; laptop pending) |
 | 3 | Cold helper start, dynamic library load and first-page time. |
 | 4 | Warm fit-width PDFium, hayro and Poppler CLI render time and RSS, including grayscale and RGBA where offered. |
-| 5 | Extractor time and correctness on accents, ligatures, columns, Chinese CID fonts and vertical text for PDFium, hayro and pdf_oxide. |
+| 5 | Extractor time and correctness on accents, ligatures, columns, Chinese CID fonts and vertical text for PDFium, hayro and pdf_oxide. (sandbox evidence below; laptop pending) |
 | 6 | Native composition, blit and page flip latency during scroll with highlights and overlays. |
 | 7 | Tesseract seconds per page, whole-job peak RSS and character error rate at 200/300 dpi, for English and Simplified/Traditional Chinese, fast/best and vertical where relevant, with one and two workers. |
 | 8 | Sustained 30-minute OCR, CPU temperature, clock and foreground input latency. |
@@ -49,5 +49,57 @@ Use LaTeX papers, Word PDFs, JBIG2 and CCITT scans, Chinese CID-font PDFs, and h
 | 10 | ocrs English page time, peak RSS and accuracy. |
 | 11 | Unifont wide Hanzi layout, selection and wrapping in reflowed cells. |
 | 12 | Foot sixel fit-width encode/presentation time and memory. |
+
+## Sandbox evidence (December 2026)
+
+Measured on December 8 and 9, 2026 in a 2-vCPU, 7 GiB RAM x86_64 Linux sandbox, not on the HP Stream. All timings are medians of 5 warm runs after 1 warmup in a fresh process per case (peak RSS from `VmHWM` or `wait4`). Versions: WrOS pinned `nixpkgs` (`dd3cfcaf`) `pkgs.pdfium` `8110` (`158.0.8110.1`), `pdfium-render 0.9.7`, `hayro 0.10.0`, `pdf_oxide 0.3.78`, Poppler `26.11.0`, and pinned Rust `1.100.1`. Fixtures and ground truth live in [pdf-fixtures/](pdf-fixtures/README.md).
+
+### Packaging (row 2)
+
+| Component | Version | Licence | Closure / build notes |
+|---|---|---|---|
+| `pkgs.pdfium` (nixpkgs) | `8110` (`158.0.8110.1`) | Apache-2.0 AND BSD-3-Clause AND MIT | Built from source (`pdf_enable_v8 = false`), cached on `cache.nixos.org`. `4.9 MiB` NAR (`libpdfium.so` is `5.1 MB`), `138.1 MiB` total closure (33 shared desktop/system paths). |
+| `pdfium-render` | `0.9.7` | MIT OR Apache-2.0 | Builds on Rust `1.100.1`. Use `features = ["pdfium_7881", "thread_safe"]`. Dynamic smoke test against the Nix store `libpdfium.so` passed (`520` chars and boxes on fixture 01). |
+| `hayro` | `0.10.0` | Apache-2.0 OR MIT | Pure Rust, builds on Rust `1.100.1` with no extra system libraries. Renderer only; no built-in text extraction or reading order. |
+| `pdf_oxide` | `0.3.78` | MIT OR Apache-2.0 | Pure Rust (default features), builds on Rust `1.100.1` with no extra system libraries. Text and character boxes only; no page renderer. |
+
+### Text extraction (row 5)
+
+Character error rate (`CER_norm`) is Levenshtein distance over ground-truth length after collapsing whitespace runs. PDFium soft-hyphen `U+0002` markers were counted raw against it.
+
+| Engine | 01 LaTeX 1-col | 02 LaTeX 2-col | 03 LibreOffice | 04 ZH-Hans CID | 05 ZH-Hant Vert | 06 Rotated 90 | Char boxes | Warm median / RSS |
+|---|---|---|---|---|---|---|---|---|
+| PDFium (`text.chars()`) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `0.52–2.38 ms` / `15.8–17.0 MiB` |
+| PDFium (`text.all()`) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0159` | `0.1187` | Yes | `0.52–2.34 ms` / `16.1–16.7 MiB` |
+| `pdf_oxide` | `0.0039` | `0.0000` | `0.0000` | `0.0308` | `0.0317` | `0.7156` | Yes (`extract_chars`) | `0.47–1.98 ms` / `10.5–11.6 MiB` |
+| `hayro` (custom device) | `0.0977` | `0.0998` | `0.1585` | `0.6538` | `0.9206` | `0.0750` | Low-level glyph affine | `0.16–1.25 ms` / `8.0–8.6 MiB` |
+| `pdftotext` (Poppler) | `0.0078` | `0.0490` | `0.0000` | `0.0077` | `1.6190` | `0.0000` | CLI `-bbox` only | `7.26–10.43 ms` / `18.1–18.3 MiB` |
+
+PDFium with `text.chars()` was the only engine to handle all six fixtures cleanly: ligatures (`fi`, `fl`, `ffi`) expanded to letters, accents stayed intact, two columns stayed separated, vertical Traditional Chinese kept top-to-bottom right-to-left order, and the 90-degree rotated page extracted without loss. `pdf_oxide` scrambled the rotated page (`0.7156` CER) and dropped spaces at CJK/Latin transitions. `pdftotext` merged the two column headings and read vertical Chinese horizontally across columns.
+
+### Rendering and robustness
+
+Page 1 rendered at fit-width `1366 px` across all six fixtures and at `2732 px` (2x zoom) on fixture 01, plus three damaged copies of fixture 01 (truncated to half, corrupted `startxref` offset, deleted `/Contents` stream) with a 10-second timeout per subprocess.
+
+| Engine / mode | 1366 px median | 1366 px peak RSS | 2732 px (01) | Quality vs `pdftoppm -gray` | Damaged PDFs (3 cases) |
+|---|---|---|---|---|---|
+| PDFium RGBA (`BGRA` reversed) | `5.49–14.24 ms` (`5.5–6.8 ms` CJK) | `30.2–46.1 MiB` | `56.96 ms` / `136.8 MiB` | MAD `0.597–0.934`, `0.485–0.848%` > 32 | Clean error / recovered / blank white; 0 crashes |
+| PDFium native gray (`Gray`) | `2.05–5.91 ms` (broken) | `19.1–25.8 MiB` | `SIGTRAP` crash (signal 5) | Blank text (draws vector rules only) | Not usable |
+| `hayro` RGBA (only mode) | `6.43–14.51 ms` (`10.7–13.7 ms` CJK) | `23.5–39.6 MiB` | `61.64 ms` / `130.8 MiB` | MAD `0.320–0.704`, `0.353–0.688%` > 32 | Clean error / recovered / blank white; 0 crashes |
+| `pdftoppm` gray (reference) | `18.09–23.69 ms` | `20.4–23.2 MiB` | `39.23 ms` / `38.4 MiB` | Reference (`1366x1932`, `1366x966`) | Clean error / recovered / blank white; 0 crashes |
+
+Side-by-side visual checks on fixtures 01, 04, 05 and 06 showed crisp Latin, CJK, vertical Traditional Chinese and rotated text in both PDFium RGBA and `hayro` RGBA, with sub-1% edge-hinting differences from `pdftoppm`. Neither engine saves enough RAM (`~6–7 MiB` apart at both 1x and 2x zoom) to justify splitting extraction and rendering across two engines.
+
+### Implementation rules for rc37
+
+1. Pin `pdfium-render 0.9.7` with `features = ["pdfium_7881", "thread_safe"]`. Disabling `thread_safe` segfaults `doc.pages().get(0)` against nixpkgs `pdfium-8110`; `pdfium_7881` is the highest flag `<= 8110`.
+2. Extract text via `page.text()?.chars()` (or `FPDFText_GetText`), never `page.text()?.all()`. In `0.9.7`, `.all()` passes rotated `page_size()` to `FPDFText_GetBoundedText` in unrotated coordinates and clips rotated pages.
+3. Strip `U+0002` (STX) when joining extracted text. PDFium emits `U+0002` at soft-hyphen line breaks while keeping hard hyphens intact.
+4. Never use `PdfBitmapFormat::Gray` on `pdfium-8110`. Render into `PdfBitmapFormat::BGRA` (with `set_reverse_byte_order(true)` for RGBA and optional `use_grayscale_rendering(true)`), then downsample to 1-byte grayscale in Rust if storing a compact cache.
+5. Tile or viewport-clip at 2x+ zoom. Full-page `2732x3864` RGBA peaks near `137 MiB` RSS; rendering only the visible `1366x768` viewport tile keeps zoom memory low on the HP Stream.
+
+### Still open for the HP Stream
+
+Rows 1, 3, 4 (on-device hardware timings), and 6 through 12 remain open and require the HP Stream laptop. Rows 2 and 5 still need confirmation on the packaged laptop image, including cold helper startup on eMMC.
 
 Build basic extraction first for selection and the console. The first complete PDF milestone adds native page images, marks and the full anchor schema. Add resumable OCR and geometry re-anchoring next. Add full reflow, then qualify text-based re-anchoring across file revisions and any optional display or OCR engine.

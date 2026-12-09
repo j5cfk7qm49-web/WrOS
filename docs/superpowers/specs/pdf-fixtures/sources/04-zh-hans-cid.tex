@@ -1,0 +1,17 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage{fontspec}
+\usepackage[margin=2.5cm]{geometry}
+\pagestyle{empty}
+\XeTeXlinebreaklocale "zh"
+\XeTeXlinebreakskip = 0pt plus 1pt
+\setmainfont{wqy-zenhei.ttc}[
+  Path = /nix/store/vw331c1sh1slm2vznzz4smi2b27416d1-wqy-zenhei-0.9.45/share/fonts/truetype/,
+  FontIndex = 0
+]
+\begin{document}
+WrOS 阅读器测试文档
+
+离线电子书阅读器需要准确提取简体中文与 English 混合文本。系统支持 PDFium 与 Rust 工具链，在低功耗设备上保持稳定性能。
+
+第二段验证标点符号与数字：版本 rc37 包含 3 个候选引擎，用于评估字符坐标和阅读顺序。
+\end{document}
