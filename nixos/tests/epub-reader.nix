@@ -28,14 +28,20 @@ let
             <meta refines="#author" property="file-as">Rao, Mira</meta></metadata>
           <manifest><item id="ch" href="read.xhtml" media-type="application/xhtml+xml"/>
             <item id="plate" href="plate.xhtml" media-type="application/xhtml+xml"/>
+            <item id="mixed" href="mixed.xhtml" media-type="application/xhtml+xml"/>
             <item id="png" href="bank.png" media-type="image/png"/></manifest>
-          <spine><itemref idref="ch"/><itemref idref="plate" properties="rendition:layout-pre-paginated"/></spine></package>""")
-        book.writestr("read.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"><body>
-          <h1>Chapter 3: The waterline</h1><p>The tide reached the marker at dawn.</p>
+          <spine><itemref idref="ch"/><itemref idref="plate" properties="rendition:layout-pre-paginated"/><itemref idref="mixed"/></spine></package>""")
+        book.writestr("read.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+          <h1>Chapter 3: The waterline</h1><p>The tide reached the marker at dawn.<a epub:type="noteref" role="doc-noteref" href="#fn1">[1]</a></p>
           <figure><img src="bank.png" alt="Reeds at the waterline"/><figcaption>The west bank</figcaption></figure>
+          <aside id="fn1" epub:type="footnote" role="doc-footnote"><p>Measured from the stone gauge at low tide.</p></aside>
           </body></html>""")
         book.writestr("plate.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"><body>
           <img src="bank.png" alt="The full green plate"/></body></html>""")
+        book.writestr("mixed.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+          <h1>Mixed scripts</h1>
+          <p>Tide log 2026: &#x05e9;&#x05dc;&#x05d5;&#x05dd; 123 (estuary) &#x2014; &#x6cb3;&#x53e3; &#x6f6e;&#x6c50; &#x2014; cafe&#x0301; nai&#x0308;ve.</p>
+          </body></html>""")
         book.writestr("bank.png", picture)
     PY
     truncate -s 32M "$out"
@@ -293,12 +299,62 @@ pkgs.testers.runNixOSTest {
         wait_picture()
         reader.screenshot("epub-fixed-picture")
         reader.succeed("command -v openvt && command -v runuser")
+        reader.wait_until_fails("pgrep -x wros-epub-picture", timeout=15)
         reader.succeed("openvt -c 3 -s -f -- runuser -u writer -- env TERM=linux WROS_SESSION=console grimoire")
+        reader.wait_until_tty_matches("3", "File  Edit  View", timeout=30)
         reader.send_key("meta_l-2")
-        reader.wait_until_tty_matches("3", "Along the Estuary")
+        reader.wait_until_tty_matches("3", "Along the Estuary", timeout=30)
         reader.send_key("ret")
         reader.send_key("ret")
-        reader.wait_until_tty_matches("3", "(Reeds at the waterline|The full green plate)")
+        reader.wait_until_tty_matches("3", "(Reeds at the waterline|The full green plate)", timeout=30)
+
+        # 1. Picture shows both its caption and its own distinct text alternative;
+        # no picture worker is started on the text console.
+        reader.send_chars("[")
+        reader.wait_until_tty_matches("3", "Reeds at the waterline", timeout=30)
+        reader.wait_until_tty_matches("3", "The west bank", timeout=30)
+        reader.fail("pgrep -x wros-epub-picture")
         reader.screenshot("epub-console-alternative")
+
+        # 2. F1 opens read help; F10 opens the menu bar; a note opens and Back returns.
+        reader.send_key("f1")
+        reader.wait_until_tty_matches("3", "Read an EPUB", timeout=30)
+        reader.send_key("esc")
+        reader.wait_until_tty_matches("3", "The west bank", timeout=30)
+
+        reader.send_key("f10")
+        reader.send_key("ret")
+        reader.wait_until_tty_matches("3", "Add an EPUB", timeout=30)
+        reader.send_key("esc")
+        reader.wait_until_tty_matches("3", "The west bank", timeout=30)
+
+        reader.send_key("tab")
+        reader.send_key("ret")
+        reader.wait_until_tty_matches("3", "Measured from the stone gauge", timeout=30)
+        reader.send_key("backspace")
+        reader.wait_until_tty_matches("3", "The west bank", timeout=30)
+
+        # 3. read -> Write -> read: draft text and reading place (section 2) both survive.
+        reader.send_chars("]")
+        reader.wait_until_tty_matches("3", "The full green plate", timeout=30)
+        reader.send_key("meta_l-1")
+        reader.wait_until_tty_matches("3", "Paired draft remains editable", timeout=30)
+        reader.send_chars(" Console draft survives.")
+        reader.wait_until_succeeds(
+            "grep -rF 'Console draft survives.' /home/writer/Documents/Grimoire/manuscript",
+            timeout=30,
+        )
+        reader.send_key("meta_l-2")
+        reader.wait_until_tty_matches("3", "The full green plate", timeout=30)
+        reader.succeed("grep -rF 'Console draft survives.' /home/writer/Documents/Grimoire/manuscript")
+        reader.fail("pgrep -x wros-epub-picture")
+
+        # 4. Mixed Hebrew, Latin, digits, punctuation, CJK and combining marks chapter.
+        reader.send_chars("]")
+        reader.wait_until_tty_matches("3", "Mixed scripts", timeout=30)
+        reader.wait_until_tty_matches("3", "Tide log 2026", timeout=30)
+        reader.wait_until_tty_matches("3", "estuary", timeout=30)
+        reader.fail("pgrep -x wros-epub-picture")
+        reader.screenshot("epub-console-mixed-script")
   '';
 }
