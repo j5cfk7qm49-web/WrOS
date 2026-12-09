@@ -1,12 +1,15 @@
 use anyhow::{Context, Result};
 use grimoire_core::citations::{self, CiteLocator};
-use grimoire_core::epub::chapter::{Block, BlockKind, ChapterStream, Run, RunStyle};
+use grimoire_core::epub::chapter::{Block, BlockKind, ChapterStream, FigureBlock, Run, RunStyle};
 use grimoire_core::epub::layout::LogicalPosition;
 use grimoire_core::epub::locator::{SuggestedLocator, suggest_locator};
 use grimoire_core::sources;
+use grimoire_core::unicode_segmentation::UnicodeSegmentation;
+use grimoire_core::unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
+use std::cell::Cell;
 
 use super::state::{
     EditionPick, Page, SourceDialog, Target, library_identity, library_pick, source_line,
@@ -181,6 +184,7 @@ pub(super) struct QuotePreview {
     pub suppress_author: bool,
     pub field: usize,
     pub scroll: usize,
+    pub max_scroll: Cell<usize>,
 }
 
 impl QuotePreview {
@@ -302,12 +306,9 @@ fn block_segments(block: &Block) -> Vec<(usize, String, RunStyle, bool)> {
                 }
             }
         }
-        BlockKind::Figure(fig) => {
-            if !fig.caption.is_empty() {
-                push_runs(&mut out, &fig.caption, 0);
-            } else if let Some(alt) = &fig.alt {
-                out.push((0, alt.clone(), RunStyle::default(), false));
-            }
+        BlockKind::Figure(_) => {
+            // Figures are handled by `extract_figure_slices` because console fallback
+            // `[Image: {alt}]` and caption runs each map from byte 0 with distinct anchors.
         }
     }
     out
@@ -322,72 +323,150 @@ fn push_runs(out: &mut Vec<(usize, String, RunStyle, bool)>, runs: &[Run], base:
     offset
 }
 
-fn is_grapheme_extender(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x0300..=0x036F
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x20D0..=0x20FF
-            | 0xFE00..=0xFE0F
-            | 0xFE20..=0xFE2F
-            | 0x200D
-            | 0xE0100..=0xE01EF
-    )
+fn figure_alt_segments(fig: &FigureBlock) -> Vec<(usize, String, RunStyle, bool)> {
+    match fig.alt.as_deref() {
+        Some(alt) => vec![
+            (0, "[Image: ".to_owned(), RunStyle::default(), true),
+            (8, alt.to_owned(), RunStyle::default(), false),
+            (8 + alt.len(), "]".to_owned(), RunStyle::default(), true),
+        ],
+        None => vec![(0, "[Image]".to_owned(), RunStyle::default(), true)],
+    }
 }
 
-fn next_grapheme_end(text: &str, start: usize) -> usize {
-    let mut iter = text[start..].char_indices();
-    let Some((_, first)) = iter.next() else {
-        return start;
+/// Slice a contiguous list of `(seg_start, text, style, skip)` segments by inclusive grapheme
+/// boundaries computed over the combined logical text, then map back to each segment's style.
+fn slice_segments_by_graphemes(
+    segs: &[(usize, String, RunStyle, bool)],
+    range_start: usize,
+    range_end_inclusive: usize,
+) -> Vec<(String, RunStyle)> {
+    let combined: String = segs.iter().map(|(_, t, _, _)| t.as_str()).collect();
+    if combined.is_empty() || range_start >= combined.len() || range_start > range_end_inclusive {
+        return Vec::new();
+    }
+
+    let mut sel_start = combined.len();
+    let mut sel_end = if range_end_inclusive >= combined.len() {
+        combined.len()
+    } else {
+        0
     };
-    let mut end = start + first.len_utf8();
-    let mut prev_zwj = first == '\u{200D}';
-    for (rel, ch) in iter {
-        if prev_zwj || is_grapheme_extender(ch) {
-            end = start + rel + ch.len_utf8();
-            prev_zwj = ch == '\u{200D}';
-        } else {
+    for (g_start, g) in combined.grapheme_indices(true) {
+        let g_end = g_start + g.len();
+        if sel_start == combined.len() && range_start < g_end {
+            sel_start = g_start;
+        }
+        if range_end_inclusive < combined.len() && range_end_inclusive < g_end {
+            sel_end = g_end;
             break;
         }
     }
-    end
+    if sel_start >= sel_end {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for (seg_start, text, style, skip) in segs {
+        if *skip || text.is_empty() {
+            continue;
+        }
+        let seg_end = seg_start + text.len();
+        let s = sel_start.max(*seg_start);
+        let e = sel_end.min(seg_end);
+        if s < e {
+            let rel_s = s - seg_start;
+            let rel_e = e - seg_start;
+            if text.is_char_boundary(rel_s) && text.is_char_boundary(rel_e) {
+                out.push((text[rel_s..rel_e].to_owned(), *style));
+            }
+        }
+    }
+    out
 }
 
-fn slice_segment_inclusive(
-    seg_start: usize,
-    text: &str,
-    range_start: usize,
-    range_end_inclusive: usize,
-) -> Option<&str> {
-    let seg_end = seg_start + text.len();
-    if text.is_empty() || seg_end <= range_start || seg_start > range_end_inclusive {
-        return None;
+fn extract_figure_slices(
+    block: &Block,
+    fig: &FigureBlock,
+    block_idx: usize,
+    start: &LogicalPosition,
+    end: &LogicalPosition,
+) -> Vec<(String, RunStyle)> {
+    let caption_plain: String = fig.caption.iter().map(|r| r.text.as_str()).collect();
+    let has_caption = !fig.caption.is_empty();
+    let has_alt_notice = fig.alt.as_deref().is_some_and(|alt| alt != caption_plain) || !has_caption;
+
+    let range_start = if block_idx == start.block_index {
+        start.byte_offset
+    } else {
+        0
+    };
+    let range_end = if block_idx == end.block_index {
+        end.byte_offset
+    } else {
+        usize::MAX
+    };
+
+    if !has_caption {
+        let alt_segs = figure_alt_segments(fig);
+        return slice_segments_by_graphemes(&alt_segs, range_start, range_end);
     }
-    let rel_start = range_start.saturating_sub(seg_start).min(text.len());
-    let start_in_seg = if text.is_char_boundary(rel_start) {
-        rel_start
-    } else {
-        (0..=rel_start)
-            .rev()
-            .find(|&i| text.is_char_boundary(i))
-            .unwrap_or(0)
+
+    let mut cap_segs = Vec::new();
+    push_runs(&mut cap_segs, &fig.caption, 0);
+
+    if !has_alt_notice {
+        return slice_segments_by_graphemes(&cap_segs, range_start, range_end);
+    }
+
+    let alt_segs = figure_alt_segments(fig);
+    let start_here = block_idx == start.block_index;
+    let end_here = block_idx == end.block_index;
+    let start_in_alt = start_here && start.anchor == block.anchor;
+    let end_in_alt = end_here && end.anchor == block.anchor;
+
+    let (alt_range, cap_range) = match (start_here, end_here) {
+        (false, false) => (Some((0, usize::MAX)), Some((0, usize::MAX))),
+        (true, true) => match (start_in_alt, end_in_alt) {
+            (true, true) => (Some((start.byte_offset, end.byte_offset)), None),
+            (false, false) => (None, Some((start.byte_offset, end.byte_offset))),
+            (true, false) => (
+                Some((start.byte_offset, usize::MAX)),
+                Some((0, end.byte_offset)),
+            ),
+            (false, true) => (
+                Some((end.byte_offset, usize::MAX)),
+                Some((0, start.byte_offset)),
+            ),
+        },
+        (true, false) => {
+            if start_in_alt {
+                (Some((start.byte_offset, usize::MAX)), Some((0, usize::MAX)))
+            } else {
+                (None, Some((start.byte_offset, usize::MAX)))
+            }
+        }
+        (false, true) => {
+            if end_in_alt {
+                (Some((0, end.byte_offset)), None)
+            } else {
+                (Some((0, usize::MAX)), Some((0, end.byte_offset)))
+            }
+        }
     };
-    let end_in_seg = if range_end_inclusive >= seg_end {
-        text.len()
-    } else {
-        let rel_end = range_end_inclusive.saturating_sub(seg_start);
-        let base = if text.is_char_boundary(rel_end) {
-            rel_end
-        } else {
-            (0..=rel_end)
-                .rev()
-                .find(|&i| text.is_char_boundary(i))
-                .unwrap_or(0)
-        };
-        next_grapheme_end(text, base)
-    };
-    (start_in_seg < end_in_seg).then(|| &text[start_in_seg..end_in_seg])
+
+    let mut pieces = Vec::new();
+    if let Some((a_start, a_end)) = alt_range {
+        pieces.extend(slice_segments_by_graphemes(&alt_segs, a_start, a_end));
+    }
+    if let Some((c_start, c_end)) = cap_range {
+        let cap_pieces = slice_segments_by_graphemes(&cap_segs, c_start, c_end);
+        if !pieces.is_empty() && !cap_pieces.is_empty() {
+            pieces.push(("\n".to_owned(), RunStyle::default()));
+        }
+        pieces.extend(cap_pieces);
+    }
+    pieces
 }
 
 /// Extract the selected logical quote from a single EPUB spine item (`ChapterStream`).
@@ -419,28 +498,27 @@ pub(crate) fn extract_quote(
         .take(end.block_index + 1)
         .skip(start.block_index)
     {
-        let segs = block_segments(block);
-        let range_start = if block_idx == start.block_index {
-            start.byte_offset
-        } else {
-            0
-        };
-        let range_end = if block_idx == end.block_index {
-            end.byte_offset
-        } else {
-            usize::MAX
+        let slices = match &block.kind {
+            BlockKind::Figure(fig) => extract_figure_slices(block, fig, block_idx, start, end),
+            _ => {
+                let segs = block_segments(block);
+                let range_start = if block_idx == start.block_index {
+                    start.byte_offset
+                } else {
+                    0
+                };
+                let range_end = if block_idx == end.block_index {
+                    end.byte_offset
+                } else {
+                    usize::MAX
+                };
+                slice_segments_by_graphemes(&segs, range_start, range_end)
+            }
         };
 
         let mut lines: Vec<Vec<QuoteRun>> = vec![Vec::new()];
-        for (seg_start, text, style, is_note_ref) in segs {
-            if is_note_ref {
-                continue;
-            }
-            let Some(slice) = slice_segment_inclusive(seg_start, &text, range_start, range_end)
-            else {
-                continue;
-            };
-            let cleaned = sanitize_quote_text(slice);
+        for (slice, style) in slices {
+            let cleaned = sanitize_quote_text(&slice);
             if cleaned.is_empty() {
                 continue;
             }
@@ -652,6 +730,7 @@ pub(crate) fn format_quote_markdown(
     block_quote: bool,
     marker: &str,
     before_cursor: &str,
+    after_cursor: &str,
 ) -> String {
     if block_quote {
         let mut out = String::new();
@@ -678,6 +757,15 @@ pub(crate) fn format_quote_markdown(
         }
         out.push(' ');
         out.push_str(marker);
+        if !after_cursor.trim().is_empty() {
+            if after_cursor.starts_with("\n\n") {
+                // Already followed by a blank line.
+            } else if after_cursor.starts_with('\n') {
+                out.push('\n');
+            } else {
+                out.push_str("\n\n");
+            }
+        }
         out
     } else {
         let (adjusted, trailing_period) = strip_trailing_inline_punct(&extracted.blocks);
@@ -698,7 +786,32 @@ pub(crate) fn format_quote_markdown(
     }
 }
 
+fn push_wrapped_word(out: &mut Vec<String>, current: &mut String, word: &str, width: usize) {
+    let width = width.max(1);
+    if word.width() <= width {
+        current.push_str(word);
+        return;
+    }
+    let mut chunk = String::new();
+    let mut chunk_w = 0usize;
+    for ch in word.chars() {
+        let ch_w = ch.width().unwrap_or(0);
+        if chunk_w > 0 && chunk_w + ch_w > width {
+            out.push(std::mem::take(&mut chunk));
+            chunk_w = 0;
+        }
+        chunk.push(ch);
+        chunk_w += ch_w;
+        if chunk_w >= width {
+            out.push(std::mem::take(&mut chunk));
+            chunk_w = 0;
+        }
+    }
+    *current = chunk;
+}
+
 fn wrap_plain(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
     let mut out = Vec::new();
     for raw_line in text.split('\n') {
         if raw_line.is_empty() {
@@ -707,26 +820,15 @@ fn wrap_plain(text: &str, width: usize) -> Vec<String> {
         }
         let mut current = String::new();
         for word in raw_line.split_whitespace() {
-            let word_len = word.chars().count();
+            let word_w = word.width();
             if current.is_empty() {
-                if word_len <= width {
-                    current.push_str(word);
-                } else {
-                    let mut chunk = String::new();
-                    for ch in word.chars() {
-                        chunk.push(ch);
-                        if chunk.chars().count() >= width {
-                            out.push(std::mem::take(&mut chunk));
-                        }
-                    }
-                    current = chunk;
-                }
-            } else if current.chars().count() + 1 + word_len <= width {
+                push_wrapped_word(&mut out, &mut current, word, width);
+            } else if current.width() + 1 + word_w <= width {
                 current.push(' ');
                 current.push_str(word);
             } else {
                 out.push(std::mem::take(&mut current));
-                current.push_str(word);
+                push_wrapped_word(&mut out, &mut current, word, width);
             }
         }
         if !current.is_empty() {
@@ -826,6 +928,7 @@ pub(super) fn draw_quote<'a>(
     let room = usize::from(inner.height).saturating_sub(reserved).max(1);
     let wrapped = quote.preview_lines(width.saturating_sub(2));
     let max_scroll = wrapped.len().saturating_sub(room);
+    quote.max_scroll.set(max_scroll);
     let start = quote.scroll.min(max_scroll);
     for row in wrapped.iter().skip(start).take(room) {
         lines.push(Line::from(truncate(&format!("  {row}"), width)));
@@ -843,16 +946,20 @@ pub(super) fn on_quote_key(quote: &mut QuotePreview, key: Key, notice: &mut Stri
             quote.field = next_field(quote.field, quote.locator_kind, false);
         }
         Key::Up => {
-            quote.scroll = quote.scroll.saturating_sub(1);
+            let limit = quote.max_scroll.get();
+            quote.scroll = quote.scroll.min(limit).saturating_sub(1);
         }
         Key::Down => {
-            quote.scroll = quote.scroll.saturating_add(1);
+            let limit = quote.max_scroll.get();
+            quote.scroll = quote.scroll.min(limit).saturating_add(1).min(limit);
         }
         Key::PageUp => {
-            quote.scroll = quote.scroll.saturating_sub(6);
+            let limit = quote.max_scroll.get();
+            quote.scroll = quote.scroll.min(limit).saturating_sub(6);
         }
         Key::PageDown => {
-            quote.scroll = quote.scroll.saturating_add(6);
+            let limit = quote.max_scroll.get();
+            quote.scroll = quote.scroll.min(limit).saturating_add(6).min(limit);
         }
         Key::Left | Key::Right | Key::Char(' ') if quote.field == 0 => {
             quote.block_quote = !quote.block_quote;
@@ -1074,6 +1181,7 @@ impl App {
                 suppress_author: false,
                 field: 0,
                 scroll: 0,
+                max_scroll: Cell::new(usize::MAX),
             },
         ))
     }
@@ -1168,16 +1276,36 @@ impl App {
             }
         };
 
-        // 5. Persist the accepted source record FIRST. On failure, leave draft untouched.
+        // 5. Compute the formatted quote + marker using cursor context and verify the marker
+        //    will be recognized by the citation scanner (not trapped inside code) BEFORE saving.
+        let (before_cursor, after_cursor) = text_around_cursor(&self.editor);
+        let inserted = format_quote_markdown(
+            &quote.extracted,
+            quote.block_quote,
+            &marker,
+            &before_cursor,
+            &after_cursor,
+        );
+        let marker_rel = inserted
+            .rfind(&marker)
+            .context("The citation marker could not be placed here.")?;
+        let bracket_len = marker.find(']').map_or(marker.len(), |i| i + 1);
+        let expected_range =
+            (before_cursor.len() + marker_rel)..(before_cursor.len() + marker_rel + bracket_len);
+        let candidate = format!("{before_cursor}{inserted}{after_cursor}");
+        let marker_recognized = citations::markers(&candidate)
+            .iter()
+            .any(|m| m.range == expected_range && m.items.is_ok());
+        anyhow::ensure!(
+            marker_recognized,
+            "Move the cursor out of a code block or inline code before quoting."
+        );
+
+        // 6. Persist the accepted source record FIRST. On failure, leave draft untouched.
         if needs_save {
             on_disk.save(&from.book)?;
             self.sources_saved();
         }
-
-        // 6. Compute the formatted quote + marker using cursor context, then insert as ONE Undo step.
-        let before_cursor = text_before_cursor(&self.editor);
-        let inserted =
-            format_quote_markdown(&quote.extracted, quote.block_quote, &marker, &before_cursor);
 
         // In paired mode, take focus to the Write target for the checked edit.
         if self.pair.mode == pair::Mode::Pair
@@ -1201,20 +1329,31 @@ impl App {
     }
 }
 
-fn text_before_cursor(editor: &grimoire_core::editor::Editor) -> String {
-    let mut out = String::new();
+fn text_around_cursor(editor: &grimoire_core::editor::Editor) -> (String, String) {
+    let mut before = String::new();
+    let mut after = String::new();
     for (row, line) in editor.lines.iter().enumerate() {
-        if row > 0 {
-            out.push('\n');
-        }
         if row < editor.cy {
-            out.push_str(line);
+            if row > 0 {
+                before.push('\n');
+            }
+            before.push_str(line);
         } else if row == editor.cy {
-            out.extend(line.chars().take(editor.cx));
-            break;
+            if row > 0 {
+                before.push('\n');
+            }
+            let split_byte = line
+                .char_indices()
+                .nth(editor.cx)
+                .map_or(line.len(), |(i, _)| i);
+            before.push_str(&line[..split_byte]);
+            after.push_str(&line[split_byte..]);
+        } else {
+            after.push('\n');
+            after.push_str(line);
         }
     }
-    out
+    (before, after)
 }
 
 #[cfg(test)]
@@ -1256,7 +1395,7 @@ mod tests {
         let extracted = extract_quote(&chapter, &start, &end).unwrap();
         assert_eq!(extracted.blocks.len(), 2);
         assert_eq!(extracted.plain, "The tide turned.\n\nQuiet water.");
-        let md = format_quote_markdown(&extracted, true, "[@rao2019, p. 42]", "");
+        let md = format_quote_markdown(&extracted, true, "[@rao2019, p. 42]", "", "");
         assert!(md.contains("> The *tide* turned."), "md was: {md}");
         assert!(
             md.contains(">\n> **Quiet** water. [@rao2019, p. 42]"),
@@ -1299,7 +1438,7 @@ mod tests {
             plain: "The tide turned.".into(),
             word_count: 3,
         };
-        let md = format_quote_markdown(&extracted, false, "[@rao2019, p. 42]", "Rao notes ");
+        let md = format_quote_markdown(&extracted, false, "[@rao2019, p. 42]", "Rao notes ", "");
         assert_eq!(md, "\"The tide turned\" [@rao2019, p. 42].");
 
         let question = ExtractedQuote {
@@ -1312,7 +1451,7 @@ mod tests {
             plain: "Did the tide turn?".into(),
             word_count: 4,
         };
-        let qmd = format_quote_markdown(&question, false, "[@rao2019, p. 42]", "");
+        let qmd = format_quote_markdown(&question, false, "[@rao2019, p. 42]", "", "");
         assert_eq!(qmd, "\"Did the tide turn?\" [@rao2019, p. 42].");
     }
 
@@ -1361,11 +1500,11 @@ mod tests {
 
         let body = format!(
             "{}\n\n{}\n\n{}\n\nRao writes {}\n\n{}",
-            format_quote_markdown(&extracted, false, &m_page, ""),
-            format_quote_markdown(&extracted, false, &m_ch, ""),
-            format_quote_markdown(&extracted, false, &m_none, ""),
-            format_quote_markdown(&extracted, false, &m_sup, "Rao writes "),
-            format_quote_markdown(&extracted, true, &m_page, ""),
+            format_quote_markdown(&extracted, false, &m_page, "", ""),
+            format_quote_markdown(&extracted, false, &m_ch, "", ""),
+            format_quote_markdown(&extracted, false, &m_none, "", ""),
+            format_quote_markdown(&extracted, false, &m_sup, "Rao writes ", ""),
+            format_quote_markdown(&extracted, true, &m_page, "", ""),
         );
 
         let project = Project::load(&root).unwrap();
@@ -1470,5 +1609,216 @@ mod tests {
             rest = &rest[pos..];
         }
         out
+    }
+
+    #[test]
+    fn block_quote_closes_paragraph_before_trailing_prose_and_exports_tail_outside_quote() {
+        let extracted = ExtractedQuote {
+            blocks: vec![QuoteBlock {
+                lines: vec![vec![QuoteRun {
+                    text: "The tide turned at dusk.".into(),
+                    style: RunStyle::default(),
+                }]],
+            }],
+            plain: "The tide turned at dusk.".into(),
+            word_count: 5,
+        };
+        let marker = "[@rao2019, p. 42]";
+
+        // 1. Middle of a paragraph: Lead |tail
+        let mid_ins = format_quote_markdown(&extracted, true, marker, "Lead ", "tail prose.");
+        assert_eq!(
+            mid_ins,
+            "\n\n> The tide turned at dusk. [@rao2019, p. 42]\n\n"
+        );
+        let mid_doc = format!("Lead {mid_ins}tail prose.");
+
+        // 2. End of a paragraph before another paragraph: Lead|\nNext paragraph.
+        let eop_ins = format_quote_markdown(&extracted, true, marker, "Lead", "\nNext paragraph.");
+        assert_eq!(
+            eop_ins,
+            "\n\n> The tide turned at dusk. [@rao2019, p. 42]\n"
+        );
+        let eop_doc = format!("Lead{eop_ins}\nNext paragraph.");
+
+        // 3. End of document: Lead|
+        let eod_ins = format_quote_markdown(&extracted, true, marker, "Lead", "");
+        assert_eq!(eod_ins, "\n\n> The tide turned at dusk. [@rao2019, p. 42]");
+        let eod_doc = format!("Lead{eod_ins}");
+
+        // Export each through MLA 9 and verify tail is outside the #pad(...) block quote.
+        for (name, body, expected_tail) in [
+            ("mid", mid_doc, Some("tail prose.")),
+            ("eop", eop_doc, Some("Next paragraph.")),
+            ("eod", eod_doc, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            scaffold(&root).unwrap();
+            let record = json!([{
+                "id": "rao2019",
+                "type": "book",
+                "title": "Along the Estuary",
+                "author": [{ "family": "Rao", "given": "Mira" }],
+                "publisher": "Harbor Press",
+                "issued": { "date-parts": [[2019]] }
+            }]);
+            std::fs::write(
+                root.join("sources.json"),
+                serde_json::to_string_pretty(&record).unwrap(),
+            )
+            .unwrap();
+            let project = Project::load(&root).unwrap();
+            let scene = project
+                .nodes
+                .iter()
+                .find(|n| n.area == grimoire_core::project::Area::Manuscript && n.path.is_file())
+                .unwrap()
+                .path
+                .clone();
+            std::fs::write(&scene, format!("---\ntitle: Essay\n---\n\n{body}\n")).unwrap();
+            let mut project = Project::load(&root).unwrap();
+            project.meta.export_profile = "mla-9".into();
+            project.meta.mla = MlaDetails {
+                name: "A. Writer".into(),
+                surname: "Writer".into(),
+                instructor: "Prof. Gray".into(),
+                course: "Literature".into(),
+                date: "9 December 2026".into(),
+            };
+            let report = export(
+                &project,
+                &ExportOptions {
+                    docx: true,
+                    pdf: false,
+                    epub: false,
+                    markdown: false,
+                    paperback: false,
+                    paperback_pdf: false,
+                    trim: None,
+                    parts: None,
+                    scope: Scope::Whole,
+                },
+            )
+            .unwrap();
+            let (typst, _) = report.mla_document.expect("mla typst output");
+            // In MLA Typst output, block quotes are wrapped in `#pad(left: 0.5in)[...]`.
+            let pad_start = typst
+                .find("#pad(left:0.5in)[")
+                .unwrap_or_else(|| panic!("{name}: missing block quote pad in {typst}"));
+            let after_pad = &typst[pad_start..];
+            let pad_end = after_pad
+                .find("]]\n")
+                .unwrap_or_else(|| panic!("{name}: missing end of block quote in {after_pad}"));
+            let block_quote_typst = &after_pad[..pad_end];
+            let rest_typst = &after_pad[pad_end..];
+            assert!(
+                block_quote_typst.contains("\"Rao\"") && block_quote_typst.contains("\"42\""),
+                "{name}: citation missing from block quote: {block_quote_typst}"
+            );
+            if let Some(tail) = expected_tail {
+                assert!(
+                    !block_quote_typst.contains(tail),
+                    "{name}: tail swallowed into block quote: {block_quote_typst}"
+                );
+                assert!(
+                    rest_typst.contains(tail),
+                    "{name}: tail missing after block quote: {rest_typst}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extract_quote_preserves_flag_hebrew_niqqud_and_cross_run_combining_graphemes() {
+        // 1. Flag emoji (two regional indicators)
+        let xhtml_flag = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Flag 🇺🇸</p></body></html>"#;
+        let ch_flag = parse_xhtml_chapter("f.xhtml", xhtml_flag, false, &HashSet::new()).unwrap();
+        let flag_offset = "Flag ".len();
+        let ex_flag = extract_quote(&ch_flag, &pos(0, 0), &pos(0, flag_offset)).unwrap();
+        assert_eq!(ex_flag.plain, "Flag 🇺🇸");
+
+        // 2. Hebrew vowel point (qamats U+05B8 on shin U+05E9)
+        let xhtml_heb = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>\u{05E9}\u{05B8}</p></body></html>";
+        let ch_heb = parse_xhtml_chapter("h.xhtml", xhtml_heb, false, &HashSet::new()).unwrap();
+        let ex_heb = extract_quote(&ch_heb, &pos(0, 0), &pos(0, 0)).unwrap();
+        assert_eq!(ex_heb.plain, "\u{05E9}\u{05B8}");
+
+        // 3. Combining acute accent starting a new styled run
+        let xhtml_comb = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>caf\u{0065}<em>\u{0301}</em></p></body></html>";
+        let ch_comb = parse_xhtml_chapter("c.xhtml", xhtml_comb, false, &HashSet::new()).unwrap();
+        let e_offset = "caf".len();
+        let ex_comb = extract_quote(&ch_comb, &pos(0, 0), &pos(0, e_offset)).unwrap();
+        assert_eq!(ex_comb.plain, "cafe\u{0301}");
+        assert_eq!(ex_comb.blocks[0].lines[0].len(), 2);
+        assert!(!ex_comb.blocks[0].lines[0][0].style.emphasis);
+        assert!(ex_comb.blocks[0].lines[0][1].style.emphasis);
+    }
+
+    #[test]
+    fn extract_quote_matches_console_figure_alt_offsets_and_caption_selection() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <figure><img src="img.png" alt="Lighthouse"/><figcaption>The harbor at dusk.</figcaption></figure>
+</body></html>"#;
+        let chapter = parse_xhtml_chapter("fig.xhtml", xhtml, false, &HashSet::new()).unwrap();
+        let layout = grimoire_core::epub::layout::ChapterLayout::layout_chapter(
+            &chapter,
+            grimoire_core::epub::layout::LayoutOptions {
+                pane_width: 80,
+                default_figure_height: 0,
+                max_memory_bytes: grimoire_core::epub::limits::MAX_LAYOUT_MEMORY_BYTES,
+            },
+        )
+        .unwrap();
+
+        // Find the console fallback line `[Image: Lighthouse]` and the caption line `The harbor at dusk.`
+        let alt_line = layout
+            .lines
+            .iter()
+            .find(|l| l.plain_text().contains("[Image: Lighthouse]"))
+            .expect("alt notice line");
+        let cap_line = layout
+            .lines
+            .iter()
+            .find(|l| l.plain_text().contains("The harbor at dusk."))
+            .expect("caption line");
+
+        // 1. Selecting `Li` in `[Image: Lighthouse]` (bytes 8..=9) quotes `Li` and NOT the caption.
+        let l_pos = alt_line.cells[8].logical.clone();
+        let i_pos = alt_line.cells[9].logical.clone();
+        let ex_li = extract_quote(&chapter, &l_pos, &i_pos).unwrap();
+        assert_eq!(ex_li.plain, "Li");
+
+        // 2. Selecting from `[` (byte 0) through `h` (byte 11) strips `[Image: ` and quotes `Ligh`.
+        let bracket_pos = alt_line.cells[0].logical.clone();
+        let h_pos = alt_line.cells[11].logical.clone();
+        let ex_prefix = extract_quote(&chapter, &bracket_pos, &h_pos).unwrap();
+        assert_eq!(ex_prefix.plain, "Ligh");
+
+        // 3. Selecting `harbor` in the caption quotes only `harbor` (not the alt text).
+        let cap_h = cap_line.cells[4].logical.clone();
+        let cap_r = cap_line.cells[9].logical.clone();
+        let ex_cap = extract_quote(&chapter, &cap_h, &cap_r).unwrap();
+        assert_eq!(ex_cap.plain, "harbor");
+    }
+
+    #[test]
+    fn wrap_plain_splits_long_tokens_after_words_and_respects_wide_chars() {
+        let lines = wrap_plain("See supercalifragilisticexpialidocious now", 10);
+        assert!(
+            lines.iter().all(|l| l.width() <= 10),
+            "line exceeded width 10: {lines:?}"
+        );
+        assert_eq!(lines[0], "See");
+
+        let cjk = wrap_plain("中文測試寬度換行", 6);
+        assert!(
+            cjk.iter().all(|l| l.width() <= 6),
+            "wide CJK line exceeded width 6: {cjk:?}"
+        );
+        assert_eq!(cjk, vec!["中文測", "試寬度", "換行"]);
     }
 }

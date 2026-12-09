@@ -402,7 +402,7 @@ impl App {
             || matches!(self.commonplace.read.prompt, Some((Input::Attach(_), _)))
     }
 
-    pub(in crate::app) fn epub_book_open(&self) -> bool {
+    pub(crate) fn epub_book_open(&self) -> bool {
         self.commonplace.read.epub.book.is_some()
     }
 

@@ -41,11 +41,12 @@ cursor in Write first and keeps your selection.
 
 The **Quote into draft…** preview shows the exact passage in logical order, the
 edition's source record, and the target project and document. Use **Tab** and
-**Shift-Tab** to move between fields, **Left**, **Right** or **Space** to switch
-between an inline quotation and a block quote, choose **Printed page**,
-**Chapter** or **No locator**, or tick **Author named in my sentence**. Type in
-the **Value** field to edit the locator, or press Backspace or Delete to clear
-it. Use Up and Down to scroll a long passage.
+**Shift-Tab** to move between fields. Press **Left**, **Right** or **Space** to
+switch between an inline quotation and a block quote or to choose **Printed
+page**, **Chapter** or **No locator**, and press **Space** to tick or untick
+**Author named in my sentence**. Type in the **Value** field to edit the
+locator, press **Backspace** to remove the last character, or press **Delete**
+to clear the whole value. Use Up and Down to scroll a long passage.
 
 Press **Enter** to save the source record to project sources and insert the
 quote and citation into your draft as one Undo step. In a side-by-side pair with

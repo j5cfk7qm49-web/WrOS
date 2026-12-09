@@ -14444,14 +14444,23 @@ fn epub_quote_rejects_stale_target_stale_source_and_preserves_draft_on_save_fail
     assert_eq!(desk.app.editor.text(), before);
     desk.key(KeyCode::Esc);
 
-    // 3. Source-save failure: make sources.json a directory so writing fails; draft stays untouched.
-    fs::remove_file(project.join("sources.json")).unwrap();
+    // 3. Source-save failure: park a Drive conflict file beside sources.json so Snapshot::open
+    // succeeds and Snapshot::save itself fails; draft stays untouched.
     desk.key(KeyCode::Char('q'));
     assert!(desk.shows("Quote into draft…"));
-    fs::create_dir(project.join("sources.json")).unwrap();
+    fs::write(
+        project.join("sources (from Drive, 2026-12-09 12-00).json"),
+        "[]",
+    )
+    .unwrap();
     let before = desk.app.editor.text();
     desk.key(KeyCode::Enter);
     assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(
+        desk.shows_wrapped("Drive conflict"),
+        "expected Snapshot::save Drive conflict error, got:\n{}",
+        desk.rows().join("\n")
+    );
     assert_eq!(
         desk.app.editor.text(),
         before,
@@ -14526,4 +14535,161 @@ fn epub_quote_in_paired_mode_takes_focus_to_write_on_confirm() {
         "confirming a quote in paired mode must focus Write"
     );
     assert!(desk.app.editor.text().contains("The tide"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_rejects_cursor_inside_fenced_and_inline_code() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-code", true);
+    let fenced = "---\ntitle: Draft\n---\n\n```\nlet x = 1;\n```\n";
+    fs::write(first_scene(&project), fenced).unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", "<p>The tide turned.</p>")],
+    );
+
+    // Move cursor onto the `let x = 1;` line inside the fenced code block.
+    desk.key(KeyCode::Tab);
+    desk.key(KeyCode::Down);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "The tide turned",
+    );
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    let before = desk.app.editor.text();
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(
+        desk.shows_wrapped("Move the cursor out of a code block"),
+        "expected code-block rejection, got:\n{}",
+        desk.rows().join("\n")
+    );
+    assert_eq!(desk.app.editor.text(), before);
+    assert!(
+        !project.join("sources.json").exists(),
+        "sources.json must not be created when cursor is inside fenced code"
+    );
+    desk.key(KeyCode::Esc);
+
+    // Now replace the draft with inline code and place the cursor inside backticks.
+    desk.app.editor.set_text("Look at `code here` today.");
+    for _ in 0..12 {
+        desk.app.editor.right();
+    }
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    let before = desk.app.editor.text();
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(
+        desk.shows_wrapped("Move the cursor out of a code block"),
+        "expected inline-code rejection, got:\n{}",
+        desk.rows().join("\n")
+    );
+    assert_eq!(desk.app.editor.text(), before);
+    assert!(
+        !project.join("sources.json").exists(),
+        "sources.json must not be created when cursor is inside inline code"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_preview_scroll_clamps_and_width_reflow_keeps_selection() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-scroll-reflow", true);
+    fs::write(first_scene(&project), "---\ntitle: Draft\n---\n\n").unwrap();
+    let mut desk = Desk::open(project, 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("long.epub");
+    let mut body = String::new();
+    for i in 1..=25 {
+        body.push_str(&format!(
+            "<p>Paragraph {i:02} carries enough words along the estuary shore to wrap across several lines in the preview box.</p>"
+        ));
+    }
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", &body)],
+    );
+
+    desk.key(KeyCode::Tab);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "Paragraph 01",
+    );
+
+    // Select several lines in the reader.
+    desk.key(KeyCode::Char('v'));
+    for _ in 0..16 {
+        desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    }
+    assert!(desk.app.epub_has_selection());
+
+    // Resize terminal width (width-only reflow): selection must survive once reloaded.
+    desk.term.backend_mut().resize(84, 35);
+    desk.draw();
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.draw();
+        if desk.shows("Paragraph 01") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        desk.app.epub_has_selection(),
+        "width-only reflow must preserve logical EPUB selection"
+    );
+
+    // Open Quote into draft, scroll Down well past the bottom, then press Up once:
+    // Up must immediately scroll up rather than burning through excess Down presses.
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    for _ in 0..40 {
+        desk.key(KeyCode::Down);
+    }
+    let at_bottom = desk.rows().join("\n");
+    desk.key(KeyCode::Up);
+    let after_one_up = desk.rows().join("\n");
+    assert_ne!(
+        at_bottom, after_one_up,
+        "pressing Up once from the bottom of the preview must scroll immediately"
+    );
+
+    // Confirming still inserts the quote cleanly.
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.editor.text().contains("Paragraph 01"));
 }

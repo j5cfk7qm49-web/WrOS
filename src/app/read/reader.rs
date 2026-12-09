@@ -244,6 +244,10 @@ impl Reader {
     }
 
     fn load(&mut self, target: Target, landing: Landing) -> bool {
+        self.load_inner(target, landing, false)
+    }
+
+    fn load_inner(&mut self, target: Target, landing: Landing, preserve_selection: bool) -> bool {
         self.pictures.cancel();
         if self.loading.is_some() || !self.worker.load(target.clone(), self.width) {
             return false;
@@ -253,8 +257,10 @@ impl Reader {
         self.loading = Some((target, landing));
         self.chapter = None;
         self.link = None;
-        self.caret = None;
-        self.selection = None;
+        if !preserve_selection {
+            self.caret = None;
+            self.selection = None;
+        }
         self.top = 0;
         self.error = None;
         true
@@ -302,7 +308,11 @@ impl Reader {
                         self.open_reference = target.fragment.clone();
                         match result {
                             Ok(chapter) => notice = self.show_chapter(*chapter, target, landing),
-                            Err(error) => self.error = Some(error.to_string()),
+                            Err(error) => {
+                                self.caret = None;
+                                self.selection = None;
+                                self.error = Some(error.to_string());
+                            }
                         }
                     }
                 }
@@ -928,12 +938,13 @@ impl Reader {
             .is_some_and(|ch| ch.layout.measure != self.width)
         {
             let place = self.place();
-            self.load(
+            self.load_inner(
                 Target {
                     index: self.index,
                     fragment: self.open_reference.clone(),
                 },
                 Landing::Back(place),
+                true,
             );
         }
         let [head, author, body, status, foot] = Layout::vertical([
