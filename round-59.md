@@ -25,8 +25,7 @@ on `neon/epub-pictures` (pull it; tip `749f01f2`). Commit on top.
    description instead. Plain words, no numbers beyond what a writer needs. Keep the CLAUDE.md
    help style (short sentences, no em dashes).
 
-Write the reply text for each of the four threads (`rc36-work/pr222-findings2.md` content is below
-in short; two are the same finding).
+Write the reply text for each of the four threads (two pairs are the same finding).
 
 ## Off limits
 
