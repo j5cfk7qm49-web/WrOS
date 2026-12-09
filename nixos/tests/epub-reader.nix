@@ -67,8 +67,6 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${encryptedDisk.pythonPreamble}
-    import json
-    import shlex
     import subprocess
     import tempfile
 
