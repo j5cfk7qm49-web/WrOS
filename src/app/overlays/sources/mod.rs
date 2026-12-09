@@ -2,6 +2,7 @@
 
 mod draw;
 mod input;
+pub(crate) mod quote;
 mod search;
 mod state;
 mod workflow;

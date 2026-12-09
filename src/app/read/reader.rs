@@ -25,6 +25,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(450);
 const SAVE_RETRY: Duration = Duration::from_secs(10);
 
 pub(super) struct Reader {
+    edition: EditionKey,
     worker: Worker,
     info: Option<Info>,
     chapter: Option<Chapter>,
@@ -96,6 +97,7 @@ struct SearchState {
 
 impl Reader {
     pub(super) fn open(
+        edition: EditionKey,
         file: File,
         hash: String,
         title: String,
@@ -104,6 +106,7 @@ impl Reader {
         let path = state::path(data, &hash).context("Invalid stored EPUB identity")?;
         let record = Record::load(&path, hash);
         Ok(Self {
+            edition,
             worker: Worker::spawn(file, title)?,
             info: None,
             chapter: None,
@@ -134,16 +137,50 @@ impl Reader {
             .map_or("Opening EPUB…", |book| &book.title)
     }
 
+    pub(crate) fn edition(&self) -> EditionKey {
+        self.edition
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selection.is_some() && self.caret.is_some()
+    }
+
+    pub(crate) fn has_panel(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.caret = None;
+        self.selection = None;
+    }
+
+    pub(crate) fn selection_context(
+        &self,
+    ) -> Option<(
+        &grimoire_core::epub::Package,
+        &ChapterStream,
+        usize,
+        LogicalPosition,
+        LogicalPosition,
+    )> {
+        let info = self.info.as_ref()?;
+        let chapter = self.chapter.as_ref()?;
+        let a = self.selection.as_ref()?;
+        let b = self.caret.as_ref()?;
+        let (start, end) = if position_order(a) <= position_order(b) {
+            (a.clone(), b.clone())
+        } else {
+            (b.clone(), a.clone())
+        };
+        Some((&info.package, &chapter.model, self.index, start, end))
+    }
+
     pub(super) fn picture_pending(&self) -> bool {
         self.pictures.busy()
     }
 
-    pub(super) fn media_hash(&self) -> &str {
+    pub(crate) fn media_hash(&self) -> &str {
         &self.record.hash
-    }
-
-    pub(super) fn has_panel(&self) -> bool {
-        self.panel.is_some()
     }
 
     pub(super) fn retire_pictures(&mut self) {
@@ -255,7 +292,7 @@ impl Reader {
         while let Ok(event) = self.worker.results.try_recv() {
             match event {
                 Event::Opened(Ok(info)) => {
-                    self.info = Some(info);
+                    self.info = Some(*info);
                     self.initial_chapter();
                 }
                 Event::Opened(Err(error)) => self.error = Some(error.to_string()),
@@ -978,6 +1015,8 @@ impl Reader {
         }
         let hint = if self.chapter.as_ref().is_some_and(|c| c.note) {
             "↑↓ Scroll · Backspace or Esc Return from note"
+        } else if self.selection.is_some() {
+            "Arrows Move caret · Shift+arrows Select · q Quote into draft · Esc Clear selection"
         } else if self.caret.is_some() {
             "Arrows Move caret · Shift+arrows Select · Esc Clear selection"
         } else {
@@ -1226,6 +1265,13 @@ mod tests {
             .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
             .unwrap();
         let mut reader = Reader::open(
+            EditionKey {
+                work: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+                edition: grimoire_brain::model::OpId {
+                    clock: 1,
+                    device: 1,
+                },
+            },
             File::open(epub).unwrap(),
             HASH.into(),
             "Tide".into(),

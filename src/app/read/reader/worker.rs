@@ -20,6 +20,7 @@ pub(super) struct Info {
     pub paths: Vec<String>,
     pub linear: Vec<bool>,
     pub contents: Vec<ContentsRow>,
+    pub package: Box<Package>,
 }
 
 impl Info {
@@ -79,12 +80,13 @@ impl Info {
             paths,
             linear: package.spine.iter().map(|entry| entry.linear).collect(),
             contents,
+            package: Box::new(package.clone()),
         }
     }
 }
 
 pub(super) enum Event {
-    Opened(Result<Info, EpubError>),
+    Opened(Result<Box<Info>, EpubError>),
     Chapter(Result<Box<Chapter>, EpubError>),
     Hits(Arc<AtomicBool>, Vec<reading::Hit>, usize),
     Searched(Arc<AtomicBool>, bool, bool),
@@ -130,7 +132,10 @@ impl Worker {
                     }
                 };
                 if events
-                    .send(Event::Opened(Ok(Info::from_package(book.package(), title))))
+                    .send(Event::Opened(Ok(Box::new(Info::from_package(
+                        book.package(),
+                        title,
+                    )))))
                     .is_err()
                 {
                     return;

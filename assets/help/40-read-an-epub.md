@@ -32,6 +32,26 @@ from a note or goes back to the edition.
 Press **v** to put a caret at the first visible text. Use the arrows to move it.
 Hold Shift with an arrow to select. Esc clears the caret and selection.
 
+## Quote into a draft
+
+Leave the writing cursor in an editable Write document first. Select up to 4 KiB
+of text within one section of the book, then press **q** (or choose **Quote into
+draft…** in **View**). Without a valid Write cursor, WrOS asks you to put the
+cursor in Write first and keeps your selection.
+
+The **Quote into draft…** preview shows the exact passage in logical order, the
+edition's source record, and the target project and document. Use **Tab** and
+**Shift-Tab** to move between fields, **Left**, **Right** or **Space** to switch
+between an inline quotation and a block quote, choose **Printed page**,
+**Chapter** or **No locator**, or tick **Author named in my sentence**. Type in
+the **Value** field to edit the locator, or press Backspace or Delete to clear
+it. Use Up and Down to scroll a long passage.
+
+Press **Enter** to save the source record to project sources and insert the
+quote and citation into your draft as one Undo step. In a side-by-side pair with
+Write, focus moves to your draft for the edit. Undo removes the quote and
+citation while keeping the source record in your project.
+
 ## Find a passage
 
 Press Ctrl-F for **Find in book…**. Type a phrase and press Enter to search this

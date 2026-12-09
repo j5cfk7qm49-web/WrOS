@@ -235,6 +235,11 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Copy an EPUB from this laptop, a USB stick or the WrOS folder in Google Drive.",
             "read-an-epub",
         ),
+        #[cfg(target_os = "linux")]
+        Action::QuoteIntoDraft => (
+            "Preview the selected EPUB passage and insert it into Write with its citation.",
+            "read-an-epub",
+        ),
         Action::ImportProjectSources => {
             ("Preview and import CSL-JSON or BibTeX sources.", "compile")
         }

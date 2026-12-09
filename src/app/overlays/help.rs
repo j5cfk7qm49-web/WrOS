@@ -51,6 +51,7 @@ impl App {
                 .bar_description()
                 .map_or("getting-started", |(_, topic)| topic),
             Overlay::Import(_) if self.importing_epub() => "read-an-epub",
+            Overlay::ProjectSources(dialog) if dialog.is_quote() => "read-an-epub",
             #[cfg(target_os = "linux")]
             Overlay::None
                 if self.desk_view == crate::app::outline::DeskView::Read

@@ -13,6 +13,10 @@
 - See EPUB pictures on the graphical desk as you scroll. A fixed page made
   of one picture fits the pane. Other fixed pages show their text in reading
   order with a notice about the layout.
+- Select a passage in an open EPUB and press `q` (or choose **Quote into
+  draft…** from **View**) to preview the exact words, edition source, inline or
+  block quote style, and suggested printed page or chapter locator, then insert
+  the quote and citation into Write as one Undo step.
 - MLA 9 Word and PDF exports can use a chapter or a literal printed page
   label from a citation's private note. Rc35 still reads the ordinary
   citation and Works Cited.
