@@ -2142,6 +2142,46 @@ mod tests {
     }
 
     #[test]
+    fn long_rtl_paragraph_resolves_neutrals_within_its_bidi_context() {
+        let width = 64;
+        let boundary = 2 * BIDI_CHUNK_BYTES;
+        let top = boundary / width;
+        let dots = ".".repeat(30);
+        let hebrew = "א".repeat(32);
+        // The dots start one chunk before the target row. In bounded context,
+        // the Latin text before those dots falls outside the slice for that row.
+        let start = format!(
+            "{}{}BC{hebrew}",
+            "a".repeat(BIDI_CHUNK_BYTES),
+            ".".repeat(BIDI_CHUNK_BYTES + dots.len())
+        );
+        for (bytes, expected) in [
+            (32 * 1024, format!("{hebrew}{dots}BC")),
+            (32 * 1024 + 2, format!("{hebrew}BC{dots}")),
+        ] {
+            let text = format!("{start}{}", "א".repeat((bytes - start.len()) / 2));
+            assert_eq!(text.len(), bytes);
+            let path = &[1, 2, 1];
+            let mut chapter = stream_of(vec![Block {
+                anchor: anchor(path),
+                kind: BlockKind::Paragraph {
+                    runs: vec![plain_run(path, &text)],
+                },
+            }]);
+            chapter
+                .directions
+                .insert(path.to_vec(), Direction::RightToLeft);
+            let check = || Ok(());
+            let rows = ChapterRows::new(&chapter, width, &check).unwrap();
+            let window = rows.window(&chapter, top, 1, &check).unwrap();
+            let line = &window.lines[top - window.row_range.start];
+            assert_eq!(line.first_logical_offset, Some(boundary));
+            assert!(line.rtl);
+            assert_eq!(line.plain_text(), expected, "{bytes} paragraph bytes");
+        }
+    }
+
+    #[test]
     fn lays_out_headings_nested_lists_blockquotes_verse_table_figure_and_links() {
         let link_target = LinkTarget {
             path: "OEBPS/ch2.xhtml".to_owned(),

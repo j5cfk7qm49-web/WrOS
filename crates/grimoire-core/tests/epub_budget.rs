@@ -21,9 +21,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use grimoire_core::epub::layout::{ChapterRows, READER_LAYOUT_BYTES};
+use grimoire_core::epub::layout::{ChapterRows, LayoutOptions, READER_LAYOUT_BYTES};
 use grimoire_core::epub::limits::{
-    MAX_BOOK_SCAN_BYTES, MAX_IMAGE_BYTES, MAX_LINKS_AND_IDS, MAX_SPINE_ITEMS, MAX_TABLE_CELLS,
+    MAX_BOOK_SCAN_BYTES, MAX_IMAGE_BYTES, MAX_LAYOUT_MEMORY_BYTES, MAX_LINKS_AND_IDS,
+    MAX_SPINE_ITEMS, MAX_TABLE_CELLS,
 };
 use grimoire_core::epub::reading::{self, MAX_HITS};
 use grimoire_core::epub::{
@@ -457,6 +458,10 @@ fn run_full_book_search(
         };
         let chapter = match reader.read_spine_item_checked(idx, &check) {
             Ok(ch) => ch,
+            Err(EpubError::LimitExceeded(LimitKind::ReadingTime)) => {
+                partial = true;
+                continue;
+            }
             Err(EpubError::LimitExceeded(_)) => {
                 partial = true;
                 break;
@@ -464,9 +469,6 @@ fn run_full_book_search(
             Err(error) => panic!("search section {idx}: {error}"),
         };
         let remaining = MAX_HITS.saturating_sub(all_hits.len());
-        if remaining == 0 {
-            break;
-        }
         let (hits, more) = reading::scan(&chapter, &needle, remaining, || check().is_ok());
         for h in hits {
             all_hits.push((idx, h));
@@ -623,8 +625,8 @@ fn check_search(reader: &mut EpubReader<File>, peak_budget: usize, retained_room
             peak,
         };
         sample.print(&format!("search for {query}"));
+        assert!(!partial, "partial search for {query}: {sample:?}");
         assert_eq!(hits, expected);
-        assert!(!partial);
         assert!(elapsed < FULL_SEARCH_WALL_BUDGET, "{sample:?}");
         assert!(peak <= peak_budget, "{sample:?}");
         assert!(retained < MIB && retained <= retained_room, "{sample:?}");
@@ -777,6 +779,49 @@ fn a_long_mixed_direction_paragraph_keeps_bidi_scratch_bounded() {
     assert!(window.lines[0].plain_text().contains('\u{05d0}'));
 }
 
+fn print_full_layout_prose_threshold(cap_bytes: usize) {
+    const MAX_PARAGRAPHS: usize = 1_200;
+    let para = "<p>The tide moved slowly along the shingle bank while the lantern hung steady above the timber jetty, casting a pale amber strip across the dark water as gulls wheeled in the cold mist and the ferry bell rang twice from the far headland.</p>\n";
+    let mut options = LayoutOptions::for_width(FULL_SCREEN_COLS);
+    options.max_memory_bytes = cap_bytes;
+
+    let mut lo = 1;
+    let mut hi = MAX_PARAGRAPHS;
+    let mut best = None;
+    let mut rejected = None;
+    while lo <= hi {
+        let paragraphs = (lo + hi) / 2;
+        let xhtml = format!("<html><body>{}</body></html>", para.repeat(paragraphs));
+        let chapter = parse_xhtml_chapter("probe.xhtml", &xhtml, false, &Default::default())
+            .expect("parse layout probe");
+        let (result, sample) = measure(|| ChapterLayout::layout_chapter(&chapter, options));
+        match result {
+            Ok(layout) => {
+                best = Some((xhtml.len(), layout.estimated_bytes, sample.retained));
+                lo = paragraphs + 1;
+            }
+            Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes)) => {
+                rejected = Some(xhtml.len());
+                hi = paragraphs - 1;
+            }
+            Err(error) => panic!("full layout probe at {} bytes: {error}", xhtml.len()),
+        }
+    }
+    let (bytes, estimated, retained) = best.expect("one paragraph should fit");
+    let cap = fmt_mib(cap_bytes);
+    let footprint = format!(
+        "estimated {}, retained {}",
+        fmt_mib(estimated),
+        fmt_mib(retained)
+    );
+    match rejected {
+        Some(next) => println!(
+            "  {cap} cap: fixture ceiling {bytes} B XHTML ({footprint}), {next} B hit the layout cap"
+        ),
+        None => println!("  {cap} cap: at least {bytes} B XHTML ({footprint})"),
+    }
+}
+
 #[test]
 #[ignore = "full diagnostic report"]
 fn diagnostic_full_budget_table() {
@@ -798,4 +843,7 @@ fn diagnostic_full_budget_table() {
     drop(book);
     println!("Limits book");
     check_limits_book();
+    println!("Whole-chapter layout probes for comparison (the reader uses windows)");
+    print_full_layout_prose_threshold(READER_LAYOUT_BYTES);
+    print_full_layout_prose_threshold(MAX_LAYOUT_MEMORY_BYTES);
 }
