@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "distribution": "NixOS 26.05 x86_64-linux",
+  "distribution": "NixOS 26.11 x86_64-linux",
   "connection_packages": ["network-manager", "wpasupplicant", "wireless-regdb", "rfkill", "iw"],
   "installed_firmware": [
     {"chipset": "Realtek RTL8822BE (HP Stream 11 Wi-Fi)", "package": "wros-firmware-rtw88"},

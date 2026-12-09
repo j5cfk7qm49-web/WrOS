@@ -8,6 +8,12 @@
 - Switching projects, closing the window or quitting now gives Google Drive a
   second pass if one was already in progress, so it picks up the words you just
   saved (#204).
+- WrOS moves to NixOS 26.11, which is supported until mid-2027.
+- The WrOS logo still appears before the disk password screen on the new base.
+- The native start screen stays visible as WrOS starts from the unlocked disk.
+- WrOS brings newer Linux and device firmware. The update also includes a
+  YouTube playback fix for a change on YouTube's side.
+- The graphical desk corrects the shapes of nine Chinese characters.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
