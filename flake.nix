@@ -18,6 +18,13 @@
         overlays = [
           (import rust-overlay)
           (_final: prev: {
+            # wlroots 3a4773d89a465841e5fdecbe420f1ab6c0041277 fixes output wake on DRM without gamma.
+            # Drop this when nixpkgs ships wlroots with the fix.
+            wlroots_0_20 = prev.wlroots_0_20.overrideAttrs (old: {
+              patches = (old.patches or [ ]) ++ [ ./nixos/pkgs/wlroots-skip-unsupported-gamma.patch ];
+            });
+          })
+          (_final: prev: {
             replaceVars = src: replacements:
               if prev.lib.hasSuffix "/nixos/modules/system/boot/loader/grub/install-grub.pl" (toString src) then
                 prev.replaceVarsWith {

@@ -38,6 +38,8 @@
   before requesting sleep.
 - Unlocking returns the keyboard to the writing desk, even after a display
   change. Grimoire keeps the first keys you type there.
+- WrOS fixes a display problem that could leave a monitor dark when it was
+  turned back on.
 
 **Please check on your laptop**
 
