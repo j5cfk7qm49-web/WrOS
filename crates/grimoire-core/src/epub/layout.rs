@@ -938,11 +938,7 @@ impl LayoutBuilder {
                 is_note_ref: base_style.is_note_ref || run.is_note_ref,
                 is_notice: base_style.is_notice,
             };
-            let is_newline = g
-                == "
-" || g
-                == "
-";
+            let is_newline = g == "\n" || g == "\r\n";
             let is_space = !is_newline && g.chars().all(char::is_whitespace);
             let cell_width = if is_newline {
                 0
@@ -1515,6 +1511,11 @@ mod tests {
             })
             .unwrap();
         assert!(layout.lines[line].plain_text().starts_with("Station"));
+        // A notice on the top row must not leave the reader without a position.
+        assert_eq!(
+            layout.first_visible_position(0).map(|p| p.byte_offset),
+            Some(0)
+        );
     }
 
     #[test]

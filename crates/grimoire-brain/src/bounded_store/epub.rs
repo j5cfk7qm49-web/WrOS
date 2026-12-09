@@ -21,6 +21,7 @@ use crate::library::{
 };
 
 const INTENT: &str = ".wros-epub-publication-v1";
+const DAMAGED: &str = ".wros-damaged-epub";
 const MAX_INTENT: u64 = 512 * 1024;
 const OCCUPIED: &str = "An EPUB path is occupied by an unrelated file";
 
@@ -142,51 +143,18 @@ impl PagedBrain {
             None => return Err("The stored EPUB is missing".into()),
         };
         if attachment.filed_path.is_none()
+            && file.metadata()?.nlink() > 1
+            && let Some(path) = existing_readable(&root, &file)?
             && let Some((owner, mut edition)) = self.epub_owner(hash, false)?
         {
             // rc35 may have rewritten the edition without the private field.
-            // A surviving name must be a link to the verified backup inode. If
-            // none survived (a restore brings back only the backup), file the
-            // verified backup again under a free name.
-            let surviving = if file.metadata()?.nlink() > 1 {
-                existing_readable(&root, &file)?
-            } else {
-                None
-            };
-            if let Some(path) = surviving {
-                set_filing(&mut edition, hash, &path);
-                let edit = self.local_edit(Change::PutEdition {
-                    key: owner,
-                    edition,
-                })?;
-                self.append(edit)?;
-            } else {
-                let before = Some(fingerprint(&edition)?);
-                let filed = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
-                set_filing(&mut edition, hash, &filed);
-                let after = fingerprint(&edition)?;
-                let link = Link {
-                    media: attachment.media.clone(),
-                    path: filed,
-                    inode: Inode::of(&file)?,
-                };
-                let edit = self.local_edit(Change::PutEdition {
-                    key: owner,
-                    edition,
-                })?;
-                self.publish_epub(
-                    &root,
-                    Intent {
-                        key: owner,
-                        before,
-                        after,
-                        links: vec![link],
-                        moves: Vec::new(),
-                    },
-                    edit,
-                    Some(&file),
-                )?;
-            }
+            // The surviving name must be a link to the verified backup inode.
+            set_filing(&mut edition, hash, &path);
+            let edit = self.local_edit(Change::PutEdition {
+                key: owner,
+                edition,
+            })?;
+            self.append(edit)?;
         }
         Ok(file)
     }
@@ -968,11 +936,14 @@ fn verify_backup(
     let path = backup_path(hash);
     match verify_path(root, &path, media) {
         Err(error) if replacement.is_some() && error.to_string() == Directory::DIFFERS => {
+            // Backup inventories refuse any name in `files/` that is not a
+            // fingerprint, so the damaged copy goes to its own folder.
             let (folder, name) = parent(root, &path, false)?.ok_or("Missing EPUB folder")?;
+            let kept = root.child(OsStr::new(DAMAGED), true)?;
             let mut number = 0_u32;
             loop {
-                let aside = format!("{name}.damaged-{number}");
-                match folder.rename(name, &folder, &aside) {
+                let aside = format!("{name}.{number}");
+                match folder.rename(name, &kept, &aside) {
                     Ok(()) => return Ok(None),
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
                     Err(error) => return Err(error.into()),
@@ -1425,36 +1396,9 @@ mod tests {
         brain
             .restore_epub(key, &media.sha256, Some(&staged))
             .unwrap();
-        let damaged = library.join(format!("{}.damaged-0", backup_path(&media.sha256)));
+        let damaged = library.join(format!("{DAMAGED}/{}.0", media.sha256));
         assert_eq!(fs::read(damaged).unwrap(), b"damaged bytes");
         assert!(brain.open_epub(key, &media.sha256).is_ok());
-    }
-
-    #[test]
-    fn a_restored_backup_without_a_readable_name_is_filed_again() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("Commonplace");
-        let cache = temp.path().join("cache");
-        let source = fixture(temp.path());
-        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
-        let (key, media) = imported(&mut brain, &library, &source);
-        let base = library.join("Books/Rao_Mira/Tide.epub");
-        let backed = library.join(backup_path(&media.sha256));
-        // rc35 rewrites the edition without its filing map; a restore has no name.
-        let mut edition = brain.edition(key).unwrap().unwrap();
-        edition.bibliography.remove(EPUB_FILING_FIELD);
-        let edit = brain
-            .local_edit(Change::PutEdition { key, edition })
-            .unwrap();
-        brain.append(edit).unwrap();
-        fs::remove_file(&base).unwrap();
-        assert!(brain.open_epub(key, &media.sha256).is_ok());
-        let filed = brain.epub_attachments(key).unwrap();
-        let path = filed[0].filed_path.clone().unwrap();
-        assert_eq!(
-            fs::metadata(library.join(path)).unwrap().ino(),
-            fs::metadata(&backed).unwrap().ino()
-        );
     }
 
     #[test]

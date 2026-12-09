@@ -22,6 +22,7 @@ mod worker;
 
 const HISTORY: usize = 16;
 const SAVE_DELAY: Duration = Duration::from_millis(450);
+const SAVE_RETRY: Duration = Duration::from_secs(10);
 
 pub(super) struct Reader {
     worker: Worker,
@@ -373,8 +374,9 @@ impl Reader {
                 None
             }
             Err(error) => {
-                // Keep the change pending and wait a while before the next try.
-                self.dirty = Some(Instant::now());
+                // Keep the change pending, and wait much longer than the usual
+                // delay before the next try, so a dead disk is not hammered.
+                self.dirty = Some(Instant::now() + SAVE_RETRY - SAVE_DELAY);
                 Some(format!("Could not save reading places · {error}"))
             }
         }
@@ -1190,9 +1192,7 @@ mod tests {
         let text: String = (1..=80)
             .map(|n| {
                 format!(
-                    "Paragraph number {n} of the tide.
-
-"
+                    "Paragraph number {n} of the tide.\n\n"
                 )
             })
             .collect();

@@ -56,7 +56,9 @@ EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
 in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
 name for the same bytes in `files/` so Commonplace's encrypted backup and
 Go back to rc35 can still use the attachment. Readable filenames can be
-restored from those verified bytes.
+restored from those verified bytes. If that second name holds damaged bytes,
+choosing the original EPUB again repairs it, and the damaged copy is kept in
+`.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
 
 Reading places and bookmarks live separately in `~/.local/share/grimoire/reader/`
 by default. They stay on this laptop through a filename correction. Restoring

@@ -376,13 +376,15 @@ impl App {
     /// Run `then` as if the import picker kept behind an open Help were in front,
     /// so a finished media request reaches the picker instead of being lost.
     fn behind_help(&mut self, then: impl FnOnce(&mut Self)) -> bool {
+        let epub = self.importing_epub();
         let Overlay::Help {
             back: Some(back), ..
         } = &mut self.overlay
         else {
             return false;
         };
-        if !matches!(**back, Overlay::Import(_)) {
+        // Only the EPUB picker keeps its USB lease behind Help (see `tick_import`).
+        if !epub || !matches!(**back, Overlay::Import(_)) {
             return false;
         }
         let picker = std::mem::replace(&mut **back, Overlay::None);

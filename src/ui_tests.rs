@@ -210,9 +210,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     let filler: String = (1..=60)
         .map(|n| {
             format!(
-                "Filler paragraph number {n} of the long walk.
-
-"
+                "Filler paragraph number {n} of the long walk.\n\n"
             )
         })
         .collect();
@@ -281,6 +279,11 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.key(KeyCode::Esc);
     desk.ctrl('f');
     desk.typed("TIDE TURNED");
+    // Undo and redo reach the search box.
+    desk.ctrl('z');
+    assert!(!desk.shows("TIDE TURNED"));
+    desk.ctrl('y');
+    assert!(desk.shows("TIDE TURNED"));
     desk.key(KeyCode::Enter);
     wait_for_epub_text(&mut desk, "tide turned along");
     desk.key(KeyCode::Enter);

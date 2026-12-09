@@ -22,6 +22,8 @@ page's original layout is not kept.** If a page has no readable text,
 the reader tells you. If a section cannot be read, try the next section
 or choose another in Contents.
 
+Ctrl-Z and Ctrl-Y undo and redo typing in the search and bookmark boxes.
+
 Tab and Shift-Tab choose a visible link. Enter follows it or opens its **Note**.
 Use Up, Down or the page keys to read a long note. Backspace goes back to where
 you followed the link. Esc closes the current box, clears a selection, returns
