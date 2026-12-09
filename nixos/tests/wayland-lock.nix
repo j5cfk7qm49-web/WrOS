@@ -49,11 +49,15 @@ pkgs.testers.runNixOSTest {
                 print(machine.succeed("pgrep -a -u writer || true"))
             except Exception as diag_err:
                 print(f"diagnostics failed for {label}: {diag_err}")
-            if label == "typing-after-unlock":
+            if label in ("focus-after-unlock", "typing-after-unlock"):
                 try:
                     print(run_in_sway(machine, "swaymsg -t get_seats"))
+                    print(json.dumps([
+                        {key: node.get(key) for key in ("id", "type", "app_id", "focused")}
+                        for node in sway_nodes(json.loads(run_in_sway(machine, "swaymsg -t get_tree")))
+                    ]))
                 except Exception as diag_err:
-                    print(f"sway seat diagnostics failed: {diag_err}")
+                    print(f"sway focus diagnostics failed: {diag_err}")
             raise
 
     def writer_sway_env(machine):
@@ -81,6 +85,18 @@ pkgs.testers.runNixOSTest {
             f"{command}"
         )
         return machine.succeed(f"su -s /bin/sh writer -c {shlex.quote(inner)}")
+
+    def sway_nodes(node):
+        yield node
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            yield from sway_nodes(child)
+
+    def assert_writing_focus(machine):
+        seat = next(seat for seat in json.loads(run_in_sway(machine, "swaymsg -t get_seats"))
+                    if seat["name"] == "seat0")
+        tree = json.loads(run_in_sway(machine, "swaymsg -t get_tree"))
+        assert any(node["id"] == seat["focus"] and node.get("app_id") == "wros.grimoire"
+                   for node in sway_nodes(tree)), f"seat0 focus {seat['focus']} is outside Grimoire"
 
     def click_file_menu(machine):
         # ViewTiles reserves a leading space, two cells for each of four tiles, and
@@ -432,6 +448,12 @@ pkgs.testers.runNixOSTest {
         assert wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip() == locker_pid
         wayland.fail("grep -rn 'LEAKED_WHILE_LOCKED' /home/writer")
 
+        # Change sway's remembered focus without changing the lock surface on this output.
+        # Grimoire must get the keyboard back even when sway has an empty workspace to restore.
+        run_in_sway(wayland, "swaymsg workspace wros-lock-empty")
+        workspaces = json.loads(run_in_sway(wayland, "swaymsg -t get_workspaces"))
+        assert any(ws["name"] == "wros-lock-empty" and ws["focused"] for ws in workspaces), workspaces
+
         # Right password unlocks and returns to the same Grimoire process.
         wayland.send_chars("writer-secret-password\n")
         wait_or_dump(wayland, "wros-wayland-locker-unlock", lambda: wayland.wait_until_fails("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'", timeout=30))
@@ -439,6 +461,7 @@ pkgs.testers.runNixOSTest {
         assert wayland.succeed("pgrep -u writer -x grimoire | head -1").strip() == grimoire_pid
 
         wayland.send_chars("AFTERUNLOCKMARKER")
+        wait_or_dump(wayland, "focus-after-unlock", lambda: assert_writing_focus(wayland))
         wait_or_dump(wayland, "typing-after-unlock", lambda: wayland.wait_until_succeeds(
             "grep -rF 'AFTERUNLOCKMARKER' /home/writer/Documents/Grimoire/manuscript", timeout=15,
         ))

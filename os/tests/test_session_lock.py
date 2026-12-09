@@ -143,6 +143,45 @@ class SessionLock(unittest.TestCase):
         self.assertEqual(self.locker.recv(18), struct.pack('<6sII', b'i3-ipc', 4, 0) + b'exit')
         sig.assert_called_once_with(self.pidfd, lock.signal.SIGKILL)
 
+    def test_authenticated_unlock_requests_focus_before_releasing_waiters(self):
+        command = b'[app_id="^wros[.]grimoire$"] focus'
+        request = struct.pack('<6sII', b'i3-ipc', len(command), 0) + command
+        for reply, message in (
+            (b'[{"success":true}]', 'restored writing focus after unlock'),
+            (b'[{"success":false}]', 'could not restore writing focus after unlock:'),
+            (None, 'could not restore writing focus after unlock:'),
+        ):
+            with self.subTest(reply=reply), \
+                    mock.patch.object(lock.ctypes, 'CDLL') as native, \
+                    mock.patch.object(lock, 'peer', return_value=(200, os.geteuid())), \
+                    mock.patch.object(lock, 'run_attempt', return_value=b'U'), \
+                    mock.patch.object(lock, 'reap_attempt', return_value=True), \
+                    mock.patch.object(lock, 'terminate_compositor') as end, \
+                    mock.patch.object(lock, '_log') as log, \
+                    mock.patch.object(lock.subprocess, 'Popen', return_value=self.child):
+                native.return_value.prctl.return_value = 0
+                first, display = socket.socketpair()
+                ipc, sway = socket.socketpair()
+                with first, display, ipc, sway:
+                    sway.settimeout(1)
+                    if reply is None:
+                        sway.shutdown(socket.SHUT_WR)
+                    else:
+                        sway.sendall(struct.pack('<6sII', b'i3-ipc', len(reply), 0) + reply)
+
+                    def finish_unlock(_waiters):
+                        with sway.makefile('rb') as stream:
+                            self.assertEqual(stream.read(len(request)), request)
+
+                    with mock.patch.object(lock.Waiters, 'finish_unlock', autospec=True,
+                                           side_effect=finish_unlock) as finish:
+                        self.assertEqual(lock.supervise(
+                            self.path.parent, self.path, first, ipc, 200, self.pidfd,
+                            self.listener, 10), 0)
+                    finish.assert_called_once()
+                    end.assert_not_called()
+                    self.assertTrue(log.call_args.args[0].startswith(message))
+
     def test_retry_count_includes_locked_failures_and_stops_if_attempt_cannot_be_reaped(self):
         def display(_):
             client, server = socket.socketpair()
@@ -155,6 +194,7 @@ class SessionLock(unittest.TestCase):
                     mock.patch.object(lock, 'peer', return_value=(200, os.geteuid())), \
                     mock.patch.object(lock, 'connect', side_effect=display), \
                     mock.patch.object(lock, 'run_attempt', return_value=b'F'), \
+                    mock.patch.object(lock, 'restore_writing_focus') as focus, \
                     mock.patch.object(lock, 'reap_attempt', return_value=reaped), \
                     mock.patch.object(lock, 'terminate_compositor') as end, \
                     mock.patch.object(lock.subprocess, 'Popen', return_value=self.child) as spawn, \
@@ -165,6 +205,7 @@ class SessionLock(unittest.TestCase):
                     self.assertEqual(lock.supervise(
                         self.path.parent, self.path, first, self.owner, 200, self.pidfd, self.listener, 10), 1)
                 self.assertEqual(spawn.call_count, expected)
+                focus.assert_not_called()
                 end.assert_called_once_with(self.owner, self.pidfd)
 
     def test_never_retries_on_a_replacement_socket(self):

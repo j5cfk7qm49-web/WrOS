@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import ctypes
 import fcntl
+import json
 import os
 from pathlib import Path
 import select
@@ -101,6 +102,30 @@ def terminate_compositor(ipc, pidfd):
             signal.pidfd_send_signal(pidfd, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+def restore_writing_focus(ipc):
+    """Focus Grimoire over the already verified writer's IPC connection."""
+    command = b'[app_id="^wros[.]grimoire$"] focus'
+    try:
+        ipc.settimeout(0.3)
+        ipc.sendall(struct.pack('<6sII', b'i3-ipc', len(command), 0) + command)
+        with ipc.makefile('rb') as reply:
+            magic, length, kind = struct.unpack('<6sII', reply.read(14))
+            if magic != b'i3-ipc' or kind != 0 or length > 4096:
+                raise ValueError('unexpected IPC reply header')
+            payload = reply.read(length)
+            if len(payload) != length:
+                raise ValueError('short IPC reply')
+            results = json.loads(payload)
+        if not isinstance(results, list) or not any(
+            isinstance(result, dict) and result.get('success') is True for result in results
+        ):
+            raise ValueError('sway rejected the focus request')
+    except (OSError, ValueError, struct.error) as err:
+        _log(f'could not restore writing focus after unlock: {err}')
+    else:
+        _log('restored writing focus after unlock')
 
 
 def parent_death(parent):
@@ -297,6 +322,8 @@ def supervise(runtime, wayland, first, ipc, pid, pidfd, listener, lease):
                 break
             if result == b'U' and alive(pidfd):
                 success = True
+                # The compositor barrier has completed. Focus before releasing desk callers.
+                restore_writing_focus(ipc)
                 waiters.finish_unlock()
                 return 0
             _log(f'locker failed (attempt={number})')

@@ -33,8 +33,8 @@
 - WrOS keeps your writing session open if you ask to lock just as an idle lock
   finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
   before requesting sleep.
-- Grimoire keeps the first keys you type when the writing desk regains focus
-  after unlock.
+- Unlocking returns the keyboard to the writing desk, even after a display
+  change. Grimoire keeps the first keys you type there.
 **Please check on your laptop**
 
 - In each project where you used live grammar checks, open **Tools › Writing
