@@ -2,15 +2,15 @@
   "pdfium": {
     "01-latex-single": {
       "engine": "pdfium",
-      "median_us": 2341,
+      "median_us": 2377,
       "times_us": [
-        2313,
-        2323,
-        2341,
-        2363,
-        2552
+        2310,
+        2310,
+        2377,
+        2394,
+        2531
       ],
-      "peak_rss_kib": 17116,
+      "peak_rss_kib": 16516,
       "char_count": 520,
       "box_count": 520,
       "sample_box": "(162.99,743.11)-(175.10,755.90)",
@@ -44,15 +44,15 @@
     },
     "02-latex-twocolumn": {
       "engine": "pdfium",
-      "median_us": 1200,
+      "median_us": 1239,
       "times_us": [
-        1173,
-        1183,
-        1200,
+        1212,
         1216,
-        1320
+        1239,
+        1265,
+        1515
       ],
-      "peak_rss_kib": 16756,
+      "peak_rss_kib": 16164,
       "char_count": 544,
       "box_count": 544,
       "sample_box": "(62.36,765.79)-(72.05,778.41)",
@@ -68,15 +68,15 @@
     },
     "03-libreoffice-word": {
       "engine": "pdfium",
-      "median_us": 521,
+      "median_us": 767,
       "times_us": [
-        502,
-        502,
-        521,
-        550,
-        813
+        734,
+        739,
+        767,
+        781,
+        839
       ],
-      "peak_rss_kib": 16452,
+      "peak_rss_kib": 15884,
       "char_count": 272,
       "box_count": 272,
       "sample_box": "(56.80,766.58)-(67.90,785.19)",
@@ -90,15 +90,15 @@
     },
     "04-zh-hans-cid": {
       "engine": "pdfium",
-      "median_us": 731,
+      "median_us": 799,
       "times_us": [
-        706,
-        727,
-        731,
-        752,
-        902
+        741,
+        756,
+        799,
+        801,
+        928
       ],
-      "peak_rss_kib": 16460,
+      "peak_rss_kib": 15912,
       "char_count": 135,
       "box_count": 135,
       "sample_box": "(88.80,756.68)-(98.59,768.63)",
@@ -112,15 +112,15 @@
     },
     "05-zh-hant-vertical": {
       "engine": "pdfium",
-      "median_us": 634,
+      "median_us": 637,
       "times_us": [
-        623,
-        624,
-        634,
-        661,
-        858
+        591,
+        607,
+        637,
+        690,
+        765
       ],
-      "peak_rss_kib": 16640,
+      "peak_rss_kib": 15900,
       "char_count": 65,
       "box_count": 65,
       "sample_box": "(345.70,507.52)-(359.70,521.54)",
@@ -137,15 +137,15 @@
     },
     "06-rotated-90": {
       "engine": "pdfium",
-      "median_us": 1124,
+      "median_us": 1078,
       "times_us": [
-        1117,
-        1119,
-        1124,
-        1147,
-        1293
+        1050,
+        1054,
+        1078,
+        1109,
+        1178
       ],
-      "peak_rss_kib": 16932,
+      "peak_rss_kib": 15820,
       "char_count": 323,
       "box_count": 323,
       "sample_box": "(71.98,70.87)-(84.61,82.90)",
@@ -161,15 +161,15 @@
   "pdfium_chars": {
     "01-latex-single": {
       "engine": "pdfium_chars",
-      "median_us": 2376,
+      "median_us": 2483,
       "times_us": [
-        2344,
-        2356,
-        2376,
-        2378,
-        2454
+        2361,
+        2432,
+        2483,
+        2526,
+        2605
       ],
-      "peak_rss_kib": 17380,
+      "peak_rss_kib": 16516,
       "char_count": 520,
       "box_count": 520,
       "sample_box": "(162.99,743.11)-(175.10,755.90)",
@@ -203,15 +203,15 @@
     },
     "02-latex-twocolumn": {
       "engine": "pdfium_chars",
-      "median_us": 1218,
+      "median_us": 1549,
       "times_us": [
-        1202,
-        1203,
-        1218,
-        1285,
-        1323
+        1503,
+        1509,
+        1549,
+        1560,
+        1677
       ],
-      "peak_rss_kib": 16792,
+      "peak_rss_kib": 16280,
       "char_count": 544,
       "box_count": 544,
       "sample_box": "(62.36,765.79)-(72.05,778.41)",
@@ -227,15 +227,15 @@
     },
     "03-libreoffice-word": {
       "engine": "pdfium_chars",
-      "median_us": 520,
+      "median_us": 796,
       "times_us": [
-        496,
-        504,
-        520,
-        523,
-        560
+        765,
+        792,
+        796,
+        800,
+        867
       ],
-      "peak_rss_kib": 16460,
+      "peak_rss_kib": 15872,
       "char_count": 272,
       "box_count": 272,
       "sample_box": "(56.80,766.58)-(67.90,785.19)",
@@ -249,15 +249,15 @@
     },
     "04-zh-hans-cid": {
       "engine": "pdfium_chars",
-      "median_us": 729,
+      "median_us": 755,
       "times_us": [
-        716,
-        722,
-        729,
-        754,
-        899
+        696,
+        721,
+        755,
+        800,
+        887
       ],
-      "peak_rss_kib": 16212,
+      "peak_rss_kib": 15880,
       "char_count": 135,
       "box_count": 135,
       "sample_box": "(88.80,756.68)-(98.59,768.63)",
@@ -271,15 +271,15 @@
     },
     "05-zh-hant-vertical": {
       "engine": "pdfium_chars",
-      "median_us": 629,
+      "median_us": 632,
       "times_us": [
-        612,
-        627,
-        629,
-        649,
-        703
+        630,
+        631,
+        632,
+        644,
+        834
       ],
-      "peak_rss_kib": 16704,
+      "peak_rss_kib": 15884,
       "char_count": 65,
       "box_count": 65,
       "sample_box": "(345.70,507.52)-(359.70,521.54)",
@@ -296,15 +296,15 @@
     },
     "06-rotated-90": {
       "engine": "pdfium_chars",
-      "median_us": 1129,
+      "median_us": 1542,
       "times_us": [
-        1126,
-        1126,
-        1129,
-        1130,
-        1186
+        1288,
+        1386,
+        1542,
+        1560,
+        1586
       ],
-      "peak_rss_kib": 17008,
+      "peak_rss_kib": 15836,
       "char_count": 323,
       "box_count": 323,
       "sample_box": "(71.98,70.87)-(84.61,82.90)",
@@ -320,15 +320,15 @@
   "hayro": {
     "01-latex-single": {
       "engine": "hayro",
-      "median_us": 1251,
+      "median_us": 1311,
       "times_us": [
-        1239,
-        1251,
-        1251,
+        1294,
+        1301,
         1311,
-        1384
+        1328,
+        1644
       ],
-      "peak_rss_kib": 8784,
+      "peak_rss_kib": 9140,
       "char_count": 442,
       "box_count": 431,
       "sample_box": "origin=(162.99,96.00) scale=10.00",
@@ -362,15 +362,15 @@
     },
     "02-latex-twocolumn": {
       "engine": "hayro",
-      "median_us": 632,
+      "median_us": 820,
       "times_us": [
-        625,
-        628,
-        632,
-        647,
-        732
+        756,
+        808,
+        820,
+        821,
+        980
       ],
-      "peak_rss_kib": 8404,
+      "peak_rss_kib": 8832,
       "char_count": 443,
       "box_count": 441,
       "sample_box": "origin=(62.36,73.32) scale=10.00",
@@ -386,15 +386,15 @@
     },
     "03-libreoffice-word": {
       "engine": "hayro",
-      "median_us": 177,
+      "median_us": 185,
       "times_us": [
-        161,
-        166,
-        177,
-        193,
-        272
+        167,
+        182,
+        185,
+        202,
+        213
       ],
-      "peak_rss_kib": 8428,
+      "peak_rss_kib": 8540,
       "char_count": 266,
       "box_count": 263,
       "sample_box": "origin=(56.80,71.55) scale=10.00",
@@ -408,15 +408,15 @@
     },
     "04-zh-hans-cid": {
       "engine": "hayro",
-      "median_us": 271,
+      "median_us": 259,
       "times_us": [
+        235,
+        258,
         259,
-        266,
-        271,
-        313,
-        430
+        301,
+        392
       ],
-      "peak_rss_kib": 8364,
+      "peak_rss_kib": 8812,
       "char_count": 117,
       "box_count": 117,
       "sample_box": "origin=(88.80,82.82) scale=10.00",
@@ -430,24 +430,24 @@
     },
     "05-zh-hant-vertical": {
       "engine": "hayro",
-      "median_us": 162,
+      "median_us": 163,
       "times_us": [
-        149,
-        153,
-        162,
-        190,
-        229
+        152,
+        161,
+        163,
+        205,
+        213
       ],
-      "peak_rss_kib": 8152,
+      "peak_rss_kib": 8468,
       "char_count": 61,
       "box_count": 61,
       "sample_box": "origin=(345.70,86.10) scale=10.00",
       "metrics": {
-        "cer_norm": 0.9206,
-        "dist_norm": 58,
+        "cer_norm": 0.0,
+        "dist_norm": 0,
         "gt_norm_len": 63,
-        "cer_raw": 0.9206,
-        "dist_raw": 58,
+        "cer_raw": 0.0,
+        "dist_raw": 0,
         "cjk_exact_match": true,
         "cjk_cer": 0.0,
         "ext_cjk_preview": "直排繁體中文測試文件。閱讀順序由上而下，由右而左，用以驗證字元座標與直書擷取結果。第三欄文字確認引擎不會橫向拼接不同直行"
@@ -455,15 +455,15 @@
     },
     "06-rotated-90": {
       "engine": "hayro",
-      "median_us": 606,
+      "median_us": 610,
       "times_us": [
-        589,
-        604,
-        606,
+        568,
+        584,
+        610,
         619,
-        799
+        633
       ],
-      "peak_rss_kib": 8332,
+      "peak_rss_kib": 8544,
       "char_count": 275,
       "box_count": 274,
       "sample_box": "origin=(70.87,81.82) scale=10.00",
@@ -479,15 +479,15 @@
   "pdf_oxide": {
     "01-latex-single": {
       "engine": "pdf_oxide",
-      "median_us": 1975,
+      "median_us": 1947,
       "times_us": [
-        1890,
-        1924,
-        1975,
-        2008,
-        2322
+        1903,
+        1921,
+        1947,
+        1980,
+        2132
       ],
-      "peak_rss_kib": 11836,
+      "peak_rss_kib": 12168,
       "char_count": 504,
       "box_count": 504,
       "sample_box": "(162.99,745.89,12.12x14.35)",
@@ -521,15 +521,15 @@
     },
     "02-latex-twocolumn": {
       "engine": "pdf_oxide",
-      "median_us": 946,
+      "median_us": 981,
       "times_us": [
-        918,
-        924,
-        946,
-        1031,
-        1221
+        959,
+        964,
+        981,
+        984,
+        1145
       ],
-      "peak_rss_kib": 11112,
+      "peak_rss_kib": 11016,
       "char_count": 520,
       "box_count": 520,
       "sample_box": "(62.36,768.57,9.70x14.35)",
@@ -545,15 +545,15 @@
     },
     "03-libreoffice-word": {
       "engine": "pdf_oxide",
-      "median_us": 949,
+      "median_us": 921,
       "times_us": [
-        907,
-        929,
-        949,
-        982,
-        1272
+        889,
+        902,
+        921,
+        958,
+        1134
       ],
-      "peak_rss_kib": 10956,
+      "peak_rss_kib": 10676,
       "char_count": 249,
       "box_count": 249,
       "sample_box": "(56.80,770.34,11.10x16.00)",
@@ -567,15 +567,15 @@
     },
     "04-zh-hans-cid": {
       "engine": "pdf_oxide",
-      "median_us": 693,
+      "median_us": 646,
       "times_us": [
-        651,
-        667,
-        693,
-        727,
-        880
+        614,
+        627,
+        646,
+        661,
+        832
       ],
-      "peak_rss_kib": 10704,
+      "peak_rss_kib": 11036,
       "char_count": 127,
       "box_count": 127,
       "sample_box": "(88.80,759.07,9.79x11.96)",
@@ -589,15 +589,15 @@
     },
     "05-zh-hant-vertical": {
       "engine": "pdf_oxide",
-      "median_us": 474,
+      "median_us": 404,
       "times_us": [
-        397,
-        447,
-        474,
-        512,
-        569
+        385,
+        396,
+        404,
+        439,
+        540
       ],
-      "peak_rss_kib": 10832,
+      "peak_rss_kib": 11300,
       "char_count": 61,
       "box_count": 61,
       "sample_box": "(305.10,509.20,14.00x14.00)",
@@ -614,15 +614,15 @@
     },
     "06-rotated-90": {
       "engine": "pdf_oxide",
-      "median_us": 1231,
+      "median_us": 1172,
       "times_us": [
-        1177,
-        1204,
-        1231,
-        1231,
-        1463
+        1106,
+        1137,
+        1172,
+        1226,
+        1320
       ],
-      "peak_rss_kib": 11600,
+      "peak_rss_kib": 11728,
       "char_count": 317,
       "box_count": 317,
       "sample_box": "(106.18,767.99,0.00x10.91)",
@@ -638,15 +638,15 @@
   "pdftotext": {
     "01-latex-single": {
       "engine": "pdftotext",
-      "median_us": 10429,
+      "median_us": 11683,
       "times_us": [
-        9756,
-        10193,
-        10429,
-        10445,
-        11427
+        11308,
+        11597,
+        11683,
+        14084,
+        15188
       ],
-      "peak_rss_kib": 18596,
+      "peak_rss_kib": 17580,
       "char_count": 517,
       "box_count": 0,
       "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
@@ -680,15 +680,15 @@
     },
     "02-latex-twocolumn": {
       "engine": "pdftotext",
-      "median_us": 8693,
+      "median_us": 9349,
       "times_us": [
-        8420,
-        8507,
-        8693,
-        9085,
-        10161
+        9216,
+        9291,
+        9349,
+        9591,
+        10407
       ],
-      "peak_rss_kib": 18712,
+      "peak_rss_kib": 17596,
       "char_count": 537,
       "box_count": 0,
       "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
@@ -704,15 +704,15 @@
     },
     "03-libreoffice-word": {
       "engine": "pdftotext",
-      "median_us": 7922,
+      "median_us": 9092,
       "times_us": [
-        7424,
-        7608,
-        7922,
-        9359,
-        10143
+        8541,
+        8670,
+        9092,
+        9169,
+        10445
       ],
-      "peak_rss_kib": 18508,
+      "peak_rss_kib": 17244,
       "char_count": 277,
       "box_count": 0,
       "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
@@ -726,15 +726,15 @@
     },
     "04-zh-hans-cid": {
       "engine": "pdftotext",
-      "median_us": 7307,
+      "median_us": 8933,
       "times_us": [
-        7033,
-        7068,
-        7307,
-        7514,
-        7607
+        8650,
+        8928,
+        8933,
+        9024,
+        9942
       ],
-      "peak_rss_kib": 18576,
+      "peak_rss_kib": 17480,
       "char_count": 134,
       "box_count": 0,
       "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
@@ -748,15 +748,15 @@
     },
     "05-zh-hant-vertical": {
       "engine": "pdftotext",
-      "median_us": 7264,
+      "median_us": 8738,
       "times_us": [
-        7211,
-        7227,
-        7264,
-        7305,
-        7538
+        8639,
+        8656,
+        8738,
+        8827,
+        9652
       ],
-      "peak_rss_kib": 18560,
+      "peak_rss_kib": 17504,
       "char_count": 124,
       "box_count": 0,
       "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
@@ -773,15 +773,15 @@
     },
     "06-rotated-90": {
       "engine": "pdftotext",
-      "median_us": 7709,
+      "median_us": 9443,
       "times_us": [
-        7619,
-        7695,
-        7709,
-        7716,
-        7738
+        9118,
+        9169,
+        9443,
+        10296,
+        11115
       ],
-      "peak_rss_kib": 18708,
+      "peak_rss_kib": 17616,
       "char_count": 323,
       "box_count": 0,
       "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
@@ -792,6 +792,80 @@
         "cer_raw": 0.0093,
         "dist_raw": 3
       }
+    }
+  },
+  "pdfium_chars_cold": {
+    "01-latex-single": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 9783,
+      "times_us": [
+        9502,
+        9624,
+        9783,
+        10073,
+        10946
+      ],
+      "peak_rss_kib": 17416
+    },
+    "02-latex-twocolumn": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 8267,
+      "times_us": [
+        8199,
+        8214,
+        8267,
+        8329,
+        8353
+      ],
+      "peak_rss_kib": 16816
+    },
+    "03-libreoffice-word": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 7297,
+      "times_us": [
+        7265,
+        7291,
+        7297,
+        7385,
+        7636
+      ],
+      "peak_rss_kib": 16460
+    },
+    "04-zh-hans-cid": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 7859,
+      "times_us": [
+        7752,
+        7772,
+        7859,
+        7909,
+        7921
+      ],
+      "peak_rss_kib": 16336
+    },
+    "05-zh-hant-vertical": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 7513,
+      "times_us": [
+        7398,
+        7472,
+        7513,
+        7732,
+        8245
+      ],
+      "peak_rss_kib": 16440
+    },
+    "06-rotated-90": {
+      "engine": "pdfium_chars_cold",
+      "median_us": 8185,
+      "times_us": [
+        8041,
+        8153,
+        8185,
+        8275,
+        8412
+      ],
+      "peak_rss_kib": 16808
     }
   }
 }

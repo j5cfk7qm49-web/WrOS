@@ -30,19 +30,21 @@ export PDFIUM_LIB="${PDFIUM_DIR}/lib/libpdfium.so"
 export PATH="${POPPLER_DIR}/bin:${PATH}"
 ```
 
+Both Python runners default to a fresh private (`0700`) temporary directory created via `tempfile.mkdtemp()` and print its path at the end. If `--out` is passed and already exists, the runner refuses symlinks, non-directories, directories not owned by the current user, or directories with group/other permission bits set.
+
 1. Dynamic-library smoke test:
 
 ```sh
 ./target/release/pdf-bakeoff smoke ../../docs/superpowers/specs/pdf-fixtures/01-latex-single.pdf
 ```
 
-2. Round 41 text extraction bake-off (outputs `results.json` under `/tmp/pdf-bakeoff-extract` by default):
+2. Round 41 text extraction bake-off (outputs `results.json` in a fresh `pdf-bakeoff-extract-*` temp dir by default; measures Poppler CLI and PDFium cold-start per process through `pdf-bakeoff measure-cli`):
 
 ```sh
 python3 run_bakeoff.py
 ```
 
-3. Round 42 page rendering, quality comparison, and damaged-PDF robustness bake-off (outputs `render_results.json` and comparison PNGs under `/tmp/pdf-bakeoff-render` by default):
+3. Round 42 page rendering, quality comparison, and damaged-PDF robustness bake-off (outputs `render_results.json` and comparison PNGs in a fresh `pdf-bakeoff-render-*` temp dir by default):
 
 ```sh
 python3 run_render_bakeoff.py
@@ -64,5 +66,5 @@ python3 run_render_bakeoff.py
 
 ## Recorded results
 
-- `results/round41-extraction.json`: December 2026 sandbox extraction metrics across fixtures 01 through 06.
-- `results/round42-render.json`: December 2026 sandbox render timings, RSS, grayscale quality vs `pdftoppm`, and damaged-PDF outcomes.
+- `results/round41-extraction.json`: December 2026 sandbox extraction metrics across fixtures 01 through 06 (including PDFium cold-start per process).
+- `results/round42-render.json`: December 2026 sandbox render timings, RSS, PDFium cold-start per process, grayscale quality vs `pdftoppm`, and damaged-PDF outcomes.

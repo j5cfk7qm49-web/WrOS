@@ -5,7 +5,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -20,6 +22,31 @@ DEFAULT_FIXTURES = [
     "05-zh-hant-vertical",
     "06-rotated-90",
 ]
+
+
+def prepare_private_out_dir(out_arg: Path | None, prefix: str) -> Path:
+    """Return a private 0700 output directory owned by the current user."""
+    if out_arg is None:
+        return Path(tempfile.mkdtemp(prefix=prefix))
+
+    try:
+        st = os.lstat(out_arg)
+    except FileNotFoundError:
+        os.makedirs(out_arg, mode=0o700, exist_ok=False)
+        os.chmod(out_arg, 0o700)
+        return out_arg
+
+    if stat.S_ISLNK(st.st_mode):
+        raise SystemExit(f"refusing output path {out_arg}: symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise SystemExit(f"refusing output path {out_arg}: not a directory")
+    if st.st_uid != os.getuid():
+        raise SystemExit(f"refusing output path {out_arg}: not owned by current user")
+    if (st.st_mode & 0o077) != 0:
+        raise SystemExit(
+            f"refusing output path {out_arg}: mode {stat.S_IMODE(st.st_mode):04o} is accessible to group/other (require 0700)"
+        )
+    return out_arg
 
 
 def run_rust_render(
@@ -52,8 +79,25 @@ def run_rust_render(
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+def measure_cli(binary: Path, cmd: list[str], runs: int = 5) -> dict:
+    """Measure a CLI command via the minimal pdf-bakeoff launcher to avoid Python/NumPy RSS bleed."""
+    proc = subprocess.run(
+        [str(binary), "measure-cli", str(runs), "--", *cmd],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
 def run_pdftoppm(
-    pdftoppm_bin: str, mode: str, width: int, pdf_path: Path, out_prefix: Path, runs: int = 5
+    binary: Path,
+    pdftoppm_bin: str,
+    mode: str,
+    width: int,
+    pdf_path: Path,
+    out_prefix: Path,
+    runs: int = 5,
 ) -> dict:
     if "rotated" in pdf_path.name:
         scale_args = ["-scale-to", str(width)]
@@ -70,27 +114,8 @@ def run_pdftoppm(
     out_file = Path(str(out_prefix) + ext)
 
     subprocess.run(args + [str(pdf_path), str(out_prefix)], check=True)
+    measured = measure_cli(binary, args + [str(pdf_path)], runs=runs)
 
-    times_us = []
-    peak_rss_kib = 0
-    for _ in range(runs):
-        t0 = time.perf_counter()
-        pid = os.fork()
-        if pid == 0:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, 1)
-            os.dup2(devnull, 2)
-            os.execv(pdftoppm_bin, args + [str(pdf_path)])
-        else:
-            _, status, rusage = os.wait4(pid, 0)
-            elapsed = int((time.perf_counter() - t0) * 1_000_000)
-            if status != 0:
-                raise RuntimeError(f"pdftoppm failed with status {status}")
-            times_us.append(elapsed)
-            if rusage.ru_maxrss > peak_rss_kib:
-                peak_rss_kib = rusage.ru_maxrss
-
-    times_us.sort()
     img = Image.open(out_file)
     w, h = img.size
     pixel_bytes = w * h * bpp
@@ -104,9 +129,33 @@ def run_pdftoppm(
         "stride": w * bpp,
         "buf_bytes": file_bytes,
         "pixel_bytes": pixel_bytes,
-        "median_us": times_us[len(times_us) // 2],
-        "times_us": times_us,
-        "peak_rss_kib": peak_rss_kib,
+        "median_us": measured["median_us"],
+        "times_us": measured["times_us"],
+        "peak_rss_kib": measured["peak_rss_kib"],
+    }
+
+
+def run_pdfium_cold_render(
+    binary: Path, width: int, pdf_path: Path, out_path: Path, runs: int = 5
+) -> dict:
+    """Measure PDFium RGBA cold-start per fresh process (includes process start-up and libpdfium load)."""
+    measured = measure_cli(
+        binary,
+        [str(binary), "render", "pdfium", "rgba", str(width), str(pdf_path), str(out_path), "0"],
+        runs=runs,
+    )
+    return {
+        "engine": "pdfium_cold",
+        "mode": "rgba",
+        "width": width,
+        "height": 0,
+        "bpp": 4,
+        "stride": 0,
+        "buf_bytes": 0,
+        "pixel_bytes": 0,
+        "median_us": measured["median_us"],
+        "times_us": measured["times_us"],
+        "peak_rss_kib": measured["peak_rss_kib"],
     }
 
 
@@ -278,8 +327,8 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("/tmp/pdf-bakeoff-render"),
-        help="Output directory for renders, comparisons, and render_results.json.",
+        default=None,
+        help="Private (0700) output directory; defaults to a fresh mkdtemp directory.",
     )
     parser.add_argument(
         "--pdftoppm",
@@ -289,9 +338,9 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=5, help="Warm runs per engine/fixture.")
     args = parser.parse_args()
 
-    out_dir = args.out
+    out_dir = prepare_private_out_dir(args.out, "pdf-bakeoff-render-")
     comp_dir = out_dir / "comparisons"
-    for d in [out_dir / "pdfium", out_dir / "hayro", out_dir / "pdftoppm", comp_dir]:
+    for d in [out_dir / "pdfium", out_dir / "pdfium_cold", out_dir / "hayro", out_dir / "pdftoppm", comp_dir]:
         d.mkdir(parents=True, exist_ok=True)
 
     render_results = {}
@@ -309,6 +358,16 @@ def main() -> None:
                 args.bin, "pdfium", mode, width, pdf_path, out_path, runs=args.runs
             )
 
+        cold_out = out_dir / "pdfium_cold" / f"{fixture}-{width}-rgba.raw"
+        cold_res = run_pdfium_cold_render(args.bin, width, pdf_path, cold_out, runs=args.runs)
+        if "width" in render_results[key]["pdfium_rgba"]:
+            cold_res["width"] = render_results[key]["pdfium_rgba"]["width"]
+            cold_res["height"] = render_results[key]["pdfium_rgba"]["height"]
+            cold_res["stride"] = render_results[key]["pdfium_rgba"]["stride"]
+            cold_res["buf_bytes"] = render_results[key]["pdfium_rgba"]["buf_bytes"]
+            cold_res["pixel_bytes"] = render_results[key]["pdfium_rgba"]["pixel_bytes"]
+        render_results[key]["pdfium_rgba_cold"] = cold_res
+
         out_path = out_dir / "hayro" / f"{fixture}-{width}-rgba.raw"
         render_results[key]["hayro_rgba"] = run_rust_render(
             args.bin, "hayro", "rgba", width, pdf_path, out_path, runs=args.runs
@@ -317,7 +376,7 @@ def main() -> None:
         for mode in ["gray", "rgb"]:
             out_prefix = out_dir / "pdftoppm" / f"{fixture}-{width}-{mode}"
             render_results[key][f"pdftoppm_{mode}"] = run_pdftoppm(
-                args.pdftoppm, mode, width, pdf_path, out_prefix, runs=args.runs
+                args.bin, args.pdftoppm, mode, width, pdf_path, out_prefix, runs=args.runs
             )
 
     quality = {}
@@ -358,14 +417,14 @@ def main() -> None:
     (out_dir / "render_results.json").write_text(json.dumps(full, indent=2), encoding="utf-8")
 
     print("=== SECTION 1: RENDER ===")
-    print(f"{'Case':<26} {'Engine/Mode':<14} {'WxH':<11} {'Med_ms':>8} {'RSS_MiB':>8} {'PxBytes':>10}")
+    print(f"{'Case':<26} {'Engine/Mode':<16} {'WxH':<11} {'Med_ms':>8} {'RSS_MiB':>8} {'PxBytes':>10}")
     for key, entries in render_results.items():
         for em, r in entries.items():
             if "error" in r:
-                print(f"{key:<26} {em:<14} {r['error']}")
+                print(f"{key:<26} {em:<16} {r['error']}")
             else:
                 print(
-                    f"{key:<26} {em:<14} {r['width']}x{r['height']:<6} "
+                    f"{key:<26} {em:<16} {r['width']}x{r['height']:<6} "
                     f"{r['median_us']/1000:>8.2f} {r['peak_rss_kib']/1024:>8.1f} {r['pixel_bytes']:>10}"
                 )
 
@@ -389,6 +448,7 @@ def main() -> None:
                 f"{case:<22} {eng:<10} {info['outcome']:<34} "
                 f"rc={info['returncode']} ({info['elapsed_ms']}ms) {info['stderr'][:80]}"
             )
+    print(f"\nOutput directory: {out_dir}")
 
 
 if __name__ == "__main__":

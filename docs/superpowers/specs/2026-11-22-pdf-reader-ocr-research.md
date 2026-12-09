@@ -52,7 +52,9 @@ Use LaTeX papers, Word PDFs, JBIG2 and CCITT scans, Chinese CID-font PDFs, and h
 
 ## Sandbox evidence (December 2026)
 
-Measured on December 8 and 9, 2026 in a 2-vCPU, 7 GiB RAM x86_64 Linux sandbox, not on the HP Stream. All timings are medians of 5 warm runs after 1 warmup in a fresh process per case (peak RSS from `VmHWM` or `wait4`). Versions: WrOS pinned `nixpkgs` (`dd3cfcaf`) `pkgs.pdfium` `8110` (`158.0.8110.1`), `pdfium-render 0.9.7`, `hayro 0.10.0`, `pdf_oxide 0.3.78`, Poppler `26.11.0`, and pinned Rust `1.100.1`. Fixtures and ground truth live in [pdf-fixtures/](pdf-fixtures/README.md); the standalone benchmark harness and recorded JSON results live in [tools/pdf-bakeoff/](../../../tools/pdf-bakeoff/README.md).
+Measured on December 8 and 9, 2026 in a 2-vCPU, 7 GiB RAM x86_64 Linux sandbox, not on the HP Stream. Library timings are medians of 5 warm in-process runs after 1 warmup in a fresh process per case (`VmHWM`); CLI and cold-start rows are medians of 5 fresh processes measured through `pdf-bakeoff measure-cli` (`wait4`). Versions: WrOS pinned `nixpkgs` (`dd3cfcaf`) `pkgs.pdfium` `8110` (`158.0.8110.1`), `pdfium-render 0.9.7`, `hayro 0.10.0`, `pdf_oxide 0.3.78`, Poppler `26.11.0`, and pinned Rust `1.100.1`. Fixtures and ground truth live in [pdf-fixtures/](pdf-fixtures/README.md); the standalone benchmark harness and recorded JSON results live in [tools/pdf-bakeoff/](../../../tools/pdf-bakeoff/README.md).
+
+Following review of the harness, four measurement fixes updated the numbers below: dropping the warmup raster before the timed render loop lowered PDFium and `hayro` peak RSS by one page (~4–10 MiB at 1366 px and ~40 MiB at 2732 px), making `hayro`'s custom text device vertical-aware lowered its fixture 05 `CER_norm` from `0.9206` to `0.0000`, measuring Poppler through `pdf-bakeoff measure-cli` removed the Python driver from `wait4` (~1 MiB lower Poppler RSS), and PDFium cold-start per process was added alongside the labeled Poppler CLI rows. None of these changes alter the recommendation or implementation rules.
 
 ### Packaging (row 2)
 
@@ -67,15 +69,16 @@ Measured on December 8 and 9, 2026 in a 2-vCPU, 7 GiB RAM x86_64 Linux sandbox, 
 
 Character error rate (`CER_norm`) is Levenshtein distance over ground-truth length after collapsing whitespace runs. PDFium soft-hyphen `U+0002` markers were counted raw against it.
 
-| Engine | 01 LaTeX 1-col | 02 LaTeX 2-col | 03 LibreOffice | 04 ZH-Hans CID | 05 ZH-Hant Vert | 06 Rotated 90 | Char boxes | Warm median / RSS |
+| Engine | 01 LaTeX 1-col | 02 LaTeX 2-col | 03 LibreOffice | 04 ZH-Hans CID | 05 ZH-Hant Vert | 06 Rotated 90 | Char boxes | Median / RSS |
 |---|---|---|---|---|---|---|---|---|
-| PDFium (`text.chars()`) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `0.52–2.38 ms` / `15.8–17.0 MiB` |
-| PDFium (`text.all()`) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0159` | `0.1187` | Yes | `0.52–2.34 ms` / `16.1–16.7 MiB` |
-| `pdf_oxide` | `0.0039` | `0.0000` | `0.0000` | `0.0308` | `0.0317` | `0.7156` | Yes (`extract_chars`) | `0.47–1.98 ms` / `10.5–11.6 MiB` |
-| `hayro` (custom device) | `0.0977` | `0.0998` | `0.1585` | `0.6538` | `0.9206` | `0.0750` | Low-level glyph affine | `0.16–1.25 ms` / `8.0–8.6 MiB` |
-| `pdftotext` (Poppler) | `0.0078` | `0.0490` | `0.0000` | `0.0077` | `1.6190` | `0.0000` | CLI `-bbox` only | `7.26–10.43 ms` / `18.1–18.3 MiB` |
+| PDFium (`text.chars()`, warm) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `0.63–2.48 ms` / `15.5–16.1 MiB` |
+| PDFium (`text.chars()`, cold process) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0000` | `0.0000` | Yes (`loose_bounds`) | `7.30–9.78 ms` / `16.0–17.0 MiB` (includes start-up) |
+| PDFium (`text.all()`, warm) | `0.0078` | `0.0019` | `0.0000` | `0.0077` | `0.0159` | `0.1187` | Yes | `0.64–2.38 ms` / `15.4–16.1 MiB` |
+| `pdf_oxide` (warm) | `0.0039` | `0.0000` | `0.0000` | `0.0308` | `0.0317` | `0.7156` | Yes (`extract_chars`) | `0.40–1.95 ms` / `10.4–11.9 MiB` |
+| `hayro` (custom device, warm) | `0.0977` | `0.0998` | `0.1585` | `0.6538` | `0.0000` | `0.0750` | Low-level glyph affine | `0.16–1.31 ms` / `8.3–8.9 MiB` |
+| `pdftotext` (Poppler CLI, includes start-up) | `0.0078` | `0.0490` | `0.0000` | `0.0077` | `1.6190` | `0.0000` | CLI `-bbox` only | `8.74–11.68 ms` / `16.8–17.2 MiB` |
 
-PDFium with `text.chars()` was the only engine to handle all six fixtures cleanly: ligatures (`fi`, `fl`, `ffi`) expanded to letters, accents stayed intact, two columns stayed separated, vertical Traditional Chinese kept top-to-bottom right-to-left order, and the 90-degree rotated page extracted without loss. `pdf_oxide` scrambled the rotated page (`0.7156` CER) and dropped spaces at CJK/Latin transitions. `pdftotext` merged the two column headings and read vertical Chinese horizontally across columns.
+PDFium with `text.chars()` was the only engine to handle all six fixtures cleanly: ligatures (`fi`, `fl`, `ffi`) expanded to letters, accents stayed intact, two columns stayed separated, vertical Traditional Chinese kept top-to-bottom right-to-left order, and the 90-degree rotated page extracted without loss. Even in a fresh process per page (including `libpdfium.so` load), PDFium `text.chars()` (`7.30–9.78 ms`) matched or beat `pdftotext` (`8.74–11.68 ms`). `pdf_oxide` scrambled the rotated page (`0.7156` CER) and dropped spaces at CJK/Latin transitions. `pdftotext` merged the two column headings and read vertical Chinese horizontally across columns.
 
 ### Rendering and robustness
 
@@ -83,12 +86,13 @@ Page 1 rendered at fit-width `1366 px` across all six fixtures and at `2732 px` 
 
 | Engine / mode | 1366 px median | 1366 px peak RSS | 2732 px (01) | Quality vs `pdftoppm -gray` | Damaged PDFs (3 cases) |
 |---|---|---|---|---|---|
-| PDFium RGBA (`BGRA` reversed) | `5.49–14.24 ms` (`5.5–6.8 ms` CJK) | `30.2–46.1 MiB` | `56.96 ms` / `136.8 MiB` | MAD `0.597–0.934`, `0.485–0.848%` > 32 | Clean error / recovered / blank white; 0 crashes |
-| PDFium native gray (`Gray`) | `2.05–5.91 ms` (broken) | `19.1–25.8 MiB` | `SIGTRAP` crash (signal 5) | Blank text (draws vector rules only) | Not usable |
-| `hayro` RGBA (only mode) | `6.43–14.51 ms` (`10.7–13.7 ms` CJK) | `23.5–39.6 MiB` | `61.64 ms` / `130.8 MiB` | MAD `0.320–0.704`, `0.353–0.688%` > 32 | Clean error / recovered / blank white; 0 crashes |
-| `pdftoppm` gray (reference) | `18.09–23.69 ms` | `20.4–23.2 MiB` | `39.23 ms` / `38.4 MiB` | Reference (`1366x1932`, `1366x966`) | Clean error / recovered / blank white; 0 crashes |
+| PDFium RGBA (`BGRA` reversed, warm) | `5.77–13.04 ms` (`5.8–12.3 ms` CJK) | `25.9–36.6 MiB` | `53.16 ms` / `96.9 MiB` | MAD `0.597–0.934`, `0.485–0.848%` > 32 | Clean error / recovered / blank white; 0 crashes |
+| PDFium RGBA (cold process, includes start-up) | `18.86–33.66 ms` | `25.9–36.6 MiB` | `92.83 ms` / `96.9 MiB` | Same raster as warm PDFium RGBA | Same as above |
+| PDFium native gray (`Gray`, warm) | `2.09–5.73 ms` (broken) | `18.3–23.7 MiB` | `SIGTRAP` crash (signal 5) | Blank text (draws vector rules only) | Not usable |
+| `hayro` RGBA (only mode, warm) | `6.04–12.97 ms` (`10.8–11.8 ms` CJK) | `19.4–30.6 MiB` | `51.46 ms` / `91.5 MiB` | MAD `0.320–0.704`, `0.353–0.688%` > 32 | Clean error / recovered / blank white; 0 crashes |
+| `pdftoppm` gray (CLI, includes start-up, ref) | `13.77–19.83 ms` | `19.5–22.2 MiB` | `35.23 ms` / `37.4 MiB` | Reference (`1366x1932`, `1366x966`) | Clean error / recovered / blank white; 0 crashes |
 
-Side-by-side visual checks on fixtures 01, 04, 05 and 06 showed crisp Latin, CJK, vertical Traditional Chinese and rotated text in both PDFium RGBA and `hayro` RGBA, with sub-1% edge-hinting differences from `pdftoppm`. Neither engine saves enough RAM (`~6–7 MiB` apart at both 1x and 2x zoom) to justify splitting extraction and rendering across two engines.
+Side-by-side visual checks on fixtures 01, 04, 05 and 06 showed crisp Latin, CJK, vertical Traditional Chinese and rotated text in both PDFium RGBA and `hayro` RGBA, with sub-1% edge-hinting differences from `pdftoppm`. Neither engine saves enough RAM (`~5–6 MiB` apart at both 1x and 2x zoom) to justify splitting extraction and rendering across two engines.
 
 ### Implementation rules for rc37
 
@@ -96,7 +100,7 @@ Side-by-side visual checks on fixtures 01, 04, 05 and 06 showed crisp Latin, CJK
 2. Extract text via `page.text()?.chars()`, never `page.text()?.all()`. In `0.9.7`, `.all()` passes rotated `page_size()` to `FPDFText_GetBoundedText` in unrotated coordinates and clips rotated pages. Avoid mixing raw `FPDFText_GetText` with per-character logic, because `FPDFText_GetText` emits `U+FFFE` at line-break hyphens where `text.chars()` (`FPDFText_GetUnicode`) emits `U+0002`.
 3. Do not unconditionally strip `U+0002` (STX). On `07-hard-hyphen-break.pdf`, PDFium emits the same `U+0002` (with `is_hyphen() == true`, `is_generated() == false`, a hyphen glyph box at the right margin, and no line break) for both soft-hyphenated words (`interna-` / `tionalization`) and real hyphenated compounds broken at a line end (`well-` / `known`); only mid-line hyphens (`self-contained`, `read-only`) remain `U+002D` with `is_hyphen() == false`. Stripping `U+0002` turns `well-known` into `wellknown`. Keep the marker (or `is_hyphen()` flag), its glyph box, and the line-break boundary in the canonical text layer so rc37 can decide how search, copy, and reflow treat line-break hyphens.
 4. Never use `PdfBitmapFormat::Gray` on `pdfium-8110`. Render into `PdfBitmapFormat::BGRA` (with `set_reverse_byte_order(true)` for RGBA and optional `use_grayscale_rendering(true)`), then downsample to 1-byte grayscale in Rust if storing a compact cache.
-5. Tile or viewport-clip at 2x+ zoom. Full-page `2732x3864` RGBA peaks near `137 MiB` RSS; rendering only the visible `1366x768` viewport tile keeps zoom memory low on the HP Stream.
+5. Tile or viewport-clip at 2x+ zoom. Full-page `2732x3864` RGBA peaks near `97 MiB` RSS; rendering only the visible `1366x768` viewport tile keeps zoom memory low on the HP Stream.
 
 ### Still open for the HP Stream
 

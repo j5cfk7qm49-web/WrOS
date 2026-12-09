@@ -13,6 +13,7 @@ use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -91,11 +92,14 @@ impl<'a> Device<'a> for HayroTextDevice {
             if let Some(prev) = self.last_pos {
                 let dy = (origin.y - prev.y).abs();
                 let dx = origin.x - prev.x;
-                if dy > font_size * 0.6 {
+                let same_vertical_col =
+                    dx.abs() <= font_size * 0.35 && dy > font_size * 0.6 && dy <= font_size * 1.8;
+                if dy > font_size * 0.6 && !same_vertical_col {
                     if !self.out.ends_with('\n') && !self.out.is_empty() {
                         self.out.push('\n');
                     }
-                } else if dx > font_size * 0.85
+                } else if dy <= font_size * 0.6
+                    && dx > font_size * 0.85
                     && !self.out.ends_with(' ')
                     && !self.out.ends_with('\n')
                 {
@@ -350,11 +354,17 @@ fn cmd_probe_hyphens(pdf_path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     let text = page.text()?;
     let chars = text.chars();
 
-    println!("=== text.chars() (FPDFText_GetUnicode), len={} ===", chars.len());
+    println!(
+        "=== text.chars() (FPDFText_GetUnicode), len={} ===",
+        chars.len()
+    );
     for i in 0..chars.len() {
         if let Ok(ch) = chars.get(i) {
             let u = ch.unicode_char();
-            if matches!(u, Some('\u{0002}') | Some('\u{FFFE}') | Some('\u{00AD}') | Some('-')) {
+            if matches!(
+                u,
+                Some('\u{0002}') | Some('\u{FFFE}') | Some('\u{00AD}') | Some('-')
+            ) {
                 let prev = if i > 0 {
                     chars.get(i - 1).ok().and_then(|c| c.unicode_char())
                 } else {
@@ -402,9 +412,7 @@ fn cmd_probe_hyphens(pdf_path: &Path) -> Result<(), Box<dyn std::error::Error>> 
             &[]
         };
         let via_get_text = String::from_utf16_lossy(slice);
-        println!(
-            "=== raw FPDFText_GetText (count={count}, written={written}) ==="
-        );
+        println!("=== raw FPDFText_GetText (count={count}, written={written}) ===");
         for (i, c) in via_get_text.chars().enumerate() {
             if matches!(c, '\u{0002}' | '\u{FFFE}' | '\u{00AD}' | '-') {
                 println!("  i={i} U+{:04X}", c as u32);
@@ -499,8 +507,19 @@ fn cmd_render(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let first = run_once()?;
-    write_render_output(out_path, &first)?;
+    let (width, height, bpp, stride, buf_bytes, pixel_bytes) = {
+        let first = run_once()?;
+        write_render_output(out_path, &first)?;
+        let pixel_bytes = (first.width as usize) * (first.height as usize) * (first.bpp as usize);
+        (
+            first.width,
+            first.height,
+            first.bpp,
+            first.stride,
+            first.raw_bytes.len(),
+            pixel_bytes,
+        )
+    };
 
     let mut times_us = Vec::with_capacity(runs);
     for _ in 0..runs {
@@ -515,17 +534,16 @@ fn cmd_render(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         times_us[times_us.len() / 2]
     };
     let peak_rss_kib = read_vm_hwm_kib().unwrap_or(0);
-    let pixel_bytes = (first.width as usize) * (first.height as usize) * (first.bpp as usize);
 
     println!(
         "{{\"engine\":\"{}\",\"mode\":\"{}\",\"width\":{},\"height\":{},\"bpp\":{},\"stride\":{},\"buf_bytes\":{},\"pixel_bytes\":{},\"median_us\":{},\"times_us\":{:?},\"peak_rss_kib\":{}}}",
         engine,
         mode,
-        first.width,
-        first.height,
-        first.bpp,
-        first.stride,
-        first.raw_bytes.len(),
+        width,
+        height,
+        bpp,
+        stride,
+        buf_bytes,
         pixel_bytes,
         median_us,
         times_us,
@@ -534,10 +552,67 @@ fn cmd_render(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn cmd_measure_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.len() < 3 || args[1] != "--" {
+        return Err("usage: pdf-bakeoff measure-cli <runs> -- <program> [args...]".into());
+    }
+    let runs: usize = args[0].parse()?;
+    let program = &args[2];
+    let prog_args = &args[3..];
+
+    let mut times_us = Vec::with_capacity(runs);
+    let mut peak_rss_kib: u64 = 0;
+
+    for _ in 0..runs {
+        let t0 = Instant::now();
+        let child = Command::new(program)
+            .args(prog_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pid = child.id() as libc::pid_t;
+        let mut status: libc::c_int = 0;
+        let mut rusage: libc::rusage = unsafe { std::mem::zeroed() };
+        loop {
+            let rc = unsafe { libc::wait4(pid, &mut status, 0, &mut rusage) };
+            if rc == -1 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err.into());
+            }
+            break;
+        }
+        let elapsed = t0.elapsed().as_micros() as u64;
+        if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+            return Err(format!("child '{program}' failed with wait status {status}").into());
+        }
+        times_us.push(elapsed);
+        if rusage.ru_maxrss > 0 {
+            peak_rss_kib = peak_rss_kib.max(rusage.ru_maxrss as u64);
+        }
+    }
+
+    times_us.sort_unstable();
+    let median_us = if times_us.is_empty() {
+        0
+    } else {
+        times_us[times_us.len() / 2]
+    };
+
+    println!(
+        "{{\"median_us\":{},\"times_us\":{:?},\"peak_rss_kib\":{}}}",
+        median_us, times_us, peak_rss_kib
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     let Some(cmd) = args.get(1).map(|s| s.as_str()) else {
-        eprintln!("usage: pdf-bakeoff <smoke|extract|render|probe-hyphens> ...");
+        eprintln!("usage: pdf-bakeoff <smoke|extract|render|probe-hyphens|measure-cli> ...");
         std::process::exit(2);
     };
     match cmd {
@@ -553,6 +628,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "extract" => cmd_extract(&args[2..]),
         "render" => cmd_render(&args[2..]),
+        "measure-cli" => cmd_measure_cli(&args[2..]),
         other => Err(format!("unknown subcommand: {other}").into()),
     }
 }

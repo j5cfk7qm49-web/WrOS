@@ -5,8 +5,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
-import time
+import tempfile
 from pathlib import Path
 
 DEFAULT_FIXTURES = [
@@ -19,6 +20,31 @@ DEFAULT_FIXTURES = [
 ]
 
 ENGINES = ["pdfium", "pdfium_chars", "hayro", "pdf_oxide", "pdftotext"]
+
+
+def prepare_private_out_dir(out_arg: Path | None, prefix: str) -> Path:
+    """Return a private 0700 output directory owned by the current user."""
+    if out_arg is None:
+        return Path(tempfile.mkdtemp(prefix=prefix))
+
+    try:
+        st = os.lstat(out_arg)
+    except FileNotFoundError:
+        os.makedirs(out_arg, mode=0o700, exist_ok=False)
+        os.chmod(out_arg, 0o700)
+        return out_arg
+
+    if stat.S_ISLNK(st.st_mode):
+        raise SystemExit(f"refusing output path {out_arg}: symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise SystemExit(f"refusing output path {out_arg}: not a directory")
+    if st.st_uid != os.getuid():
+        raise SystemExit(f"refusing output path {out_arg}: not owned by current user")
+    if (st.st_mode & 0o077) != 0:
+        raise SystemExit(
+            f"refusing output path {out_arg}: mode {stat.S_IMODE(st.st_mode):04o} is accessible to group/other (require 0700)"
+        )
+    return out_arg
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -51,40 +77,46 @@ def run_rust_engine(binary: Path, engine: str, pdf_path: Path, out_txt: Path, ru
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def run_pdftotext(pdftotext_bin: str, pdf_path: Path, out_txt: Path, runs: int = 5) -> dict:
+def measure_cli(binary: Path, cmd: list[str], runs: int = 5) -> dict:
+    """Measure a CLI command via the minimal pdf-bakeoff launcher to avoid Python RSS bleed."""
+    proc = subprocess.run(
+        [str(binary), "measure-cli", str(runs), "--", *cmd],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def run_pdftotext(
+    binary: Path, pdftotext_bin: str, pdf_path: Path, out_txt: Path, runs: int = 5
+) -> dict:
     subprocess.run([pdftotext_bin, str(pdf_path), str(out_txt)], check=True)
-    times_us = []
-    peak_rss_kib = 0
-    for _ in range(runs):
-        t0 = time.perf_counter()
-        p = subprocess.Popen(
-            [pdftotext_bin, str(pdf_path), "-"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        p.communicate()
-        times_us.append(int((time.perf_counter() - t0) * 1_000_000))
-    for _ in range(3):
-        pid = os.fork()
-        if pid == 0:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, 1)
-            os.dup2(devnull, 2)
-            os.execv(pdftotext_bin, [pdftotext_bin, str(pdf_path), "-"])
-        else:
-            _, _status, rusage = os.wait4(pid, 0)
-            if rusage.ru_maxrss > peak_rss_kib:
-                peak_rss_kib = rusage.ru_maxrss
-    times_us.sort()
+    measured = measure_cli(binary, [pdftotext_bin, str(pdf_path), "-"], runs=runs)
     text = out_txt.read_text(encoding="utf-8", errors="replace")
     return {
         "engine": "pdftotext",
-        "median_us": times_us[len(times_us) // 2],
-        "times_us": times_us,
-        "peak_rss_kib": peak_rss_kib,
+        "median_us": measured["median_us"],
+        "times_us": measured["times_us"],
+        "peak_rss_kib": measured["peak_rss_kib"],
         "char_count": len(text),
         "box_count": 0,
         "sample_box": "CLI only (use -bbox / -bbox-layout for word/line boxes)",
+    }
+
+
+def run_pdfium_cold(binary: Path, pdf_path: Path, out_txt: Path, runs: int = 5) -> dict:
+    """Measure PDFium text.chars() cold-start per fresh process (includes process start-up and libpdfium load)."""
+    measured = measure_cli(
+        binary,
+        [str(binary), "extract", "pdfium_chars", str(pdf_path), str(out_txt), "0"],
+        runs=runs,
+    )
+    return {
+        "engine": "pdfium_chars_cold",
+        "median_us": measured["median_us"],
+        "times_us": measured["times_us"],
+        "peak_rss_kib": measured["peak_rss_kib"],
     }
 
 
@@ -156,8 +188,8 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("/tmp/pdf-bakeoff-extract"),
-        help="Output directory for extracted text and results.json.",
+        default=None,
+        help="Private (0700) output directory; defaults to a fresh mkdtemp directory.",
     )
     parser.add_argument(
         "--pdftotext",
@@ -173,19 +205,19 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    args.out.mkdir(parents=True, exist_ok=True)
+    out_dir = prepare_private_out_dir(args.out, "pdf-bakeoff-extract-")
     results = {}
     for engine in ENGINES:
-        (args.out / engine).mkdir(parents=True, exist_ok=True)
+        (out_dir / engine).mkdir(parents=True, exist_ok=True)
         results[engine] = {}
         for fixture in args.only:
             pdf_path = args.fixtures / f"{fixture}.pdf"
             gt_path = args.fixtures / f"{fixture}.txt"
-            out_txt = args.out / engine / f"{fixture}.txt"
+            out_txt = out_dir / engine / f"{fixture}.txt"
             gt = gt_path.read_text(encoding="utf-8")
 
             if engine == "pdftotext":
-                res = run_pdftotext(args.pdftotext, pdf_path, out_txt, runs=args.runs)
+                res = run_pdftotext(args.bin, args.pdftotext, pdf_path, out_txt, runs=args.runs)
             else:
                 res = run_rust_engine(args.bin, engine, pdf_path, out_txt, runs=args.runs)
 
@@ -193,12 +225,21 @@ def main() -> None:
             res["metrics"] = analyze_fixture(fixture, extracted, gt)
             results[engine][fixture] = res
 
-    (args.out / "results.json").write_text(
+    (out_dir / "pdfium_chars_cold").mkdir(parents=True, exist_ok=True)
+    results["pdfium_chars_cold"] = {}
+    for fixture in args.only:
+        pdf_path = args.fixtures / f"{fixture}.pdf"
+        out_txt = out_dir / "pdfium_chars_cold" / f"{fixture}.txt"
+        results["pdfium_chars_cold"][fixture] = run_pdfium_cold(
+            args.bin, pdf_path, out_txt, runs=args.runs
+        )
+
+    (out_dir / "results.json").write_text(
         json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
     print(
-        f"{'Engine':<12} {'Fixture':<22} {'CER_norm':>8} {'CER_raw':>8} "
+        f"{'Engine':<18} {'Fixture':<22} {'CER_norm':>8} {'CER_raw':>8} "
         f"{'Med_ms':>8} {'RSS_MiB':>8} {'Boxes':>6}"
     )
     for engine in ENGINES:
@@ -206,9 +247,16 @@ def main() -> None:
             r = results[engine][fixture]
             m = r["metrics"]
             print(
-                f"{engine:<12} {fixture:<22} {m['cer_norm']:>8.4f} {m['cer_raw']:>8.4f} "
+                f"{engine:<18} {fixture:<22} {m['cer_norm']:>8.4f} {m['cer_raw']:>8.4f} "
                 f"{r['median_us']/1000:>8.2f} {r['peak_rss_kib']/1024:>8.1f} {r['box_count']:>6}"
             )
+    for fixture in args.only:
+        r = results["pdfium_chars_cold"][fixture]
+        print(
+            f"{'pdfium_chars_cold':<18} {fixture:<22} {'-':>8} {'-':>8} "
+            f"{r['median_us']/1000:>8.2f} {r['peak_rss_kib']/1024:>8.1f} {'-':>6}"
+        )
+    print(f"Output directory: {out_dir}")
 
 
 if __name__ == "__main__":

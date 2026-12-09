@@ -1109,6 +1109,7 @@ dependencies = [
  "hayro",
  "hayro-interpret",
  "hayro-syntax",
+ "libc",
  "pdf_oxide",
  "pdfium-render",
 ]
