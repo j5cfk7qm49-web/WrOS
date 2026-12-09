@@ -489,7 +489,9 @@ impl PagedBrain {
     }
 
     fn plan_epub_moves(&self, current: &Edition, updated: &Edition) -> Result<EpubPaths> {
-        if current.title() == updated.title() && filing_details(current) == filing_details(updated)
+        if !current.bibliography.contains_key(EPUB_FILING_FIELD)
+            || (current.title() == updated.title()
+                && filing_details(current) == filing_details(updated))
         {
             return Ok(EpubPaths {
                 version: None,
@@ -1595,5 +1597,617 @@ mod tests {
                 .unwrap(),
         );
         assert!(brain.epub_attachments(key).unwrap()[0].filed_path.is_some());
+    }
+
+    fn readable_epubs(library: &Path) -> Vec<PathBuf> {
+        let books = library.join("Books");
+        if !books.exists() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for author in fs::read_dir(&books).unwrap() {
+            let author = author.unwrap();
+            if !author.file_type().unwrap().is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(author.path()).unwrap() {
+                let entry = entry.unwrap();
+                if entry.path().extension() == Some(OsStr::new("epub")) {
+                    out.push(entry.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn sha256_hex(path: &Path) -> String {
+        format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
+    }
+
+    fn has_staged_entry(library: &Path) -> bool {
+        fs::read_dir(library).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".wros-epub-staged")
+        })
+    }
+
+    #[test]
+    fn correction_noop_and_case_only_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("Along the Estuary", "Rao")),
+                    &stage(&library, &source),
+                    false,
+                )
+                .unwrap(),
+        );
+        let original_path = library.join("Books/Rao_Mira/Along_the_Estuary.epub");
+        let backed = library.join(backup_path(&media.sha256));
+        let orig_ino = fs::metadata(&original_path).unwrap().ino();
+        assert_eq!(orig_ino, fs::metadata(&backed).unwrap().ino());
+
+        // 1a. Exact no-op correction: empty preview, no move, same inode & hash.
+        let current = brain.edition(key).unwrap().unwrap();
+        let noop_preview = brain.preview_epub_edition(key, &current).unwrap();
+        assert_eq!(noop_preview.proposed().count(), 0);
+        brain
+            .confirm_epub_edition(key, current.clone(), noop_preview)
+            .unwrap();
+        assert_eq!(fs::metadata(&original_path).unwrap().ino(), orig_ino);
+        assert!(!library.join(INTENT).exists());
+
+        // 1b. Change that cleans to the exact same path: empty preview, metadata saved without moving.
+        let mut same_clean = current.clone();
+        same_clean
+            .bibliography
+            .insert("title".into(), json!("Along  the  Estuary!"));
+        let clean_preview = brain.preview_epub_edition(key, &same_clean).unwrap();
+        assert_eq!(clean_preview.proposed().count(), 0);
+        brain
+            .confirm_epub_edition(key, same_clean, clean_preview)
+            .unwrap();
+        assert_eq!(
+            brain.edition(key).unwrap().unwrap().title(),
+            "Along  the  Estuary!"
+        );
+        assert_eq!(fs::metadata(&original_path).unwrap().ino(), orig_ino);
+        assert_eq!(readable_epubs(&library), vec![original_path.clone()]);
+
+        // 1c. Title case-only change: proposes and performs case-only rename on case-sensitive FS.
+        let mut upper_title = brain.edition(key).unwrap().unwrap();
+        upper_title
+            .bibliography
+            .insert("title".into(), json!("Along The Estuary"));
+        let case_preview = brain.preview_epub_edition(key, &upper_title).unwrap();
+        assert_eq!(
+            case_preview.proposed().collect::<Vec<_>>(),
+            ["Books/Rao_Mira/Along_The_Estuary.epub"]
+        );
+        brain
+            .confirm_epub_edition(key, upper_title, case_preview)
+            .unwrap();
+        let renamed_path = library.join("Books/Rao_Mira/Along_The_Estuary.epub");
+        assert!(!original_path.exists());
+        assert!(renamed_path.is_file());
+        assert_eq!(fs::metadata(&renamed_path).unwrap().ino(), orig_ino);
+        assert_eq!(fs::metadata(&backed).unwrap().ino(), orig_ino);
+        assert_eq!(sha256_hex(&renamed_path), media.sha256);
+        assert_eq!(readable_epubs(&library), vec![renamed_path.clone()]);
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+
+        // 1d. Author case-only change reuses the equivalent existing author folder (no move).
+        let mut upper_author = brain.edition(key).unwrap().unwrap();
+        upper_author
+            .bibliography
+            .insert("author".into(), json!([{"family": "RAO", "given": "Mira"}]));
+        let author_case_preview = brain.preview_epub_edition(key, &upper_author).unwrap();
+        assert_eq!(author_case_preview.proposed().count(), 0);
+        brain
+            .confirm_epub_edition(key, upper_author, author_case_preview)
+            .unwrap();
+        assert_eq!(fs::metadata(&renamed_path).unwrap().ino(), orig_ino);
+        assert_eq!(readable_epubs(&library), vec![renamed_path]);
+    }
+
+    #[test]
+    fn correction_moves_across_author_folders_and_preserves_siblings() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let first_src = fixture(temp.path());
+        let second_src = second_fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let (key1, media1) = saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("First Tide", "Rao")),
+                    &stage(&library, &first_src),
+                    false,
+                )
+                .unwrap(),
+        );
+        let (key2, media2) = saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("Second Surf", "Rao")),
+                    &stage(&library, &second_src),
+                    false,
+                )
+                .unwrap(),
+        );
+        let first_old = library.join("Books/Rao_Mira/First_Tide.epub");
+        let second_path = library.join("Books/Rao_Mira/Second_Surf.epub");
+        let ino1 = fs::metadata(&first_old).unwrap().ino();
+        let ino2 = fs::metadata(&second_path).unwrap().ino();
+
+        let mut moved = brain.edition(key1).unwrap().unwrap();
+        moved
+            .bibliography
+            .insert("author".into(), json!([{"family": "Lee", "given": "Mira"}]));
+        let preview = brain.preview_epub_edition(key1, &moved).unwrap();
+        assert_eq!(
+            preview.proposed().collect::<Vec<_>>(),
+            ["Books/Lee_Mira/First_Tide.epub"]
+        );
+        brain.confirm_epub_edition(key1, moved, preview).unwrap();
+
+        let first_new = library.join("Books/Lee_Mira/First_Tide.epub");
+        assert!(!first_old.exists());
+        assert!(first_new.is_file());
+        assert_eq!(fs::metadata(&first_new).unwrap().ino(), ino1);
+        assert_eq!(
+            fs::metadata(library.join(backup_path(&media1.sha256)))
+                .unwrap()
+                .ino(),
+            ino1
+        );
+        assert!(brain.open_epub(key1, &media1.sha256).is_ok());
+
+        // Old author folder and sibling book remain intact.
+        assert!(library.join("Books/Rao_Mira").is_dir());
+        assert!(second_path.is_file());
+        assert_eq!(fs::metadata(&second_path).unwrap().ino(), ino2);
+        assert!(brain.open_epub(key2, &media2.sha256).is_ok());
+    }
+
+    #[test]
+    fn shared_file_correction_follows_first_filing_edition_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let staged = stage(&library, &source);
+        let (first_key, media) = saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("First Filing", "Rao")),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        let second_key = brain
+            .create_work(Place::default(), edition("Second Edition", "Ng"))
+            .unwrap();
+        saved(
+            brain
+                .import_epub(EpubDestination::Existing(second_key), &staged, true)
+                .unwrap(),
+        );
+
+        let initial = library.join("Books/Rao_Mira/First_Filing.epub");
+        let orig_ino = fs::metadata(&initial).unwrap().ino();
+
+        // Correcting the non-filing edition changes only its own credits, never the shared path.
+        let mut second_edit = brain.edition(second_key).unwrap().unwrap();
+        second_edit
+            .bibliography
+            .insert("title".into(), json!("Second Revised"));
+        second_edit.bibliography.insert(
+            "author".into(),
+            json!([{"family": "Patel", "given": "Mira"}]),
+        );
+        let second_preview = brain
+            .preview_epub_edition(second_key, &second_edit)
+            .unwrap();
+        assert_eq!(second_preview.proposed().count(), 0);
+        brain
+            .confirm_epub_edition(second_key, second_edit, second_preview)
+            .unwrap();
+        assert_eq!(
+            brain.edition(second_key).unwrap().unwrap().title(),
+            "Second Revised"
+        );
+        assert_eq!(
+            brain.edition(first_key).unwrap().unwrap().title(),
+            "First Filing"
+        );
+        assert!(initial.is_file());
+        assert!(!library.join("Books/Patel_Mira").exists());
+        assert_eq!(
+            brain.epub_attachments(second_key).unwrap()[0]
+                .filed_path
+                .as_deref(),
+            Some("Books/Rao_Mira/First_Filing.epub")
+        );
+
+        // Correcting the first filing edition moves the shared file for both editions.
+        let mut first_edit = brain.edition(first_key).unwrap().unwrap();
+        first_edit
+            .bibliography
+            .insert("title".into(), json!("First Renamed"));
+        first_edit
+            .bibliography
+            .insert("author".into(), json!([{"family": "Lee", "given": "Mira"}]));
+        let first_preview = brain.preview_epub_edition(first_key, &first_edit).unwrap();
+        assert_eq!(
+            first_preview.proposed().collect::<Vec<_>>(),
+            ["Books/Lee_Mira/First_Renamed.epub"]
+        );
+        brain
+            .confirm_epub_edition(first_key, first_edit, first_preview)
+            .unwrap();
+        let moved = library.join("Books/Lee_Mira/First_Renamed.epub");
+        assert!(!initial.exists());
+        assert_eq!(fs::metadata(&moved).unwrap().ino(), orig_ino);
+        assert_eq!(
+            brain.epub_attachments(first_key).unwrap()[0]
+                .filed_path
+                .as_deref(),
+            Some("Books/Lee_Mira/First_Renamed.epub")
+        );
+        assert_eq!(
+            brain.epub_attachments(second_key).unwrap()[0]
+                .filed_path
+                .as_deref(),
+            Some("Books/Lee_Mira/First_Renamed.epub")
+        );
+        assert_eq!(
+            brain.edition(second_key).unwrap().unwrap().title(),
+            "Second Revised"
+        );
+        assert!(brain.open_epub(first_key, &media.sha256).is_ok());
+        assert!(brain.open_epub(second_key, &media.sha256).is_ok());
+    }
+
+    #[test]
+    fn correction_respects_occupied_targets_without_touching_occupants() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let first_src = fixture(temp.path());
+        let second_src = second_fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let (key1, media1) = saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("Alpha", "Rao")),
+                    &stage(&library, &first_src),
+                    false,
+                )
+                .unwrap(),
+        );
+        let (key2, media2) = saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("BookTarget", "Rao")),
+                    &stage(&library, &second_src),
+                    false,
+                )
+                .unwrap(),
+        );
+        let rao = library.join("Books/Rao_Mira");
+        let book2_path = rao.join("BookTarget.epub");
+        let book2_ino = fs::metadata(&book2_path).unwrap().ino();
+
+        // (a) Occupied by another filed book -> collision-safe name; occupant untouched.
+        let mut to_book = brain.edition(key1).unwrap().unwrap();
+        to_book
+            .bibliography
+            .insert("title".into(), json!("BookTarget"));
+        let preview = brain.preview_epub_edition(key1, &to_book).unwrap();
+        assert_eq!(
+            preview.proposed().collect::<Vec<_>>(),
+            ["Books/Rao_Mira/BookTarget_2019.epub"]
+        );
+        brain.confirm_epub_edition(key1, to_book, preview).unwrap();
+        assert_eq!(fs::metadata(&book2_path).unwrap().ino(), book2_ino);
+        assert!(brain.open_epub(key2, &media2.sha256).is_ok());
+
+        // (b) Occupied by an unrelated regular file -> collision-safe name; occupant untouched.
+        let unrelated = rao.join("Unrelated.epub");
+        fs::write(&unrelated, b"keep unrelated bytes").unwrap();
+        let mut to_unrelated = brain.edition(key1).unwrap().unwrap();
+        to_unrelated
+            .bibliography
+            .insert("title".into(), json!("Unrelated"));
+        let preview = brain.preview_epub_edition(key1, &to_unrelated).unwrap();
+        assert_eq!(
+            preview.proposed().collect::<Vec<_>>(),
+            ["Books/Rao_Mira/Unrelated_2019.epub"]
+        );
+        brain
+            .confirm_epub_edition(key1, to_unrelated, preview)
+            .unwrap();
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep unrelated bytes");
+
+        // (c) Occupied by a symlink (file and author folder) -> collision-safe name; symlinks untouched.
+        let outside = temp.path().join("outside.epub");
+        fs::write(&outside, b"outside target").unwrap();
+        let symlink_file = rao.join("Linked.epub");
+        std::os::unix::fs::symlink(&outside, &symlink_file).unwrap();
+        let mut to_link = brain.edition(key1).unwrap().unwrap();
+        to_link.bibliography.insert("title".into(), json!("Linked"));
+        let preview = brain.preview_epub_edition(key1, &to_link).unwrap();
+        assert_eq!(
+            preview.proposed().collect::<Vec<_>>(),
+            ["Books/Rao_Mira/Linked_2019.epub"]
+        );
+        brain.confirm_epub_edition(key1, to_link, preview).unwrap();
+        assert!(fs::symlink_metadata(&symlink_file).unwrap().is_symlink());
+        assert_eq!(fs::read_link(&symlink_file).unwrap(), outside);
+
+        let outside_dir = temp.path().join("outside_dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let symlink_author = library.join("Books/Symlink_Mira");
+        std::os::unix::fs::symlink(&outside_dir, &symlink_author).unwrap();
+        let mut to_sym_author = brain.edition(key1).unwrap().unwrap();
+        to_sym_author.bibliography.insert(
+            "author".into(),
+            json!([{"family": "Symlink", "given": "Mira"}]),
+        );
+        let preview = brain.preview_epub_edition(key1, &to_sym_author).unwrap();
+        assert_eq!(
+            preview.proposed().collect::<Vec<_>>(),
+            ["Books/Symlink_Mira_2/Linked.epub"]
+        );
+        brain
+            .confirm_epub_edition(key1, to_sym_author, preview)
+            .unwrap();
+        assert!(fs::symlink_metadata(&symlink_author).unwrap().is_symlink());
+        assert_eq!(fs::read_link(&symlink_author).unwrap(), outside_dir);
+
+        // (d) Occupied by a case-folded twin -> collision-safe name; twin untouched.
+        let twin = rao.join("TWIN.EPUB");
+        fs::write(&twin, b"caseless twin bytes").unwrap();
+        let mut to_twin = brain.edition(key1).unwrap().unwrap();
+        to_twin
+            .bibliography
+            .insert("author".into(), json!([{"family": "Rao", "given": "Mira"}]));
+        to_twin.bibliography.insert("title".into(), json!("Twin"));
+        let preview = brain.preview_epub_edition(key1, &to_twin).unwrap();
+        assert_eq!(
+            preview.proposed().collect::<Vec<_>>(),
+            ["Books/Rao_Mira/Twin_2019.epub"]
+        );
+        brain.confirm_epub_edition(key1, to_twin, preview).unwrap();
+        assert_eq!(fs::read(&twin).unwrap(), b"caseless twin bytes");
+
+        // (e) Occupant appears after preview and before confirm -> refused; occupant untouched.
+        let mut to_race = brain.edition(key1).unwrap().unwrap();
+        to_race.bibliography.insert("title".into(), json!("Race"));
+        let stale_preview = brain.preview_epub_edition(key1, &to_race).unwrap();
+        assert_eq!(
+            stale_preview.proposed().collect::<Vec<_>>(),
+            ["Books/Rao_Mira/Race.epub"]
+        );
+        let raced = rao.join("Race.epub");
+        fs::write(&raced, b"appeared mid-edit").unwrap();
+        assert!(
+            brain
+                .confirm_epub_edition(key1, to_race, stale_preview)
+                .is_err()
+        );
+        assert_eq!(fs::read(&raced).unwrap(), b"appeared mid-edit");
+        assert!(brain.open_epub(key1, &media1.sha256).is_ok());
+    }
+
+    #[test]
+    fn rename_durable_intent_recovers_from_failure_at_each_step() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = fixture(temp.path());
+
+        // Phases:
+        // 0: crash after intent write (before rename, before commit) -> rolls back to Before
+        // 1: crash after rename (before commit) -> rolls back to Before
+        // 2: crash after commit (rename not yet run) -> finishes forward to After
+        // 3: crash after rename and commit (before clear_intent) -> finishes cleanly at After
+        for phase in 0..=3 {
+            let library = temp.path().join(format!("rename-phase-{phase}"));
+            let cache = temp.path().join(format!("rename-cache-{phase}"));
+            let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+            let (key, media) = saved(
+                brain
+                    .import_epub(
+                        EpubDestination::New(edition("Before", "Rao")),
+                        &stage(&library, &source),
+                        false,
+                    )
+                    .unwrap(),
+            );
+            let backed = library.join(backup_path(&media.sha256));
+            let orig_ino = fs::metadata(&backed).unwrap().ino();
+            let current = brain.edition(key).unwrap().unwrap();
+            let mut corrected = current.clone();
+            corrected
+                .bibliography
+                .insert("title".into(), json!("After"));
+            corrected
+                .bibliography
+                .insert("author".into(), json!([{"family": "Lee", "given": "Mira"}]));
+            let EpubPaths { moves, .. } = brain.preview_epub_edition(key, &corrected).unwrap();
+            let old = moves[0].before.clone();
+            let new = moves[0].after.clone();
+            set_filing(&mut corrected, &media.sha256, &new);
+            let intent = Intent {
+                key,
+                before: Some(fingerprint(&current).unwrap()),
+                after: fingerprint(&corrected).unwrap(),
+                links: Vec::new(),
+                moves,
+            };
+
+            let root = Directory::open(&library).unwrap();
+            let guard = brain.journal.lock_library_publication().unwrap();
+            write_intent(&root, &intent).unwrap();
+            if phase == 1 || phase == 3 {
+                move_file(&root, &intent.moves[0], true).unwrap();
+            }
+            let committed = phase >= 2;
+            if committed {
+                let edit = brain
+                    .local_edit(Change::PutEdition {
+                        key,
+                        edition: corrected.clone(),
+                    })
+                    .unwrap();
+                brain.journal.append_with_publication(edit, &guard).unwrap();
+            }
+            drop(guard);
+            drop(brain);
+
+            let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+            let expected_rel = if committed { &new } else { &old };
+            let absent_rel = if committed { &old } else { &new };
+            let expected_path = library.join(expected_rel);
+            assert!(expected_path.is_file(), "phase {phase}");
+            assert!(!library.join(absent_rel).exists(), "phase {phase}");
+            assert!(!library.join(INTENT).exists(), "phase {phase}");
+            assert_eq!(
+                readable_epubs(&library),
+                vec![expected_path.clone()],
+                "phase {phase}"
+            );
+            assert_eq!(
+                fs::metadata(&expected_path).unwrap().ino(),
+                orig_ino,
+                "phase {phase}"
+            );
+            assert_eq!(
+                fs::metadata(&backed).unwrap().ino(),
+                orig_ino,
+                "phase {phase}"
+            );
+            assert_eq!(sha256_hex(&expected_path), media.sha256, "phase {phase}");
+            assert_eq!(
+                brain.edition(key).unwrap(),
+                Some(if committed { corrected } else { current }),
+                "phase {phase}"
+            );
+            assert!(brain.open_epub(key, &media.sha256).is_ok(), "phase {phase}");
+        }
+    }
+
+    #[test]
+    fn failed_import_leaves_no_staged_file_intent_or_catalogue_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let valid_src = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        // (a) Invalid EPUB bytes fail during staging.
+        let bad_src = temp.path().join("not-an-epub.epub");
+        fs::write(&bad_src, b"not a zip archive").unwrap();
+        assert!(
+            stage_local(
+                &library,
+                temp.path(),
+                &bad_src,
+                &AtomicBool::new(false),
+                |_, _| {}
+            )
+            .is_err()
+        );
+        assert!(!has_staged_entry(&library));
+        assert!(!library.join(INTENT).exists());
+        assert!(readable_epubs(&library).is_empty());
+
+        // (b) Invalid edition fails before publishing.
+        let staged = stage(&library, &valid_src);
+        let invalid_edition = Edition::new(serde_json::Map::new(), 0);
+        assert!(
+            brain
+                .import_epub(EpubDestination::New(invalid_edition), &staged, false)
+                .is_err()
+        );
+        // (c) Missing destination edition fails before publishing.
+        let missing = pending_key(&mut brain);
+        assert!(
+            brain
+                .import_epub(EpubDestination::Existing(missing), &staged, false)
+                .is_err()
+        );
+        let media = staged.media().clone();
+        drop(staged);
+        assert!(!has_staged_entry(&library));
+        assert!(!library.join(INTENT).exists());
+        assert!(!library.join(backup_path(&media.sha256)).exists());
+        assert!(readable_epubs(&library).is_empty());
+        assert_eq!(brain.edition_with_epub(&media.sha256).unwrap(), None);
+
+        // (d) Failure mid-publish (target name occupied) rolls back backup link, intent & catalogue.
+        let staged = stage(&library, &valid_src);
+        let root = Directory::open(&library).unwrap();
+        fs::create_dir_all(library.join("Books/Rao_Mira")).unwrap();
+        let occupant = library.join("Books/Rao_Mira/Tide.epub");
+        fs::write(&occupant, b"occupant").unwrap();
+        let saved_backup = backup_path(&media.sha256);
+        let filed = "Books/Rao_Mira/Tide.epub";
+        let mut ed = edition("Tide", "Rao");
+        set_filing(&mut ed, &media.sha256, filed);
+        ed.files.push(media.clone());
+        let after = fingerprint(&ed).unwrap();
+        brain.refresh_view().unwrap();
+        let edit = brain
+            .local_edit(Change::CreateWork {
+                place: Place::default(),
+                edition: ed,
+            })
+            .unwrap();
+        let key = EditionKey {
+            work: NodeId::Note(edit.id),
+            edition: edit.id,
+        };
+        let links = [saved_backup.as_str(), filed]
+            .into_iter()
+            .map(|p| Link {
+                media: media.clone(),
+                path: p.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            })
+            .collect();
+        let intent = Intent {
+            key,
+            before: None,
+            after,
+            links,
+            moves: Vec::new(),
+        };
+        assert!(
+            brain
+                .publish_epub(&root, intent, edit, Some(&staged.file))
+                .is_err()
+        );
+        drop(staged);
+        assert!(!has_staged_entry(&library));
+        assert!(!library.join(INTENT).exists());
+        assert!(!library.join(&saved_backup).exists());
+        assert_eq!(fs::read(&occupant).unwrap(), b"occupant");
+        assert_eq!(brain.edition(key).unwrap(), None);
+        assert_eq!(brain.edition_with_epub(&media.sha256).unwrap(), None);
     }
 }

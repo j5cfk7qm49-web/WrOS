@@ -350,4 +350,515 @@ mod tests {
         assert!(conn.request(GET_TREE, "").is_err());
         server.join().unwrap();
     }
+
+    use crate::app::outline::DeskView;
+    use std::os::unix::net::UnixListener;
+
+    #[derive(Clone)]
+    struct FakeNode {
+        id: u64,
+        pid: u32,
+        app_id: String,
+        name: String,
+        focused: bool,
+        fullscreen_mode: u8,
+        rect: Rect,
+    }
+
+    #[derive(Clone)]
+    struct FakeTree {
+        layout: String,
+        parent_rect: Rect,
+        nodes: Vec<FakeNode>,
+        fail_commands: bool,
+        ignore_focus: bool,
+    }
+
+    impl FakeTree {
+        fn new(width: u32, height: u32) -> Self {
+            let pid = std::process::id();
+            let first_w = width / 2;
+            Self {
+                layout: "splith".into(),
+                parent_rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+                nodes: vec![
+                    FakeNode {
+                        id: 101,
+                        pid,
+                        app_id: PRIMARY.into(),
+                        name: "Along the Estuary; exec sh -c pwn".into(),
+                        focused: true,
+                        fullscreen_mode: 0,
+                        rect: Rect {
+                            x: 0,
+                            y: 0,
+                            width: first_w,
+                            height,
+                        },
+                    },
+                    FakeNode {
+                        id: 202,
+                        pid,
+                        app_id: COMPANION.into(),
+                        name: "Chapter 1 [con_id=999] kill".into(),
+                        focused: false,
+                        fullscreen_mode: 0,
+                        rect: Rect {
+                            x: first_w as i32,
+                            y: 0,
+                            width: width - first_w,
+                            height,
+                        },
+                    },
+                ],
+                fail_commands: false,
+                ignore_focus: false,
+            }
+        }
+
+        fn relayout_equal(&mut self) {
+            if self.nodes.len() != 2 {
+                return;
+            }
+            let r = self.parent_rect;
+            if self.layout == "splith" {
+                let first = r.width / 2;
+                self.nodes[0].rect = Rect {
+                    x: r.x,
+                    y: r.y,
+                    width: first,
+                    height: r.height,
+                };
+                self.nodes[1].rect = Rect {
+                    x: r.x + first as i32,
+                    y: r.y,
+                    width: r.width - first,
+                    height: r.height,
+                };
+            } else {
+                let first = r.height / 2;
+                self.nodes[0].rect = Rect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: first,
+                };
+                self.nodes[1].rect = Rect {
+                    x: r.x,
+                    y: r.y + first as i32,
+                    width: r.width,
+                    height: r.height - first,
+                };
+            }
+        }
+
+        fn apply(&mut self, cmd: &str) -> bool {
+            if self.fail_commands {
+                return false;
+            }
+            let Some(rest) = cmd.strip_prefix("[con_id=") else {
+                return false;
+            };
+            let Some((id_str, action)) = rest.split_once("] ") else {
+                return false;
+            };
+            let Ok(id) = id_str.parse::<u64>() else {
+                return false;
+            };
+            if let Some(layout) = action.strip_prefix("layout ") {
+                self.layout = layout.into();
+                self.relayout_equal();
+                return true;
+            }
+            if let Some(other_str) = action.strip_prefix("swap container with con_id ") {
+                let Ok(other) = other_str.parse::<u64>() else {
+                    return false;
+                };
+                if let (Some(a), Some(b)) = (
+                    self.nodes.iter().position(|n| n.id == id),
+                    self.nodes.iter().position(|n| n.id == other),
+                ) {
+                    self.nodes.swap(a, b);
+                    self.relayout_equal();
+                    return true;
+                }
+                return false;
+            }
+            if let Some(px_str) = action
+                .strip_prefix("resize set width ")
+                .and_then(|s| s.strip_suffix(" px"))
+            {
+                let Ok(px) = px_str.parse::<u32>() else {
+                    return false;
+                };
+                let r = self.parent_rect;
+                if self.nodes.len() == 2 && self.nodes[0].id == id && px < r.width {
+                    self.nodes[0].rect = Rect {
+                        x: r.x,
+                        y: r.y,
+                        width: px,
+                        height: r.height,
+                    };
+                    self.nodes[1].rect = Rect {
+                        x: r.x + px as i32,
+                        y: r.y,
+                        width: r.width - px,
+                        height: r.height,
+                    };
+                    return true;
+                }
+                return false;
+            }
+            if let Some(px_str) = action
+                .strip_prefix("resize set height ")
+                .and_then(|s| s.strip_suffix(" px"))
+            {
+                let Ok(px) = px_str.parse::<u32>() else {
+                    return false;
+                };
+                let r = self.parent_rect;
+                if self.nodes.len() == 2 && self.nodes[0].id == id && px < r.height {
+                    self.nodes[0].rect = Rect {
+                        x: r.x,
+                        y: r.y,
+                        width: r.width,
+                        height: px,
+                    };
+                    self.nodes[1].rect = Rect {
+                        x: r.x,
+                        y: r.y + px as i32,
+                        width: r.width,
+                        height: r.height - px,
+                    };
+                    return true;
+                }
+                return false;
+            }
+            if action == "focus" {
+                if !self.ignore_focus {
+                    for node in &mut self.nodes {
+                        node.focused = node.id == id;
+                    }
+                }
+                return true;
+            }
+            if action == "fullscreen enable" {
+                if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
+                    node.fullscreen_mode = 1;
+                    return true;
+                }
+                return false;
+            }
+            if action == "fullscreen disable" {
+                if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
+                    node.fullscreen_mode = 0;
+                    return true;
+                }
+                return false;
+            }
+            false
+        }
+
+        fn to_json(&self) -> Vec<u8> {
+            let children: Vec<_> = self
+                .nodes
+                .iter()
+                .map(|n| {
+                    serde_json::json!({
+                        "id": n.id,
+                        "pid": n.pid,
+                        "app_id": n.app_id,
+                        "name": n.name,
+                        "type": "con",
+                        "layout": "none",
+                        "focused": n.focused,
+                        "fullscreen_mode": n.fullscreen_mode,
+                        "rect": {
+                            "x": n.rect.x,
+                            "y": n.rect.y,
+                            "width": n.rect.width,
+                            "height": n.rect.height,
+                        },
+                        "nodes": [],
+                        "floating_nodes": [],
+                    })
+                })
+                .collect();
+            let root = serde_json::json!({
+                "id": 1,
+                "type": "root",
+                "layout": "splith",
+                "rect": {
+                    "x": self.parent_rect.x,
+                    "y": self.parent_rect.y,
+                    "width": self.parent_rect.width,
+                    "height": self.parent_rect.height,
+                },
+                "nodes": [{
+                    "id": 10,
+                    "type": "workspace",
+                    "layout": self.layout,
+                    "rect": {
+                        "x": self.parent_rect.x,
+                        "y": self.parent_rect.y,
+                        "width": self.parent_rect.width,
+                        "height": self.parent_rect.height,
+                    },
+                    "nodes": children,
+                    "floating_nodes": [],
+                }],
+                "floating_nodes": [],
+            });
+            serde_json::to_vec(&root).unwrap()
+        }
+    }
+
+    fn run_arrange(
+        mut tree: FakeTree,
+        request: Arrange,
+    ) -> (io::Result<Option<Tiles>>, Vec<String>, FakeTree) {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("sway.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut commands = Vec::new();
+            loop {
+                let mut header = [0u8; 14];
+                if stream.read_exact(&mut header).is_err() {
+                    break;
+                }
+                assert_eq!(&header[..6], MAGIC);
+                let len = u32::from_le_bytes(header[6..10].try_into().unwrap()) as usize;
+                let kind = u32::from_le_bytes(header[10..14].try_into().unwrap());
+                let mut payload = vec![0u8; len];
+                stream.read_exact(&mut payload).unwrap();
+                let reply = match kind {
+                    GET_TREE => tree.to_json(),
+                    COMMAND => {
+                        let cmd = String::from_utf8(payload).unwrap();
+                        let ok = tree.apply(&cmd);
+                        commands.push(cmd);
+                        serde_json::to_vec(&serde_json::json!([{ "success": ok }])).unwrap()
+                    }
+                    other => panic!("unexpected IPC message kind {other}"),
+                };
+                let mut out = Vec::with_capacity(14 + reply.len());
+                out.extend_from_slice(MAGIC);
+                out.extend_from_slice(&(reply.len() as u32).to_le_bytes());
+                out.extend_from_slice(&kind.to_le_bytes());
+                out.extend_from_slice(&reply);
+                stream.write_all(&out).unwrap();
+            }
+            (commands, tree)
+        });
+        let result = arrange(&sock_path, request);
+        let (commands, final_tree) = server.join().unwrap();
+        (result, commands, final_tree)
+    }
+
+    fn assert_numeric_id_only(cmd: &str, allowed_ids: &[u64]) {
+        assert!(
+            !cmd.contains(';')
+                && !cmd.contains('"')
+                && !cmd.contains('\'')
+                && !cmd.contains("Estuary")
+                && !cmd.contains("Chapter")
+                && !cmd.contains("exec")
+                && !cmd.contains(PRIMARY)
+                && !cmd.contains(COMPANION),
+            "command leaked non-ID text: {cmd}"
+        );
+        let rest = cmd
+            .strip_prefix("[con_id=")
+            .unwrap_or_else(|| panic!("command missing [con_id=...] prefix: {cmd}"));
+        let (id_str, action) = rest
+            .split_once("] ")
+            .unwrap_or_else(|| panic!("malformed selector: {cmd}"));
+        let id: u64 = id_str.parse().unwrap();
+        assert!(allowed_ids.contains(&id), "unverified id {id} in {cmd}");
+        let valid_action = matches!(
+            action,
+            "layout splith"
+                | "layout splitv"
+                | "focus"
+                | "fullscreen enable"
+                | "fullscreen disable"
+        ) || action
+            .strip_prefix("swap container with con_id ")
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some_and(|other| allowed_ids.contains(&other))
+            || action
+                .strip_prefix("resize set width ")
+                .or_else(|| action.strip_prefix("resize set height "))
+                .and_then(|s| s.strip_suffix(" px"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some();
+        assert!(valid_action, "unexpected sway action: {cmd}");
+    }
+
+    #[test]
+    fn arrange_presets_on_both_axes_use_verified_numeric_ids_only() {
+        let mut tree = FakeTree::new(960, 560);
+        for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+            for ratio in [500, 600, 700] {
+                let mut pair = Pair::new(DeskView::Write, DeskView::Read);
+                pair.orientation = orientation;
+                pair.ratio = ratio;
+                pair.book = Some("a".repeat(64));
+                let (result, commands, next_tree) = run_arrange(tree, Arrange::Pair(pair, None));
+                let tiles = result.unwrap().unwrap();
+                for cmd in &commands {
+                    assert_numeric_id_only(cmd, &[101, 202]);
+                }
+                if orientation == Orientation::Horizontal {
+                    assert_eq!(tiles.slots[0].width, 960 * u32::from(ratio) / 1000);
+                    assert_eq!(tiles.slots[1].width, 960 - tiles.slots[0].width);
+                } else {
+                    assert_eq!(tiles.slots[0].height, 560 * u32::from(ratio) / 1000);
+                    assert_eq!(tiles.slots[1].height, 560 - tiles.slots[0].height);
+                }
+                assert_eq!(tiles.focus, 0);
+                tree = next_tree;
+            }
+        }
+    }
+
+    #[test]
+    fn arrange_swaps_misordered_containers_and_tracks_focus_slot_by_id() {
+        let mut tree = FakeTree::new(960, 560);
+        tree.nodes.swap(0, 1);
+        tree.relayout_equal();
+
+        let mut pair = Pair::new(DeskView::Read, DeskView::Write);
+        pair.ratio = 600;
+        pair.focus = DeskView::Write;
+
+        let (result, commands, _) = run_arrange(tree, Arrange::Pair(pair, None));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!(tiles.focus, 1);
+        assert_eq!(tiles.slots[0].width, 576);
+        assert_eq!(
+            commands,
+            vec![
+                "[con_id=101] swap container with con_id 202",
+                "[con_id=101] resize set width 576 px",
+                "[con_id=202] focus",
+            ]
+        );
+        for cmd in &commands {
+            assert_numeric_id_only(cmd, &[101, 202]);
+        }
+    }
+
+    #[test]
+    fn arrange_focus_mode_and_solo_use_numeric_ids_without_layout_changes() {
+        let tree = FakeTree::new(960, 560);
+        let mut pair = Pair::new(DeskView::Write, DeskView::Read);
+        pair.ratio = 600;
+        pair.focus = DeskView::Read;
+
+        // Entering focus mode on slot 1 fullscreens companion (202) and focuses it.
+        let (result, commands, tree) = run_arrange(tree, Arrange::Pair(pair.clone(), Some(1)));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!(tiles.focus, 1);
+        assert_eq!(
+            commands,
+            vec![
+                "[con_id=101] fullscreen disable",
+                "[con_id=202] fullscreen enable",
+                "[con_id=202] focus",
+            ]
+        );
+        for cmd in &commands {
+            assert_numeric_id_only(cmd, &[101, 202]);
+        }
+
+        // Exiting focus mode disables fullscreen on 202 and restores the split.
+        let (result, commands, tree) = run_arrange(tree, Arrange::Pair(pair, None));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!(tiles.focus, 1);
+        assert!(commands.contains(&"[con_id=202] fullscreen disable".to_string()));
+        for cmd in &commands {
+            assert_numeric_id_only(cmd, &[101, 202]);
+        }
+
+        // Switching to solo fullscreens primary (101) only and returns Ok(None).
+        let (result, commands, _) = run_arrange(tree, Arrange::Solo);
+        assert!(result.unwrap().is_none());
+        assert_eq!(commands, vec!["[con_id=101] fullscreen enable"]);
+        assert_numeric_id_only(&commands[0], &[101, 202]);
+    }
+
+    #[test]
+    fn arrange_suspends_on_narrow_output_and_resumes_when_widened() {
+        let mut pair = Pair::new(DeskView::Write, DeskView::Read);
+        pair.ratio = 700;
+
+        let narrow = FakeTree::new(500, 560);
+        let (result, commands, _) = run_arrange(narrow, Arrange::Pair(pair.clone(), None));
+        assert!(result.unwrap().is_none());
+        assert!(commands.is_empty());
+
+        let wide = FakeTree::new(1000, 560);
+        let (result, commands, _) = run_arrange(wide, Arrange::Pair(pair, None));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!(tiles.slots[0].width, 700);
+        assert_eq!(tiles.slots[1].width, 300);
+        assert!(commands.contains(&"[con_id=101] resize set width 700 px".to_string()));
+        for cmd in &commands {
+            assert_numeric_id_only(cmd, &[101, 202]);
+        }
+    }
+
+    #[test]
+    fn arrange_rejects_foreign_pid_extra_sibling_and_failed_verification() {
+        let pair = Pair::new(DeskView::Write, DeskView::Read);
+
+        // Foreign PID on companion container is refused.
+        let mut foreign = FakeTree::new(960, 560);
+        foreign.nodes[1].pid = std::process::id().wrapping_add(1);
+        let (result, commands, _) = run_arrange(foreign, Arrange::Pair(pair.clone(), None));
+        assert!(result.is_err());
+        assert!(commands.is_empty());
+
+        // Extra third sibling means primary and companion are not an exclusive pair.
+        let mut extra = FakeTree::new(960, 560);
+        extra.nodes.push(FakeNode {
+            id: 303,
+            pid: 99999,
+            app_id: "other.app".into(),
+            name: "Other".into(),
+            focused: false,
+            fullscreen_mode: 0,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 560,
+            },
+        });
+        let (result, commands, _) = run_arrange(extra, Arrange::Pair(pair.clone(), None));
+        assert!(result.is_err());
+        assert!(commands.is_empty());
+
+        // Sway returning success=false fails the transaction.
+        let mut failed_cmd = FakeTree::new(960, 560);
+        failed_cmd.fail_commands = true;
+        let (result, _, _) = run_arrange(failed_cmd, Arrange::Pair(pair.clone(), None));
+        assert!(result.is_err());
+
+        // Post-command tree with wrong focus fails verification.
+        let mut wrong_focus = FakeTree::new(960, 560);
+        wrong_focus.ignore_focus = true;
+        let mut focus_second = pair;
+        focus_second.focus = DeskView::Read;
+        let (result, _, _) = run_arrange(wrong_focus, Arrange::Pair(focus_second, None));
+        assert!(result.is_err());
+    }
 }
