@@ -42,6 +42,8 @@ pub(super) struct Reader {
     record: Record,
     path: PathBuf,
     dirty: Option<Instant>,
+    /// Where Shift-B was pressed, kept while the name box is open.
+    draft: Option<Place>,
     open_reference: Option<String>,
     pictures: pictures::Pictures,
 }
@@ -119,6 +121,7 @@ impl Reader {
             record,
             path,
             dirty: None,
+            draft: None,
             open_reference: None,
             pictures: pictures::Pictures::default(),
         })
@@ -358,16 +361,23 @@ impl Reader {
     }
 
     fn flush_if_dirty(&mut self) -> Option<String> {
-        self.dirty.take()?;
+        self.dirty?;
         if self.chapter.as_ref().is_some_and(|chapter| !chapter.note)
             && let Some(place) = self.place()
         {
             self.record.last = Some(place);
         }
-        self.record
-            .save(&self.path)
-            .err()
-            .map(|error| format!("Could not save reading places · {error}"))
+        match self.record.save(&self.path) {
+            Ok(()) => {
+                self.dirty = None;
+                None
+            }
+            Err(error) => {
+                // Keep the change pending and wait a while before the next try.
+                self.dirty = Some(Instant::now());
+                Some(format!("Could not save reading places · {error}"))
+            }
+        }
     }
 
     pub(super) fn suspend(&mut self) -> Option<String> {
@@ -391,15 +401,17 @@ impl Reader {
         } else {
             (0..self.index).rev().find(|&i| info.linear[i])
         };
-        if let Some(index) = index {
-            self.history.clear();
-            self.load(
+        if let Some(index) = index
+            && self.load(
                 Target {
                     index,
                     fragment: None,
                 },
                 Landing::Start,
-            );
+            )
+        {
+            // A step the reader could not start keeps the way back from a note.
+            self.history.clear();
         }
     }
 
@@ -462,6 +474,10 @@ impl Reader {
     }
 
     pub(super) fn scroll(&mut self, down: bool, page: bool) {
+        // The wheel must not move the chapter behind an open panel or name box.
+        if self.panel.is_some() {
+            return;
+        }
         if let Some(chapter) = &self.chapter {
             let step = if page {
                 self.rows.saturating_sub(1).max(1)
@@ -482,14 +498,33 @@ impl Reader {
         matches!(self.panel, Some(Panel::Search(..) | Panel::Label(..)))
     }
 
-    pub(super) fn edit_field(&mut self, key: KeyCode, paste: Option<&str>) -> bool {
-        let (field, cap) = match &mut self.panel {
-            Some(Panel::Search(editor, _)) => (editor, reading::MAX_QUERY_GRAPHEMES),
-            Some(Panel::Label(editor, _)) => (editor, LABEL_GRAPHEMES),
-            _ => return false,
+    fn field(&mut self) -> Option<(&mut Editor, usize)> {
+        match &mut self.panel {
+            Some(Panel::Search(editor, _)) => Some((editor, reading::MAX_QUERY_GRAPHEMES)),
+            Some(Panel::Label(editor, _)) => Some((editor, LABEL_GRAPHEMES)),
+            _ => None,
+        }
+    }
+
+    /// Undo or redo in the open search or bookmark field.
+    pub(super) fn field_history(&mut self, redo: bool) -> bool {
+        let Some((field, cap)) = self.field() else {
+            return false;
         };
-        let mut next = Editor::from_text(&field.text());
-        next.cx = field.cx;
+        let mut next = field.clone();
+        let changed = if redo { next.redo() } else { next.undo() };
+        if changed && reading::valid_label(&next.text(), cap) {
+            *field = next;
+        }
+        true
+    }
+
+    pub(super) fn edit_field(&mut self, key: KeyCode, paste: Option<&str>) -> bool {
+        let Some((field, cap)) = self.field() else {
+            return false;
+        };
+        // Edit a copy so the field keeps its undo history when the edit is refused.
+        let mut next = field.clone();
         if let Some(text) = paste {
             if text.len() > 1024 {
                 return true;
@@ -600,6 +635,7 @@ impl Reader {
                         &format!("{} · {}", self.section(self.index), place.excerpt()),
                         LABEL_GRAPHEMES,
                     );
+                    self.draft = Some(place);
                     self.panel = Some(Panel::Label(Editor::from_text(&label), None));
                 }
             }
@@ -674,10 +710,12 @@ impl Reader {
                         KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
                     ) =>
                 {
-                    self.panel = Some(Panel::Search(
-                        editor,
-                        move_row(key, pos, self.search.hits.len(), self.rows),
-                    ));
+                    let shown = if editor.text() == self.search.query {
+                        self.search.hits.len()
+                    } else {
+                        0
+                    };
+                    self.panel = Some(Panel::Search(editor, move_row(key, pos, shown, self.rows)));
                 }
                 Some(Panel::Label(editor, at))
                     if key == KeyCode::Enter && !editor.text().trim().is_empty() =>
@@ -688,7 +726,8 @@ impl Reader {
                     {
                         bookmark.label = label;
                         self.panel = Some(Panel::Bookmarks(at.unwrap_or(0)));
-                    } else if let Some(place) = self.place() {
+                    } else if let Some(place) = self.draft.take() {
+                        // The passage Shift-B was pressed on, not wherever the view is now.
                         self.record.bookmarks.push(state::Bookmark { label, place });
                     }
                     self.dirty = Some(Instant::now());
@@ -1007,6 +1046,19 @@ impl Reader {
         }
     }
 
+    /// The matches to list while the field holds `field`. They belong to the
+    /// submitted query, not to new text typed over it.
+    fn search_rows(&self, field: &str) -> Vec<String> {
+        if field != self.search.query {
+            return Vec::new();
+        }
+        self.search
+            .hits
+            .iter()
+            .map(|(index, hit)| format!("{} · {}", self.section(*index), hit.excerpt))
+            .collect()
+    }
+
     fn draw_panel(&mut self, frame: &mut Frame, body: Rect, foot: Rect, theme: &Theme) {
         let (rows, selected, hint): (Vec<String>, usize, &str) = match &self.panel {
             Some(Panel::Contents(at)) => (
@@ -1014,14 +1066,12 @@ impl Reader {
                 *at,
                 "↑↓ Choose · Enter Jump · Esc Back",
             ),
-            Some(Panel::Search(_, at)) => (
-                self.search
-                    .hits
-                    .iter()
-                    .map(|(index, hit)| format!("{} · {}", self.section(*index), hit.excerpt))
-                    .collect(),
+            Some(Panel::Search(editor, at)) => (
+                self.search_rows(&editor.text()),
                 *at,
-                if self.search.running.is_some() {
+                if editor.text() != self.search.query {
+                    "Enter Search · Esc Back"
+                } else if self.search.running.is_some() {
                     "Searching… · Esc Cancel"
                 } else if self.search.more {
                     "First 200 matches. Narrow your search."
@@ -1118,5 +1168,163 @@ fn move_row(key: KeyCode, position: usize, len: usize, page: usize) -> usize {
         KeyCode::PageUp => position.saturating_sub(page),
         KeyCode::PageDown => (position + page).min(last),
         _ => position,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use grimoire_core::export::{ExportOptions, Scope, export};
+    use grimoire_core::project::Project;
+
+    use super::*;
+
+    const HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn open(temp: &Path) -> Reader {
+        let project = temp.join("draft");
+        let chapter = project.join("manuscript/01-Part/01-Chapter");
+        std::fs::create_dir_all(&chapter).unwrap();
+        std::fs::write(project.join("novel.toml"), "title = \"Tide\"").unwrap();
+        let text: String = (1..=80)
+            .map(|n| {
+                format!(
+                    "Paragraph number {n} of the tide.
+
+"
+                )
+            })
+            .collect();
+        std::fs::write(chapter.join("01-Scene.md"), text).unwrap();
+        let report = export(
+            &Project::load(&project).unwrap(),
+            &ExportOptions {
+                docx: false,
+                pdf: false,
+                epub: true,
+                markdown: false,
+                paperback: false,
+                paperback_pdf: false,
+                trim: None,
+                parts: None,
+                scope: Scope::Whole,
+            },
+        )
+        .unwrap();
+        let epub = report
+            .files
+            .into_iter()
+            .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
+            .unwrap();
+        let mut reader = Reader::open(
+            File::open(epub).unwrap(),
+            HASH.into(),
+            "Tide".into(),
+            &temp.join("data"),
+        )
+        .unwrap();
+        settle(&mut reader);
+        // Move to the chapter with the long text.
+        reader.step_chapter(true);
+        settle(&mut reader);
+        reader
+    }
+
+    fn settle(reader: &mut Reader) {
+        for _ in 0..500 {
+            reader.tick();
+            if reader.loading.is_none() && reader.chapter.is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the reader did not open its chapter");
+    }
+
+    fn press(reader: &mut Reader, code: KeyCode, modifiers: KeyModifiers) -> String {
+        let mut msg = String::new();
+        reader.key(KeyEvent::new(code, modifiers), &mut msg);
+        msg
+    }
+
+    #[test]
+    fn a_section_step_that_cannot_start_keeps_the_way_back_from_a_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        let target = Target {
+            index: reader.index,
+            fragment: None,
+        };
+        reader.history.push((target.clone(), None));
+        reader.loading = Some((target, Landing::Start));
+        reader.step_chapter(true);
+        assert_eq!(reader.history.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_change_pending_until_it_works() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        let good = reader.path.clone();
+        let blocker = temp.path().join("blocker");
+        std::fs::write(&blocker, b"a file, not a folder").unwrap();
+        reader.path = blocker.join("record.json");
+        reader.dirty = Some(Instant::now() - Duration::from_secs(5));
+        assert!(reader.flush_if_dirty().is_some());
+        assert!(reader.dirty.is_some());
+        reader.path = good;
+        reader.dirty = Some(Instant::now() - Duration::from_secs(5));
+        assert!(reader.flush_if_dirty().is_none());
+        assert!(reader.dirty.is_none());
+    }
+
+    #[test]
+    fn the_wheel_and_a_scrolled_view_do_not_move_a_bookmark_being_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        let place = reader.place().unwrap();
+        press(&mut reader, KeyCode::Char('B'), KeyModifiers::SHIFT);
+        assert!(matches!(reader.panel, Some(Panel::Label(..))));
+        reader.scroll(true, true);
+        assert_eq!(reader.top, 0, "the wheel must not move the hidden chapter");
+        // Even if the view moved some other way, the bookmark keeps its passage.
+        reader.top = 40;
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(reader.record.bookmarks.len(), 1);
+        assert_eq!(reader.record.bookmarks[0].place, place);
+    }
+
+    #[test]
+    fn undo_and_redo_work_in_the_search_field_and_keep_their_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        press(&mut reader, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        for ch in "tide".chars() {
+            press(&mut reader, KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        let text = |reader: &mut Reader| reader.field().unwrap().0.text();
+        assert_eq!(text(&mut reader), "tide");
+        assert!(reader.field_history(false));
+        assert_ne!(text(&mut reader), "tide");
+        assert!(reader.field_history(true));
+        assert_eq!(text(&mut reader), "tide");
+    }
+
+    #[test]
+    fn matches_are_listed_only_for_the_query_that_found_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.search.query = "tide".into();
+        reader.search.hits.push((
+            reader.index,
+            Hit {
+                block: 0,
+                range: 0..4,
+                excerpt: "tide".into(),
+            },
+        ));
+        assert_eq!(reader.search_rows("tide").len(), 1);
+        assert!(reader.search_rows("ocean").is_empty());
     }
 }

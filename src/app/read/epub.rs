@@ -29,6 +29,8 @@ pub(super) struct ReadEpub {
     pub(super) test_data: Option<PathBuf>,
     project: PathBuf,
     selected: usize,
+    /// The destination filter changed where no store was at hand (paste, undo, redo).
+    refresh: bool,
 }
 
 enum Dialog {
@@ -79,18 +81,38 @@ impl ReadEpub {
                 .take(4096)
                 .collect();
             editor.insert_str(&text);
+            self.refresh |= matches!(self.dialog, Some(Dialog::Destination(..)));
             return true;
         }
         false
     }
 
+    /// Search the editions again for the destination filter after paste, undo or redo.
+    pub(super) fn refresh_destination(&mut self, store: &mut PagedBrain) -> anyhow::Result<()> {
+        if !std::mem::take(&mut self.refresh) {
+            return Ok(());
+        }
+        if let Some(Dialog::Destination(_, editor, editions)) = &mut self.dialog {
+            *editions = store
+                .find_editions(&editor.text(), 120)
+                .map_err(anyhow::Error::msg)?;
+            self.selected = 0;
+        }
+        Ok(())
+    }
+
     pub(super) fn edit_history(&mut self, redo: bool) -> bool {
+        if let Some(book) = &mut self.book {
+            return book.field_history(redo);
+        }
+        let destination = matches!(self.dialog, Some(Dialog::Destination(..)));
         if let Some(editor) = self.editor() {
             if redo {
                 editor.redo();
             } else {
                 editor.undo();
             }
+            self.refresh |= destination;
             return true;
         }
         false
@@ -165,41 +187,14 @@ impl ReadEpub {
                 "Enter Attach · Esc Cancel",
             ),
             Dialog::Review(staged, EpubDestination::New(edition), edit) => {
-                let record = &edition.bibliography;
-                let names = record["author"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|name| {
-                        if let Some(literal) = name["literal"].as_str() {
-                            literal.to_owned()
-                        } else {
-                            format!(
-                                "{} {}",
-                                name["given"].as_str().unwrap_or_default(),
-                                name["family"].as_str().unwrap_or_default()
-                            )
-                            .trim()
-                            .to_owned()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let [authors, year, publisher] = review_fields(&edition.bibliography);
                 (
                     "Review the new EPUB edition",
                     vec![
                         format!("Title · {}", edition.title()),
-                        format!("Authors · {names}"),
-                        format!(
-                            "Year · {}",
-                            record["issued"]["date-parts"][0][0]
-                                .as_i64()
-                                .map_or_else(String::new, |year| year.to_string())
-                        ),
-                        format!(
-                            "Publisher · {}",
-                            record["publisher"].as_str().unwrap_or_default()
-                        ),
+                        format!("Authors · {authors}"),
+                        format!("Year · {year}"),
+                        format!("Publisher · {publisher}"),
                         format!("Edition · {}", edition.label),
                         format!("Original · {}", display_label(&staged.media().name)),
                     ],
@@ -607,6 +602,35 @@ impl App {
     }
 }
 
+/// Authors, year and publisher for the review box. A book may lack any of them.
+fn review_fields(record: &serde_json::Map<String, serde_json::Value>) -> [String; 3] {
+    let field = |key: &str| record.get(key).unwrap_or(&serde_json::Value::Null);
+    let authors = field("author")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|name| {
+            if let Some(literal) = name["literal"].as_str() {
+                literal.to_owned()
+            } else {
+                format!(
+                    "{} {}",
+                    name["given"].as_str().unwrap_or_default(),
+                    name["family"].as_str().unwrap_or_default()
+                )
+                .trim()
+                .to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let year = field("issued")["date-parts"][0][0]
+        .as_i64()
+        .map_or_else(String::new, |year| year.to_string());
+    let publisher = field("publisher").as_str().unwrap_or_default().to_owned();
+    [authors, year, publisher]
+}
+
 pub(super) fn edit(editor: &mut Editor, key: KeyCode) {
     match key {
         KeyCode::Char(ch) if !ch.is_control() => editor.insert(ch),
@@ -675,4 +699,26 @@ fn suggest_edition(staged: &StagedEpub) -> Edition {
         record.insert("ISBN".into(), json!(isbn));
     }
     Edition::new(record, Utc::now().timestamp())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_review_box_copes_with_a_book_that_has_no_creator_date_or_publisher() {
+        let bare = json!({ "id": "source", "type": "book", "title": "Tide" });
+        assert_eq!(
+            review_fields(bare.as_object().unwrap()),
+            [String::new(), String::new(), String::new()]
+        );
+        let full = json!({
+            "author": [{ "family": "Rao", "given": "Mira" }],
+            "issued": { "date-parts": [[2019]] }, "publisher": "Press"
+        });
+        assert_eq!(
+            review_fields(full.as_object().unwrap()),
+            ["Mira Rao".to_owned(), "2019".to_owned(), "Press".to_owned()]
+        );
+    }
 }

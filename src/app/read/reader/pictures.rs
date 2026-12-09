@@ -241,17 +241,8 @@ impl Pictures {
                 .geometry
                 .is_some_and(|(_, since)| since.elapsed() >= SETTLE)
         {
-            let (w, h) = want.unwrap_or(bounds);
-            let bytes = w.saturating_mul(h).min(MAX_OUTPUT_PIXELS) as usize * 4;
-            while Bitmap::available() < bytes {
-                let Some(index) = self.cache.iter().position(|entry| {
-                    !layer
-                        .iter()
-                        .any(|placement| Arc::ptr_eq(&entry.bitmap, &placement.bitmap))
-                }) else {
-                    return;
-                };
-                self.cache.remove(index);
+            if !self.make_room(want, layer) {
+                return;
             }
             let job = Request {
                 path: path.clone(),
@@ -265,6 +256,29 @@ impl Pictures {
     }
 }
 
+impl Pictures {
+    /// Free cached bitmaps until a picture of the wanted size fits. A picture
+    /// of unknown size is probed first: the worker reports its dimensions, and
+    /// the bitmap cap is enforced when it allocates, so nothing is estimated here.
+    fn make_room(&mut self, want: Option<Size>, layer: &[Placement]) -> bool {
+        let Some((w, h)) = want else {
+            return true;
+        };
+        let bytes = w.saturating_mul(h).min(MAX_OUTPUT_PIXELS) as usize * 4;
+        while Bitmap::available() < bytes {
+            let Some(index) = self.cache.iter().position(|entry| {
+                !layer
+                    .iter()
+                    .any(|placement| Arc::ptr_eq(&entry.bitmap, &placement.bitmap))
+            }) else {
+                return false;
+            };
+            self.cache.remove(index);
+        }
+        true
+    }
+}
+
 impl Drop for Pictures {
     fn drop(&mut self) {
         self.cancel();
@@ -274,6 +288,12 @@ impl Drop for Pictures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_of_unknown_size_is_probed_without_a_size_estimate() {
+        let mut pictures = Pictures::default();
+        assert!(pictures.make_room(None, &[]));
+    }
 
     #[test]
     fn a_retired_picture_reply_cannot_populate_the_new_frame() {

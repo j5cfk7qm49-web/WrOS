@@ -52,6 +52,7 @@ pub struct VisRow {
     pub end: usize,
 }
 
+#[derive(Clone)]
 pub struct Editor {
     pub lines: Vec<String>,
     /// Logical line index.

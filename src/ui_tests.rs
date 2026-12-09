@@ -206,7 +206,21 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     let data = tempfile::tempdir().unwrap();
     let library = data.path().join("Commonplace");
     let project = book("epub-attach", true);
-    fs::write(first_scene(&project), "The tide turned.").unwrap();
+    // A long section, with the passage the test follows far from its start.
+    let filler: String = (1..=60)
+        .map(|n| {
+            format!(
+                "Filler paragraph number {n} of the long walk.
+
+"
+            )
+        })
+        .collect();
+    fs::write(
+        first_scene(&project),
+        format!("{filler}The tide turned along the estuary bank."),
+    )
+    .unwrap();
     let mut desk = Desk::open(project, 80, 24);
     let generated = export(
         &desk.app.project,
@@ -268,17 +282,23 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.ctrl('f');
     desk.typed("TIDE TURNED");
     desk.key(KeyCode::Enter);
-    wait_for_epub_text(&mut desk, "tide turned.");
+    wait_for_epub_text(&mut desk, "tide turned along");
     desk.key(KeyCode::Enter);
-    wait_for_epub_text(&mut desk, "The tide turned.");
+    wait_for_epub_text(&mut desk, "The tide turned");
+    assert!(!desk.shows("Filler paragraph number 1 "));
+    // 80 and 120 columns both reach the 76-column cap. Narrow below it, so the
+    // layout really reflows, and the passage must stay in view.
+    desk.term.backend_mut().resize(40, 24);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    assert!(!desk.shows("Filler paragraph number 1 "));
     desk.term.backend_mut().resize(120, 35);
-    wait_for_epub_text(&mut desk, "The tide turned.");
+    wait_for_epub_text(&mut desk, "The tide turned");
     desk.key(KeyCode::Char('B'));
     assert!(desk.shows("Add bookmark"));
     desk.key(KeyCode::Enter);
     desk.press(key_named("Super+1"));
     desk.press(key_named("Super+2"));
-    assert!(desk.shows("The tide turned."));
+    assert!(desk.shows("The tide turned"));
     desk.key(KeyCode::Esc);
     desk.typed("etitle = Tidal Notes");
     desk.key(KeyCode::Enter);
@@ -288,10 +308,10 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     assert!(!filed.exists());
     assert!(library.join("Books/Rao_Mira/Tidal_Notes.epub").is_file());
     desk.key(KeyCode::Enter);
-    wait_for_epub_text(&mut desk, "The tide turned.");
+    wait_for_epub_text(&mut desk, "The tide turned");
     desk.key(KeyCode::Char('b'));
     assert!(desk.shows("Bookmarks"));
-    assert!(desk.shows("The tide turned."));
+    assert!(desk.shows("The tide turned"));
     desk.key(KeyCode::Char('e'));
     assert!(desk.shows("Rename bookmark"));
     desk.key(KeyCode::Esc);
@@ -299,7 +319,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.key(KeyCode::Delete);
     assert!(desk.shows("Remove bookmark?"));
     desk.key(KeyCode::Enter);
-    assert!(!desk.shows("The tide turned."));
+    assert!(!desk.shows("The tide turned"));
 }
 
 #[cfg(target_os = "linux")]
@@ -5829,6 +5849,18 @@ fn usb_sources(
     mount: &Path,
     mount_gate: Option<std::sync::mpsc::Receiver<()>>,
 ) -> UsbRequests {
+    let requests = install_usb(d, mount, mount_gate);
+    d.menu(&["File", "Open another project…"]);
+    d.choose("Import a project…");
+    wait_usb(d, |d| d.shows("USB stick \"BOOKS\""));
+    requests
+}
+
+fn install_usb(
+    d: &mut Desk,
+    mount: &Path,
+    mount_gate: Option<std::sync::mpsc::Receiver<()>>,
+) -> UsbRequests {
     use std::sync::{Arc, Mutex};
     use wros_sys::{Backend, ImportStick, Reply, Request, Simulated};
 
@@ -5871,9 +5903,6 @@ fn usb_sources(
         requests: requests.clone(),
         mount_gate,
     }));
-    d.menu(&["File", "Open another project…"]);
-    d.choose("Import a project…");
-    wait_usb(d, |d| d.shows("USB stick \"BOOKS\""));
     requests
 }
 
@@ -5997,6 +6026,48 @@ fn opening_another_usb_stick_unmounts_the_first() {
                 .count()
                 == 2
     });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_usb_mount_that_finishes_behind_help_still_opens_the_epub_browser() {
+    if !shelf_home("a_usb_mount_that_finishes_behind_help_still_opens_the_epub_browser") {
+        return;
+    }
+    use wros_sys::Request;
+
+    let first = import_fixture(
+        "Documents/Open",
+        "Local words.
+",
+    );
+    let stick = grimoire_core::paths::home().join("Stick");
+    fs::create_dir_all(&stick).unwrap();
+    fs::write(stick.join("Tide.epub"), b"not read until chosen").unwrap();
+    let mut d = Desk::open(first, 100, 30);
+    let (send, gate) = std::sync::mpsc::channel();
+    let requests = install_usb(&mut d, &stick, Some(gate));
+    d.menu(&["Tools", "Notes", "read"]);
+    d.key(KeyCode::Char('a'));
+    wait_usb(&mut d, |d| d.shows("USB stick \"BOOKS\""));
+    d.choose("USB stick \"BOOKS\"");
+    wait_usb(&mut d, |_| {
+        requests
+            .lock()
+            .unwrap()
+            .contains(&Request::MountImportMedia("/dev/sdb1".into()))
+    });
+    d.key(KeyCode::F(1));
+    assert!(matches!(d.app.overlay, Overlay::Help { .. }));
+    send.send(()).unwrap();
+    wait_usb(&mut d, |d| !d.app.deck.busy);
+    for _ in 0..50 {
+        d.app.tick_import();
+        d.app.tick_deck();
+        std::thread::yield_now();
+    }
+    d.key(KeyCode::Esc);
+    wait_usb(&mut d, |d| d.shows("Tide.epub"));
 }
 
 #[test]

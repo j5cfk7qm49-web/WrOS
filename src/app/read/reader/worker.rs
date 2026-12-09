@@ -331,8 +331,15 @@ impl Scan {
             return self.finish(events, true, false);
         }
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(5));
+        // Remember the interruption the read actually saw. The flag can be
+        // cleared again (a rejected chapter load) before this step looks at it.
+        let interrupted = AtomicBool::new(false);
         let check = || {
-            if self.cancel.load(Ordering::Relaxed) || foreground.load(Ordering::Relaxed) {
+            if foreground.load(Ordering::Relaxed) {
+                interrupted.store(true, Ordering::Relaxed);
+                return Err(EpubError::Cancelled);
+            }
+            if self.cancel.load(Ordering::Relaxed) {
                 return Err(EpubError::Cancelled);
             }
             check(stop, deadline)
@@ -340,14 +347,14 @@ impl Scan {
         book.resume_scan(self.decoded);
         let result = book.read_spine_item_checked(self.index, &check);
         self.decoded = book.decoded_bytes();
-        if foreground.load(Ordering::Relaxed) {
+        if interrupted.load(Ordering::Relaxed) {
             return Ok(false);
         }
         match result {
             Ok(model) => {
                 let (hits, overflow) =
                     reading::scan(&model, &self.query, self.remaining, || check().is_ok());
-                if foreground.load(Ordering::Relaxed) {
+                if interrupted.load(Ordering::Relaxed) {
                     return Ok(false);
                 }
                 self.remaining -= hits.len();
@@ -357,7 +364,10 @@ impl Scan {
                 if overflow {
                     return self.finish(events, self.partial, true);
                 }
-                self.partial |= check().is_err();
+                // The section was fully scanned and its hits sent. A foreground
+                // request arriving now is not a reason to call the search partial.
+                let stopped = check().is_err();
+                self.partial |= stopped && !interrupted.load(Ordering::Relaxed);
             }
             Err(_) => self.partial = true,
         }

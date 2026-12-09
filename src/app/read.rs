@@ -575,7 +575,7 @@ impl ReadDesk {
                 .map_err(anyhow::Error::msg)?
                 .into_iter()
                 .any(|(_, existing)| {
-                    sources::library_fingerprint(&existing.bibliography)
+                    sources::library_fingerprint(&existing.source_bibliography())
                         .is_ok_and(|found| found == fingerprint)
                 });
             if !same {
@@ -704,6 +704,10 @@ impl ReadDesk {
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
         #[cfg(target_os = "linux")]
+        if let Err(error) = self.epub.refresh_destination(store) {
+            return Some(Err(error));
+        }
+        #[cfg(target_os = "linux")]
         if let Some(book) = &mut self.epub.book
             && let Some(notice) = book.tick()
         {
@@ -824,7 +828,8 @@ pub(crate) fn keep_in_commonplace(
         .find_editions(edition.title(), 32)
         .map_err(anyhow::Error::msg)?;
     if let Some((key, _)) = candidates.iter().find(|(_, existing)| {
-        sources::library_fingerprint(&existing.bibliography).is_ok_and(|found| found == fingerprint)
+        sources::library_fingerprint(&existing.source_bibliography())
+            .is_ok_and(|found| found == fingerprint)
     }) {
         return Ok(*key);
     }
@@ -1048,9 +1053,11 @@ pub(crate) fn draw(
     let hint = match (&desk.prompt, &desk.import, &desk.open) {
         (Some((input, _)), _, _) => input.hint(),
         (_, Some(_), _) => "Enter Add works · Esc Cancel",
-        (_, _, Some(_)) => {
+        // Enter opens an EPUB only where the EPUB reader is built.
+        (_, _, Some(_)) if cfg!(target_os = "linux") => {
             "↑↓ Edition · Enter EPUB · B Add edition · E Edit details · M Attach file · Esc Back"
         }
+        (_, _, Some(_)) => "↑↓ Edition · B Add edition · E Edit details · M Attach file · Esc Back",
         _ => concat!(
             "Enter Editions · @ Search · F Filter · S Sort · T Type · ",
             "D DOI · L ISBN · N New · I Import",

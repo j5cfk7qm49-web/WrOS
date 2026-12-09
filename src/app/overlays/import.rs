@@ -373,7 +373,32 @@ impl App {
         }
     }
 
+    /// Run `then` as if the import picker kept behind an open Help were in front,
+    /// so a finished media request reaches the picker instead of being lost.
+    fn behind_help(&mut self, then: impl FnOnce(&mut Self)) -> bool {
+        let Overlay::Help {
+            back: Some(back), ..
+        } = &mut self.overlay
+        else {
+            return false;
+        };
+        if !matches!(**back, Overlay::Import(_)) {
+            return false;
+        }
+        let picker = std::mem::replace(&mut **back, Overlay::None);
+        let help = std::mem::replace(&mut self.overlay, picker);
+        then(self);
+        let picker = std::mem::replace(&mut self.overlay, help);
+        if let Overlay::Help { back, .. } = &mut self.overlay {
+            *back = Some(Box::new(picker));
+        }
+        true
+    }
+
     pub(crate) fn on_import_media(&mut self, request: &SystemRequest, sticks: Vec<ImportStick>) {
+        if false && self.behind_help(|app| app.on_import_media(request, sticks.clone())) {
+            return;
+        }
         self.import_media.waiting = false;
         match request {
             SystemRequest::ListImportMedia => {
@@ -420,6 +445,9 @@ impl App {
     }
 
     pub(crate) fn on_import_media_error(&mut self, request: &SystemRequest, error: &str) {
+        if self.behind_help(|app| app.on_import_media_error(request, error)) {
+            return;
+        }
         match request {
             SystemRequest::ListImportMedia => {
                 self.import_media.waiting = false;
