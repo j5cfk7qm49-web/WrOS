@@ -32,7 +32,7 @@ pub use crate::sqlite_ledger::SqliteLedger;
 
 const LIVE_DB: &str = "live.sqlite";
 const DEVICE_FILE: &str = "device-id";
-const LIVE_VIEW: &[u8] = b"paged-outline-v6\0";
+const LIVE_VIEW: &[u8] = b"paged-outline-v7\0";
 const PRE_REVIEW_VIEW: &[u8] = b"paged-outline-v4\0";
 
 pub struct PagedBrain {

@@ -70,7 +70,7 @@ pkgs.testers.runNixOSTest {
 
         # Verify Grimoire runs with WROS_SESSION=wayland and kiosk sway-writing.conf.
         pid = wayland.succeed("pgrep -u writer -x grimoire | head -1").strip()
-        wayland.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | grep -qx 'WROS_SESSION=wayland'")
+        wayland.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | grep -x 'WROS_SESSION=wayland' >/dev/null")
         writing_conf = wayland.succeed("cat /etc/wros/sway-writing.conf")
         assert 'app_id="wros.grimoire"' in writing_conf, writing_conf
 

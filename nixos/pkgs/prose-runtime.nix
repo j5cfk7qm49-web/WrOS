@@ -10,6 +10,8 @@ let
   };
 
   lock = builtins.fromJSON (builtins.readFile (src + "/docs/python-tools-lock.json"));
+  # The locked wheels target CPython 3.13. Keep the writing tools on that ABI.
+  python = pkgs.python313;
 
   fetchedArtifacts = builtins.map (pkg:
     if pkg.source_repack != null then
@@ -40,7 +42,7 @@ pkgs.stdenv.mkDerivation {
   src = proseSrc;
 
   nativeBuildInputs = [
-    pkgs.python3
+    python
     pkgs.autoPatchelfHook
   ];
 
@@ -55,7 +57,7 @@ pkgs.stdenv.mkDerivation {
     python3 tools/prepare-prose-tools.py \
       --offline \
       --cache-dir "${artifactCache}" \
-      --python "${pkgs.python3}/bin/python3" \
+      --python "${python}/bin/python3" \
       --output work
     runHook postBuild
   '';
@@ -65,14 +67,14 @@ pkgs.stdenv.mkDerivation {
     cp -r work/runtime "$out"
     chmod -R u+w "$out"
     rm -f "$out/bin/python3" "$out/bin/python" "$out/bin/python3.13"
-    ln -s "${pkgs.python3}/bin/python3" "$out/bin/python3"
+    ln -s "${python}/bin/python3" "$out/bin/python3"
     ln -s python3 "$out/bin/python"
     ln -s python3 "$out/bin/python3.13"
     cat > "$out/pyvenv.cfg" <<EOF
-home = ${pkgs.python3}/bin
+home = ${python}/bin
 include-system-site-packages = false
-version = ${pkgs.python3.version}
-executable = ${pkgs.python3}/bin/python3
+version = ${python.version}
+executable = ${python}/bin/python3
 EOF
     runHook postInstall
   '';

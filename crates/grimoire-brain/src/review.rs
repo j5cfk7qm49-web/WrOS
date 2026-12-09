@@ -254,6 +254,10 @@ pub struct Schedule {
     pub(crate) last: Review,
     pub(crate) stability: f32,
     pub(crate) difficulty: f32,
+    /// FSRS-7 fast stability trace. Optional on deserialize so rc35 records
+    /// without this field still load cleanly and trigger a replay.
+    #[serde(default)]
+    pub(crate) stability_fast: Option<f32>,
 }
 
 impl Schedule {
@@ -301,6 +305,7 @@ fn advance(
     let memory = previous.map(|state| MemoryState {
         stability: state.stability,
         difficulty: state.difficulty,
+        stability_fast: state.stability_fast.unwrap_or(state.stability),
     });
     let states = fsrs.next_states(memory, RETENTION, elapsed)?;
     let state = match rating {
@@ -318,5 +323,6 @@ fn advance(
         last: *event,
         stability: state.memory.stability,
         difficulty: state.memory.difficulty,
+        stability_fast: Some(state.memory.stability_fast),
     })
 }

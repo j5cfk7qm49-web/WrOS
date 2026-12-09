@@ -41,8 +41,9 @@ to edit the source details. Saving takes you back to the page step, where you
 can enter a page if needed: one page (194), a range (12–14), or pages that
 aren't next to each other with a comma between them (54, 56), which MLA writes as
 (Freud 54, 56). Tab moves to **Author named in my sentence**
-and **Add another source**. Enter inserts the citation and Esc cancels. One
-Undo removes the inserted citation.
+and **Add another source**. If a source has no author, its title stays in the
+citation even when you select **Author named in my sentence**. Enter inserts the
+citation and Esc cancels. One Undo removes the inserted citation.
 
 The **Catalogue** header shows whether online search is on. To turn it off,
 open **Settings › Writing › Manuscript** and toggle **Search catalogues online
@@ -50,8 +51,10 @@ from @ and Add a source**. Project and Commonplace sources remain available offl
 
 Press `p` in Export to check citation keys and paper details before writing Word
 or PDF. MLA export formats the citations and adds Works Cited when the paper
-cites sources. Word uses Times New Roman. Typst embeds Liberation Serif in the
-PDF. The Markdown export preserves written markers such as `[@baron, p. 194]`.
+cites sources. When two entries in a row have the same author, the second uses
+three hyphens (`---.`) in place of the name, as MLA 9 does. Word uses Times New Roman. Typst embeds
+Liberation Serif in the PDF. The Markdown export preserves written markers
+such as `[@baron, p. 194]`.
 
 ## The export dialog
 

@@ -35,9 +35,13 @@
    this version writes. Until the first proper release, you may break file
    compatibility if the changelog says plainly what the previous version cannot
    read. After that release, keep files compatible.
-3. Review, then push to `development`. That one CI run checks the change and
-   refreshes the cache. Use `ci/vm-*` only for unreviewed experiments. The
-   ruleset only lets commits that passed CI into `main`.
+3. Open a pull request from the task's branch into `development`, so CodeRabbit
+   and Strix review it (comment `@strix-security please review.` to start Strix).
+   Their findings are information: check each against the code, have the task's
+   agent fix the real ones on the same branch, and answer the rest. Merge when the
+   review, CI and the VM tests the change needs are done. The push to
+   `development` is the one CI run that also refreshes the cache. Use `ci/vm-*`
+   only for VM runs. The ruleset only lets commits that passed CI into `main`.
 4. Comment on issues as fixes land. Close them only after release and verification.
 
 ### At release

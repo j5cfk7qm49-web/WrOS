@@ -81,7 +81,7 @@ def main():
     record = {'schema_version':1, 'recorded_at_utc':datetime.now(timezone.utc).isoformat(),
         'scope':'Sandbox Linux actual non-root no-audio DEBUG binary; isolated demo/HOME, 100x30 PTY, two specified synthetic fixtures. NOT physical or production/battery qualification.',
         'source_fingerprint':fingerprint(), 'binary_sha256':hashlib.sha256(BINARY.read_bytes()).hexdigest(),
-        'runtime':'harper-core-2.13.0/brill-2.13.0/pos-2.13.0', 'measurements':measured,
+        'runtime':'harper-core-3.2.0/brill-3.2.0/pos-3.2.0', 'measurements':measured,
         'limits':['End-to-end includes polling/render timing; kernel VmHWM catches peaks between RSS samples.',
                   'Pause drops the receiver/worker reference; active native parsing is not preempted. Shared dictionary and allocator memory can remain.',
                   'No latency/RSS claim for Python/spaCy, physical low-power CPUs or arbitrary long prose. 65,536-byte service cap remains explicit.']}

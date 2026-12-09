@@ -4534,7 +4534,7 @@
     },
     {
       "name": "generic-btree",
-      "version": "0.10.8",
+      "version": "0.10.9",
       "declared_license": "MIT",
       "repository": "https://github.com/loro-dev/generic-btree",
       "used_in_linux_no_audio_build": true,
@@ -4547,17 +4547,18 @@
       ],
       "retained_upstream_notice_source": {
         "name": "generic-btree",
-        "version": "0.10.8",
-        "package_vcs_commit": "f36db225c31b2cf5f43aca3aa3edf4b42a71b153",
-        "source_archive": "https://crates.io/api/v1/crates/generic-btree/0.10.8/download",
-        "reason": "The crate omits the repository-root notice. Retained verbatim from the packaged VCS revision.",
+        "version": "0.10.9",
+        "package_vcs_commit": "a0582385c755f10145ac7eec8941f1b2e2c43361",
+        "source_archive": "https://crates.io/api/v1/crates/generic-btree/0.10.9/download",
+        "reason": "The crate omits the repository-root notice. An earlier revision is retained, pending verification against the packaged revision.",
         "files": [
           {
             "file": "os/licenses/upstream/generic-btree-LICENSE.txt",
             "url": "https://raw.githubusercontent.com/loro-dev/generic-btree/f36db225c31b2cf5f43aca3aa3edf4b42a71b153/LICENSE",
             "sha256": "732d8393fd664a8126a46f0b7a4c23c577fdfc9658e9ad1620d5354050fb9f51"
           }
-        ]
+        ],
+        "notice_vcs_commit": "f36db225c31b2cf5f43aca3aa3edf4b42a71b153"
       }
     },
     {
@@ -4858,7 +4859,7 @@
     },
     {
       "name": "harper-brill",
-      "version": "2.13.0",
+      "version": "3.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/automattic/harper",
       "used_in_linux_no_audio_build": true,
@@ -4871,21 +4872,22 @@
       ],
       "retained_upstream_notice_source": {
         "name": "harper-brill",
-        "version": "2.13.0",
-        "package_vcs_commit": "f4ebc61d77df1fc00b6aa8bc604e91af3534dad1",
-        "reason": "Crate archive omits repository-root license; retained verbatim from packaged VCS revision, not inferred from SPDX alone.",
+        "version": "3.2.0",
+        "package_vcs_commit": "ea9ab1b8f95be99a5d4040c53be92a6c2ad7f7f3",
+        "reason": "Crate archive omits repository-root license; retained verbatim from an earlier revision, pending verification against the packaged revision.",
         "files": [
           {
             "file": "os/licenses/upstream/harper-LICENSE.txt",
             "url": "https://raw.githubusercontent.com/Automattic/harper/f4ebc61d77df1fc00b6aa8bc604e91af3534dad1/LICENSE",
             "sha256": "fbc8f1bffe04ab962340fabb1324d57d8b875070f67759d606516144ee53ac19"
           }
-        ]
+        ],
+        "notice_vcs_commit": "f4ebc61d77df1fc00b6aa8bc604e91af3534dad1"
       }
     },
     {
       "name": "harper-core",
-      "version": "2.13.0",
+      "version": "3.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/automattic/harper",
       "used_in_linux_no_audio_build": true,
@@ -4898,21 +4900,22 @@
       ],
       "retained_upstream_notice_source": {
         "name": "harper-core",
-        "version": "2.13.0",
-        "package_vcs_commit": "f4ebc61d77df1fc00b6aa8bc604e91af3534dad1",
-        "reason": "Crate archive omits repository-root license; retained verbatim from packaged VCS revision, not inferred from SPDX alone.",
+        "version": "3.2.0",
+        "package_vcs_commit": "ea9ab1b8f95be99a5d4040c53be92a6c2ad7f7f3",
+        "reason": "Crate archive omits repository-root license; retained verbatim from an earlier revision, pending verification against the packaged revision.",
         "files": [
           {
             "file": "os/licenses/upstream/harper-LICENSE.txt",
             "url": "https://raw.githubusercontent.com/Automattic/harper/f4ebc61d77df1fc00b6aa8bc604e91af3534dad1/LICENSE",
             "sha256": "fbc8f1bffe04ab962340fabb1324d57d8b875070f67759d606516144ee53ac19"
           }
-        ]
+        ],
+        "notice_vcs_commit": "f4ebc61d77df1fc00b6aa8bc604e91af3534dad1"
       }
     },
     {
       "name": "harper-pos-utils",
-      "version": "2.13.0",
+      "version": "3.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/automattic/harper",
       "used_in_linux_no_audio_build": true,
@@ -4925,16 +4928,17 @@
       ],
       "retained_upstream_notice_source": {
         "name": "harper-pos-utils",
-        "version": "2.13.0",
-        "package_vcs_commit": "f4ebc61d77df1fc00b6aa8bc604e91af3534dad1",
-        "reason": "Crate archive omits repository-root license; retained verbatim from packaged VCS revision, not inferred from SPDX alone.",
+        "version": "3.2.0",
+        "package_vcs_commit": "ea9ab1b8f95be99a5d4040c53be92a6c2ad7f7f3",
+        "reason": "Crate archive omits repository-root license; retained verbatim from an earlier revision, pending verification against the packaged revision.",
         "files": [
           {
             "file": "os/licenses/upstream/harper-LICENSE.txt",
             "url": "https://raw.githubusercontent.com/Automattic/harper/f4ebc61d77df1fc00b6aa8bc604e91af3534dad1/LICENSE",
             "sha256": "fbc8f1bffe04ab962340fabb1324d57d8b875070f67759d606516144ee53ac19"
           }
-        ]
+        ],
+        "notice_vcs_commit": "f4ebc61d77df1fc00b6aa8bc604e91af3534dad1"
       }
     },
     {
@@ -6519,7 +6523,7 @@
     },
     {
       "name": "loro-internal",
-      "version": "1.18.0",
+      "version": "1.20.0",
       "declared_license": "MIT",
       "repository": "https://github.com/loro-dev/loro/",
       "used_in_linux_no_audio_build": true,
@@ -6536,10 +6540,10 @@
       ],
       "retained_upstream_notice_source": {
         "name": "loro-internal",
-        "version": "1.18.0",
-        "package_vcs_commit": "3f5f37d250700e68d02b1d3d8448d68b8ba61b1c",
-        "source_archive": "https://crates.io/api/v1/crates/loro-internal/1.18.0/download",
-        "reason": "The crate omits the repository-root notice. Retained verbatim from the packaged VCS revision.",
+        "version": "1.20.0",
+        "package_vcs_commit": "a0582385c755f10145ac7eec8941f1b2e2c43361",
+        "source_archive": "https://crates.io/api/v1/crates/loro-internal/1.20.0/download",
+        "reason": "The crate omits the repository-root notice. An earlier revision is retained, pending verification against the packaged revision.",
         "files": [
           {
             "file": "os/licenses/upstream/loro-internal-LICENSE.txt",
@@ -6551,7 +6555,8 @@
             "url": "https://raw.githubusercontent.com/loro-dev/loro/3f5f37d250700e68d02b1d3d8448d68b8ba61b1c/crates/loro-internal/src/diff/LICENSE",
             "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
           }
-        ]
+        ],
+        "notice_vcs_commit": "3f5f37d250700e68d02b1d3d8448d68b8ba61b1c"
       }
     },
     {
@@ -8500,35 +8505,6 @@
         }
       ],
       "retained_upstream_notice_source": null
-    },
-    {
-      "name": "priority-queue",
-      "version": "2.7.0",
-      "declared_license": "LGPL-3.0-or-later OR MPL-2.0",
-      "repository": "https://github.com/garro95/priority-queue",
-      "used_in_linux_no_audio_build": true,
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "notice_files": [
-        {
-          "file": "MPL-2.0.txt",
-          "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
-        }
-      ],
-      "retained_upstream_notice_source": {
-        "name": "priority-queue",
-        "version": "2.7.0",
-        "package_vcs_commit": "0c76fb8fe75e4457f16f8e6c8e86508d1a89ba1d",
-        "notice_vcs_commit": "d46e94e2c78ceede1cfc63cfa0396472d2798d4c",
-        "source_archive": "https://crates.io/api/v1/crates/priority-queue/2.7.0/download",
-        "reason": "The crate declares MPL-2.0 terms and omits the separate license text. WrOS uses the MPL-2.0 option for priority-queue. The exact crate archive is combined with the standard license text.",
-        "files": [
-          {
-            "file": "os/licenses/upstream/MPL-2.0.txt",
-            "url": "https://raw.githubusercontent.com/spdx/license-list-data/d46e94e2c78ceede1cfc63cfa0396472d2798d4c/text/MPL-2.0.txt",
-            "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
-          }
-        ]
-      }
     },
     {
       "name": "proc-macro-crate",
@@ -15008,10 +14984,10 @@
   "bundled_analyzers": [
     {
       "name": "harper-core",
-      "version": "2.13.0",
+      "version": "3.2.0",
       "default_enabled": false,
       "model_and_data_manifest": "docs/model-licenses.json",
-      "runtime": "harper-core-2.13.0/brill-2.13.0/pos-2.13.0",
+      "runtime": "harper-core-3.2.0/brill-3.2.0/pos-3.2.0",
       "spelling": "Existing Spellbook is independent; Harper SpellCheck is disabled."
     },
     {
