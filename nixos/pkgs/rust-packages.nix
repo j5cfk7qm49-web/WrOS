@@ -190,10 +190,12 @@ let
       export LD_PRELOAD="${pkgs.libeatmydata}/lib/libeatmydata.so"
       # The pinned prose engine runtime the app itself uses.
       export WROS_TOOLS_PYTHON="${paths.toolPaths.toolsPython}"
-      # Full debuginfo dominates target/ on disk; line tables still give file and line on
-      # panics while keeping the workspace checks within smaller build directories.
-      export CARGO_PROFILE_DEV_DEBUG=line-tables-only
-      export CARGO_PROFILE_TEST_DEBUG=line-tables-only
+      # Debug info dominates target/ on disk; Rust still prints "panicked at file:line" from
+      # the binary itself, and the checks don't print backtraces.
+      export CARGO_PROFILE_DEV_DEBUG=0
+      export CARGO_PROFILE_TEST_DEBUG=0
+      # Each check builds once in a fresh sandbox, so cargo's incremental cache is never reused.
+      export CARGO_INCREMENTAL=0
       git config --global user.name "WrOS test"
       git config --global user.email "test@wros.invalid"
       ${commands}
