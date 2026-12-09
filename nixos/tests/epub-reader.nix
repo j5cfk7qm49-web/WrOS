@@ -121,10 +121,17 @@ pkgs.testers.runNixOSTest {
                 {"type": "abs", "data": {"axis": "y", "value": ay}},
             )
 
+        # The USB tablet sends position and buttons together in periodic HID reports, so a
+        # press sent right before a move arrives at the new position. Pause between steps so
+        # each one is its own report, the way a person's press, drag and release are.
         move(x, y)
+        time.sleep(0.2)
         send_input({"type": "btn", "data": {"button": "left", "down": True}})
+        time.sleep(0.2)
         move(end_x, end_y)
+        time.sleep(0.2)
         send_input({"type": "btn", "data": {"button": "left", "down": False}})
+        time.sleep(0.2)
 
     def find_action(action):
         reader.send_key("ctrl-k")
