@@ -26,6 +26,7 @@ pub struct Desk {
     full: Option<usize>,
     small: bool,
     drag: Option<Drag>,
+    trace_divider: bool,
 }
 
 struct Flight {
@@ -56,6 +57,10 @@ impl Desk {
             .and_then(|_| std::env::var_os("SWAYSOCK"))
             .map(PathBuf::from);
         app.pair.available = socket.is_some();
+        let trace_divider = std::env::var_os("WROS_TRACE_PAIR_DRAG").is_some_and(|v| v == "1");
+        if trace_divider {
+            eprintln!("wros-divider: trace enabled");
+        }
         Self {
             socket,
             companion: None,
@@ -66,6 +71,7 @@ impl Desk {
             full: None,
             small: false,
             drag: None,
+            trace_divider,
         }
     }
 
@@ -125,6 +131,10 @@ impl Desk {
             .spawn(move || {
                 let _ = send.send(sway::arrange(&socket, request));
             })?;
+        if self.trace_divider {
+            let ratio = pair.as_ref().map(|pair| pair.ratio);
+            eprintln!("wros-divider: submitted ratio={ratio:?} preview={preview}");
+        }
         self.flight = Some(Flight {
             pair,
             mode,
@@ -185,6 +195,12 @@ impl Desk {
             let Some(flight) = self.flight.take() else {
                 return;
             };
+            if self.trace_divider {
+                eprintln!(
+                    "wros-divider: sway result preview={} {result:?}",
+                    flight.preview
+                );
+            }
             if flight.project == app.project.root
                 && (flight.pair.is_none() || self.companion.is_some())
             {
@@ -393,7 +409,38 @@ impl Desk {
             app.pair_command(pair::Command::Close);
             return None;
         }
-        if self.divider(primary, app, &event, is_primary) {
+        let drag_before = self.drag.as_ref().map(|drag| drag.ratio);
+        let handled = self.divider(primary, app, &event, is_primary);
+        if self.trace_divider
+            && (matches!(
+                event,
+                WindowEvent::PointerMove { .. }
+                    | WindowEvent::PointerButton { .. }
+                    | WindowEvent::PointerLeft { .. }
+            ) || drag_before.is_some() && matches!(event, WindowEvent::FocusLost { .. }))
+        {
+            let drag_after = self.drag.as_ref().map(|drag| drag.ratio);
+            eprintln!(
+                "wros-divider: {event:?} first={is_primary} handled={handled} drag={drag_before:?}->{drag_after:?}"
+            );
+            if matches!(
+                event,
+                WindowEvent::PointerButton {
+                    button: PointerButton::Left,
+                    pressed: true,
+                    ..
+                }
+            ) {
+                eprintln!(
+                    "wros-divider: press gates confirmed={} tiles={} fullscreen={} modal={}",
+                    self.confirmed.is_some(),
+                    self.tiles.is_some(),
+                    self.full.is_some(),
+                    app.pair_modal()
+                );
+            }
+        }
+        if handled {
             return None;
         }
         let Some(pair) = &self.confirmed else {
@@ -425,6 +472,11 @@ impl Desk {
             if pixels.width / scale != tiles.slots[slot].width
                 || pixels.height / scale != tiles.slots[slot].height
             {
+                if self.trace_divider && self.drag.is_some() {
+                    eprintln!(
+                        "wros-divider: resize cancelled drag slot={slot} pixels={pixels:?} scale={scale} tiles={tiles:?}"
+                    );
+                }
                 self.drag = None;
                 app.pair.pending = true;
             }
@@ -558,7 +610,15 @@ impl Desk {
             Orientation::Horizontal => (cell.column, slot.cell_size.columns, tiles.total.width),
             Orientation::Vertical => (cell.row, slot.cell_size.rows, tiles.total.height),
         };
-        if at != edge.saturating_sub(1) || span == 0 {
+        let grip = edge.saturating_sub(1);
+        let hit = at == grip && span != 0;
+        if self.trace_divider {
+            eprintln!(
+                "wros-divider: hit={hit} cell={cell:?} grip={grip} span={span} pixels={:?} scale={}",
+                slot.pixels_size, slot.scale
+            );
+        }
+        if !hit {
             return false;
         }
         self.drag = Some(Drag {

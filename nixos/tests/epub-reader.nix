@@ -97,20 +97,56 @@ pkgs.testers.runNixOSTest {
         command = "SWAYSOCK=$(echo /run/user/1000/sway-ipc.*.sock) swaymsg " + arguments
         return reader.succeed("su -s /bin/sh writer -c " + shlex.quote(command))
 
+    divider_log = "/run/user/1000/epub-divider.log"
+
+    def enable_divider_trace():
+        # The installed sway config is read-only. Trace the normal writing client in this VM.
+        config = "/etc/wros/sway-writing.conf"
+        traced = "/run/epub-divider-sway.conf"
+        reader.succeed(
+            "sed -E 's|^exec (/nix/store/[^ ]+-wros-writing-client)$|"
+            f'exec "env WROS_TRACE_PAIR_DRAG=1 WAYLAND_DEBUG=client \\1 2>{divider_log}"|'
+            f"' {config} >{traced}"
+            f" && grep -q WROS_TRACE_PAIR_DRAG=1 {traced}"
+            f" && chmod 0444 {traced}"
+            f" && mount --bind {traced} {config}"
+        )
+
+    def dump_divider_trace():
+        print("=== EPUB divider: sway seats ===")
+        try:
+            print(sway("-t get_seats"))
+        except Exception as error:
+            print(f"could not read sway seats: {error}")
+        print("=== EPUB divider: guest input and session journal ===")
+        status, journal = reader.execute(
+            "journalctl -b --no-pager -o short-monotonic -n 80"
+            " -u greetd.service -u wros-epub-input-probe.service"
+        )
+        print(f"journalctl exit {status}:\n{journal}")
+        print("=== EPUB divider: Wayland and desk ===")
+        status, trace = reader.execute(
+            "grep -E 'wros-divider|wl_seat[@#][0-9]+\\.capabilities[(,]"
+            "|wl_pointer[@#][0-9]+\\.(enter|motion|button|leave)[(,]' "
+            + divider_log
+        )
+        print(f"trace grep exit {status}:\n{trace}")
+
     def drag_divider(x, y, end_x, end_y, output):
-        # Sway's IPC cursor commands rebase the pointer. While the button is down,
-        # that path skips motion delivery. QEMU's USB tablet sends guest input for
-        # the press, motion and release, including motion through the pointer grab.
+        # Use the same QMP tablet sequence as the last run so the trace shows where it stops.
         mice = reader.send_monitor_command("info mice")
+        print(f"EPUB divider: QEMU mouse devices:\n{mice}")
         tablet = re.search(r"Mouse #(\d+): QEMU (?:HID|USB) Tablet", mice)
         assert tablet is not None, mice
-        reader.send_monitor_command(f"mouse_set {tablet[1]}")
+        selected = reader.send_monitor_command(f"mouse_set {tablet[1]}")
+        print(f"EPUB divider: selected tablet {tablet[1]}: {selected!r}")
         qmp = reader.qmp_client
         assert qmp is not None
 
         def send_input(*events):
             # The driver's type annotation only covers string arguments. QMP takes JSON.
-            qmp.send("input-send-event", cast(dict[str, str], {"events": list(events)}))
+            reply = qmp.send("input-send-event", cast(dict[str, str], {"events": list(events)}))
+            print(f"EPUB divider: QMP input {events!r} -> {reply!r}")
 
         def move(px, py):
             # QEMU's absolute mouse coordinates run from 0 to 0x7fff.
@@ -190,12 +226,14 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("epub-disk-passphrase")
         reader.send_key("ret")
         reader.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=120)
+        enable_divider_trace()
         reader.send_chars("writer")
         reader.send_key("ret")
         time.sleep(1)
         reader.send_chars("writer-secret-password")
         reader.send_key("ret")
         reader.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=120)
+        reader.succeed(f"grep -q 'wros-divider: trace enabled' {divider_log}")
         reader.wait_until_succeeds("test -b /dev/disk/by-label/ESTUARY", timeout=60)
         reader.send_key("meta_l-2")
         time.sleep(0.5)
@@ -234,8 +272,25 @@ pkgs.testers.runNixOSTest {
         output, = [screen["rect"] for screen in json.loads(sway("-t get_outputs")) if screen["active"]]
         end_x = x - 85
         ratio = (end_x - rect["x"]) / parent["rect"]["width"]
-        drag_divider(x, y, end_x, y, output)
-        wait_pair("splith", ratio)
+        try:
+            # Read the same guest devices in a separate libinput context without grabbing them.
+            try:
+                reader.succeed(
+                    "systemd-run --quiet --unit=wros-epub-input-probe --property=Type=exec"
+                    " --property=RuntimeMaxSec=60s "
+                    "${pkgs.coreutils}/bin/stdbuf -oL ${lib.getExe' pkgs.libinput "libinput"}"
+                    " debug-events --udev seat0"
+                )
+                reader.wait_until_succeeds(
+                    "journalctl -b -u wros-epub-input-probe.service --no-pager | grep -q DEVICE_ADDED",
+                    timeout=10,
+                )
+            except Exception as error:
+                print(f"could not start the guest input trace: {error}")
+            drag_divider(x, y, end_x, y, output)
+            wait_pair("splith", ratio)
+        finally:
+            dump_divider_trace()
         find_action("Split top-bottom")
         wait_pair("splitv", ratio)  # The release keeps the new ratio when the orientation changes.
         find_action("Set split to 60:40")
