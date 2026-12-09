@@ -9,7 +9,7 @@ on `neon/epub-pictures` (pull it; tip `749f01f2`). Commit on top.
 1. **The offline Drive test's child script is broken** (`os/tests/test_backup.py:250`, from round
    55). The outer string turns `\n` into a real newline inside the child's quoted string, so the
    child exits with `SyntaxError`, and the test passes only because unknown errors are also labelled
-   offline. Escape it (`\n`), and make the test prove the child actually wrote the network error
+   offline. Double the backslash in the outer string so the child receives a backslash and an n, and make the test prove the child actually wrote the network error
    (for example, assert the recorded reason, or a marker the child writes after the message).
 2. **A GIF at the 3.5-million cap can still exceed scratch.** The worker holds the compressed input,
    the raw output (`logical w x h x 4`) and `GifDecoder`'s cropped frame buffer (`frame w x h x 4`)
