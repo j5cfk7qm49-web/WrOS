@@ -155,7 +155,8 @@ pkgs.testers.runNixOSTest {
         outputs = json.loads(run_in_sway(machine, "swaymsg -t get_outputs"))
         # The virtio-vga scanouts are ordered like sway's Virtual-1 and Virtual-2.
         outputs = sorted((o for o in outputs if not o.get("non_desktop")), key=lambda o: o["name"])
-        scale = outputs[head or 0]["scale"]
+        # A disabled output has no scale: its scanout is blank, so measure it at 1.
+        scale = outputs[head or 0].get("scale") or 1
         assert scale >= 1 and scale == int(scale), f"expected integer scale on scanout {head}: {outputs}"
         return int(scale)
 
@@ -299,7 +300,14 @@ pkgs.testers.runNixOSTest {
             if matches_glyph(frame, 2 * cell_w, header_rows * cell_h, scale, W_GLYPH):
                 return
             corner = rgb(frame, "256x96+0+0")
-            assert all(corner[i:i + 3] == corner[:3] for i in range(0, len(corner), 3)), "desk visible without the lock"
+            if not all(corner[i:i + 3] == corner[:3] for i in range(0, len(corner), 3)):
+                subprocess.run([
+                    "magick", str(frame), str(machine.out_dir / f"wayland-lock-fail-cover-{head or 0}.png"),
+                ], check=False)
+                raise AssertionError(
+                    f"desk visible without the lock on scanout {head or 0}, "
+                    f"{cols}x{rows} cells at scale {scale}, title at ({2 * cell_w}, {header_rows * cell_h})"
+                )
 
     def probe_logind_cycle(machine, pid, fail):
         # Keep the real ExecStartPre and substitute only the sleep payload. This
