@@ -190,6 +190,10 @@ let
       export LD_PRELOAD="${pkgs.libeatmydata}/lib/libeatmydata.so"
       # The pinned prose engine runtime the app itself uses.
       export WROS_TOOLS_PYTHON="${paths.toolPaths.toolsPython}"
+      # Full debuginfo dominates target/ on disk; line tables still give file and line on
+      # panics while keeping the workspace checks within smaller build directories.
+      export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+      export CARGO_PROFILE_TEST_DEBUG=line-tables-only
       git config --global user.name "WrOS test"
       git config --global user.email "test@wros.invalid"
       ${commands}
@@ -204,6 +208,9 @@ let
   # Every crate's tests run even after one fails, so one failure doesn't hide the rest.
   workspaceCommands = flags: ''
     cargo clippy --workspace --all-targets ${flags} --locked -- -D warnings
+    # Drop clippy's target/ artifacts before cargo test compiles the workspace again, so the
+    # two builds don't share the same build directory at peak disk use.
+    cargo clean
     cargo test --workspace ${flags} --locked --no-fail-fast
   '';
   rust-suite = mkRustSuite { pname = "wros-rust-suite"; commands = workspaceCommands ""; };
