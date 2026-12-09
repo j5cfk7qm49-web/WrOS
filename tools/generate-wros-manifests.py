@@ -102,7 +102,7 @@ def main():
         ('harper-brill', ['trained_tagger_model.json','trained_chunker_model.json','finished_chunker/vocab.json','finished_chunker/model.mpk']),
     ]:
         package = by_name[name]
-        if package['version'] != '2.13.0':
+        if package['version'] != '3.2.0':
             raise SystemExit('Review model/runtime consent before changing '+name)
         base = Path(package['manifest_path']).parent
         vcs = json.loads((base/'.cargo_vcs_info.json').read_text())['git']['sha1']
@@ -114,7 +114,7 @@ def main():
                 'source_archive':f'https://crates.io/api/v1/crates/{name}/{package["version"]}/download',
                 'declared_package_license':package['license'], 'retained_notice':'os/licenses/upstream/harper-LICENSE.txt'})
     models = {'schema_version':1, 'distribution_ready':False, 'independent_legal_clearance':False,
-        'runtime':'harper-core-2.13.0/brill-2.13.0/pos-2.13.0', 'default_enabled':False,
+        'runtime':'harper-core-3.2.0/brill-3.2.0/pos-3.2.0', 'default_enabled':False,
         'permission':'Explicit once-only process permission, or matching personal per-project canonical-root/runtime binding + novel persisted runtime permission. A copied novel at a new location cannot opt even a previously-consented profile into live work.',
         'network':'No runtime model download, remote analysis, telemetry or manuscript transmission by this service.',
         'assets':assets,
@@ -123,7 +123,7 @@ def main():
                   'Training-data provenance, inherited dictionary provenance, corresponding source and distribution obligations remain release-review items.',
                   'Runtime/source hashes are integrity identifiers, not authentication or literary-quality certification.']}
     (ROOT/'docs/model-licenses.json').write_text(json.dumps(models,indent=2)+'\n')
-    inventory['bundled_analyzers'] = [{'name':'harper-core','version':'2.13.0','default_enabled':False,
+    inventory['bundled_analyzers'] = [{'name':'harper-core','version':'3.2.0','default_enabled':False,
         'model_and_data_manifest':'docs/model-licenses.json','runtime':models['runtime'],
         'spelling':'Existing Spellbook is independent; Harper SpellCheck is disabled.'}]
     python_lock = json.loads((ROOT/'docs/python-tools-lock.json').read_text())
