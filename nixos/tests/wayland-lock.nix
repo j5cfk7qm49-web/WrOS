@@ -148,6 +148,22 @@ pkgs.testers.runNixOSTest {
     def click_through_lock(machine):
         run_in_sway(machine, "swaymsg 'seat seat0 cursor set 100 8; seat seat0 cursor press button1; seat seat0 cursor release button1'")
 
+    def head_diag(machine, label):
+        # Diagnostic only: both scanouts, sway's view and the kernel's DRM state.
+        for head in (0, 1):
+            frame = machine.out_dir / f"diag-{label}-head{head}.ppm"
+            scanout(machine, frame, head)
+            subprocess.run(["magick", str(frame), str(frame.with_suffix(".png"))], check=False)
+        print(f"=== diag {label}: sway outputs ===")
+        for o in json.loads(run_in_sway(machine, "swaymsg -t get_outputs")):
+            print({k: o.get(k) for k in ("name", "active", "power", "dpms", "current_mode", "rect")})
+        print(f"=== diag {label}: drm ===")
+        print(machine.execute(
+            "mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug; "
+            "for f in /sys/class/drm/card*-*; do echo \"$f $(cat $f/status) $(cat $f/enabled) $(cat $f/dpms)\"; done; "
+            "cat /sys/kernel/debug/dri/*/state 2>&1 | grep -E '^(crtc|plane|connector)|active=|enable=|fb=|crtc=|crtc-pos|mode:' | head -60"
+        )[1])
+
     def scanout(machine, path, head=None):
         suffix = "" if head is None else f" wros-display {head}"
         machine.send_monitor_command(f"screendump {path}{suffix}")
@@ -656,18 +672,25 @@ pkgs.testers.runNixOSTest {
         )
         wayland.fail(ASSERT_SUSPEND)
 
+        head_diag(wayland, "a-locked")
         probe_logind_cycle(wayland, lock_pid, fail=False)
         probe_logind_cycle(wayland, lock_pid, fail=True)
+        head_diag(wayland, "b-after-logind-probes")
         if wayland.execute("grep -w mem /sys/power/state >/dev/null && test -w /sys/class/rtc/rtc0/wakealarm")[0] == 0:
             wayland.succeed("rtcwake -m no -s 8 && systemctl suspend")
             wayland.wait_until_succeeds("journalctl -b -k --grep 'PM: suspend exit'", timeout=30)
             assert wayland.succeed(LOCKER + " -o").strip() == lock_pid
+            time.sleep(2)
+            head_diag(wayland, "c-after-suspend")
 
         # Power outputs off and back on (after-resume): session stays locked by the same wros-wayland-locker.
         run_in_sway(wayland, "swaymsg 'output * power off'")
         wait_outputs_power(wayland, False, "locked-off")
+        head_diag(wayland, "d-powered-off")
         run_in_sway(wayland, "/run/current-system/sw/libexec/wros-outputs-on")
         wait_outputs_power(wayland, True, "locked-on")
+        time.sleep(2)
+        head_diag(wayland, "e-powered-on")
         assert wayland.succeed("pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)' -o").strip() == lock_pid
         wayland.fail(ASSERT_SUSPEND)
 
