@@ -149,7 +149,7 @@ fn verdict(status: Option<ExitStatus>, canceled: bool) -> io::Result<Verdict> {
         Some(status) => match status.code() {
             Some(0) => Ok(Verdict::Accepted),
             Some(pam::REJECTED) => Ok(Verdict::Rejected),
-            _ => Err(io::Error::other("PAM worker failed")),
+            _ => Err(io::Error::other(format!("PAM worker exited with {status}"))),
         },
     }
 }
@@ -186,6 +186,15 @@ struct Locker {
     suspend_query: bool,
     suspend_sync: Option<u64>,
     resume_sync: Option<u64>,
+}
+
+struct AttemptFailure {
+    step: &'static str,
+    error: io::Error,
+}
+
+fn step<T>(name: &'static str, result: io::Result<T>) -> Result<T, AttemptFailure> {
+    result.map_err(|error| AttemptFailure { step: name, error })
 }
 
 impl Locker {
@@ -260,14 +269,14 @@ impl Locker {
         Ok(())
     }
 
-    fn authentication(&mut self, user: &str) -> io::Result<()> {
+    fn authentication(&mut self, user: &str) -> Result<(), AttemptFailure> {
         if std::mem::take(&mut self.presenter.input().invalidated)
             && let Some(attempt) = &mut self.attempt
         {
-            attempt.cancel()?;
+            step("cancel PAM worker", attempt.cancel())?;
         }
         if let Some(attempt) = &mut self.attempt {
-            let result = attempt.poll(Instant::now())?;
+            let result = step("poll PAM worker", attempt.poll(Instant::now()))?;
             if result == Verdict::Checking {
                 return Ok(());
             }
@@ -275,16 +284,22 @@ impl Locker {
             self.presenter.input().dirty = true;
             match result {
                 Verdict::Accepted => {
-                    self.refresh_sleep()?;
+                    step("recheck sleep after PAM", self.refresh_sleep())?;
                     // Focus and layout can change while the logind call is in flight.
-                    self.dispatch()?;
+                    step("dispatch Wayland after PAM", self.dispatch())?;
                     if !self.logind.preparing()
                         && self.resume_sync.is_none()
                         && !self.presenter.input().invalidated
                         && self.presenter.can_unlock()
                     {
-                        self.control.write_all(b"B")?;
-                        self.presenter.unlock_after_authentication()?;
+                        step(
+                            "notify supervisor before unlock",
+                            self.control.write_all(b"B"),
+                        )?;
+                        step(
+                            "request Wayland unlock",
+                            self.presenter.unlock_after_authentication(),
+                        )?;
                     }
                 }
                 Verdict::Rejected => {
@@ -297,7 +312,7 @@ impl Locker {
             return Ok(());
         }
         if self.presenter.input().submit {
-            self.refresh_sleep()?;
+            step("check sleep before PAM", self.refresh_sleep())?;
             let entry = self.presenter.input();
             if entry.submit && !self.logind.preparing() && self.resume_sync.is_none() {
                 entry.submit = false;
@@ -305,9 +320,10 @@ impl Locker {
                 entry.dirty = true;
                 entry.notice = "Checking…";
                 self.attempt = Some(Attempt {
-                    child: pam::start(user, &mut entry.form.password).inspect_err(|_| {
-                        log(c"wros-wayland-locker: could not start PAM worker");
-                    })?,
+                    child: step(
+                        "start PAM worker",
+                        pam::start(user, &mut entry.form.password),
+                    )?,
                     deadline: Instant::now() + PAM_TIMEOUT,
                     canceled: false,
                 });
@@ -322,7 +338,9 @@ impl Locker {
         match self.control.read(&mut request) {
             Ok(1) if request == *b"R" => self.suspend_query = true,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            _ => return Err(io::Error::other("supervisor disconnected")),
+            Err(error) => return Err(error),
+            Ok(0) => return Err(io::Error::other("supervisor disconnected")),
+            Ok(_) => return Err(io::Error::other("unexpected supervisor request")),
         }
         Ok(())
     }
@@ -353,38 +371,50 @@ impl Locker {
         Ok(())
     }
 
-    fn run(&mut self, user: &str, home: &Path) -> io::Result<()> {
+    fn run(&mut self, user: &str, home: &Path) -> Result<(), AttemptFailure> {
         let mut palette = None;
         let mut clock: Option<Time> = None;
         let mut reported_locked = false;
         let mut reported_paint = false;
         loop {
-            self.service_control()?;
-            if self.logind.events()? {
-                self.invalidate_input()?;
+            step("read supervisor control", self.service_control())?;
+            if step("process logind events", self.logind.events())? {
+                step("invalidate input for sleep", self.invalidate_input())?;
             }
             self.presenter
                 .set_accepting_input(!self.logind.preparing() && self.resume_sync.is_none());
-            self.dispatch()?;
+            let dispatch_step = if self.presenter.phase() == Phase::Unlocking {
+                "wait for Wayland unlock confirmation"
+            } else {
+                "dispatch Wayland"
+            };
+            step(dispatch_step, self.dispatch())?;
             match self.presenter.phase() {
                 Phase::Failed => {
-                    return Err(io::Error::other("compositor refused or ended the lock"));
+                    return step(
+                        "check Wayland lock state",
+                        Err(io::Error::other("compositor refused or ended the lock")),
+                    );
                 }
                 Phase::Locked if !reported_locked => {
-                    self.control.write_all(b"L")?;
+                    step("report compositor lock", self.control.write_all(b"L"))?;
                     reported_locked = true;
                     log(c"wros-wayland-locker: compositor locked");
                 }
-                Phase::Unlocked => return self.control.write_all(b"U"),
+                Phase::Unlocked => {
+                    step("report compositor unlock", self.control.write_all(b"U"))?;
+                    log(c"wros-wayland-locker: compositor confirmed unlock");
+                    return Ok(());
+                }
                 _ => {}
             }
-            self.sleep_challenge()?;
-            self.progress()?;
+            step("service sleep proof", self.sleep_challenge())?;
+            step("report lock progress", self.progress())?;
             self.authentication(user)?;
             self.presenter.repeat_edit();
             if self.presenter.requested() && palette.is_none() {
                 // The lock request and initial surface creation are on the wire before theme I/O.
-                self.presenter.flush()?;
+                step("flush initial Wayland requests", self.presenter.flush())?;
                 palette = Some(load_theme(home));
             }
             if let Some(palette) = &palette {
@@ -393,16 +423,19 @@ impl Locker {
                     self.presenter.redraw();
                     clock = now;
                 }
-                let painted = self.presenter.paint(|frame, entry| {
-                    render_lock(frame, &entry.form, palette, clock, &entry.status());
-                })?;
+                let painted = step(
+                    "paint lock forms",
+                    self.presenter.paint(|frame, entry| {
+                        render_lock(frame, &entry.form, palette, clock, &entry.status());
+                    }),
+                )?;
                 if painted != 0 && !reported_paint {
                     log(c"wros-wayland-locker: first form committed");
                     reported_paint = true;
                 }
             }
-            self.presenter.flush()?;
-            self.wait()?;
+            step("flush Wayland requests", self.presenter.flush())?;
+            step("wait for locker events", self.wait())?;
         }
     }
 
@@ -559,8 +592,17 @@ pub fn run() -> io::Result<i32> {
     };
     match locker.run(&user, &home) {
         Ok(()) => Ok(0),
-        Err(_) => {
-            log(c"wros-wayland-locker: attempt failed");
+        Err(failure) => {
+            // These errors describe runtime operations. Keep input and proof data out of the log.
+            let message = format!(
+                "wros-wayland-locker: attempt failed: {}: {}",
+                failure.step, failure.error,
+            );
+            if let Ok(message) = CString::new(message) {
+                log(&message);
+            } else {
+                log(c"wros-wayland-locker: attempt failed: invalid diagnostic text");
+            }
             Ok(1)
         }
     }

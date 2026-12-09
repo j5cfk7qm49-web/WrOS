@@ -132,6 +132,19 @@ pkgs.testers.runNixOSTest {
             f"journalctl -b _PID={pid} --grep 'compositor locked'", timeout=15,
         )
 
+    def wait_for_replacement_unlock(machine, pid):
+        journal = f"journalctl -b --no-pager -o cat _PID={pid}"
+        deadline = time.monotonic() + 20
+        while True:
+            lines = machine.succeed(journal)
+            if "password rejected" in lines or "attempt failed" in lines:
+                raise AssertionError(f"replacement locker {pid} failed to unlock:\n{lines}")
+            if "compositor confirmed unlock" in lines and machine.execute(LOCKER)[0] == 1:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"replacement locker {pid} did not confirm unlock:\n{lines}")
+            time.sleep(0.2)
+
     def click_through_lock(machine):
         run_in_sway(machine, "swaymsg 'seat seat0 cursor set 100 8; seat seat0 cursor press button1; seat seat0 cursor release button1'")
 
@@ -502,7 +515,7 @@ pkgs.testers.runNixOSTest {
                     time.sleep(0.2)
             # Shift reverses Caps Lock while these physical keys produce Colemak letters.
             wayland.send_chars(colemak_keys("writer-secret-password".upper()) + "\n")
-            wayland.wait_until_fails(LOCKER, timeout=20)
+            wait_for_replacement_unlock(wayland, replacement)
             wayland.send_key("caps_lock")
             run_in_sway(wayland, "swaymsg 'input type:keyboard xkb_variant \"\"; input type:keyboard xkb_options \"\"'")
             run_in_sway(wayland, f"swaymsg 'focus output {first}; output {second} disable'")
