@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -105,6 +105,30 @@ fn encode_png_rgb8(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
         .write_image(&pixels, w, h, ExtendedColorType::Rgb8)
         .unwrap();
     out
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Builds a 1x1 PNG whose IHDR dimensions are patched to 8192x8192 (67M px)
+/// with a freshly recomputed big-endian CRC32 over bytes 12..29 so decoders
+/// reject it on the pixel limit rather than a checksum mismatch.
+fn png_bomb_8192x8192() -> Vec<u8> {
+    let mut bomb = encode_png_rgba8(1, 1, [0, 0, 0, 255]);
+    bomb[16..20].copy_from_slice(&8192u32.to_be_bytes());
+    bomb[20..24].copy_from_slice(&8192u32.to_be_bytes());
+    let crc = crc32(&bomb[12..29]);
+    bomb[29..33].copy_from_slice(&crc.to_be_bytes());
+    bomb
 }
 
 fn encode_png_rgba8(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
@@ -422,13 +446,15 @@ fn just_over_each_picture_limit_is_refused_cleanly() {
 
 #[test]
 fn hostile_pictures_bomb_truncated_animated_cmyk_16bit_and_type_mismatch() {
-    // 1. Decompression bomb: tiny PNG declaring 8192x8192 (67M px / 256 MiB raw RGBA).
-    // Patch IHDR width/height + CRC on a 1x1 PNG so the test builds it in < 1 ms.
-    let mut bomb = encode_png_rgba8(1, 1, [0, 0, 0, 255]);
-    bomb[16..20].copy_from_slice(&8192u32.to_be_bytes());
-    bomb[20..24].copy_from_slice(&8192u32.to_be_bytes());
+    // 1. Decompression bomb: tiny PNG declaring 8192x8192 (67M px / 256 MiB raw RGBA)
+    // with a valid IHDR CRC32 so refusal comes from the pixel limit, not a CRC error.
+    let bomb = png_bomb_8192x8192();
+    let probed = image::ImageReader::with_format(Cursor::new(&bomb), image::ImageFormat::Png)
+        .into_dimensions()
+        .expect("bomb IHDR CRC32 must be valid so PNG header parses cleanly");
+    assert_eq!(probed, (8192, 8192));
     let run = run_worker_measured(2, &bomb, (800, 600));
-    assert!(!run.status.success());
+    assert_eq!(run.status.code(), Some(1));
     assert!(run.response.is_empty());
     assert!(run.elapsed < Duration::from_millis(500));
 
@@ -491,9 +517,7 @@ fn print_picture_budget_table() {
     let mut over_entry = vec![0u8; MAX_IMAGE_BYTES + 1];
     over_entry[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
 
-    let mut bomb = encode_png_rgba8(1, 1, [0, 0, 0, 255]);
-    bomb[16..20].copy_from_slice(&8192u32.to_be_bytes());
-    bomb[20..24].copy_from_slice(&8192u32.to_be_bytes());
+    let bomb = png_bomb_8192x8192();
 
     let full_png = encode_png_rgb8(256, 256, [1, 2, 3]);
     let full_jpeg = encode_jpeg_rgb8(256, 256, [1, 2, 3]);

@@ -365,35 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_input_and_zero_bounds_are_refused_before_spawn() {
-        let missing = Path::new("/nonexistent/wros-epub-picture");
-        let over = decode_with_worker(
-            missing,
-            &[],
-            JOB_TIME,
-            vec![0; MAX_IMAGE_BYTES + 1],
-            "image/png",
-            (100, 100),
-            || false,
-            |_| panic!("should not probe oversized input"),
-        );
-        assert!(over.source.is_none() && over.bitmap.is_none() && !over.cache_full);
-
-        let zero = decode_with_worker(
-            missing,
-            &[],
-            JOB_TIME,
-            vec![0; 16],
-            "image/png",
-            (0, 100),
-            || false,
-            |_| panic!("should not probe zero-bound request"),
-        );
-        assert!(zero.source.is_none() && zero.bitmap.is_none() && !zero.cache_full);
-    }
-
-    #[test]
-    fn over_cap_gif_and_webp_are_refused_before_spawn() {
+    fn oversized_input_zero_bounds_and_over_cap_gif_webp_are_refused_before_spawn() {
         // Verify header_size accurately extracts dimensions for all four header shapes.
         assert_eq!(header_size(3, &gif_header(8192, 427)), Some((8192, 427)));
         assert_eq!(
@@ -409,37 +381,60 @@ mod tests {
             Some((8192, 976))
         );
 
-        // Using a worker command that fails/panics if ever executed proves refusal happens pre-spawn.
         let Some(sh) = find_bin("sh") else {
             return;
         };
-        let cases = [
-            ("image/gif", gif_header(8192, 428)),
-            ("image/gif", gif_header(8192, 976)),
-            ("image/webp", webp_vp8l_header(8192, 428)),
-            ("image/webp", webp_vp8l_header(8192, 976)),
-            ("image/webp", webp_vp8x_header(8192, 976)),
-            ("image/webp", webp_vp8_header(8192, 976)),
+        // Use a real POSIX sh fixture that creates a marker file using shell redirection
+        // (no PATH required under env_clear) whenever a worker process actually spawns.
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("spawned");
+        let marker_arg = marker.to_str().unwrap();
+        let args = ["-c", r#": > "$1""#, "_", marker_arg];
+
+        let refused: Vec<(&str, Vec<u8>, Size)> = vec![
+            ("image/png", vec![0; MAX_IMAGE_BYTES + 1], (100, 100)),
+            ("image/png", vec![0; 16], (0, 100)),
+            ("image/png", vec![0; 16], (100, 0)),
+            ("image/gif", gif_header(8192, 428), (800, 600)),
+            ("image/gif", gif_header(8192, 976), (800, 600)),
+            ("image/webp", webp_vp8l_header(8192, 428), (800, 600)),
+            ("image/webp", webp_vp8l_header(8192, 976), (800, 600)),
+            ("image/webp", webp_vp8x_header(8192, 976), (800, 600)),
+            ("image/webp", webp_vp8_header(8192, 976), (800, 600)),
         ];
-        for (media_type, payload) in cases {
-            let started = Instant::now();
+        for (media_type, payload, bounds) in refused {
             let decoded = decode_with_worker(
                 &sh,
-                &["-c", "sleep 5"],
-                Duration::from_secs(5),
+                &args,
+                JOB_TIME,
                 payload,
                 media_type,
-                (800, 600),
+                bounds,
                 || false,
-                |_| panic!("over-cap {media_type} should be refused before spawn"),
+                |_| panic!("refused {media_type} {bounds:?} should not probe"),
             );
             assert!(decoded.source.is_none() && decoded.bitmap.is_none() && !decoded.cache_full);
             assert!(
-                started.elapsed() < Duration::from_millis(200),
-                "over-cap {media_type} unexpectedly spawned worker ({:?})",
-                started.elapsed()
+                !marker.exists(),
+                "worker spawned for refused {media_type} {bounds:?}"
             );
         }
+
+        // Prove the marker fixture itself works when a valid request passes the pre-spawn guards.
+        let _ = decode_with_worker(
+            &sh,
+            &args,
+            JOB_TIME,
+            gif_header(16, 16),
+            "image/gif",
+            (100, 100),
+            || false,
+            |_| {},
+        );
+        assert!(
+            marker.exists(),
+            "marker fixture did not record spawn for valid request"
+        );
     }
 
     #[test]

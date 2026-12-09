@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn lru_sequence_respects_budget_pins_visible_reuses_same_size_and_releases_on_close() {
+    fn bitmap_byte_counter_and_eviction_accounting_hold_under_lru_sequence() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), 0);
 
@@ -166,7 +166,8 @@ mod tests {
             bitmap: Arc<Bitmap>,
         }
 
-        // Mirrors Pictures' eviction policy: pin live frame Arcs, evict oldest off-screen first.
+        // Checks only Bitmap's process-wide byte counter and drop/eviction accounting under a
+        // local LRU sequence (does not exercise the reader's Pictures cache).
         let mut cache: VecDeque<LruEntry> = VecDeque::new();
         let make_room =
             |cache: &mut VecDeque<LruEntry>, need_bytes: usize, visible: &[Arc<Bitmap>]| -> bool {
