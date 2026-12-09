@@ -14,6 +14,19 @@
 - WrOS brings newer Linux and device firmware. The update also includes a
   YouTube playback fix for a change on YouTube's side.
 - The graphical desk corrects the shapes of nine Chinese characters.
+- Sign-in shows the W r O S tiles as a light row of outlines in your theme's colours (#193).
+- Works Cited sorts entries by locale and uses three hyphens (`---.`) for a
+  repeated author, as MLA 9 does. Citations keep the title of a source with no
+  author when you select **Author named in my sentence**.
+- Grammar checks catch more, with fewer false alarms. Rules you switched off
+  stay off. Live grammar checks ask for permission again after this update.
+- Study uses FSRS-7. Due dates may change when you update. If you go back to
+  rc35, it recalculates them from your review history using its scheduler.
+
+**Please check on your laptop**
+
+- In each project where you used live grammar checks, open **Tools › Writing
+  checks…**, press `l`, and press `y` to turn them back on.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 

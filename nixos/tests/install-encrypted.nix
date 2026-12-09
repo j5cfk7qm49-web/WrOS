@@ -184,7 +184,7 @@ pkgs.testers.runNixOSTest {
     booted.wait_for_unit("multi-user.target")
     booted.wait_for_unit("greetd.service")
     booted.wait_for_unit("wros-boot-ok.service")
-    booted.succeed("mount | grep -q '/dev/mapper/wros_crypt on / type ext4'")
+    booted.succeed("mount | grep '/dev/mapper/wros_crypt on / type ext4' >/dev/null")
     booted.succeed("test \"$(cat /etc/hostname)\" = 'wros-book'")
     assert booted.succeed("readlink /lib/firmware").strip() == f"{firmware_set}/lib/firmware"
     booted.succeed("test -f /lib/firmware/radeon/ARUBA_me.bin*")

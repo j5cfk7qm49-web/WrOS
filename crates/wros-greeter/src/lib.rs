@@ -408,8 +408,8 @@ pub fn render_themed_with_clock(
     time: Option<wros_shell::clock::Time>,
 ) {
     let theme = palette.into();
-    // The start-up mark (#178): W, r and O are done; S fills when the first page is up.
-    let body = render_header(frame, palette, time, Some(3));
+    // Sign-in (#193): start-up is done, so all four tile bars are full.
+    let body = render_header(frame, palette, time, Some(4));
     let title = "WrOS · Sign in";
     if matches!(conversation.phase, Phase::Prompt(_) | Phase::Retry) {
         let rows = vec![conversation.prompt.clone(), conversation.shown_input()];
@@ -486,9 +486,10 @@ fn render_header(
         tile_colours::tile_colours,
     };
     let theme = palette.into();
-    // The tile colours need a true-colour theme; the console's named colours keep the plain logo.
+    // The tile row needs a true-colour theme; the console's named colours keep the plain logo.
+    let tile_row = done.is_some() && matches!(palette.moon, Color::Rgb(..));
     let draw_logo = |frame: &mut ratatui::Frame, area: Rect| match done {
-        Some(done) if matches!(palette.moon, Color::Rgb(..)) => frame.render_widget(
+        Some(done) if tile_row => frame.render_widget(
             TileLogo {
                 theme: palette,
                 colours: tile_colours(palette).map(|[r, g, b]| Color::Rgb(r, g, b)),
@@ -498,20 +499,35 @@ fn render_header(
         ),
         _ => frame.render_widget(Logo { theme: palette }, area),
     };
-    // Leave the complete Lemurs form visible even on a 25-line console.
+    // Leave the complete Lemurs form visible even on a 24-line screen.
     let area = frame.area();
-    let height = Logo::height_for(Rect {
-        height: area.height.saturating_sub(14),
+    let available = area.height.saturating_sub(14);
+    let mut height = Logo::height_for(Rect {
+        height: available,
         ..area
     });
+    if tile_row {
+        if time.is_some()
+            && area.width >= TileLogo::WIDTH + 3 + Clock::WIDTH
+            && available >= Clock::HEIGHT
+        {
+            height = height.max(Clock::HEIGHT);
+        } else if available >= TileLogo::HEIGHT {
+            height = height.max(TileLogo::HEIGHT);
+        }
+    }
     let [logo, body] =
         Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
     // The clock shares the header with the logo rather than taking rows from
     // the password form. Narrow screens retain the complete original form.
-    let logo_width = match height {
-        h if h == wros_shell::logo::FULL.1 => wros_shell::logo::FULL.0,
-        1 => 4,
-        _ => to_u16(wros_shell::logo::compact()[0].len()),
+    let logo_width = if tile_row {
+        TileLogo::WIDTH
+    } else {
+        match height {
+            h if h == wros_shell::logo::FULL.1 => wros_shell::logo::FULL.0,
+            1 => 4,
+            _ => to_u16(wros_shell::logo::compact()[0].len()),
+        }
     };
     if let Some(time) =
         time.filter(|_| logo.width >= logo_width + 3 + Clock::WIDTH && logo.height >= Clock::HEIGHT)
