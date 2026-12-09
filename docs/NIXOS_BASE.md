@@ -48,6 +48,7 @@ All partitions and encrypted containers are mounted strictly by filesystem or pa
   3. Extracts the `"layout"` field from `/etc/wros/keyboard.json` and allows only the four compiled layout names (`qwerty`, `colemak`, `colemak-dh-ansi`, `colemak-dh-iso`) before calling `/bin/loadkeys --unicode /etc/wros/keymaps/$layout.map`; no path from `/boot/wros-boot/` is ever executed.
   4. Runs `/bin/wros-boot unlock --tty /dev/console --theme /etc/wros/boot-theme.toml` to write `/crypt-ramfs/passphrase`.
 - **How fallback to the standard text prompt is reached (`B1`)**: Text start and an explicit text setting skip the graphical prompt. Esc or an unsuccessful graphical prompt removes the temporary password and runs `wros-console-reset`. A submitted password is handed to `systemd-cryptsetup`; if it is rejected, systemd's standard text prompt handles further attempts.
+- Before switching to the installed system on a native start, `initrd-switch-root.service` leaves a best-effort marker in `/run`. After seeing the marker, the initrd splash can keep its frame for up to three seconds after a stop request, giving the installed splash time to draw. The initrd splash also exits eight seconds after seeing the marker or receiving its last progress reply, whichever comes first. Without the marker, a stop request gives the console back immediately for the text password prompt.
 
 ## 5. Mutable state table (`D1`, `H3`)
 

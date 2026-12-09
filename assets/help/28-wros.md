@@ -11,7 +11,8 @@ prompt. You can also choose **WrOS (text start)** in the boot menu.
 The start screen shows the W r O S tiles in your theme's colours. A tile fills
 as each step finishes: W once the disk is unlocked, r once it's open, O once
 WrOS has started. The short bar under a tile fills while its step runs. The
-sign-in screen shows your logo with W, r and O filled. S is the last step, your
+start screen stays visible as WrOS starts from the unlocked disk. The sign-in
+screen shows your logo with W, r and O filled. S is the last step, your
 first page, where the same tiles wait at the top left of the desk.
 
 At sign-in, use your local account password. Choose **Console session** for

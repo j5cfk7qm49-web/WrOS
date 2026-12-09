@@ -155,6 +155,12 @@ in
     };
   };
 
+  # Tell the native splash why it may be stopped next. /run survives switch-root. Boot must
+  # continue if the marker can't be written, and the splash needn't be running for this to work.
+  boot.initrd.systemd.services.initrd-switch-root = lib.mkIf (!config.wros.boot.plymouth.enable) {
+    serviceConfig.ExecStartPre = [ "-/bin/touch /run/wros-boot-switch-root" ];
+  };
+
   # The start screen from the moment the password is accepted until the switch to the installed
   # system, where wros-boot-splash.service carries the bar on from the figure this one leaves in
   # /run. It starts alongside the unlock screen but waits, touching neither the console nor the
@@ -166,8 +172,8 @@ in
   # covered and this screen has given the console back before the agent reads from it.
   # It is not stopped at the switch to the installed system: it carries on through it (left out of
   # initrd-switch-root.target's isolate; argv[0] starting with "@" spares it the initrd's last kill,
-  # as Plymouth does) until wros-boot-splash.service's first frame replaces it in place, and ends
-  # by itself 8 seconds after systemd stops answering it if nothing does.
+  # as Plymouth does) until wros-boot-splash.service's first frame replaces it in place. It ends
+  # by itself if nothing replaces it within the switch-root or progress time limits.
   boot.initrd.systemd.services.wros-initrd-splash = lib.mkIf (!config.wros.boot.plymouth.enable) {
     description = "WrOS start screen: boot progress after the unlock";
     wantedBy = [ "initrd.target" ];
