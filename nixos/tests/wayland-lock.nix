@@ -145,18 +145,42 @@ pkgs.testers.runNixOSTest {
             "magick", str(frame), "-crop", crop, "+repage", "-depth", "8", "rgb:-",
         ])
 
-    def ocr(frame, crop, psm):
+    def ocr(frame, crop, psm, scale=1):
         pixels = subprocess.check_output([
-            "magick", str(frame), "-crop", crop, "+repage", "-scale", "300%", "ppm:-",
+            "magick", str(frame), "-crop", crop, "+repage", "-scale", f"{300 / scale:g}%", "ppm:-",
         ])
         return subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", str(psm)], input=pixels).decode().strip()
 
-    def glyph_at(frame, x, y):
-        pixels = rgb(frame, f"8x16+{x}+{y}")
-        return [pixels[i:i + 3] != pixels[:3] for i in range(0, len(pixels), 3)]
+    def output_scale(machine, head):
+        outputs = json.loads(run_in_sway(machine, "swaymsg -t get_outputs"))
+        # The virtio-vga scanouts are ordered like sway's Virtual-1 and Virtual-2.
+        outputs = sorted((o for o in outputs if not o.get("non_desktop")), key=lambda o: o["name"])
+        scale = outputs[head or 0]["scale"]
+        assert scale >= 1 and scale == int(scale), f"expected integer scale on scanout {head}: {outputs}"
+        return int(scale)
 
-    def cell_glyph(frame, col):
-        return glyph_at(frame, 16 + col * 8, 272)
+    def lock_grid(frame, cell_w, cell_h):
+        width, height = map(int, subprocess.check_output([
+            "magick", str(frame), "-format", "%w %h", "info:",
+        ]).split())
+        return width // cell_w, height // cell_h
+
+    def logo_size(cols, rows):
+        # render_header reserves 14 rows for the form. Logo::height_for chooses
+        # the full logo, compact logo or the one-line wordmark below that limit.
+        if cols >= 35 and rows - 14 >= 17:
+            return 35, 17
+        if cols >= 19 and rows - 14 >= 11:
+            return 19, 11
+        return 4, 1
+
+    def matches_glyph(frame, x, y, scale, expected):
+        width, height = 8 * scale, 16 * scale
+        pixels = rgb(frame, f"{width}x{height}+{x}+{y}")
+        return [pixels[i:i + 3] != pixels[:3] for i in range(0, len(pixels), 3)] == [
+            expected[row // scale * 8 + col // scale]
+            for row in range(height) for col in range(width)
+        ]
 
     def regular_glyph(hex_rows):
         return [
@@ -170,7 +194,7 @@ pkgs.testers.runNixOSTest {
             for ink in bytes.fromhex(hex_rows) for bit in range(8)
         ]
 
-    # Unifont 18.0.01 glyphs for "WrOS · Locked", with the lock renderer's one-pixel bold expansion.
+    # Unifont 18.0.02 glyphs for "WrOS · Locked", with the lock renderer's one-pixel bold expansion.
     TITLE_GLYPHS = [
         ("W", bold_glyph("00000000424242425A5A666642420000")),
         ("r", bold_glyph("0000000000005C624240404040400000")),
@@ -186,8 +210,7 @@ pkgs.testers.runNixOSTest {
         ("e", bold_glyph("0000000000003C42427E4040423C0000")),
         ("d", bold_glyph("0000000202023A4642424242463A0000")),
     ]
-    # Unifont 18.0.01 regular-weight glyphs for the password box title " Password "
-    # (drawn by Form::render at row 25, y=400, starting two cells after the box's left border).
+    # Unifont 18.0.02 regular-weight glyphs for the password box title " Password ".
     PASSWORD_GLYPHS = [
         ("P", regular_glyph("000000007C4242427C40404040400000")),
         ("a", regular_glyph("0000000000003C42023E4242463A0000")),
@@ -200,9 +223,6 @@ pkgs.testers.runNixOSTest {
     ]
     W_GLYPH = TITLE_GLYPHS[0][1]
 
-    def title_glyph(frame):
-        return cell_glyph(frame, 0)
-
     def edit_distance(a, b):
         prev = list(range(len(b) + 1))
         for i, ca in enumerate(a, 1):
@@ -213,43 +233,70 @@ pkgs.testers.runNixOSTest {
         return prev[-1]
 
     def check_look(machine, head=None):
+        scale = output_scale(machine, head)
+        cell_w, cell_h = 8 * scale, 16 * scale
         with tempfile.TemporaryDirectory() as tmp:
             frame = Path(tmp) / "lock.ppm"
             for _ in range(10):
                 scanout(machine, frame, head)
-                if title_glyph(frame) == W_GLYPH:
+                cols, rows = lock_grid(frame, cell_w, cell_h)
+                logo_cols, header_rows = logo_size(cols, rows)
+                title_x, title_y = 2 * cell_w, header_rows * cell_h
+                if matches_glyph(frame, title_x, title_y, scale, W_GLYPH):
                     break
                 time.sleep(0.2)
-            assert title_glyph(frame) == W_GLYPH, "lock title did not start with the Unifont W"
+            else:
+                subprocess.run([
+                    "magick", str(frame), str(machine.out_dir / f"wayland-lock-fail-scanout-{head}.png"),
+                ], check=False)
+                raise AssertionError(
+                    f"lock title did not start with the Unifont W on scanout {head}, "
+                    f"{cols}x{rows} cells at scale {scale}, title at ({title_x}, {title_y})"
+                )
             for col, (ch, expected) in enumerate(TITLE_GLYPHS):
-                assert cell_glyph(frame, col) == expected, f"lock title cell {col} ({ch!r}) did not match Unifont glyph"
-            title = ocr(frame, "112x16+16+272", 13)
+                assert matches_glyph(frame, title_x + col * cell_w, title_y, scale, expected), (
+                    f"lock title cell {col} ({ch!r}) did not match Unifont glyph"
+                )
+            title_crop = f"{(len(TITLE_GLYPHS) + 1) * cell_w}x{cell_h}+{title_x}+{title_y}"
+            title = ocr(frame, title_crop, 13, scale)
             # Tesseract at 3x --psm 13 can confuse bold Unifont W->H and O->o (e.g. "HroS - Locked")
             # and substitute or drop the middle dot. Pair exact "Locked" + edit distance <= 2 on
             # the collapsed title with the 13-cell Unifont glyph check above.
             assert "locked" in title.lower(), f"lock title OCR missing 'locked': {title!r}"
             compact = re.sub(r"[\s\-·.]+", "", title)
             assert edit_distance(compact, "WrOSLocked") <= 2, f"lock title OCR too far from 'WrOSLocked': {title!r}"
-            width = int(subprocess.check_output(["magick", str(frame), "-format", "%w", "info:"]))
-            logo_x = ((width // 8 - 78) // 2) * 8
-            for crop in (f"280x272+{logo_x}+0", f"320x272+{logo_x + 304}+0"):
+            # render_header puts the 40x9 clock three columns to the logo's right if both fit.
+            has_clock = cols >= logo_cols + 3 + 40 and header_rows >= 9
+            header_cols = logo_cols + (3 + 40 if has_clock else 0)
+            logo_x = (cols - header_cols) // 2 * cell_w
+            crops = [f"{logo_cols * cell_w}x{title_y}+{logo_x}+0"]
+            if has_clock:
+                clock_x = logo_x + (logo_cols + 3) * cell_w
+                crops.append(f"{40 * cell_w}x{title_y}+{clock_x}+0")
+            for crop in crops:
                 colors = rgb(frame, crop)
                 assert any(colors[i:i + 3] != colors[:3] for i in range(0, len(colors), 3)), f"header region empty: {crop}"
             accent = bytes.fromhex("d6ad60")
-            title_pixels = rgb(frame, "112x16+16+272")
+            title_pixels = rgb(frame, title_crop)
             assert any(title_pixels[i:i + 3] == accent for i in range(0, len(title_pixels), 3)), "theme accent missing in title"
-            field_x = ((width // 8 - 48) // 2) * 8
+            # Form::render centres a box at most 48 cells wide, eight rows below the panel title.
+            field_x = ((cols - min(cols - 2, 48)) // 2) * cell_w
+            field_y = title_y + 8 * cell_h
             for col, (ch, expected) in enumerate(PASSWORD_GLYPHS):
-                assert glyph_at(frame, field_x + (2 + col) * 8, 400) == expected, (
+                assert matches_glyph(frame, field_x + (2 + col) * cell_w, field_y, scale, expected), (
                     f"password label cell {col} ({ch!r}) did not match Unifont glyph"
                 )
-            pw_ocr = ocr(frame, f"80x16+{field_x + 8}+400", 7)
+            pw_ocr = ocr(frame, f"{10 * cell_w}x{cell_h}+{field_x + cell_w}+{field_y}", 7, scale)
             print(f"password label OCR (informational): {pw_ocr!r}")
 
     def check_cover(machine, head=None):
         with tempfile.TemporaryDirectory() as tmp:
             frame = scanout(machine, Path(tmp) / "cover.ppm", head)
-            if title_glyph(frame) == W_GLYPH:
+            scale = output_scale(machine, head)
+            cell_w, cell_h = 8 * scale, 16 * scale
+            cols, rows = lock_grid(frame, cell_w, cell_h)
+            _, header_rows = logo_size(cols, rows)
+            if matches_glyph(frame, 2 * cell_w, header_rows * cell_h, scale, W_GLYPH):
                 return
             corner = rgb(frame, "256x96+0+0")
             assert all(corner[i:i + 3] == corner[:3] for i in range(0, len(corner), 3)), "desk visible without the lock"
@@ -380,7 +427,9 @@ pkgs.testers.runNixOSTest {
             check_cover(wayland, 1)
             check_look(wayland, 1)
             run_in_sway(wayland, f"swaymsg 'output {second} disable; output {second} enable'")
-            run_in_sway(wayland, f"swaymsg 'output {second} scale 2; output {second} scale 1'")
+            run_in_sway(wayland, f"swaymsg 'output {second} scale 2'")
+            check_look(wayland, 1)
+            run_in_sway(wayland, f"swaymsg 'output {second} scale 1'")
             run_in_sway(wayland, f"swaymsg 'output {second} power off; output {second} power on'")
             check_look(wayland, 1)
             wayland.succeed(f"kill -KILL {pid}")
