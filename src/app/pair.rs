@@ -455,4 +455,339 @@ mod tests {
         state.command(Command::Focus, DeskView::Write);
         assert_eq!(state.mode, Mode::Pair);
     }
+
+    struct RemoveOnDrop(Vec<PathBuf>);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    #[test]
+    fn presets_and_drag_ratios_survive_swap_and_orientation_changes() {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+
+        for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+            state.command(Command::Split(orientation), DeskView::Write);
+            let choices = state.choices(DeskView::Write);
+            for preset in [500, 600, 700] {
+                assert!(choices.contains(&Command::Preset(preset)));
+                state.command(Command::Preset(preset), DeskView::Write);
+                let pair = state.saved.as_ref().unwrap();
+                assert_eq!(pair.orientation, orientation);
+                assert_eq!(pair.ratio, preset);
+                let extent = if orientation == Orientation::Horizontal {
+                    960
+                } else {
+                    560
+                };
+                assert_eq!(
+                    pair.first_pixels(extent),
+                    Some(extent * u32::from(preset) / 1000)
+                );
+            }
+            if orientation == Orientation::Horizontal {
+                assert!(choices.contains(&Command::Move(Direction::Left)));
+                assert!(choices.contains(&Command::Move(Direction::Right)));
+                assert!(!choices.contains(&Command::Move(Direction::Up)));
+                assert!(!choices.contains(&Command::Move(Direction::Down)));
+            } else {
+                assert!(choices.contains(&Command::Move(Direction::Up)));
+                assert!(choices.contains(&Command::Move(Direction::Down)));
+                assert!(!choices.contains(&Command::Move(Direction::Left)));
+                assert!(!choices.contains(&Command::Move(Direction::Right)));
+            }
+        }
+
+        // Ratio survives swap and orientation flips for both preset and dragged values.
+        state.command(Command::Preset(600), DeskView::Write);
+        state.command(Command::Swap, DeskView::Write);
+        assert_eq!(state.saved.as_ref().unwrap().ratio, 600);
+        state.command(Command::Split(Orientation::Horizontal), DeskView::Write);
+        assert_eq!(state.saved.as_ref().unwrap().ratio, 600);
+
+        state.drag(635);
+        assert!(state.pending);
+        state.command(Command::Swap, DeskView::Write);
+        state.command(Command::Split(Orientation::Vertical), DeskView::Write);
+        assert_eq!(state.saved.as_ref().unwrap().ratio, 635);
+    }
+
+    #[test]
+    fn swap_moves_views_by_content_and_focus_follows_the_view() {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+        let pair = state.saved.as_ref().unwrap();
+        assert_eq!(pair.views, [DeskView::Write, DeskView::Read]);
+        assert_eq!(pair.focus, DeskView::Write);
+        assert_eq!(pair.focus_slot(), 0);
+
+        // Swap moves Write to slot 1 and Read to slot 0; focus follows Write.
+        state.command(Command::Swap, DeskView::Write);
+        let pair = state.saved.as_ref().unwrap();
+        assert_eq!(pair.views, [DeskView::Read, DeskView::Write]);
+        assert_eq!(pair.focus, DeskView::Write);
+        assert_eq!(pair.focus_slot(), 1);
+
+        // Focus other view moves focus to Read (slot 0), then swap moves Read to slot 1.
+        state.command(Command::Other, DeskView::Write);
+        let pair = state.saved.as_ref().unwrap();
+        assert_eq!(pair.focus, DeskView::Read);
+        assert_eq!(pair.focus_slot(), 0);
+
+        state.command(Command::Swap, DeskView::Read);
+        let pair = state.saved.as_ref().unwrap();
+        assert_eq!(pair.views, [DeskView::Write, DeskView::Read]);
+        assert_eq!(pair.focus, DeskView::Read);
+        assert_eq!(pair.focus_slot(), 1);
+
+        // Pairing from slot 1 replaces slot 0 while keeping focus on current.
+        state.command(Command::PairWith(DeskView::Outline), DeskView::Read);
+        let pair = state.saved.as_ref().unwrap();
+        assert_eq!(pair.views, [DeskView::Outline, DeskView::Read]);
+        assert_eq!(pair.focus, DeskView::Read);
+        assert_eq!(pair.focus_slot(), 1);
+    }
+
+    #[test]
+    fn focus_mode_toggles_and_preserves_pair_state() {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+        state.command(Command::Split(Orientation::Vertical), DeskView::Write);
+        state.command(Command::Preset(700), DeskView::Write);
+        state.pending = false;
+
+        state.command(Command::Focus, DeskView::Write);
+        assert_eq!(state.mode, Mode::Focus);
+        assert!(state.pending);
+        let pair = state.saved.as_ref().unwrap();
+        assert_eq!(pair.orientation, Orientation::Vertical);
+        assert_eq!(pair.ratio, 700);
+        assert_eq!(pair.focus, DeskView::Write);
+
+        // Switching focus inside focus mode moves focus to the other view and stays in focus mode.
+        state.command(Command::Other, DeskView::Write);
+        assert_eq!(state.mode, Mode::Focus);
+        assert_eq!(state.saved.as_ref().unwrap().focus, DeskView::Read);
+
+        // Leaving focus mode restores Mode::Pair with the same layout and focus.
+        state.command(Command::Focus, DeskView::Read);
+        assert_eq!(state.mode, Mode::Pair);
+        let pair = state.saved.as_ref().unwrap();
+        assert_eq!(pair.orientation, Orientation::Vertical);
+        assert_eq!(pair.ratio, 700);
+        assert_eq!(pair.focus, DeskView::Read);
+    }
+
+    #[test]
+    fn opening_a_third_view_solos_and_returning_restores_the_pair() {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+        state.command(Command::Split(Orientation::Vertical), DeskView::Write);
+        state.command(Command::Preset(600), DeskView::Write);
+        state.command(Command::Other, DeskView::Write);
+        state.pending = false;
+
+        // Switching to a third view solos it without discarding the saved pair.
+        assert!(!state.switch(DeskView::Read, DeskView::Outline));
+        assert_eq!(state.mode, Mode::Solo);
+        assert!(state.pending);
+        let saved = state.saved.clone().unwrap();
+        assert_eq!(saved.views, [DeskView::Write, DeskView::Read]);
+        assert_eq!(saved.orientation, Orientation::Vertical);
+        assert_eq!(saved.ratio, 600);
+
+        // Switching to a fourth view stays solo and still keeps the saved pair.
+        state.pending = false;
+        assert!(!state.switch(DeskView::Outline, DeskView::Study));
+        assert_eq!(state.mode, Mode::Solo);
+        assert!(!state.pending);
+        assert_eq!(state.saved.as_ref(), Some(&saved));
+
+        // Returning to either view in the pair restores Mode::Pair with the same arrangement.
+        assert!(state.switch(DeskView::Study, DeskView::Write));
+        assert_eq!(state.mode, Mode::Pair);
+        assert!(state.pending);
+        let restored = state.saved.as_ref().unwrap();
+        assert_eq!(restored.views, [DeskView::Write, DeskView::Read]);
+        assert_eq!(restored.orientation, Orientation::Vertical);
+        assert_eq!(restored.ratio, 600);
+        assert_eq!(restored.focus, DeskView::Write);
+    }
+
+    #[test]
+    fn narrow_screen_bounds_suspend_pair_and_widening_keeps_ratio() {
+        let mut pair = Pair::new(DeskView::Write, DeskView::Read);
+        pair.ratio = 700;
+
+        // Horizontal minimums: 2 * (34 * 8) = 544 wide, 10 * 16 = 160 tall.
+        assert!(pair.fits(544, 160));
+        assert!(!pair.fits(543, 160));
+        assert!(!pair.fits(544, 159));
+        assert_eq!(pair.first_pixels(543), None);
+        // Tight width clamps to total - minimum without mutating pair.ratio.
+        assert_eq!(pair.first_pixels(600), Some(600 - 272));
+        assert_eq!(pair.ratio, 700);
+        // Widening resumes with the exact requested ratio.
+        assert_eq!(pair.first_pixels(1000), Some(700));
+
+        // Vertical minimums: 34 * 8 = 272 wide, 2 * (10 * 16) = 320 tall.
+        pair.orientation = Orientation::Vertical;
+        assert!(pair.fits(272, 320));
+        assert!(!pair.fits(271, 320));
+        assert!(!pair.fits(272, 319));
+        assert_eq!(pair.first_pixels(319), None);
+        assert_eq!(pair.first_pixels(360), Some(360 - 160));
+        assert_eq!(pair.ratio, 700);
+        assert_eq!(pair.first_pixels(1000), Some(700));
+    }
+
+    #[test]
+    fn switching_projects_and_restarting_restores_each_projects_arrangement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let alpha = tmp.path().join("alpha");
+        let beta = tmp.path().join("beta");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::create_dir_all(&beta).unwrap();
+        let _cleanup = RemoveOnDrop(vec![path(&alpha), path(&beta)]);
+
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        assert!(state.use_project(&alpha));
+        assert_eq!(state.mode, Mode::Solo);
+        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+        state.command(Command::Split(Orientation::Vertical), DeskView::Write);
+        state.command(Command::Preset(600), DeskView::Write);
+        state.command(Command::Other, DeskView::Write);
+        state.saved.as_mut().unwrap().book = Some("b".repeat(64));
+        let alpha_pair = state.saved.clone().unwrap();
+        state.confirmation().unwrap();
+        assert!(!state.pending);
+
+        // Switching to beta starts solo, then saves its own distinct arrangement.
+        assert!(state.use_project(&beta));
+        assert_eq!(state.mode, Mode::Solo);
+        assert_eq!(state.saved, None);
+        state.command(Command::PairWith(DeskView::Outline), DeskView::Study);
+        state.command(Command::Preset(700), DeskView::Study);
+        let beta_pair = state.saved.clone().unwrap();
+        state.confirmation().unwrap();
+
+        // Switching back to alpha restores alpha's arrangement.
+        assert!(state.use_project(&alpha));
+        assert_eq!(state.mode, Mode::Pair);
+        assert!(state.pending);
+        assert_eq!(state.saved.as_ref(), Some(&alpha_pair));
+        assert!(!state.use_project(&alpha));
+
+        // A fresh State (restart) restores each project's persisted arrangement.
+        let mut restarted = State {
+            available: true,
+            ..State::default()
+        };
+        assert!(restarted.use_project(&alpha));
+        assert_eq!(restarted.mode, Mode::Pair);
+        assert_eq!(restarted.saved.as_ref(), Some(&alpha_pair));
+        assert!(restarted.use_project(&beta));
+        assert_eq!(restarted.mode, Mode::Pair);
+        assert_eq!(restarted.saved.as_ref(), Some(&beta_pair));
+    }
+
+    #[test]
+    fn closing_companion_leaves_solo_and_ignores_stale_pair_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("closing");
+        std::fs::create_dir_all(&project).unwrap();
+        let _cleanup = RemoveOnDrop(vec![path(&project)]);
+
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.use_project(&project);
+        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+        state.confirmation().unwrap();
+
+        state.command(Command::Close, DeskView::Write);
+        assert_eq!(state.saved, None);
+        assert_eq!(state.mode, Mode::Solo);
+        assert!(state.pending);
+        state.confirmation().unwrap();
+        assert!(!state.pending);
+
+        // Non-PairWith commands and drags after closing are no-ops.
+        for cmd in [
+            Command::Other,
+            Command::Swap,
+            Command::Close,
+            Command::Split(Orientation::Vertical),
+            Command::Preset(600),
+            Command::Move(Direction::Right),
+            Command::Focus,
+        ] {
+            assert_eq!(state.command(cmd, DeskView::Write), None);
+            assert_eq!(state.mode, Mode::Solo);
+            assert_eq!(state.saved, None);
+            assert!(!state.pending);
+        }
+        state.drag(600);
+        assert_eq!(state.saved, None);
+        assert!(!state.pending);
+
+        // Restarting after close stays solo.
+        let mut restarted = State {
+            available: true,
+            ..State::default()
+        };
+        restarted.use_project(&project);
+        assert_eq!(restarted.saved, None);
+        assert_eq!(restarted.mode, Mode::Solo);
+    }
+
+    #[test]
+    fn invalid_records_and_unconfirmed_failures_are_rejected_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record_path = tmp.path().join("bad.json");
+        for bad in [
+            r#"{"version":2,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":500,"focus":"write","book":null}}"#,
+            r#"{"version":1,"pair":{"views":["write","write"],"orientation":"horizontal","ratio":500,"focus":"write","book":null}}"#,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":500,"focus":"outline","book":null}}"#,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":0,"focus":"write","book":null}}"#,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":1000,"focus":"write","book":null}}"#,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":500,"focus":"write","book":"not-a-hash"}}"#,
+        ] {
+            std::fs::write(&record_path, bad).unwrap();
+            assert_eq!(load_record(&record_path), None, "{bad}");
+        }
+        std::fs::write(&record_path, vec![b' '; 1025]).unwrap();
+        assert_eq!(load_record(&record_path), None);
+
+        // Failed transaction rolls back unconfirmed edits to confirmed state and goes solo.
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::PairWith(DeskView::Read), DeskView::Write);
+        state.failed();
+        assert_eq!(state.mode, Mode::Solo);
+        assert!(!state.pending);
+        assert_eq!(state.saved, None);
+    }
 }
