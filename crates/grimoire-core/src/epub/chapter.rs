@@ -60,6 +60,16 @@ pub struct ChapterStream {
     pub blocks: Vec<Block>,
     pub notes: Vec<NoteTarget>,
     pub ids: HashMap<String, NodeAnchor>,
+    pub directions: HashMap<Vec<u32>, Direction>,
+    pub(crate) package_steps: Option<(u32, u32)>,
+    pub(crate) text_steps: HashMap<Vec<u32>, Option<(u32, usize)>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Auto,
+    LeftToRight,
+    RightToLeft,
 }
 
 /// A logical content block with its source XHTML anchor.
@@ -278,9 +288,13 @@ pub fn parse_xhtml_chapter(
     fixed_layout: bool,
     archive_entries: &HashSet<String>,
 ) -> Result<ChapterStream, EpubError> {
-    parse_in_archive(chapter_path, xhtml, fixed_layout, &|path| {
-        archive_entries.contains(path)
-    })
+    parse_in_archive(
+        chapter_path,
+        xhtml,
+        fixed_layout,
+        &|path| archive_entries.contains(path),
+        &|| Ok(()),
+    )
 }
 
 pub(super) fn parse_in_archive(
@@ -288,6 +302,7 @@ pub(super) fn parse_in_archive(
     xhtml: &str,
     fixed_layout: bool,
     archive_contains: &dyn Fn(&str) -> bool,
+    check: &dyn Fn() -> Result<(), EpubError>,
 ) -> Result<ChapterStream, EpubError> {
     let mut parser = BoundedXml::new(xhtml);
     let mut budget = Budget::new();
@@ -319,6 +334,9 @@ pub(super) fn parse_in_archive(
     let mut blocks: Vec<Block> = Vec::new();
     let mut notes: Vec<NoteTarget> = Vec::new();
     let mut ids: HashMap<String, NodeAnchor> = HashMap::new();
+    let mut ambiguous_ids = HashSet::new();
+    let mut directions = HashMap::new();
+    let mut text_steps = HashMap::new();
 
     let push_block =
         |block: Block, active_note: &mut Option<PendingNote>, blocks: &mut Vec<Block>| {
@@ -396,6 +414,7 @@ pub(super) fn parse_in_archive(
     };
 
     loop {
+        check()?;
         match parser.next_event()? {
             Event::Start(e) => {
                 let step = child_counts.last_mut().map_or(1, |c| {
@@ -417,6 +436,16 @@ pub(super) fn parse_in_archive(
                     continue;
                 }
 
+                let direction = match attr_local(&e, b"dir")?.as_deref() {
+                    Some("ltr") => Some(Direction::LeftToRight),
+                    Some("rtl") => Some(Direction::RightToLeft),
+                    Some("auto") => Some(Direction::Auto),
+                    _ => None,
+                };
+                if let Some(direction) = direction {
+                    budget.charge_text(64 + elem_path.len() * size_of::<u32>())?;
+                    directions.insert(elem_path.clone(), direction);
+                }
                 if name == b"body" {
                     in_body = true;
                     seen_body = true;
@@ -433,7 +462,9 @@ pub(super) fn parse_in_archive(
                 };
                 if let Some(ref id_val) = elem_id {
                     budget.charge_link_or_id()?;
-                    ids.entry(id_val.clone()).or_insert_with(|| anchor.clone());
+                    budget
+                        .charge_text(2 * id_val.len() + 96 + elem_path.len() * size_of::<u32>())?;
+                    record_id(&mut ids, &mut ambiguous_ids, id_val, &anchor);
                 }
 
                 // Detect EPUB semantics or DPUB-ARIA note containers (including WrOS exported notes).
@@ -495,7 +526,8 @@ pub(super) fn parse_in_archive(
                                 .unwrap_or(1)
                                 .min(64);
                             let headers_attr = attr_local(&e, b"headers")?
-                                .map(|h| h.split_whitespace().map(str::to_owned).collect())
+                                .filter(|value| value.len() <= 4096)
+                                .map(|h| h.split_whitespace().take(64).map(str::to_owned).collect())
                                 .unwrap_or_default();
                             table.current_cell = Some(RawCell {
                                 id: elem_id,
@@ -513,6 +545,7 @@ pub(super) fn parse_in_archive(
 
                 // Figures and captions.
                 if name == b"figure" {
+                    budget.charge_text(size_of::<Block>() + elem_path.len() * size_of::<u32>())?;
                     flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                     flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
                     figure_counter += 1;
@@ -699,7 +732,10 @@ pub(super) fn parse_in_archive(
                 };
                 if let Some(ref id_val) = elem_id {
                     budget.charge_link_or_id()?;
-                    ids.entry(id_val.clone()).or_insert_with(|| anchor.clone());
+                    budget.charge_text(
+                        2 * id_val.len() + 96 + anchor.element_path.len() * size_of::<u32>(),
+                    )?;
+                    record_id(&mut ids, &mut ambiguous_ids, id_val, &anchor);
                 }
 
                 if name == b"img" || name == b"image" {
@@ -718,6 +754,7 @@ pub(super) fn parse_in_archive(
                     )?;
                 } else if name == b"br" {
                     if let Some(pre) = active_pre.as_mut() {
+                        budget.charge_text(size_of::<VerseLine>())?;
                         pre.lines.push(VerseLine {
                             indent: pre
                                 .current_indent
@@ -730,7 +767,9 @@ pub(super) fn parse_in_archive(
                     } else if let Some(blk) = active_block.as_mut() {
                         // Convert paragraph with `<br/>` into a verse/preformatted block?
                         // Keep explicit `\n` inside the run so verse line breaks survive.
-                        budget.charge_text(1)?;
+                        budget.charge_text(
+                            1 + size_of::<Run>() + anchor.element_path.len() * size_of::<u32>(),
+                        )?;
                         blk.runs.push(Run {
                             anchor,
                             text: "\n".into(),
@@ -741,10 +780,11 @@ pub(super) fn parse_in_archive(
                     }
                 }
             }
-            ev @ (Event::Text(_) | Event::GeneralRef(_)) => {
+            ev @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) => {
                 if ignore_depth.is_some() || (!in_body && seen_body) {
                     continue;
                 }
+                let plain_text = matches!(ev, Event::Text(_) | Event::CData(_));
                 let unescaped = match ev {
                     Event::Text(t) => {
                         let raw = std::str::from_utf8(t.as_ref())
@@ -752,6 +792,9 @@ pub(super) fn parse_in_archive(
                         unescape_text(raw)?.into_owned()
                     }
                     Event::GeneralRef(r) => resolve_general_ref(&r)?,
+                    Event::CData(data) => std::str::from_utf8(data.as_ref())
+                        .map_err(|_| EpubError::Damaged("non-UTF-8 XHTML CDATA".into()))?
+                        .to_owned(),
                     _ => unreachable!(),
                 };
 
@@ -795,6 +838,20 @@ pub(super) fn parse_in_archive(
                 }
 
                 let text = normalize_inline_text(&unescaped, true);
+                let spot =
+                    (plain_text && text == unescaped && !text.is_empty() && text.trim() == text)
+                        .then(|| {
+                            (
+                                2 * child_counts.last().copied().unwrap_or(0) + 1,
+                                text.len(),
+                            )
+                        });
+                if let Some(existing) = text_steps.get_mut(&elem_path) {
+                    *existing = None;
+                } else {
+                    budget.charge_text(64 + elem_path.len() * size_of::<u32>())?;
+                    text_steps.insert(elem_path.clone(), spot);
+                }
                 if text.is_empty() {
                     continue;
                 }
@@ -951,6 +1008,7 @@ pub(super) fn parse_in_archive(
                             && let Some(pre) = active_pre.as_mut()
                             && (!pre.current_runs.is_empty() || pre.current_indent.is_some())
                         {
+                            budget.charge_text(size_of::<VerseLine>())?;
                             pre.lines.push(VerseLine {
                                 indent: pre
                                     .current_indent
@@ -1011,7 +1069,23 @@ pub(super) fn parse_in_archive(
         blocks,
         notes,
         ids,
+        directions,
+        package_steps: None,
+        text_steps,
     })
+}
+
+fn record_id(
+    ids: &mut HashMap<String, NodeAnchor>,
+    ambiguous: &mut HashSet<String>,
+    id: &str,
+    anchor: &NodeAnchor,
+) {
+    if ids.remove(id).is_some() {
+        ambiguous.insert(id.into());
+    } else if !ambiguous.contains(id) {
+        ids.insert(id.into(), anchor.clone());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1039,6 +1113,11 @@ fn handle_image_element(
     if let Some(ref a) = alt {
         budget.charge_text(a.len())?;
     }
+    budget.charge_text(
+        size_of::<Block>()
+            + anchor.element_path.len() * size_of::<u32>()
+            + local_image.as_ref().map_or(0, String::len),
+    )?;
 
     if let Some(fig) = active_figure.as_mut() {
         if fig.image_path.is_none() {
@@ -1138,60 +1217,68 @@ fn classify_fixed_layout(fixed_layout: bool, blocks: &[Block]) -> FixedLayoutKin
 }
 
 fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, EpubError> {
-    // Track header texts by explicit id and by column index, expanding colspan/rowspan.
-    let mut header_by_id: HashMap<String, String> = HashMap::new();
-    let mut col_headers: Vec<Option<String>> = Vec::new();
-    let mut active_rowspans: Vec<(usize, String, bool)> = Vec::new(); // (remaining, text, is_header)
+    let cells = table.rows.iter().flatten();
+    let projected: usize = cells.clone().map(|cell| cell.colspan * cell.rowspan).sum();
+    if projected > MAX_TABLE_CELLS {
+        return Ok(Block {
+            anchor: table.anchor,
+            kind: BlockKind::Table(TableBlock {
+                caption: table.caption,
+                rows: table
+                    .rows
+                    .into_iter()
+                    .map(|row| TableRow {
+                        fields: row
+                            .into_iter()
+                            .map(|cell| TableField {
+                                header: None,
+                                value: cell.text,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                complex: true,
+            }),
+        });
+    }
+    let header_by_id: HashMap<_, _> = cells
+        .filter(|cell| cell.is_header)
+        .filter_map(|cell| Some((cell.id.as_deref()?, cell.text.trim())))
+        .collect();
+    let mut col_headers: Vec<Option<&str>> = Vec::new();
+    let mut active_rowspans: Vec<(usize, Option<&RawCell>)> = Vec::new();
     let mut complex = false;
     let mut out_rows: Vec<TableRow> = Vec::new();
 
-    for raw_row in table.rows {
-        let mut expanded: Vec<(bool, Vec<String>, String)> = Vec::new();
+    for raw_row in &table.rows {
+        let mut expanded = Vec::new();
         let mut col = 0usize;
 
-        let drain_rowspans =
-            |col: &mut usize,
-             active: &mut Vec<(usize, String, bool)>,
-             expanded: &mut Vec<(bool, Vec<String>, String)>| {
-                while *col < active.len() && active[*col].0 > 0 {
-                    active[*col].0 -= 1;
-                    expanded.push((active[*col].2, Vec::new(), active[*col].1.clone()));
-                    *col += 1;
-                }
-            };
-
         for cell in raw_row {
-            drain_rowspans(&mut col, &mut active_rowspans, &mut expanded);
-            let text = cell.text.trim().to_owned();
             if cell.colspan > 1 || cell.rowspan > 1 {
                 complex = true;
             }
-            if cell.is_header
-                && let Some(id) = cell.id
-                && !text.is_empty()
-            {
-                header_by_id.insert(id, text.clone());
-            }
-            for offset in 0..cell.colspan {
-                let target_col = col + offset;
-                if active_rowspans.len() <= target_col {
-                    active_rowspans.resize(target_col + 1, (0, String::new(), false));
+            for _ in 0..cell.colspan {
+                drain_rowspans(&mut col, &mut active_rowspans, &mut expanded);
+                if active_rowspans.len() <= col {
+                    active_rowspans.resize(col + 1, (0, None));
                 }
                 if cell.rowspan > 1 {
-                    active_rowspans[target_col] = (cell.rowspan - 1, text.clone(), cell.is_header);
+                    active_rowspans[col] = (cell.rowspan - 1, Some(cell));
                 }
-                expanded.push((cell.is_header, cell.headers_attr.clone(), text.clone()));
+                expanded.push(cell);
+                col += 1;
             }
-            col += cell.colspan;
         }
         drain_rowspans(&mut col, &mut active_rowspans, &mut expanded);
 
-        let all_headers = !expanded.is_empty() && expanded.iter().all(|(is_h, _, _)| *is_h);
+        let all_headers = !expanded.is_empty() && expanded.iter().all(|cell| cell.is_header);
         if all_headers {
             if col_headers.len() < expanded.len() {
                 col_headers.resize(expanded.len(), None);
             }
-            for (idx, (_, _, text)) in expanded.into_iter().enumerate() {
+            for (idx, cell) in expanded.into_iter().enumerate() {
+                let text = cell.text.trim();
                 if !text.is_empty() {
                     col_headers[idx] = Some(text);
                 }
@@ -1200,22 +1287,32 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
         }
 
         let mut fields = Vec::with_capacity(expanded.len());
-        for (idx, (_, headers_attr, value)) in expanded.into_iter().enumerate() {
-            let explicit_header = if !headers_attr.is_empty() {
-                let joined: Vec<&str> = headers_attr
-                    .iter()
-                    .filter_map(|id| header_by_id.get(id).map(String::as_str))
-                    .collect();
-                (!joined.is_empty()).then(|| joined.join(" / "))
+        for (idx, cell) in expanded.into_iter().enumerate() {
+            let value = cell.text.trim();
+            budget.charge_text(value.len() + size_of::<TableField>())?;
+            let explicit: Vec<&str> = cell
+                .headers_attr
+                .iter()
+                .filter_map(|id| header_by_id.get(id.as_str()).copied())
+                .collect();
+            let header = if explicit.is_empty() {
+                if let Some(header) = col_headers.get(idx).copied().flatten() {
+                    budget.charge_text(header.len())?;
+                    Some(header.to_owned())
+                } else {
+                    None
+                }
             } else {
-                None
+                budget.charge_text(
+                    explicit.iter().map(|text| text.len()).sum::<usize>()
+                        + 3 * (explicit.len() - 1),
+                )?;
+                Some(explicit.join(" / "))
             };
-            let header = explicit_header.or_else(|| col_headers.get(idx).cloned().flatten());
-            if let Some(ref h) = header {
-                budget.charge_text(h.len())?;
-            }
-            budget.charge_text(value.len())?;
-            fields.push(TableField { header, value });
+            fields.push(TableField {
+                header,
+                value: value.to_owned(),
+            });
         }
         if !fields.is_empty() {
             out_rows.push(TableRow { fields });
@@ -1230,6 +1327,21 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
             complex,
         }),
     })
+}
+
+fn drain_rowspans<'a>(
+    col: &mut usize,
+    active: &mut [(usize, Option<&'a RawCell>)],
+    expanded: &mut Vec<&'a RawCell>,
+) {
+    while let Some((remaining, Some(cell))) = active.get_mut(*col) {
+        if *remaining == 0 {
+            break;
+        }
+        *remaining -= 1;
+        expanded.push(cell);
+        *col += 1;
+    }
 }
 
 fn push_pre_text(
@@ -1247,7 +1359,7 @@ fn push_pre_text(
         let part = part.strip_suffix('\r').unwrap_or(part);
         let cleaned: String = part
             .chars()
-            .filter(|c| !c.is_control() || *c == '\t')
+            .filter(|c| (!c.is_control() || *c == '\t') && !unsafe_bidi(*c))
             .collect();
         let expanded = cleaned.replace('\t', "    ");
         if pre.current_indent.is_none() {
@@ -1257,7 +1369,7 @@ fn push_pre_text(
                 pre.current_indent = Some(leading.min(MAX_VERSE_INDENT));
             }
             if !rest.is_empty() {
-                budget.charge_text(rest.len())?;
+                budget.charge_text(rest.len() + run_storage(&anchor, link.as_ref()))?;
                 pre.current_runs.push(Run {
                     anchor: anchor.clone(),
                     text: rest,
@@ -1267,7 +1379,7 @@ fn push_pre_text(
                 });
             }
         } else if !expanded.is_empty() {
-            budget.charge_text(expanded.len())?;
+            budget.charge_text(expanded.len() + run_storage(&anchor, link.as_ref()))?;
             pre.current_runs.push(Run {
                 anchor: anchor.clone(),
                 text: expanded,
@@ -1277,6 +1389,7 @@ fn push_pre_text(
             });
         }
         if parts.peek().is_some() {
+            budget.charge_text(size_of::<VerseLine>())?;
             pre.lines.push(VerseLine {
                 indent: pre
                     .current_indent
@@ -1320,9 +1433,9 @@ fn push_run(
         && prev.is_note_ref == is_note_ref
     {
         prev.text.push_str(&text);
-        prev.text = prev.text.nfc().collect();
         return Ok(());
     }
+    budget.charge_text(run_storage(&anchor, link.as_ref()))?;
     runs.push(Run {
         anchor,
         text,
@@ -1333,7 +1446,20 @@ fn push_run(
     Ok(())
 }
 
+fn run_storage(anchor: &NodeAnchor, link: Option<&LinkTarget>) -> usize {
+    size_of::<Run>()
+        + anchor.element_path.len() * size_of::<u32>()
+        + link.map_or(0, |link| {
+            link.path.len() + link.fragment.as_ref().map_or(0, String::len)
+        })
+}
+
 fn trim_edge_spaces(runs: &mut Vec<Run>) {
+    for run in &mut *runs {
+        if !unicode_normalization::is_nfc(&run.text) {
+            run.text = run.text.nfc().collect();
+        }
+    }
     while let Some(first) = runs.first_mut() {
         let trimmed = first.text.trim_start_matches(' ').to_owned();
         if trimmed.is_empty() {
@@ -1367,6 +1493,9 @@ fn normalize_inline_text(input: &str, preserve_edge_space: bool) -> String {
             }
             continue;
         }
+        if unsafe_bidi(ch) {
+            continue;
+        }
         if ch.is_whitespace() {
             if !prev_space {
                 out.push(' ');
@@ -1382,6 +1511,10 @@ fn normalize_inline_text(input: &str, preserve_edge_space: bool) -> String {
     } else {
         out.trim().to_owned()
     }
+}
+
+fn unsafe_bidi(ch: char) -> bool {
+    matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn append_spaced(buf: &mut String, part: &str) {

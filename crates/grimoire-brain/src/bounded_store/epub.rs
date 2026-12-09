@@ -110,6 +110,14 @@ impl PagedBrain {
     }
 
     pub fn open_epub(&mut self, key: EditionKey, hash: &str) -> Result<EpubReader<File>> {
+        let file = self.open_epub_file(key, hash)?;
+        let mut book = EpubReader::open(file)?;
+        first_readable_spine(&mut book)?;
+        Ok(book)
+    }
+
+    /// Resolve and verify the attachment before handing its open descriptor to the reader.
+    pub fn open_epub_file(&mut self, key: EditionKey, hash: &str) -> Result<File> {
         self.recover_epub_publication()?;
         let attachment = self
             .epub_attachments(key)?
@@ -146,9 +154,7 @@ impl PagedBrain {
             })?;
             self.append(edit)?;
         }
-        let mut book = EpubReader::open(file)?;
-        first_readable_spine(&mut book)?;
-        Ok(book)
+        Ok(file)
     }
 
     pub fn restore_epub(

@@ -353,6 +353,7 @@ mod tests {
                 .collect(),
             toc,
             page_list,
+            spine_steps: Vec::new(),
         }
     }
 

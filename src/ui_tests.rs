@@ -207,7 +207,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     let library = data.path().join("Commonplace");
     let project = book("epub-attach", true);
     fs::write(first_scene(&project), "The tide turned.").unwrap();
-    let mut desk = Desk::open(project, 100, 28);
+    let mut desk = Desk::open(project, 80, 24);
     let generated = export(
         &desk.app.project,
         &ExportOptions {
@@ -231,6 +231,9 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.app
         .commonplace
         .set_paths(library.clone(), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
     desk.menu(&["Tools", "Notes", "read"]);
     desk.key(KeyCode::Char('a'));
     assert!(desk.shows("ADD AN EPUB"));
@@ -256,6 +259,27 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.key(KeyCode::Enter);
     let filed = library.join("Books/Rao_Mira/Along_the_Estuary.epub");
     assert!(filed.is_file());
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Title Page");
+    assert_eq!(desk.app.help_context(), "read-an-epub");
+    desk.key(KeyCode::Char('t'));
+    assert!(desk.shows("Contents"));
+    desk.key(KeyCode::Esc);
+    desk.ctrl('f');
+    desk.typed("TIDE TURNED");
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "tide turned.");
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "The tide turned.");
+    desk.term.backend_mut().resize(120, 35);
+    wait_for_epub_text(&mut desk, "The tide turned.");
+    desk.key(KeyCode::Char('B'));
+    assert!(desk.shows("Add bookmark"));
+    desk.key(KeyCode::Enter);
+    desk.press(key_named("Super+1"));
+    desk.press(key_named("Super+2"));
+    assert!(desk.shows("The tide turned."));
+    desk.key(KeyCode::Esc);
     desk.typed("etitle = Tidal Notes");
     desk.key(KeyCode::Enter);
     assert!(desk.shows("Books/Rao_Mira/Tidal_Notes.epub"));
@@ -263,6 +287,32 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.key(KeyCode::Enter);
     assert!(!filed.exists());
     assert!(library.join("Books/Rao_Mira/Tidal_Notes.epub").is_file());
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "The tide turned.");
+    desk.key(KeyCode::Char('b'));
+    assert!(desk.shows("Bookmarks"));
+    assert!(desk.shows("The tide turned."));
+    desk.key(KeyCode::Char('e'));
+    assert!(desk.shows("Rename bookmark"));
+    desk.key(KeyCode::Esc);
+    desk.key(KeyCode::Char('b'));
+    desk.key(KeyCode::Delete);
+    assert!(desk.shows("Remove bookmark?"));
+    desk.key(KeyCode::Enter);
+    assert!(!desk.shows("The tide turned."));
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_epub_text(desk: &mut Desk, text: &str) {
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.draw();
+        if desk.shows(text) && !desk.shows("Opening EPUB…") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("did not see {text:?}: {:?}", desk.rows());
 }
 
 #[test]

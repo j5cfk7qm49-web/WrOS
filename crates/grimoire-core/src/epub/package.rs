@@ -103,6 +103,7 @@ pub struct Package {
     pub metadata: Metadata,
     pub manifest: Vec<ManifestItem>,
     pub spine: Vec<SpineItem>,
+    pub(crate) spine_steps: Vec<(u32, u32)>,
     pub toc: Vec<NavPoint>,
     pub page_list: Vec<PageTarget>,
 }
@@ -201,6 +202,7 @@ pub(crate) fn open_package_with_archive<R: Read + Seek>(
             metadata: opf.metadata,
             manifest: opf.manifest,
             spine: opf.spine,
+            spine_steps: opf.spine_steps,
             toc,
             page_list,
         },
@@ -247,6 +249,7 @@ struct ParsedOpf {
     metadata: Metadata,
     manifest: Vec<ManifestItem>,
     spine: Vec<SpineItem>,
+    spine_steps: Vec<(u32, u32)>,
     spine_toc_id: Option<String>,
 }
 
@@ -268,6 +271,10 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
     let mut manifest_ids = HashSet::new();
     let mut manifest_paths = HashSet::new();
     let mut spine = Vec::new();
+    let mut spine_steps = Vec::new();
+    let mut package_children = 0;
+    let mut spine_step = 0;
+    let mut spine_children = 0;
     let mut spine_toc_id = None;
 
     let mut in_metadata = false;
@@ -297,6 +304,11 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
     loop {
         match parser.next_event()? {
             Event::Start(e) => {
+                if parser.depth() == 2 {
+                    package_children += 1;
+                } else if in_spine && parser.depth() == 3 {
+                    spine_children += 1;
+                }
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 match name {
@@ -308,6 +320,8 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                     b"manifest" if parser.depth() == 2 => in_manifest = true,
                     b"spine" if parser.depth() == 2 => {
                         in_spine = true;
+                        spine_step = 2 * package_children;
+                        spine_children = 0;
                         spine_toc_id = attr_local(&e, b"toc")?;
                     }
                     _ if in_metadata && parser.depth() == 3 => match name {
@@ -352,11 +366,17 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                     }
                     b"itemref" if in_spine && parser.depth() == 3 => {
                         push_spine_item(&mut spine, &e)?;
+                        spine_steps.push((spine_step, 2 * spine_children));
                     }
                     _ => {}
                 }
             }
             Event::Empty(e) => {
+                if parser.depth() == 1 {
+                    package_children += 1;
+                } else if in_spine && parser.depth() == 2 {
+                    spine_children += 1;
+                }
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 match name {
@@ -365,6 +385,7 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                     }
                     b"itemref" if in_spine && parser.depth() == 2 => {
                         push_spine_item(&mut spine, &e)?;
+                        spine_steps.push((spine_step, 2 * spine_children));
                     }
                     _ => {}
                 }
@@ -499,6 +520,7 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
         metadata,
         manifest,
         spine,
+        spine_steps,
         spine_toc_id,
     })
 }

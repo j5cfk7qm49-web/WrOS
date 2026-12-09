@@ -13,12 +13,16 @@ The upstream shortcuts remain functional. `assets/help/24-every-key.md` is the c
 | **F11** | Choose/show/hide the independent editable secondary pane; menu/palette chooses a replacement |
 | **F12** | WrOS home dashboard |
 | **Ctrl-D** | Strict focus; same established shortcut, tightened hiding/focus behavior |
-| Tab / Shift-Tab | Cycle visible panes; never a hidden outline/secondary/reference |
+| Tab / Shift-Tab | Cycle visible panes in Write or visible links in an open EPUB |
 | Ctrl-K | Existing command palette, including home/system/workspaces/tutorial/Pinboard actions |
 | Ctrl-S / Ctrl-Q | Save / quit in conventional sessions; installed WrOS hides Quit and directs you to lock or shut down |
 | Esc | Existing close/menu behavior; closes dashboard to resume |
 
 From the menu bar, Esc then W opens Power. Select a view tile and press Enter to switch views. About WrOS is in Help.
+
+In an EPUB, press T for Contents, Ctrl-F to search, B for Bookmarks, and
+Shift-B to save a place. Backspace returns from a link and Esc goes back to
+the previous reader screen or the edition.
 
 ## Custom aliases
 

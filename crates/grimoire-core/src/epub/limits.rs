@@ -70,6 +70,7 @@ pub enum LimitKind {
     LinksAndIds,
     TableCells,
     LayoutMemoryBytes,
+    ReadingTime,
 }
 
 impl fmt::Display for LimitKind {
@@ -91,6 +92,7 @@ impl fmt::Display for LimitKind {
             Self::LinksAndIds => "links and identifiers exceed 8,192 entries",
             Self::TableCells => "table exceeds 1,024 cells",
             Self::LayoutMemoryBytes => "chapter layout exceeds 16 MiB memory budget",
+            Self::ReadingTime => "reading took too long",
         };
         f.write_str(label)
     }
@@ -109,6 +111,8 @@ pub enum EpubError {
     Damaged(String),
     /// A specific resource limit from the design table was exceeded.
     LimitExceeded(LimitKind),
+    /// The caller retired this job.
+    Cancelled,
 }
 
 impl fmt::Display for EpubError {
@@ -124,6 +128,7 @@ impl fmt::Display for EpubError {
                 write!(f, "Damaged EPUB: {}", super::xml::sanitize_label(reason))
             }
             Self::LimitExceeded(limit) => write!(f, "EPUB exceeds safety limit: {limit}"),
+            Self::Cancelled => f.write_str("EPUB reading cancelled"),
         }
     }
 }

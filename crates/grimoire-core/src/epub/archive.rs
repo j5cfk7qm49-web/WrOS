@@ -76,6 +76,10 @@ impl<R: Read + Seek> SafeArchive<R> {
         self.inflated_total
     }
 
+    pub(crate) fn resume_scan(&mut self, decoded: u64) {
+        self.inflated_total = decoded.min(MAX_BOOK_SCAN_BYTES);
+    }
+
     pub(crate) fn read_bounded(
         &mut self,
         normalized_path: &str,
@@ -89,6 +93,16 @@ impl<R: Read + Seek> SafeArchive<R> {
         normalized_path: &str,
         max_bytes: usize,
         size_limit: LimitKind,
+    ) -> Result<Vec<u8>, EpubError> {
+        self.read_checked(normalized_path, max_bytes, size_limit, &|| Ok(()))
+    }
+
+    pub(crate) fn read_checked(
+        &mut self,
+        normalized_path: &str,
+        max_bytes: usize,
+        size_limit: LimitKind,
+        check: &dyn Fn() -> Result<(), EpubError>,
     ) -> Result<Vec<u8>, EpubError> {
         let entry = *self.entries.get(normalized_path).ok_or_else(|| {
             EpubError::Damaged(format!("missing archive entry `{normalized_path}`"))
@@ -109,6 +123,7 @@ impl<R: Read + Seek> SafeArchive<R> {
         let mut crc = Crc::new();
         let mut decoder = Decompress::new(false);
         loop {
+            check()?;
             let (count, complete) = if entry.deflated {
                 let supplied = input.fill_buf().map_err(archive_io)?;
                 let (before_in, before_out) = (decoder.total_in(), decoder.total_out());

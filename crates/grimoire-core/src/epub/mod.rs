@@ -12,6 +12,7 @@ pub mod layout;
 pub mod limits;
 pub mod locator;
 pub mod package;
+pub mod reading;
 mod xml;
 
 pub use chapter::{
@@ -56,8 +57,27 @@ impl<R: Read + Seek> EpubReader<R> {
         self.archive.decoded_bytes()
     }
 
+    /// Start a new scan, or reset between independent foreground requests.
+    pub fn reset_scan(&mut self) {
+        self.resume_scan(0);
+    }
+
+    /// Restore the bytes charged to a scan after an independent foreground read.
+    pub fn resume_scan(&mut self, decoded: u64) {
+        self.archive.resume_scan(decoded);
+    }
+
     /// Read and parse `package.spine[spine_index]` into a versioned [`ChapterStream`].
     pub fn read_spine_item(&mut self, spine_index: usize) -> Result<ChapterStream, EpubError> {
+        self.read_spine_item_checked(spine_index, &|| Ok(()))
+    }
+
+    /// Check cancellation and deadlines at inflate-buffer and XHTML event boundaries.
+    pub fn read_spine_item_checked(
+        &mut self,
+        spine_index: usize,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<ChapterStream, EpubError> {
         let spine_item = self.package.spine.get(spine_index).ok_or_else(|| {
             EpubError::Damaged(format!("spine index {spine_index} out of bounds"))
         })?;
@@ -74,15 +94,22 @@ impl<R: Read + Seek> EpubReader<R> {
             })?;
         let path = manifest_item.path.clone();
         let fixed_layout = self.package.is_fixed_layout(spine_index);
-        let bytes = self.archive.read_bounded_as(
+        let bytes = self.archive.read_checked(
             &path,
             limits::MAX_XHTML_ITEM_BYTES,
             LimitKind::XhtmlItemBytes,
+            check,
         )?;
         let xhtml = xml::decode_xml_bytes(&bytes)?;
-        chapter::parse_in_archive(&path, &xhtml, fixed_layout, &|path| {
-            self.archive.contains(path)
-        })
+        let mut chapter = chapter::parse_in_archive(
+            &path,
+            &xhtml,
+            fixed_layout,
+            &|path| self.archive.contains(path),
+            check,
+        )?;
+        chapter.package_steps = self.package.spine_steps.get(spine_index).copied();
+        Ok(chapter)
     }
 }
 

@@ -40,6 +40,8 @@ use lookup::Kind as LookupKind;
 
 #[cfg(target_os = "linux")]
 pub(in crate::app) mod epub;
+#[cfg(target_os = "linux")]
+mod reader;
 
 const PAGE: u16 = 32;
 const SORTS: [(Sort, &str); 6] = [
@@ -157,9 +159,19 @@ pub(super) struct ReadDesk {
 }
 
 impl ReadDesk {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn set_epub_data_dir(&mut self, path: PathBuf) {
+        self.epub.test_data = Some(path);
+    }
+
     #[cfg(target_os = "linux")]
     pub(in crate::app) fn cancel_epub_review(&mut self) {
         self.epub = epub::ReadEpub::default();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn suspend_epub(&mut self) -> Option<String> {
+        self.epub.book.as_mut()?.suspend()
     }
 
     pub(super) fn has_input(&self) -> bool {
@@ -247,6 +259,11 @@ impl ReadDesk {
     }
 
     pub(super) fn scroll(&mut self, down: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(book) = &mut self.epub.book {
+            book.scroll(down, false);
+            return;
+        }
         if let Some((Input::Catalogue(_), _)) = self.prompt
             && let Some(catalogue) = &mut self.catalogue
         {
@@ -686,6 +703,12 @@ impl ReadDesk {
         store: &mut PagedBrain,
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
+        #[cfg(target_os = "linux")]
+        if let Some(book) = &mut self.epub.book
+            && let Some(notice) = book.tick()
+        {
+            return Some(Ok(notice));
+        }
         if visible
             && matches!(self.prompt, Some((Input::Catalogue(_), _)))
             && let Some(catalogue) = &mut self.catalogue
@@ -953,6 +976,10 @@ impl App {
 
 pub(crate) fn info(app: &App) -> String {
     let desk = &app.commonplace.read;
+    #[cfg(target_os = "linux")]
+    if let Some(book) = &desk.epub.book {
+        return format!("read · {}", book.title());
+    }
     let dot = crate::ui::info_separator(app.linux_console);
     if let Some((_, title)) = &desk.open {
         return if desk.editions.is_empty() {

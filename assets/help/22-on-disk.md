@@ -58,6 +58,10 @@ name for the same bytes in `files/` so Commonplace's encrypted backup and
 Go back to rc35 can still use the attachment. Readable filenames can be
 restored from those verified bytes.
 
+Reading places and bookmarks live separately in `~/.local/share/grimoire/reader/`
+by default. They stay on this laptop through a filename correction. Restoring
+the Commonplace backup brings back the book and its edition.
+
 ## Your settings
 
 Kept in `~/.config/grimoire/`: `settings.toml`, `theme.toml`, `music.toml`, and `dictionary.txt`, your spelling list for all projects.

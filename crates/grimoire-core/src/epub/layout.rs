@@ -7,13 +7,13 @@
 
 use std::ops::Range;
 
-use unicode_bidi::BidiInfo;
+use unicode_bidi::{BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::chapter::{
-    Block, BlockKind, ChapterStream, FigureBlock, FixedLayoutKind, LinkTarget, NodeAnchor, Run,
-    TableBlock, VerseLine,
+    Block, BlockKind, ChapterStream, Direction, FigureBlock, FixedLayoutKind, LinkTarget,
+    NodeAnchor, Run, TableBlock, VerseLine,
 };
 use super::limits::{EpubError, LimitKind, MAX_LAYOUT_MEMORY_BYTES};
 
@@ -274,6 +274,14 @@ impl ChapterLayout {
 
         for (idx_in_range, block_index) in range.clone().enumerate() {
             let block = &chapter.blocks[block_index];
+            builder.direction = (1..=block.anchor.element_path.len())
+                .rev()
+                .find_map(|length| chapter.directions.get(&block.anchor.element_path[..length]))
+                .and_then(|direction| match direction {
+                    Direction::Auto => None,
+                    Direction::LeftToRight => Some(Level::ltr()),
+                    Direction::RightToLeft => Some(Level::rtl()),
+                });
             if idx_in_range > 0 {
                 let prev = &chapter.blocks[block_index - 1];
                 if needs_blank_line_between(prev, block) {
@@ -402,15 +410,13 @@ fn needs_blank_line_between(prev: &Block, next: &Block) -> bool {
     )
 }
 
-#[derive(Clone)]
-struct GraphemeUnit {
-    text: String,
+struct GraphemeUnit<'a> {
+    text: &'a str,
     byte_start: usize,
-    byte_end: usize,
     cell_width: usize,
     style: SpanStyle,
-    link: Option<LinkTarget>,
-    anchor: NodeAnchor,
+    link: Option<&'a LinkTarget>,
+    anchor: &'a NodeAnchor,
     is_space: bool,
     is_newline: bool,
 }
@@ -421,6 +427,7 @@ struct LayoutBuilder {
     lines: Vec<DisplayLine>,
     figures: Vec<FigureBox>,
     estimated_bytes: usize,
+    direction: Option<Level>,
 }
 
 impl LayoutBuilder {
@@ -431,6 +438,7 @@ impl LayoutBuilder {
             lines: Vec::new(),
             figures: Vec::new(),
             estimated_bytes: 0,
+            direction: None,
         }
     }
 
@@ -457,7 +465,11 @@ impl LayoutBuilder {
         }
         for cell in &line.cells {
             cost += std::mem::size_of::<CellMapping>()
-                + cell.logical.anchor.element_path.len() * std::mem::size_of::<u32>();
+                + cell.logical.anchor.element_path.len() * std::mem::size_of::<u32>()
+                + cell.logical.anchor.id.as_ref().map_or(0, String::len);
+        }
+        if let DisplayLineKind::FigurePlaceholder { figure_id, .. } = &line.kind {
+            cost += figure_id.len();
         }
         self.charge(cost)?;
         self.lines.push(line);
@@ -685,7 +697,7 @@ impl LayoutBuilder {
         anchor: &NodeAnchor,
         fig: &FigureBlock,
     ) -> Result<(), EpubError> {
-        let height = self.options.default_figure_height.max(1);
+        let height = self.options.default_figure_height;
         let start_line = self.lines.len();
         let fig_box = FigureBox {
             figure_id: fig.figure_id.clone(),
@@ -701,8 +713,10 @@ impl LayoutBuilder {
             + fig_box.figure_id.len()
             + fig_box.image_path.as_ref().map_or(0, String::len)
             + fig_box.alt.as_ref().map_or(0, String::len);
-        self.charge(box_cost)?;
-        self.figures.push(fig_box);
+        if height != 0 {
+            self.charge(box_cost)?;
+            self.figures.push(fig_box);
+        }
 
         for row in 0..height {
             self.push_line(DisplayLine {
@@ -721,6 +735,16 @@ impl LayoutBuilder {
             })?;
         }
 
+        let caption: String = fig.caption.iter().map(|run| run.text.as_str()).collect();
+        if height == 0
+            && (fig.alt.as_deref().is_some_and(|alt| alt != caption) || caption.is_empty())
+        {
+            let text = match fig.alt.as_deref() {
+                Some(alt) => format!("[Image: {alt}]"),
+                None => "[Image]".into(),
+            };
+            self.emit_notice(block_index, anchor, &text)?;
+        }
         if !fig.caption.is_empty() {
             self.emit_wrapped_runs(
                 block_index,
@@ -735,7 +759,9 @@ impl LayoutBuilder {
                 },
                 0,
             )?;
-        } else if let Some(alt) = &fig.alt {
+        } else if height != 0
+            && let Some(alt) = &fig.alt
+        {
             let run = Run {
                 anchor: anchor.clone(),
                 text: alt.clone(),
@@ -837,7 +863,8 @@ impl LayoutBuilder {
         mark_continuations: bool,
     ) -> Result<usize, EpubError> {
         let mut logical_text = String::new();
-        let mut units: Vec<GraphemeUnit> = Vec::new();
+        let mut units = Vec::new();
+        let max_units = (4 * 1024 * 1024) / size_of::<GraphemeUnit<'_>>();
 
         for run in runs {
             let style = SpanStyle {
@@ -848,9 +875,11 @@ impl LayoutBuilder {
                 is_notice: base_style.is_notice,
             };
             for g in run.text.graphemes(true) {
+                if units.len() >= max_units {
+                    return Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
+                }
                 let byte_start = logical_text.len();
                 logical_text.push_str(g);
-                let byte_end = logical_text.len();
                 let is_newline = g == "\n" || g == "\r\n";
                 let is_space = !is_newline && g.chars().all(char::is_whitespace);
                 let cell_width = if is_newline {
@@ -859,13 +888,12 @@ impl LayoutBuilder {
                     grapheme_cell_width(g)
                 };
                 units.push(GraphemeUnit {
-                    text: g.to_owned(),
+                    text: g,
                     byte_start,
-                    byte_end,
                     cell_width,
                     style,
-                    link: run.link.clone(),
-                    anchor: run.anchor.clone(),
+                    link: run.link.as_ref(),
+                    anchor: &run.anchor,
                     is_space,
                     is_newline,
                 });
@@ -877,11 +905,10 @@ impl LayoutBuilder {
         }
 
         // Paragraph-level bidi analysis (UAX #9) on the full logical text of this block/line.
-        let bidi_info = BidiInfo::new(&logical_text, None);
-        let para_rtl = bidi_info
-            .paragraphs
-            .first()
-            .is_some_and(|p| p.level.is_rtl());
+        let bidi_info = (self.direction.is_some_and(|level| level.is_rtl())
+            || !logical_text.is_ascii())
+        .then(|| BidiInfo::new(&logical_text, self.direction))
+        .filter(BidiInfo::has_rtl);
 
         // Split units by explicit hard newlines (`\n`), then wrap each segment.
         let mut seg_start = 0usize;
@@ -943,8 +970,7 @@ impl LayoutBuilder {
                         block_index,
                         block_anchor,
                         line_slice,
-                        &bidi_info,
-                        para_rtl,
+                        bidi_info.as_ref(),
                         indent,
                         prefix_info,
                         base_byte_offset,
@@ -1015,10 +1041,10 @@ fn can_break_between(left: &GraphemeUnit, right: &GraphemeUnit) -> bool {
     if left.text == "-" && !right.is_space {
         return true;
     }
-    if is_no_break_after(&left.text) || is_no_break_before(&right.text) {
+    if is_no_break_after(left.text) || is_no_break_before(right.text) {
         return false;
     }
-    is_cjk_grapheme(&left.text) || is_cjk_grapheme(&right.text)
+    is_cjk_grapheme(left.text) || is_cjk_grapheme(right.text)
 }
 
 fn is_cjk_grapheme(g: &str) -> bool {
@@ -1076,8 +1102,7 @@ fn build_display_line(
     block_index: usize,
     block_anchor: &NodeAnchor,
     line_units: &[GraphemeUnit],
-    bidi_info: &BidiInfo<'_>,
-    para_rtl: bool,
+    bidi_info: Option<&BidiInfo<'_>>,
     indent: usize,
     prefix: Option<(String, SpanStyle)>,
     base_byte_offset: usize,
@@ -1108,7 +1133,7 @@ fn build_display_line(
             kind: DisplayLineKind::Text,
             indent,
             is_continuation,
-            rtl: para_rtl,
+            rtl: false,
             spans,
             cells,
             first_logical_offset: None,
@@ -1116,33 +1141,49 @@ fn build_display_line(
     }
 
     let line_byte_start = line_units[0].byte_start;
-    let line_byte_end = line_units[line_units.len() - 1].byte_end;
     let first_logical_offset = Some(base_byte_offset + line_byte_start);
-
-    // Resolve visual ordering for this line using UAX #9 paragraph + line bidi runs.
-    let mut ordered_units: Vec<&GraphemeUnit> = Vec::with_capacity(line_units.len());
-    if let Some(para) = bidi_info
-        .paragraphs
-        .iter()
-        .find(|p| p.range.start <= line_byte_start && line_byte_end <= p.range.end)
-    {
-        let (levels, runs) = bidi_info.visual_runs(para, line_byte_start..line_byte_end);
-        for run_range in runs {
-            let mut in_run: Vec<&GraphemeUnit> = line_units
-                .iter()
-                .filter(|u| u.byte_start >= run_range.start && u.byte_start < run_range.end)
-                .collect();
-            if levels[run_range.start].is_rtl() {
-                in_run.reverse();
+    let mut para_rtl = false;
+    let mut levels = Vec::new();
+    if let Some(bidi) = bidi_info {
+        let index = bidi
+            .paragraphs
+            .partition_point(|p| p.range.end <= line_byte_start);
+        if let Some(para) = bidi.paragraphs.get(index) {
+            para_rtl = para.level.is_rtl();
+            levels.extend(line_units.iter().map(|unit| bidi.levels[unit.byte_start]));
+            for (level, _) in levels
+                .iter_mut()
+                .zip(line_units)
+                .rev()
+                .take_while(|(_, u)| u.is_space)
+            {
+                *level = para.level;
             }
-            ordered_units.extend(in_run);
         }
     }
-    if ordered_units.is_empty() {
-        ordered_units.extend(line_units.iter());
-    }
+    let visual_order = if levels.is_empty() {
+        (0..line_units.len()).collect()
+    } else {
+        BidiInfo::reorder_visual(&levels)
+    };
 
-    for unit in ordered_units {
+    for index in visual_order {
+        let unit = &line_units[index];
+        let text = if levels.get(index).is_some_and(|level| level.is_rtl()) {
+            match unit.text {
+                "(" => ")",
+                ")" => "(",
+                "[" => "]",
+                "]" => "[",
+                "{" => "}",
+                "}" => "{",
+                "<" => ">",
+                ">" => "<",
+                _ => unit.text,
+            }
+        } else {
+            unit.text
+        };
         let w = unit.cell_width;
         if w > 0 {
             cells.push(CellMapping {
@@ -1159,17 +1200,17 @@ fn build_display_line(
         if let Some(last) = spans.last_mut()
             && last.start_cell + last.cell_width == col
             && last.style == unit.style
-            && last.link == unit.link
+            && last.link.as_ref() == unit.link
         {
-            last.text.push_str(&unit.text);
+            last.text.push_str(text);
             last.cell_width += w;
         } else {
             spans.push(DisplaySpan {
                 start_cell: col,
                 cell_width: w,
-                text: unit.text.clone(),
+                text: text.into(),
                 style: unit.style,
-                link: unit.link.clone(),
+                link: unit.link.cloned(),
             });
         }
         col += w;
@@ -1220,6 +1261,9 @@ mod tests {
             blocks,
             notes: Vec::new(),
             ids: HashMap::new(),
+            directions: HashMap::new(),
+            package_steps: None,
+            text_steps: HashMap::new(),
         }
     }
 

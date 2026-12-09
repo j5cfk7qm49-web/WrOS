@@ -209,6 +209,11 @@ impl CommonplaceDesk {
         self.paths = Some((store, cache));
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn set_epub_data_dir(&mut self, data: PathBuf) {
+        self.read.set_epub_data_dir(data);
+    }
+
     fn open_store(&mut self) -> anyhow::Result<&mut PagedBrain> {
         if self.store.is_none() {
             let path = self.commonplace_path();
@@ -875,9 +880,19 @@ impl App {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
+        let reader_notice = if self.desk_view == DeskView::Read {
+            self.commonplace.read.suspend_epub()
+        } else {
+            None
+        };
         self.tree_drag = None;
         self.desk_view = view;
         self.msg.clear();
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = reader_notice {
+            self.msg = notice;
+        }
     }
 
     pub(crate) fn commonplace_store_if_present(

@@ -2,6 +2,49 @@
 
 Open **read** with the r tile or Super+2. Choose a work and press Enter to see its editions. Press Enter on an edition to choose its EPUB. If it has none, Enter opens the import picker.
 
+## Read a book
+
+Use Up and Down to scroll a line, and Page Up and Page Down to move a screen.
+Press [ or ] for the previous or next section. Press **t** for **Contents**.
+Choose an entry with the arrows and press Enter to jump.
+
+Books use your WrOS type and colours. Headings, lists, emphasis, verse and
+tables keep their structure. Pictures appear as captions or descriptions.
+Fixed pages that contain text show it in reading order, with a notice about
+the original layout. If a section cannot be read, try the next section or
+choose another in Contents.
+
+Tab and Shift-Tab choose a visible link. Enter follows it or opens its **Note**.
+Use Up, Down or the page keys to read a long note. Backspace goes back to where
+you followed the link. Esc closes the current box, clears a selection, returns
+from a note or goes back to the edition.
+
+Press **v** to put a caret at the first visible text. Use the arrows to move it.
+Hold Shift with an arrow to select. Esc clears the caret and selection.
+
+## Find a passage
+
+Press Ctrl-F for **Find in book…**. Type a phrase and press Enter to search this
+book. Upper and lower case match each other. Accents matter. Use the arrows or
+page keys to choose a match, then Enter to jump. Press **n** or Shift-N while
+reading to go to the next or previous match. Press Ctrl-F again to keep reading
+while the search continues. Esc cancels a search in progress.
+If the list reaches 200 matches, try a narrower phrase. Partial results mean
+the search could only cover part of the book.
+
+## Keep a place
+
+WrOS remembers where you stopped. Press Shift-B to **Add bookmark…**, then
+enter a name or keep the suggested one. Press **b** for **Bookmarks**. Choose
+one with the arrows or page keys and press Enter to go there. Press **e** to
+**Rename bookmark…**. Delete opens **Remove bookmark?**. Enter confirms and Esc
+cancels. If a bookmark's passage cannot be found, you can still keep the
+bookmark and return to the chapter from Contents.
+
+Last place and bookmarks stay on this laptop. They follow the EPUB's bytes
+when you correct its Commonplace filename. Use Super+1 to write and Super+2
+to return to your book, including on the text console.
+
 ## Add a book
 
 Choose **Add an EPUB…** in **File** while in read, or search for that action in **Find anything**. In the works or editions list, **a** opens the same picker. On an edition, **m** accepts a full file path.

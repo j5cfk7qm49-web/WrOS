@@ -76,6 +76,16 @@ to choose a source or folder and Enter to continue. Esc cancels the copy
 or goes back. During new edition review, E edits a field and Enter applies
 it. Enter confirms a reviewed import, reference or filename correction.
 
+In an open EPUB, Up and Down scroll. Page Up and Page Down move a screen
+or move through a list. [ and ] turn sections. `t` opens Contents. Tab
+and Shift-Tab choose a link, Enter follows it, and Backspace goes back.
+Ctrl-F opens Find in book. Enter searches or jumps to the selected match.
+`n` and Shift-N step through matches. `b` opens Bookmarks and Shift-B
+adds one. In Bookmarks, Enter jumps, `e` renames and Delete asks to remove
+the selected bookmark. Press `v` to place the reading caret. Arrows move
+it and Shift with an arrow selects. Esc closes a box, cancels a search,
+clears the selection, returns from a jump or leaves the book.
+
 Type @ at the start of a word in Outline to link a Commonplace edition, or in
 Write to cite it. Type @@ for a plain @. When you see “Details changed.
 Update?”, choose Enter to accept the preview or K to keep the details

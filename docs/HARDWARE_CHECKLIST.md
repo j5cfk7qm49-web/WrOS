@@ -29,6 +29,11 @@ Cancel during copying. Verify the completed book appears under Commonplace's
 `Books/`, the cancelled copy leaves no attachment, and WrOS releases the
 USB mount after either outcome.
 
+  Open the imported EPUB with Wi-Fi off. Check Contents, book search and a
+  linked note. Bookmark a passage, switch to Write and back, then close and
+  reopen the book. Repeat on the text console with a picture caption and
+  check that the passage and bookmark are still available.
+
 ## 2. Lid, lock and sleep
 
 1. On battery, type a sentence in the disposable project and close the lid

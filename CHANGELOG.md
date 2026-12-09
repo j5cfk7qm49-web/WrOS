@@ -7,6 +7,9 @@
   files a checked copy under `Books` by author and title. Corrections update the
   filename and duplicate imports can share a copy. Go back to rc35 can still
   list and back up the attachments.
+- Read EPUBs offline in read. Jump from Contents, search the book, follow
+  footnotes, and save named bookmarks. Last place and bookmarks stay on the
+  laptop. The text console shows captions and image descriptions.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).

@@ -206,6 +206,7 @@ mod tests {
                     &[vec![Cite {
                         key: "shore",
                         page,
+                        locator: None,
                         suppress_author,
                     }]],
                 )
@@ -251,6 +252,7 @@ mod tests {
         let cite = |key| Cite {
             key,
             page: None,
+            locator: None,
             suppress_author: false,
         };
         let result = render(&sources, &[vec![cite("shore")], vec![cite("river")]]).unwrap();

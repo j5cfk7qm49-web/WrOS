@@ -24,6 +24,9 @@ enum Purpose {
 #[derive(Default)]
 pub(super) struct ReadEpub {
     dialog: Option<Dialog>,
+    pub(super) book: Option<super::reader::Reader>,
+    #[cfg(test)]
+    pub(super) test_data: Option<PathBuf>,
     project: PathBuf,
     selected: usize,
 }
@@ -56,6 +59,9 @@ impl ReadEpub {
     }
 
     pub(super) fn editing(&self) -> bool {
+        if let Some(book) = &self.book {
+            return book.editing();
+        }
         matches!(
             self.dialog,
             Some(Dialog::Destination(..) | Dialog::Review(_, _, Some(_)))
@@ -63,6 +69,9 @@ impl ReadEpub {
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
+        if let Some(book) = &mut self.book {
+            return book.edit_field(KeyCode::Null, Some(text));
+        }
         if let Some(editor) = self.editor() {
             let text: String = text
                 .chars()
@@ -93,6 +102,10 @@ impl ReadEpub {
     }
 
     pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) -> bool {
+        if let Some(book) = &mut self.book {
+            book.draw(frame, area, theme);
+            return true;
+        }
         let Some(dialog) = &self.dialog else {
             return false;
         };
@@ -296,19 +309,23 @@ impl ReadDesk {
         key: EditionKey,
         file: &EpubAttachment,
     ) -> String {
-        match store.open_epub(key, &file.media.sha256) {
-            Ok(reader) => {
-                format!(
-                    "Checked EPUB · {}",
-                    display_label(
-                        reader
-                            .package()
-                            .metadata
-                            .titles
-                            .first()
-                            .unwrap_or(&file.media.name)
-                    )
-                )
+        match store.open_epub_file(key, &file.media.sha256) {
+            Ok(source) => {
+                let data = grimoire_core::paths::data_dir();
+                #[cfg(test)]
+                let data = self.epub.test_data.clone().unwrap_or(data);
+                match super::reader::Reader::open(
+                    source,
+                    file.media.sha256.clone(),
+                    file.media.name.clone(),
+                    &data,
+                ) {
+                    Ok(book) => {
+                        self.epub.book = Some(book);
+                        String::new()
+                    }
+                    Err(error) => format!("Could not open EPUB · {error}"),
+                }
             }
             Err(error) => {
                 self.epub.show(Dialog::Repair(
@@ -333,13 +350,15 @@ impl App {
             return;
         }
         self.commonplace.read.epub.dialog = None;
+        self.commonplace.read.epub.book = None;
         let read = &self.commonplace.read;
         let key = read.editions.get(read.edition).map(|(key, _)| *key);
         self.pick_epub(self.epub_target_for(Purpose::Add(key)));
     }
 
     pub(in crate::app) fn epub_read_help(&self) -> bool {
-        self.commonplace.read.epub.active()
+        self.commonplace.read.epub.book.is_some()
+            || self.commonplace.read.epub.active()
             || matches!(self.commonplace.read.prompt, Some((Input::Attach(_), _)))
     }
 
@@ -382,6 +401,14 @@ impl App {
     }
 
     pub(super) fn on_read_epub_key(&mut self, key: KeyEvent) -> bool {
+        if let Some(book) = &mut self.commonplace.read.epub.book {
+            self.msg.clear();
+            if book.key(key, &mut self.msg) {
+                self.msg = book.suspend().unwrap_or_default();
+                self.commonplace.read.epub.book = None;
+            }
+            return true;
+        }
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return false;
         }
@@ -573,7 +600,7 @@ impl App {
     }
 }
 
-fn edit(editor: &mut Editor, key: KeyCode) {
+pub(super) fn edit(editor: &mut Editor, key: KeyCode) {
     match key {
         KeyCode::Char(ch) if !ch.is_control() => editor.insert(ch),
         KeyCode::Backspace => editor.backspace(),
