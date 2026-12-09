@@ -35,6 +35,7 @@
   before requesting sleep.
 - Unlocking returns the keyboard to the writing desk, even after a display
   change. Grimoire keeps the first keys you type there.
+
 **Please check on your laptop**
 
 - In each project where you used live grammar checks, open **Tools › Writing
