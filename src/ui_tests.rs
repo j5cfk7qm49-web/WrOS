@@ -208,11 +208,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     let project = book("epub-attach", true);
     // A long section, with the passage the test follows far from its start.
     let filler: String = (1..=60)
-        .map(|n| {
-            format!(
-                "Filler paragraph number {n} of the long walk.\n\n"
-            )
-        })
+        .map(|n| format!("Filler paragraph number {n} of the long walk.\n\n"))
         .collect();
     fs::write(
         first_scene(&project),
@@ -6051,7 +6047,7 @@ fn a_usb_mount_that_finishes_behind_help_still_opens_the_epub_browser() {
     let (send, gate) = std::sync::mpsc::channel();
     let requests = install_usb(&mut d, &stick, Some(gate));
     d.menu(&["Tools", "Notes", "read"]);
-    d.key(KeyCode::Char('a'));
+    d.menu(&["File", "Add an EPUB…"]);
     wait_usb(&mut d, |d| d.shows("USB stick \"BOOKS\""));
     d.choose("USB stick \"BOOKS\"");
     wait_usb(&mut d, |_| {

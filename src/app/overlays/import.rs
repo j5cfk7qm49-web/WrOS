@@ -398,7 +398,7 @@ impl App {
     }
 
     pub(crate) fn on_import_media(&mut self, request: &SystemRequest, sticks: Vec<ImportStick>) {
-        if false && self.behind_help(|app| app.on_import_media(request, sticks.clone())) {
+        if self.behind_help(|app| app.on_import_media(request, sticks.clone())) {
             return;
         }
         self.import_media.waiting = false;

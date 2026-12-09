@@ -1190,11 +1190,7 @@ mod tests {
         std::fs::create_dir_all(&chapter).unwrap();
         std::fs::write(project.join("novel.toml"), "title = \"Tide\"").unwrap();
         let text: String = (1..=80)
-            .map(|n| {
-                format!(
-                    "Paragraph number {n} of the tide.\n\n"
-                )
-            })
+            .map(|n| format!("Paragraph number {n} of the tide.\n\n"))
             .collect();
         std::fs::write(chapter.join("01-Scene.md"), text).unwrap();
         let report = export(
