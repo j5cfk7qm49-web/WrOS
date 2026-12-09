@@ -1,7 +1,10 @@
 # Graphical screens
 
-Plymouth shows boot progress and the installed disk-unlock prompt. The login
-screen, writing desk and live installer run full-screen under sway. Grimoire
+Plymouth shows boot progress and the installed disk-unlock prompt. Its four
+bars mark disk unlock, the root mount, the local filesystems becoming ready,
+and the handoff to sign-in. While a step runs, a short block moves in its bar.
+The disk prompt waits with the bars still. The login screen, writing desk and
+live installer run full-screen under sway. Grimoire
 and the login and installer screens share the Wayland presenter in
 `crates/wros-wayland`. It draws Ratatui with Unifont's 8×16 bitmaps and uses
 Wayland keyboard, compose and pointer events. Sway loads the keyboard layout
