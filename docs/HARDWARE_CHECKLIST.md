@@ -40,6 +40,8 @@ lags behind your typing; moving around feels no slower than on AC.
 8. With Night light on, plug in HDMI while locked. Unplug it, reconnect it
    and repeat a sleep and wake with both displays. Check the first image on
    each output, the theme, Colemak and the Caps Lock indicator.
+   With both displays still on, leave the laptop idle until both screens go
+   dark and it locks. Wake it with a key and unlock.
 9. On the internal panel, record at least 20 warm lock and unlock cycles
    and five first cycles after sign-in. Time from the lock action to a visible
    form, and from Enter to a visible desk that takes the next key. Compare
@@ -54,7 +56,8 @@ unlock, with at most 30 MiB combined idle PSS on the internal panel.
 the screen after waking is the lock, never the project or the login screen; the
 Colemak password works at the lock; a wrong password is refused; after step 5
 the laptop stayed awake and locked; in step 6 every close locks; in step 7 the
-first close locks without sleeping and the second leaves the project open. Nothing
+first close locks without sleeping and the second leaves the project open; in
+step 8 both screens come back showing the lock. Nothing
 you typed at the lock shows up in the project.
 
 ## 3. Wi-Fi after sleep, and over a day
