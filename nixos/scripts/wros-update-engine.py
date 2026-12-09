@@ -2238,7 +2238,12 @@ class DownloadConnections:
             connection = self.connections[origin] = connect(url.netloc, timeout=timeout)
         try:
             if connection.sock is None:
-                connection.connect()
+                try:
+                    connection.connect()
+                except socket.gaierror as error:
+                    if error.errno != socket.EAI_AGAIN:
+                        raise
+                    raise urllib.error.URLError(error) from error
             self.active_socket = connection.sock
             if self.stopped.is_set():
                 raise CancelledError()

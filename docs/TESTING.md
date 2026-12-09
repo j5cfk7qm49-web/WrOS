@@ -23,7 +23,7 @@ Generate public scanned-page fixtures and their transcripts for a smoke check.
 
 ~~~sh
 python3 tools/brain-pdf-ocr-bench.py fixtures \
-    --unifont assets/fonts/unifont-18.0.01.hex.gz --output /tmp/wros-pdf-ocr-fixtures
+    --unifont assets/fonts/unifont-18.0.02.hex.gz --output /tmp/wros-pdf-ocr-fixtures
 nix run .#brain-pdf-ocr-bench -- \
     --english /tmp/wros-pdf-ocr-fixtures/english.pdf \
     --chinese /tmp/wros-pdf-ocr-fixtures/chinese.pdf \

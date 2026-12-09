@@ -697,4 +697,97 @@ mod tests {
             assert!(fs::read(path).unwrap().starts_with(b"%PDF-"));
         }
     }
+
+    #[test]
+    fn mla_word_and_typst_exports_keep_literal_three_hyphens_in_works_cited() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Template::Essay
+            .scaffold(root, Some("Reading and attention"))
+            .unwrap();
+        let settings = root.join("project.toml");
+        crate::submission::save_mla(
+            root,
+            &MlaDetails {
+                name: "Casey Lane".into(),
+                surname: "Lane".into(),
+                instructor: "Professor Gray".into(),
+                course: "Writing 201".into(),
+                date: "22 November 2026".into(),
+            },
+            true,
+            crate::sync::Fingerprint::read(&settings),
+        )
+        .unwrap();
+        fs::write(
+            root.join("sources.json"),
+            r#"[
+                {"id":"shore","type":"book","title":"Shore Walks","author":[{"family":"Rao","given":"Mira"}],"issued":{"date-parts":[[2021]]}},
+                {"id":"river","type":"book","title":"River Walks","author":[{"family":"Rao","given":"Mira"}],"issued":{"date-parts":[[2019]]}}
+            ]"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("manuscript/01-Introduction.md"),
+            "First claim [@river, p. 4]. Second claim [@shore, p. 9].\n",
+        )
+        .unwrap();
+        let project = Project::load(root).unwrap();
+        let opts = ExportOptions {
+            docx: true,
+            pdf: false,
+            epub: false,
+            markdown: true,
+            ..ExportOptions::default()
+        };
+        let result = super::super::export(&project, &opts).unwrap();
+
+        // Word (.docx): literal "---." in word/document.xml, never em dashes.
+        let docx_bytes = fs::read(&result.files[0]).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes)).unwrap();
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc_xml)
+            .unwrap();
+        let parsed_doc = roxmltree::Document::parse(&doc_xml).unwrap();
+        let wc_paragraphs: Vec<String> = parsed_doc
+            .descendants()
+            .filter(|n| n.has_tag_name("p"))
+            .filter(|p| {
+                p.descendants().any(|d| {
+                    d.has_tag_name("pStyle") && d.attribute("val") == Some("MlaWorksCited")
+                })
+            })
+            .map(|p| {
+                p.descendants()
+                    .filter(|d| d.has_tag_name("t"))
+                    .filter_map(|t| t.text())
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(wc_paragraphs.len(), 2, "{wc_paragraphs:?}");
+        assert!(
+            wc_paragraphs[0].starts_with("Rao, Mira. River Walks"),
+            "{wc_paragraphs:?}"
+        );
+        assert!(
+            wc_paragraphs[1].starts_with("---. Shore Walks"),
+            "Word Works Cited missing literal ---: {wc_paragraphs:?}"
+        );
+        assert!(
+            !doc_xml.contains("———") && !doc_xml.contains('—') && !doc_xml.contains('–'),
+            "Word Works Cited converted hyphens to dashes: {doc_xml}"
+        );
+
+        // Typst (.typ -> PDF): emitted inside a Typst string literal so smart punctuation
+        // never turns "---" into an em or en dash.
+        let (typst, _) = result.mla_document.unwrap();
+        assert!(
+            typst.contains(r#"#text(style:"normal",weight:"regular","---")#text(style:"normal",weight:"regular",". ")"#),
+            "Typst Works Cited missing quoted ---: {typst}"
+        );
+        assert!(
+            !typst.contains("———") && !typst.contains('—') && !typst.contains('–'),
+            "Typst Works Cited converted hyphens to dashes: {typst}"
+        );
+    }
 }

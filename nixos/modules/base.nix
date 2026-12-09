@@ -16,17 +16,18 @@ let
   releaseText = ''
     WROS_NAME="WrOS"
     WROS_VERSION=${version}
-    WROS_BASE="NixOS 26.05 (${nixpkgsRev})"
+    WROS_BASE="NixOS ${config.system.nixos.release} (${nixpkgsRev})"
   '';
   legacyReleaseText = ''
     WROS_NAME="WrOS"
     WRITINGDECK_VERSION=${version}
-    WROS_BASE="NixOS 26.05 (${nixpkgsRev})"
+    WROS_BASE="NixOS ${config.system.nixos.release} (${nixpkgsRev})"
   '';
   # Exclude mbrola and mbrola-voices (645 MiB) which Debian rc13 never shipped (S1)
   espeakNgLean = pkgs.espeak-ng.override { mbrolaSupport = false; };
 in
 {
+  # Keep the state defaults used by the existing NixOS installations.
   system.stateVersion = "26.05";
   system.nixos.distroName = "WrOS";
   system.nixos.distroId = "wros";
