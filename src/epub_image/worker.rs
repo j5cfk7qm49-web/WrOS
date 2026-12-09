@@ -59,7 +59,10 @@ fn decode_request(mut input: impl Read, mut output: impl Write) -> io::Result<()
     write_words(&mut output, &[source.0, source.1])?;
     let size = fit(source, bounds);
     let raw_len = usize::try_from(decoder.total_bytes()).map_err(io::Error::other)?;
-    if raw_len + bytes.len() > SCRATCH {
+    if raw_len
+        .checked_add(bytes.len())
+        .is_none_or(|total| total > SCRATCH)
+    {
         return Err(invalid());
     }
     let color = decoder.color_type();

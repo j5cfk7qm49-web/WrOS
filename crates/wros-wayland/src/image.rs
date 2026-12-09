@@ -119,19 +119,129 @@ pub(crate) fn composite(placements: &[Placement], size: PixelSize, dst: &mut [u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    // BITMAP_BYTES is process-wide; serialize tests that assert exact budget accounting.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn bitmaps_held_by_frames_still_count_against_the_cache_limit() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bitmap = Arc::new(Bitmap::allocate(2_000, 1_000).unwrap());
         let frame = Arc::clone(&bitmap);
         drop(bitmap);
         assert!(Bitmap::allocate(1_000, 1_000).is_none());
         drop(frame);
         assert!(Bitmap::allocate(1_000, 1_000).is_some());
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn checked_pixel_math_and_eight_mib_cap_hold() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(Bitmap::allocate(0, 100).is_none());
+        assert!(Bitmap::allocate(100, 0).is_none());
+        assert!(Bitmap::allocate(u32::MAX, 2).is_none());
+        // 2049 * 1024 * 4 = 8,392,704 > 8 MiB (8,388,608)
+        assert!(Bitmap::allocate(2_049, 1_024).is_none());
+
+        // Exact 8 MiB (2048 * 1024 * 4 = 8,388,608) fits if capacity == length.
+        let full = Bitmap::allocate(2_048, 1_024).unwrap();
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), BITMAP_BUDGET);
+        assert_eq!(Bitmap::available(), 0);
+        assert!(Bitmap::allocate(1, 1).is_none());
+        drop(full);
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), 0);
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+    }
+
+    #[test]
+    fn lru_sequence_respects_budget_pins_visible_reuses_same_size_and_releases_on_close() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), 0);
+
+        struct LruEntry {
+            key: (&'static str, &'static str, (u32, u32)),
+            bitmap: Arc<Bitmap>,
+        }
+
+        // Mirrors Pictures' eviction policy: pin live frame Arcs, evict oldest off-screen first.
+        let mut cache: VecDeque<LruEntry> = VecDeque::new();
+        let make_room =
+            |cache: &mut VecDeque<LruEntry>, need_bytes: usize, visible: &[Arc<Bitmap>]| -> bool {
+                while Bitmap::available() < need_bytes {
+                    let Some(idx) = cache
+                        .iter()
+                        .position(|e| !visible.iter().any(|v| Arc::ptr_eq(&e.bitmap, v)))
+                    else {
+                        return false;
+                    };
+                    cache.remove(idx);
+                }
+                true
+            };
+
+        // Display-sized 1024x512 bitmaps = 2 MiB each (four fit in 8 MiB).
+        let sz = (1024, 512);
+        let bytes = 1024 * 512 * 4;
+        let mut visible: Vec<Arc<Bitmap>> = Vec::new();
+        for name in ["fig1.png", "fig2.png", "fig3.png", "fig4.png"] {
+            assert!(make_room(&mut cache, bytes, &visible));
+            let bmp = Arc::new(Bitmap::allocate(sz.0, sz.1).unwrap());
+            cache.push_back(LruEntry {
+                key: ("book-a", name, sz),
+                bitmap: bmp,
+            });
+            assert!(BITMAP_BYTES.load(Ordering::Relaxed) <= BITMAP_BUDGET);
+        }
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), BITMAP_BUDGET);
+
+        // Pin fig1 (oldest) and fig2 as visible in the current frame; fig3 and fig4 are off-screen.
+        visible.push(Arc::clone(&cache[0].bitmap));
+        visible.push(Arc::clone(&cache[1].bitmap));
+
+        // Loading fig5 must evict oldest off-screen (fig3), NEVER pinned visible fig1/fig2.
+        assert!(make_room(&mut cache, bytes, &visible));
+        assert!(cache.iter().any(|e| e.key.1 == "fig1.png"));
+        assert!(cache.iter().any(|e| e.key.1 == "fig2.png"));
+        assert!(!cache.iter().any(|e| e.key.1 == "fig3.png"));
+        let fig5 = Arc::new(Bitmap::allocate(sz.0, sz.1).unwrap());
+        cache.push_back(LruEntry {
+            key: ("book-a", "fig5.png", sz),
+            bitmap: fig5,
+        });
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), BITMAP_BUDGET);
+
+        // Reuse: scrolling back to fig4 at the same size hits the cache without new allocation.
+        let hit_idx = cache
+            .iter()
+            .position(|e| e.key == ("book-a", "fig4.png", sz))
+            .expect("fig4 should still be cached");
+        let reused = cache.remove(hit_idx).unwrap();
+        let reused_ptr = Arc::as_ptr(&reused.bitmap);
+        cache.push_back(reused);
+        assert_eq!(Arc::as_ptr(&cache.back().unwrap().bitmap), reused_ptr);
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), BITMAP_BUDGET);
+
+        // Excess visible pictures (> 8 MiB visible simultaneously): pin all 4 cached bitmaps.
+        visible = cache.iter().map(|e| Arc::clone(&e.bitmap)).collect();
+        // A 5th visible picture cannot evict any pinned visible bitmap -> stays as text.
+        assert!(!make_room(&mut cache, bytes, &visible));
+        assert!(Bitmap::allocate(sz.0, sz.1).is_none());
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), BITMAP_BUDGET);
+
+        // Closing the book drops its cache and the presenter drops the last frame's placements.
+        cache.clear();
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), BITMAP_BUDGET);
+        visible.clear();
+        assert_eq!(BITMAP_BYTES.load(Ordering::Relaxed), 0);
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
     }
 
     #[test]
     fn picture_clips_to_body_and_composites_over_the_current_cell_pixels() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut bitmap = Bitmap::allocate(8, 32).unwrap();
         for (i, p) in bitmap
             .pixels_mut()
