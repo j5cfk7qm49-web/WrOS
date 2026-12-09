@@ -299,7 +299,7 @@ pkgs.testers.runNixOSTest {
         reader.send_key("ret")
         reader.wait_until_succeeds("test -f '/home/writer/Documents/Tidal Field Notes/.grimoire/novel.toml' || test -d '/home/writer/Documents/Tidal Field Notes/manuscript'")
         wait_solo()
-        find_action("Grimoire")
+        find_action("Open the project Grimoire")
         wait_pair("splitv", .60, focus=0)
         reader.send_key("meta_l-2")
         wait_pair("splitv", .60, focus=1)
