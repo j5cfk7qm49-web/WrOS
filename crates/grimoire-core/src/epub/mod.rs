@@ -38,13 +38,21 @@ pub use xml::sanitize_label as display_label;
 pub struct EpubReader<R: Read + Seek> {
     archive: archive::SafeArchive<R>,
     package: Package,
+    pending_scan: SpineRead,
 }
+
+#[derive(Default)]
+struct SpineRead(Option<(usize, archive::EntryRead)>);
 
 impl<R: Read + Seek> EpubReader<R> {
     /// Open and preflight an EPUB stream, parsing its package, DRM rules, and navigation.
     pub fn open(reader: R) -> Result<Self, EpubError> {
         let (archive, package) = package::open_package_with_archive(reader)?;
-        Ok(Self { archive, package })
+        Ok(Self {
+            archive,
+            package,
+            pending_scan: SpineRead::default(),
+        })
     }
 
     /// Borrow the parsed package metadata, manifest, spine, and navigation.
@@ -99,6 +107,35 @@ impl<R: Read + Seek> EpubReader<R> {
         spine_index: usize,
         check: &dyn Fn() -> Result<(), EpubError>,
     ) -> Result<ChapterStream, EpubError> {
+        self.read_spine_item_with(spine_index, &mut SpineRead::default(), check)
+    }
+
+    /// Finish inflating the current scan item, or parse its already verified
+    /// bytes again after a foreground request. Bytes are charged only when inflated.
+    pub fn resume_spine_item(
+        &mut self,
+        spine_index: usize,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<ChapterStream, EpubError> {
+        let mut pending = std::mem::take(&mut self.pending_scan);
+        let result = self.read_spine_item_with(spine_index, &mut pending, check);
+        if result.is_ok() || result.as_ref().err() == Some(&EpubError::Cancelled) {
+            self.pending_scan = pending;
+        }
+        result
+    }
+
+    /// Release the checkpoint after processing a section or abandoning a scan.
+    pub fn clear_spine_checkpoint(&mut self) {
+        self.pending_scan = SpineRead::default();
+    }
+
+    fn read_spine_item_with(
+        &mut self,
+        spine_index: usize,
+        pending: &mut SpineRead,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<ChapterStream, EpubError> {
         let spine_item = self.package.spine.get(spine_index).ok_or_else(|| {
             EpubError::Damaged(format!("spine index {spine_index} out of bounds"))
         })?;
@@ -113,17 +150,25 @@ impl<R: Read + Seek> EpubReader<R> {
                     spine_item.idref
                 ))
             })?;
-        let path = manifest_item.path.clone();
+        if !matches!(
+            manifest_item.media_type.as_str(),
+            "application/xhtml+xml" | "image/svg+xml"
+        ) {
+            return Err(EpubError::Damaged("unsupported EPUB chapter format".into()));
+        }
+        let path = &manifest_item.path;
         let fixed_layout = self.package.is_fixed_layout(spine_index);
-        let bytes = self.archive.read_checked(
-            &path,
-            limits::MAX_XHTML_ITEM_BYTES,
-            LimitKind::XhtmlItemBytes,
-            check,
-        )?;
-        let xhtml = xml::decode_xml_bytes(&bytes)?;
+        let max = limits::MAX_XHTML_ITEM_BYTES;
+        let limit = LimitKind::XhtmlItemBytes;
+        let read = match pending.0.take() {
+            Some((index, read)) if index == spine_index => read,
+            _ => self.archive.start_entry(path, max, limit)?,
+        };
+        let (_, read) = pending.0.insert((spine_index, read));
+        let bytes = self.archive.continue_entry(path, read, max, limit, check)?;
+        let xhtml = xml::decode_xml_bytes(bytes)?;
         let mut chapter = chapter::parse_in_archive(
-            &path,
+            path,
             &xhtml,
             fixed_layout,
             &|path| self.archive.contains(path),
@@ -254,6 +299,216 @@ mod tests {
                 CompressionMethod::Stored,
             ),
         ])
+    }
+
+    fn review_book(
+        container: &[u8],
+        opf: &[u8],
+        chapter: &[u8],
+        method: CompressionMethod,
+        extra: &[(&str, &[u8], CompressionMethod)],
+    ) -> Vec<u8> {
+        let mut entries = vec![
+            (
+                "mimetype",
+                b"application/epub+zip".as_slice(),
+                CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                container,
+                CompressionMethod::Stored,
+            ),
+            ("OEBPS/content.opf", opf, CompressionMethod::Stored),
+            ("OEBPS/text/ch1.xhtml", chapter, method),
+        ];
+        entries.extend_from_slice(extra);
+        build_zip(&entries)
+    }
+
+    #[test]
+    fn interrupted_scan_counts_each_chunk_once_and_can_lend_the_archive() {
+        use std::cell::Cell;
+        let xhtml = format!(
+            "<html><body><p>{}</p></body></html>",
+            "tides ".repeat(6_000)
+        );
+        for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+            let bytes = review_book(CONTAINER_XML, MINIMAL_OPF_V3, xhtml.as_bytes(), method, &[]);
+            let mut reader = EpubReader::open(Cursor::new(bytes)).unwrap();
+            reader.reset_scan();
+            for _ in 0..3 {
+                let checks = Cell::new(0);
+                assert!(matches!(
+                    reader.resume_spine_item(0, &|| {
+                        checks.set(checks.get() + 1);
+                        if checks.get() == 3 {
+                            Err(EpubError::Cancelled)
+                        } else {
+                            Ok(())
+                        }
+                    }),
+                    Err(EpubError::Cancelled)
+                ));
+                let scanned = reader.decoded_bytes();
+                assert!(scanned > 0 && scanned < xhtml.len() as u64);
+                reader.reset_scan();
+                reader.read_spine_item(0).unwrap(); // Foreground work seeks elsewhere.
+                reader.resume_scan(scanned);
+            }
+            reader.resume_spine_item(0, &|| Ok(())).unwrap();
+            assert_eq!(reader.decoded_bytes(), xhtml.len() as u64);
+        }
+    }
+
+    #[test]
+    fn package_url_remote_font_and_multiline_title_are_handled_locally() {
+        let container = std::str::from_utf8(CONTAINER_XML)
+            .unwrap()
+            .replace("content.opf", "cont%65nt.opf");
+        let opf = std::str::from_utf8(MINIMAL_OPF_V3)
+            .unwrap()
+            .replace("fonts/serif.woff2", "https://example.invalid/serif.woff2")
+            .replace("Along the Estuary", "Tide\n\tNotes");
+        let bytes = review_book(
+            container.as_bytes(),
+            opf.as_bytes(),
+            b"<html/>",
+            CompressionMethod::Stored,
+            &[],
+        );
+        let package = open_package(Cursor::new(bytes)).unwrap();
+        assert_eq!(package.metadata.titles, ["Tide Notes"]);
+        assert!(!package.manifest.iter().any(|entry| entry.id == "font1"));
+    }
+
+    #[test]
+    fn a_creator_refinement_is_used_only_once() {
+        let opf = std::str::from_utf8(MINIMAL_OPF_V3).unwrap()
+            .replace("<dc:creator id=\"c1\">Mira Rao</dc:creator>",
+                "<dc:creator id=\"c1\">Mira Rao</dc:creator><dc:creator id=\"c1\">Extra credit</dc:creator>");
+        let bytes = review_book(
+            CONTAINER_XML,
+            opf.as_bytes(),
+            b"<html/>",
+            CompressionMethod::Stored,
+            &[],
+        );
+        let package = open_package(Cursor::new(bytes)).unwrap();
+        assert_eq!(
+            package.metadata.creators[0].file_as.as_deref(),
+            Some("Rao, Mira")
+        );
+        assert_eq!(package.metadata.creators[1].file_as, None);
+    }
+
+    #[test]
+    fn an_escaped_namespace_still_identifies_adept() {
+        let bytes = review_book(
+            CONTAINER_XML,
+            MINIMAL_OPF_V3,
+            b"<html/>",
+            CompressionMethod::Stored,
+            &[(
+                "META-INF/rights.xml",
+                br#"<a:rights xmlns:a="http://ns.adobe.com/ad&#101;pt"/>"#,
+                CompressionMethod::Stored,
+            )],
+        );
+        assert!(matches!(
+            open_package(Cursor::new(bytes)),
+            Err(EpubError::DrmProtected(_))
+        ));
+    }
+
+    #[test]
+    fn damaged_optional_navigation_falls_back_to_ncx() {
+        let opf = std::str::from_utf8(MINIMAL_OPF_V3).unwrap().replace("</manifest>",
+            "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/></manifest>");
+        let ncx = br#"<ncx><navMap><navPoint><navLabel><text>Tidal Notes</text></navLabel>
+            <content src="text/ch1.xhtml"/></navPoint></navMap></ncx>"#;
+        let nav = b"<html><body>Original EPUB navigation text</body></html>";
+        let mut bytes = review_book(
+            CONTAINER_XML,
+            opf.as_bytes(),
+            b"<html/>",
+            CompressionMethod::Stored,
+            &[
+                ("OEBPS/nav.xhtml", nav, CompressionMethod::Stored),
+                ("OEBPS/toc.ncx", ncx, CompressionMethod::Stored),
+            ],
+        );
+        let offset = bytes
+            .windows(nav.len())
+            .position(|window| window == nav)
+            .unwrap();
+        bytes[offset + 12] = b'x';
+        let package = open_package(Cursor::new(bytes)).unwrap();
+        assert_eq!(package.toc[0].label, "Tidal Notes");
+    }
+
+    #[test]
+    fn chapter_requires_a_content_root() {
+        assert!(matches!(
+            parse_xhtml_chapter(
+                "c.xhtml",
+                "<metadata><title>Not a chapter</title></metadata>",
+                false,
+                &Default::default()
+            ),
+            Err(EpubError::Damaged(_))
+        ));
+    }
+
+    #[test]
+    fn nested_table_keeps_the_outer_cells_and_inline_words() {
+        let xhtml = "<html><body><table><tr><td>Before <em>low</em>tide   \
+            <table><tr><td>Inner</td><td>Second</td></tr></table>after</td><td>Outer</td></tr>\
+            </table><p>Following</p></body></html>";
+        let chapter = parse_xhtml_chapter("c.xhtml", xhtml, false, &Default::default()).unwrap();
+        let BlockKind::Table(table) = &chapter.blocks[0].kind else {
+            panic!("missing table")
+        };
+        assert!(table.complex);
+        assert_eq!(
+            table.rows[0].fields[0].value,
+            "Before lowtide Inner Second after"
+        );
+        assert_eq!(table.rows[0].fields[1].value, "Outer");
+        assert!(matches!(
+            chapter.blocks[1].kind,
+            BlockKind::Paragraph { .. }
+        ));
+    }
+
+    #[test]
+    fn a_nested_div_keeps_verse_mode_and_svg_description_keeps_its_picture() {
+        let xhtml = r#"<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+           <section epub:type="verse"><div><p>First</p></div><p>Second</p></section>
+           <svg><desc>Sand &amp; sea</desc><image href="tide.png"/></svg>
+           </body></html>"#;
+        let chapter = parse_xhtml_chapter(
+            "c.xhtml",
+            xhtml,
+            false,
+            &["tide.png".to_owned()].into_iter().collect(),
+        )
+        .unwrap();
+        let BlockKind::Preformatted { lines } = &chapter.blocks[0].kind else {
+            panic!("missing verse")
+        };
+        assert_eq!(
+            lines
+                .iter()
+                .flat_map(|line| line.runs.iter().map(|run| run.text.as_str()))
+                .collect::<Vec<_>>(),
+            ["First", "Second"]
+        );
+        let BlockKind::Figure(figure) = &chapter.blocks[1].kind else {
+            panic!("missing figure")
+        };
+        assert_eq!(figure.image_path.as_deref(), Some("tide.png"));
+        assert_eq!(figure.alt.as_deref(), Some("Sand & sea"));
     }
 
     #[test]

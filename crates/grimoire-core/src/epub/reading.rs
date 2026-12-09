@@ -70,6 +70,7 @@ impl Place {
                 anchor: super::NodeAnchor {
                     element_path: vec![1],
                     id: None,
+                    text_step: None,
                 },
                 byte_offset: 0,
             });
@@ -456,6 +457,7 @@ mod tests {
             anchor: super::super::NodeAnchor {
                 element_path: vec![1],
                 id: None,
+                text_step: None,
             },
             byte_offset: 0,
         };

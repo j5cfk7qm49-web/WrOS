@@ -7,7 +7,9 @@ use std::io::{Read, Seek};
 
 use quick_xml::events::Event;
 
-use super::archive::{SafeArchive, normalize_archive_path, resolve_relative_href};
+use super::archive::{
+    SafeArchive, normalize_archive_path, percent_decode_once, resolve_relative_href,
+};
 use super::limits::{
     EpubError, LimitKind, MAX_LINKS_AND_IDS, MAX_PACKAGE_FILE_BYTES, MAX_SPINE_ITEMS,
 };
@@ -231,7 +233,9 @@ fn parse_container(xml: &str) -> Result<String, EpubError> {
                 if attr_local(&e, b"media-type")?.as_deref() == Some(OPF_MEDIA_TYPE)
                     && let Some(full_path) = attr_local(&e, b"full-path")?
                 {
-                    first_rootfile = Some(normalize_archive_path(full_path.trim())?);
+                    first_rootfile = Some(normalize_archive_path(&percent_decode_once(
+                        full_path.trim(),
+                    )?)?);
                 }
             }
             Event::End(_) if parser.depth() == 1 => in_rootfiles = false,
@@ -362,7 +366,9 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                         _ => {}
                     },
                     b"item" if in_manifest && parser.depth() == 3 => {
-                        manifest.push(parse_manifest_item(opf_path, &e)?);
+                        if let Some(item) = parse_manifest_item(opf_path, &e, &mut manifest_ids)? {
+                            manifest.push(item);
+                        }
                     }
                     b"itemref" if in_spine && parser.depth() == 3 => {
                         push_spine_item(&mut spine, &e)?;
@@ -381,7 +387,9 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
                 let name = local_name(qname.as_ref());
                 match name {
                     b"item" if in_manifest && parser.depth() == 2 => {
-                        manifest.push(parse_manifest_item(opf_path, &e)?);
+                        if let Some(item) = parse_manifest_item(opf_path, &e, &mut manifest_ids)? {
+                            manifest.push(item);
+                        }
                     }
                     b"itemref" if in_spine && parser.depth() == 2 => {
                         push_spine_item(&mut spine, &e)?;
@@ -483,13 +491,8 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
             "WrOS needs an EPUB 2 or 3 publication".into(),
         ));
     }
-    if matches!(version, EpubVersion::Other(_)) {
-        return Err(EpubError::Damaged(
-            "unsupported EPUB package version".into(),
-        ));
-    }
     for item in &manifest {
-        if !manifest_ids.insert(&item.id) || !manifest_paths.insert(&item.path) {
+        if !manifest_paths.insert(&item.path) {
             return Err(EpubError::Damaged("duplicate EPUB manifest item".into()));
         }
     }
@@ -497,12 +500,12 @@ fn parse_opf(opf_path: &str, xml: &str) -> Result<ParsedOpf, EpubError> {
     // Apply EPUB 3 `<meta refines="#id">` refinements to creators.
     for mut creator in pending_creators {
         if let Some(id) = &creator.id
-            && let Some(props) = refinements.get(id)
+            && let Some(props) = refinements.remove(id)
         {
             for (prop, val) in props {
                 match prop.as_str() {
-                    "role" if creator.role.is_none() => creator.role = Some(val.clone()),
-                    "file-as" if creator.file_as.is_none() => creator.file_as = Some(val.clone()),
+                    "role" if creator.role.is_none() => creator.role = Some(val),
+                    "file-as" if creator.file_as.is_none() => creator.file_as = Some(val),
                     _ => {}
                 }
             }
@@ -538,15 +541,28 @@ fn parse_epub_version(raw: &str) -> EpubVersion {
 fn parse_manifest_item(
     opf_path: &str,
     e: &quick_xml::events::BytesStart<'_>,
-) -> Result<ManifestItem, EpubError> {
+    ids: &mut HashSet<String>,
+) -> Result<Option<ManifestItem>, EpubError> {
     let id = attr_local(e, b"id")?
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| EpubError::Damaged("manifest item has no identifier".into()))?;
+    if !ids.insert(id.clone()) {
+        return Err(EpubError::Damaged("duplicate EPUB manifest item".into()));
+    }
     let href = attr_local(e, b"href")?
         .ok_or_else(|| EpubError::Damaged("manifest item has no path".into()))?;
     let media_type = attr_local(e, b"media-type")?
         .filter(|media| !media.trim().is_empty())
         .ok_or_else(|| EpubError::Damaged("manifest item has no media type".into()))?;
+    let remote = href.trim();
+    if is_font_media_type(&media_type)
+        && (remote.starts_with("//")
+            || remote.split_once("://").is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+            }))
+    {
+        return Ok(None);
+    }
     let properties = attr_local(e, b"properties")?
         .map(|p| p.split_whitespace().map(str::to_owned).collect())
         .unwrap_or_default();
@@ -556,13 +572,13 @@ fn parse_manifest_item(
             "manifest item points to a fragment".into(),
         ));
     }
-    Ok(ManifestItem {
+    Ok(Some(ManifestItem {
         id,
         href,
         path,
         media_type,
         properties,
-    })
+    }))
 }
 
 fn push_spine_item(
@@ -775,8 +791,11 @@ fn usable_navigation<R: Read + Seek>(
     path: &str,
     parse: fn(&str, &str) -> Result<Navigation, EpubError>,
 ) -> Result<Navigation, EpubError> {
-    let bytes = archive.read_bounded(path, MAX_PACKAGE_FILE_BYTES)?;
-    let (mut toc, mut pages) = match decode_xml_bytes(&bytes).and_then(|xml| parse(path, &xml)) {
+    let navigation = archive
+        .read_bounded(path, MAX_PACKAGE_FILE_BYTES)
+        .and_then(|bytes| decode_xml_bytes(&bytes))
+        .and_then(|xml| parse(path, &xml));
+    let (mut toc, mut pages) = match navigation {
         Ok(navigation) => navigation,
         Err(EpubError::Damaged(_)) => return Ok(Navigation::default()),
         Err(error) => return Err(error),

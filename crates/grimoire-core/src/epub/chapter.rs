@@ -31,6 +31,8 @@ const MAX_VERSE_INDENT: usize = 16;
 pub struct NodeAnchor {
     pub element_path: Vec<u32>,
     pub id: Option<String>,
+    /// Odd source step for text between the enclosing element's children.
+    pub text_step: Option<u32>,
 }
 
 /// Fixed-layout classification for a spine item.
@@ -224,6 +226,26 @@ struct PendingTable {
     current_row: Option<Vec<RawCell>>,
     current_cell: Option<RawCell>,
     cell_count: usize,
+    nested_depth: Option<usize>,
+    complex: bool,
+}
+
+impl PendingTable {
+    fn text_buffer(&mut self) -> Option<&mut String> {
+        if self.in_caption {
+            Some(&mut self.caption_buf)
+        } else {
+            self.current_cell.as_mut().map(|cell| &mut cell.text)
+        }
+    }
+
+    fn count_cell(&mut self) -> Result<(), EpubError> {
+        self.cell_count += 1;
+        if self.cell_count > MAX_TABLE_CELLS {
+            return Err(EpubError::LimitExceeded(LimitKind::TableCells));
+        }
+        Ok(())
+    }
 }
 
 struct RawCell {
@@ -273,6 +295,7 @@ struct ActiveBlock {
 
 struct ActivePre {
     anchor: NodeAnchor,
+    start_depth: usize,
     lines: Vec<VerseLine>,
     current_indent: Option<usize>,
     current_runs: Vec<Run>,
@@ -323,7 +346,7 @@ pub(super) fn parse_in_archive(
 
     let mut list_stack: Vec<ListState> = Vec::new();
     let mut blockquote_depth = 0usize;
-    let mut verse_depth = 0usize;
+    let mut verse_containers = Vec::new();
 
     let mut active_block: Option<ActiveBlock> = None;
     let mut active_pre: Option<ActivePre> = None;
@@ -429,6 +452,9 @@ pub(super) fn parse_in_archive(
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
 
+                if xml_depth == 1 {
+                    check_chapter_root(name)?;
+                }
                 if ignore_depth.is_some() {
                     continue;
                 }
@@ -460,12 +486,26 @@ pub(super) fn parse_in_archive(
                 let anchor = NodeAnchor {
                     element_path: elem_path.clone(),
                     id: elem_id.clone(),
+                    text_step: None,
                 };
                 if let Some(ref id_val) = elem_id {
                     budget.charge_link_or_id()?;
                     budget
                         .charge_text(2 * id_val.len() + 96 + elem_path.len() * size_of::<u32>())?;
                     record_id(&mut ids, &mut ambiguous_ids, id_val, &anchor);
+                }
+
+                if let Some(table) = active_table.as_mut() {
+                    if name == b"table" && table.nested_depth.is_none() {
+                        table.complex = true;
+                        table.nested_depth = Some(xml_depth);
+                        push_table_space(table, &mut budget)?;
+                    } else if table.nested_depth.is_some() && matches!(name, b"td" | b"th") {
+                        table.count_cell()?;
+                    }
+                    if table.nested_depth.is_some() {
+                        continue;
+                    }
                 }
 
                 // Detect EPUB semantics or DPUB-ARIA note containers (including WrOS exported notes).
@@ -499,11 +539,14 @@ pub(super) fn parse_in_archive(
                         current_row: None,
                         current_cell: None,
                         cell_count: 0,
+                        nested_depth: None,
+                        complex: false,
                     });
                     continue;
                 }
                 if let Some(table) = active_table.as_mut() {
                     match name {
+                        b"p" | b"div" => push_table_space(table, &mut budget)?,
                         b"caption" => {
                             table.in_caption = true;
                             table.caption_buf.clear();
@@ -512,10 +555,7 @@ pub(super) fn parse_in_archive(
                             table.current_row = Some(Vec::new());
                         }
                         b"th" | b"td" => {
-                            table.cell_count += 1;
-                            if table.cell_count > MAX_TABLE_CELLS {
-                                return Err(EpubError::LimitExceeded(LimitKind::TableCells));
-                            }
+                            table.count_cell()?;
                             let colspan = attr_local(&e, b"colspan")?
                                 .and_then(|v| v.trim().parse::<usize>().ok())
                                 .filter(|&n| n >= 1)
@@ -602,14 +642,18 @@ pub(super) fn parse_in_archive(
                     if active_pre.is_none() {
                         active_pre = Some(ActivePre {
                             anchor,
+                            start_depth: xml_depth,
                             lines: Vec::new(),
                             current_indent: None,
                             current_runs: Vec::new(),
-                            extra_indent: verse_depth.saturating_mul(2).min(MAX_VERSE_INDENT),
+                            extra_indent: verse_containers
+                                .len()
+                                .saturating_mul(2)
+                                .min(MAX_VERSE_INDENT),
                         });
                     }
                     if is_verse_container(&epub_type, &role) {
-                        verse_depth += 1;
+                        verse_containers.push(xml_depth);
                     }
                     continue;
                 }
@@ -732,6 +776,29 @@ pub(super) fn parse_in_archive(
 
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
+                if xml_depth == 0 {
+                    check_chapter_root(name)?;
+                }
+                if let Some(table) = active_table.as_mut() {
+                    if matches!(name, b"th" | b"td") {
+                        table.count_cell()?;
+                        if table.nested_depth.is_none()
+                            && let Some(row) = table.current_row.as_mut()
+                        {
+                            row.push(RawCell {
+                                id: None,
+                                is_header: name == b"th",
+                                headers_attr: Vec::new(),
+                                colspan: 1,
+                                rowspan: 1,
+                                text: String::new(),
+                            });
+                        }
+                    } else if name == b"br" {
+                        push_table_space(table, &mut budget)?;
+                    }
+                    continue;
+                }
                 if is_ignored_element(name) {
                     continue;
                 }
@@ -740,6 +807,7 @@ pub(super) fn parse_in_archive(
                 let anchor = NodeAnchor {
                     element_path: empty_path,
                     id: elem_id.clone(),
+                    text_step: None,
                 };
                 if let Some(ref id_val) = elem_id {
                     budget.charge_link_or_id()?;
@@ -815,14 +883,8 @@ pub(super) fn parse_in_archive(
                 };
 
                 if let Some(table) = active_table.as_mut() {
-                    let clean = normalize_inline_text(&unescaped, false);
-                    if !clean.is_empty() {
-                        budget.charge_text(clean.len())?;
-                        if table.in_caption {
-                            append_spaced(&mut table.caption_buf, &clean);
-                        } else if let Some(cell) = table.current_cell.as_mut() {
-                            append_spaced(&mut cell.text, &clean);
-                        }
+                    if let Some(buf) = table.text_buffer() {
+                        append_inline_fragment(buf, &unescaped, &mut budget)?;
                     }
                     continue;
                 }
@@ -838,6 +900,7 @@ pub(super) fn parse_in_archive(
                 let anchor = NodeAnchor {
                     element_path: elem_path.clone(),
                     id: None,
+                    text_step: Some(2 * child_counts.last().copied().unwrap_or(0) + 1),
                 };
 
                 if let Some(pre) = active_pre.as_mut() {
@@ -930,6 +993,31 @@ pub(super) fn parse_in_archive(
                     continue;
                 }
 
+                if verse_containers.last() == Some(&xml_depth) {
+                    verse_containers.pop();
+                }
+                if active_pre
+                    .as_ref()
+                    .is_some_and(|pre| pre.start_depth == xml_depth)
+                {
+                    flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
+                }
+
+                if let Some(table) = active_table.as_mut()
+                    && let Some(depth) = table.nested_depth
+                {
+                    if xml_depth == depth {
+                        table.nested_depth = None;
+                    }
+                    if matches!(name, b"table" | b"tr" | b"th" | b"td" | b"p" | b"div") {
+                        push_table_space(table, &mut budget)?;
+                    }
+                    elem_path.pop();
+                    child_counts.pop();
+                    xml_depth -= 1;
+                    continue;
+                }
+
                 if let Some(ref note) = active_note
                     && xml_depth == note.xml_depth
                 {
@@ -958,9 +1046,10 @@ pub(super) fn parse_in_archive(
                             }
                         }
                         b"th" | b"td" => {
-                            if let Some(cell) = table.current_cell.take()
+                            if let Some(mut cell) = table.current_cell.take()
                                 && let Some(row) = table.current_row.as_mut()
                             {
+                                cell.text.truncate(cell.text.trim_end().len());
                                 row.push(cell);
                             }
                         }
@@ -1014,9 +1103,6 @@ pub(super) fn parse_in_archive(
                             fig.in_caption = false;
                         }
                     }
-                    b"pre" => {
-                        flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
-                    }
                     b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"p" | b"li" => {
                         if active_pre.is_none() {
                             flush_active_block(&mut active_block, &mut active_note, &mut blocks);
@@ -1046,22 +1132,13 @@ pub(super) fn parse_in_archive(
                     }
                     b"strong" | b"b" => strong_depth = strong_depth.saturating_sub(1),
                     b"em" | b"i" | b"cite" => emphasis_depth = emphasis_depth.saturating_sub(1),
-                    b"a" => {
-                        if active_link
-                            .as_ref()
-                            .is_some_and(|(d, _, _)| *d == xml_depth)
-                        {
-                            active_link = None;
-                        }
+                    b"a" if active_link
+                        .as_ref()
+                        .is_some_and(|(d, _, _)| *d == xml_depth) =>
+                    {
+                        active_link = None;
                     }
-                    _ => {
-                        if verse_depth > 0 && matches!(name, b"div" | b"section") {
-                            verse_depth = verse_depth.saturating_sub(1);
-                            if verse_depth == 0 {
-                                flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
-                            }
-                        }
-                    }
+                    _ => {}
                 }
 
                 elem_path.pop();
@@ -1271,9 +1348,15 @@ fn read_svg_wrapper(
             Event::Text(t) if text_depth == Some(depth) => {
                 let raw = std::str::from_utf8(t.as_ref())
                     .map_err(|_| EpubError::Damaged("non-UTF-8 SVG title".into()))?;
-                append_spaced(
-                    &mut text,
-                    &normalize_inline_text(&unescape_text(raw)?, false),
+                text.push_str(&unescape_text(raw)?);
+            }
+            Event::GeneralRef(r) if text_depth == Some(depth) => {
+                text.push_str(&resolve_general_ref(&r)?);
+            }
+            Event::CData(data) if text_depth == Some(depth) => {
+                text.push_str(
+                    std::str::from_utf8(data.as_ref())
+                        .map_err(|_| EpubError::Damaged("non-UTF-8 SVG description".into()))?,
                 );
             }
             Event::Text(t) if !t.iter().all(u8::is_ascii_whitespace) => simple = false,
@@ -1282,6 +1365,7 @@ fn read_svg_wrapper(
             _ => {}
         }
     }
+    let text = normalize_inline_text(&text, false);
     Ok((
         src.filter(|_| simple && pictures == 1),
         alt.or_else(|| (!text.is_empty()).then_some(text)),
@@ -1311,7 +1395,7 @@ fn classify_fixed_layout(fixed_layout: bool, blocks: &[Block]) -> FixedLayoutKin
 fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, EpubError> {
     let cells = table.rows.iter().flatten();
     let projected: usize = cells.clone().map(|cell| cell.colspan * cell.rowspan).sum();
-    if projected > MAX_TABLE_CELLS {
+    if table.complex || projected > MAX_TABLE_CELLS {
         return Ok(Block {
             anchor: table.anchor,
             kind: BlockKind::Table(TableBlock {
@@ -1609,11 +1693,37 @@ fn unsafe_bidi(ch: char) -> bool {
     matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn append_spaced(buf: &mut String, part: &str) {
-    if !buf.is_empty() && !buf.ends_with(' ') && !part.starts_with(' ') {
-        buf.push(' ');
+fn append_inline_fragment(
+    buf: &mut String,
+    part: &str,
+    budget: &mut Budget,
+) -> Result<(), EpubError> {
+    let clean = normalize_inline_text(part, true);
+    let clean = if buf.is_empty() || buf.ends_with(' ') {
+        clean.trim_start()
+    } else {
+        &clean
+    };
+    budget.charge_text(clean.len())?;
+    buf.push_str(clean);
+    Ok(())
+}
+
+fn push_table_space(table: &mut PendingTable, budget: &mut Budget) -> Result<(), EpubError> {
+    if let Some(buf) = table.text_buffer() {
+        append_inline_fragment(buf, " ", budget)?;
     }
-    buf.push_str(part);
+    Ok(())
+}
+
+fn check_chapter_root(name: &[u8]) -> Result<(), EpubError> {
+    if matches!(name, b"html" | b"svg") {
+        Ok(())
+    } else {
+        Err(EpubError::Damaged(
+            "EPUB chapter is neither XHTML nor SVG".into(),
+        ))
+    }
 }
 
 fn resolve_internal_link(

@@ -171,6 +171,7 @@ impl Worker {
                             }
                         }
                         Work::Search { query, cancel } => {
+                            book.clear_spine_checkpoint();
                             scan = Some(Scan {
                                 query,
                                 cancel,
@@ -322,13 +323,13 @@ impl Scan {
         foreground: &AtomicBool,
     ) -> Result<bool, mpsc::SendError<Event>> {
         if self.index == book.package().spine.len() {
-            return self.finish(events, self.partial, false);
+            return self.finish(book, events, self.partial, false);
         }
         if self.cancel.load(Ordering::Relaxed)
             || check(stop, self.deadline).is_err()
             || self.decoded >= MAX_BOOK_SCAN_BYTES
         {
-            return self.finish(events, true, false);
+            return self.finish(book, events, true, false);
         }
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(5));
         // Remember the interruption the read actually saw. The flag can be
@@ -345,7 +346,7 @@ impl Scan {
             check(stop, deadline)
         };
         book.resume_scan(self.decoded);
-        let result = book.read_spine_item_checked(self.index, &check);
+        let result = book.resume_spine_item(self.index, &check);
         self.decoded = book.decoded_bytes();
         if interrupted.load(Ordering::Relaxed) {
             return Ok(false);
@@ -362,7 +363,7 @@ impl Scan {
                     events.send(Event::Hits(Arc::clone(&self.cancel), hits, self.index))?;
                 }
                 if overflow {
-                    return self.finish(events, self.partial, true);
+                    return self.finish(book, events, self.partial, true);
                 }
                 // The section was fully scanned and its hits sent. A foreground
                 // request arriving now is not a reason to call the search partial.
@@ -371,16 +372,19 @@ impl Scan {
             }
             Err(_) => self.partial = true,
         }
+        book.clear_spine_checkpoint();
         self.index += 1;
         Ok(false)
     }
 
     fn finish(
         &self,
+        book: &mut EpubReader<File>,
         events: &SyncSender<Event>,
         partial: bool,
         more: bool,
     ) -> Result<bool, mpsc::SendError<Event>> {
+        book.clear_spine_checkpoint();
         events.send(Event::Searched(Arc::clone(&self.cancel), partial, more))?;
         Ok(true)
     }

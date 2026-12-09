@@ -87,8 +87,13 @@ impl<'a> BoundedXml<'a> {
     }
 
     pub(crate) fn namespace_is(&self, name: QName<'_>, namespace: &[u8]) -> bool {
-        matches!(self.reader.resolver().resolve_element(name).0,
-            ResolveResult::Bound(prefix) if prefix.as_ref() == namespace)
+        let ResolveResult::Bound(raw) = self.reader.resolver().resolve_element(name).0 else {
+            return false;
+        };
+        std::str::from_utf8(raw.as_ref())
+            .ok()
+            .and_then(|value| unescape_text(value).ok())
+            .is_some_and(|value| value.as_bytes() == namespace)
     }
 
     pub(crate) fn next_event(&mut self) -> Result<Event<'a>, EpubError> {
@@ -248,7 +253,7 @@ pub fn sanitize_label(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut prev_space = false;
     for ch in input.chars() {
-        if ch.is_control()
+        if (ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
             || matches!(
                 ch,
                 '\u{061C}'

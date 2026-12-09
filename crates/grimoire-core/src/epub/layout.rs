@@ -227,6 +227,7 @@ impl ChapterLayout {
                     let root_anchor = NodeAnchor {
                         element_path: vec![1],
                         id: None,
+                        text_step: None,
                     };
                     builder.emit_notice(
                         0,
@@ -1313,6 +1314,7 @@ mod tests {
         NodeAnchor {
             element_path: path.to_vec(),
             id: None,
+            text_step: None,
         }
     }
 

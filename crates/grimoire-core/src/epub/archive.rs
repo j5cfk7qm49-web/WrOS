@@ -33,6 +33,17 @@ struct Entry {
     deflated: bool,
 }
 
+/// A paused entry owns its output, CRC and decoder, but can lend the archive
+/// reader back to foreground work. No unverified bytes leave this state.
+pub(crate) struct EntryRead {
+    entry: Entry,
+    output: Vec<u8>,
+    consumed: u64,
+    crc: Crc,
+    decoder: Decompress,
+    verified: bool,
+}
+
 pub(crate) struct SafeArchive<R: Read + Seek> {
     reader: R,
     entries: HashMap<String, Entry>,
@@ -104,70 +115,105 @@ impl<R: Read + Seek> SafeArchive<R> {
         size_limit: LimitKind,
         check: &dyn Fn() -> Result<(), EpubError>,
     ) -> Result<Vec<u8>, EpubError> {
-        let entry = *self.entries.get(normalized_path).ok_or_else(|| {
-            EpubError::Damaged(format!("missing archive entry `{normalized_path}`"))
-        })?;
+        let mut read = self.start_entry(normalized_path, max_bytes, size_limit)?;
+        self.continue_entry(normalized_path, &mut read, max_bytes, size_limit, check)?;
+        Ok(read.output)
+    }
+
+    pub(crate) fn start_entry(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        size_limit: LimitKind,
+    ) -> Result<EntryRead, EpubError> {
+        let entry = *self
+            .entries
+            .get(path)
+            .ok_or_else(|| EpubError::Damaged(format!("missing archive entry `{path}`")))?;
         if entry.uncompressed > max_bytes as u64 {
             return Err(EpubError::LimitExceeded(size_limit));
         }
-
-        self.reader
-            .seek(SeekFrom::Start(entry.data_start))
-            .map_err(archive_io)?;
-        let mut input = BufReader::new((&mut self.reader).take(entry.compressed));
         let mut output = Vec::new();
         output
             .try_reserve_exact(entry.uncompressed as usize)
             .map_err(|_| EpubError::LimitExceeded(size_limit))?;
+        Ok(EntryRead {
+            entry,
+            output,
+            consumed: 0,
+            crc: Crc::new(),
+            decoder: Decompress::new(false),
+            verified: false,
+        })
+    }
+
+    pub(crate) fn continue_entry<'a>(
+        &mut self,
+        path: &str,
+        read: &'a mut EntryRead,
+        max_bytes: usize,
+        size_limit: LimitKind,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<&'a [u8], EpubError> {
+        check()?;
+        if read.verified {
+            return Ok(&read.output);
+        }
+        let entry = read.entry;
+        self.reader
+            .seek(SeekFrom::Start(entry.data_start + read.consumed))
+            .map_err(archive_io)?;
+        let mut input = BufReader::new((&mut self.reader).take(entry.compressed - read.consumed));
         let mut buffer = [0; 8192];
-        let mut crc = Crc::new();
-        let mut decoder = Decompress::new(false);
         loop {
             check()?;
-            let (count, complete) = if entry.deflated {
+            let (count, used, complete) = if entry.deflated {
                 let supplied = input.fill_buf().map_err(archive_io)?;
-                let (before_in, before_out) = (decoder.total_in(), decoder.total_out());
-                let status = decoder
+                let (before_in, before_out) = (read.decoder.total_in(), read.decoder.total_out());
+                let status = read
+                    .decoder
                     .decompress(supplied, &mut buffer, FlushDecompress::None)
                     .map_err(|_| EpubError::Damaged("invalid Deflate stream".into()))?;
-                let used = (decoder.total_in() - before_in) as usize;
-                let count = (decoder.total_out() - before_out) as usize;
+                let used = (read.decoder.total_in() - before_in) as usize;
+                let count = (read.decoder.total_out() - before_out) as usize;
                 input.consume(used);
                 if status != Status::StreamEnd && used == 0 && count == 0 {
                     return Err(EpubError::Damaged("truncated Deflate stream".into()));
                 }
-                (count, status == Status::StreamEnd)
+                (count, used, status == Status::StreamEnd)
             } else {
                 let count = input.read(&mut buffer).map_err(archive_io)?;
-                (count, count == 0)
+                (count, count, count == 0)
             };
 
+            read.consumed += used as u64;
             self.inflated_total += count as u64;
             if self.inflated_total > MAX_BOOK_SCAN_BYTES {
                 return Err(EpubError::LimitExceeded(LimitKind::BookScanBytes));
             }
-            if output.len() + count > max_bytes {
+            if read.output.len() + count > max_bytes {
                 return Err(EpubError::LimitExceeded(size_limit));
             }
-            output
+            read.output
                 .try_reserve(count)
                 .map_err(|_| EpubError::LimitExceeded(size_limit))?;
-            output.extend_from_slice(&buffer[..count]);
-            crc.update(&buffer[..count]);
+            read.output.extend_from_slice(&buffer[..count]);
+            read.crc.update(&buffer[..count]);
 
             if complete {
                 break;
             }
         }
-        if (entry.deflated && decoder.total_in() != entry.compressed)
-            || output.len() as u64 != entry.uncompressed
-            || crc.sum() != entry.crc
+        if read.consumed != entry.compressed
+            || read.output.len() as u64 != entry.uncompressed
+            || read.crc.sum() != entry.crc
         {
             return Err(EpubError::Damaged(format!(
-                "ZIP entry has the wrong size or CRC: `{normalized_path}`"
+                "ZIP entry has the wrong size or CRC: `{path}`"
             )));
         }
-        Ok(output)
+        read.verified = true;
+        Ok(&read.output)
     }
 }
 
@@ -280,7 +326,7 @@ fn preflight_central_directory<R: Read + Seek>(
     entries
         .try_reserve(usize::from(total_entries))
         .map_err(|_| EpubError::LimitExceeded(LimitKind::ZipEntries))?;
-    let mut ranges = Vec::with_capacity(usize::from(total_entries));
+    let mut local_headers = Vec::with_capacity(usize::from(total_entries));
     let mut total_uncompressed: u64 = 0;
 
     for idx in 0..usize::from(total_entries) {
@@ -354,12 +400,6 @@ fn preflight_central_directory<R: Read + Seek>(
             .map_err(|_| EpubError::Damaged("non-UTF-8 archive entry name".into()))?;
         let normalized = normalize_archive_path(raw_name)?;
 
-        if entries.contains_key(&normalized) {
-            return Err(EpubError::Damaged(format!(
-                "duplicate archive path `{normalized}`"
-            )));
-        }
-
         total_uncompressed = total_uncompressed
             .checked_add(u64::from(uncomp_size))
             .ok_or(EpubError::LimitExceeded(
@@ -379,21 +419,7 @@ fn preflight_central_directory<R: Read + Seek>(
             compressed: comp_size,
             uncompressed: uncomp_size,
         };
-        let (entry, local_end) = check_local(reader, u64::from(cd_offset), &info, name_bytes)?;
-        if normalized == "mimetype"
-            && (info.local_offset != 0
-                || raw_name != "mimetype"
-                || flags & 8 != 0
-                || entry.deflated
-                || entry.data_start != 38)
-        {
-            return Err(EpubError::NotAnEpub(
-                "first ZIP entry must be the stored EPUB media type".into(),
-            ));
-        }
-        ranges.push((info.local_offset, local_end));
-        entries.insert(normalized, entry);
-
+        local_headers.push((normalized, name_bytes, info));
         pos = var_end;
     }
 
@@ -403,12 +429,32 @@ fn preflight_central_directory<R: Read + Seek>(
         ));
     }
 
+    local_headers.sort_unstable_by_key(|(_, _, info)| info.local_offset);
+    for (i, (normalized, raw_name, info)) in local_headers.iter().enumerate() {
+        // Bound all local reads by the next entry as well as the directory.
+        let boundary = local_headers
+            .get(i + 1)
+            .map_or(u64::from(cd_offset), |(_, _, next)| next.local_offset);
+        let entry = check_local(reader, boundary, info, raw_name)?;
+        if normalized == "mimetype"
+            && (info.local_offset != 0
+                || *raw_name != b"mimetype"
+                || info.flags & 8 != 0
+                || entry.deflated
+                || entry.data_start != 38)
+        {
+            return Err(EpubError::NotAnEpub(
+                "first ZIP entry must be the stored EPUB media type".into(),
+            ));
+        }
+        if entries.insert(normalized.clone(), entry).is_some() {
+            return Err(EpubError::Damaged(format!(
+                "duplicate archive path `{normalized}`"
+            )));
+        }
+    }
     if !entries.contains_key("mimetype") {
         return Err(EpubError::NotAnEpub("missing EPUB media type".into()));
-    }
-    ranges.sort_unstable();
-    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-        return Err(EpubError::Damaged("overlapping ZIP entries".into()));
     }
     Ok(entries)
 }
@@ -424,12 +470,12 @@ struct CentralEntry {
 
 fn check_local<R: Read + Seek>(
     reader: &mut R,
-    directory: u64,
+    boundary: u64,
     entry: &CentralEntry,
     name: &[u8],
-) -> Result<(Entry, u64), EpubError> {
+) -> Result<Entry, EpubError> {
     let bad_header = || EpubError::Damaged("inconsistent ZIP local header".into());
-    if entry.local_offset + 30 > directory {
+    if entry.local_offset + 30 > boundary {
         return Err(bad_header());
     }
     reader
@@ -463,8 +509,8 @@ fn check_local<R: Read + Seek>(
 
     let extra_len = usize::from(u16_le(&header[28..30]));
     let data_start = entry.local_offset + 30 + (name.len() + extra_len) as u64;
-    let mut end = data_start + u64::from(entry.compressed);
-    if end > directory {
+    let end = data_start + u64::from(entry.compressed);
+    if end > boundary {
         return Err(bad_header());
     }
     let mut local_name = vec![0; name.len()];
@@ -477,7 +523,7 @@ fn check_local<R: Read + Seek>(
     check_extra(&extra)?;
 
     if has_descriptor {
-        if end + 12 > directory {
+        if end + 12 > boundary {
             return Err(bad_header());
         }
         reader.seek(SeekFrom::Start(end)).map_err(archive_io)?;
@@ -492,7 +538,7 @@ fn check_local<R: Read + Seek>(
         };
         let expected = [entry.crc, entry.compressed, entry.uncompressed];
         if fields(&descriptor) != expected {
-            if u32_le(&descriptor[..4]) != DESCRIPTOR_SIG || end + 16 > directory {
+            if u32_le(&descriptor[..4]) != DESCRIPTOR_SIG || end + 16 > boundary {
                 return Err(bad_header());
             }
             descriptor.copy_within(4.., 0);
@@ -502,21 +548,16 @@ fn check_local<R: Read + Seek>(
             if fields(&descriptor) != expected {
                 return Err(bad_header());
             }
-            end += 4;
         }
-        end += 12;
     }
 
-    Ok((
-        Entry {
-            data_start,
-            compressed: u64::from(entry.compressed),
-            uncompressed: u64::from(entry.uncompressed),
-            crc: entry.crc,
-            deflated: entry.method == 8,
-        },
-        end,
-    ))
+    Ok(Entry {
+        data_start,
+        compressed: u64::from(entry.compressed),
+        uncompressed: u64::from(entry.uncompressed),
+        crc: entry.crc,
+        deflated: entry.method == 8,
+    })
 }
 
 fn check_extra(mut extra: &[u8]) -> Result<(), EpubError> {
@@ -690,7 +731,7 @@ pub(crate) fn resolve_relative_href(
     Ok((resolved, fragment))
 }
 
-fn percent_decode_once(input: &str) -> Result<String, EpubError> {
+pub(crate) fn percent_decode_once(input: &str) -> Result<String, EpubError> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -731,4 +772,32 @@ fn u16_le(bytes: &[u8]) -> u16 {
 
 fn u32_le(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn local_variable_fields_stay_inside_the_entry_boundary() {
+        let mut header = [0; 64];
+        header[..4].copy_from_slice(&LOCAL_ENTRY_SIG.to_le_bytes());
+        header[26..28].copy_from_slice(&1_u16.to_le_bytes());
+        header[28..30].copy_from_slice(&4_u16.to_le_bytes());
+        let mut stream = Cursor::new(header);
+        let entry = CentralEntry {
+            local_offset: 0,
+            flags: 0,
+            method: 0,
+            crc: 0,
+            compressed: 0,
+            uncompressed: 0,
+        };
+        assert!(matches!(
+            check_local(&mut stream, 34, &entry, b"x"),
+            Err(EpubError::Damaged(_))
+        ));
+        assert_eq!(stream.position(), 30);
+    }
 }
