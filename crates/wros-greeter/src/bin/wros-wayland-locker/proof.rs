@@ -152,7 +152,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_challenge_that_expires_after_reading_its_nonce_cannot_confirm() {
+    fn a_challenge_that_expires_while_waiting_to_confirm_sends_no_reply() {
         let (stream, mut guard) = UnixStream::pair().unwrap();
         let nonce = [7; 32];
         guard.write_all(&nonce).unwrap();
@@ -164,7 +164,10 @@ mod tests {
             sync: None,
         };
         assert!(challenge.read_nonce().unwrap());
+        assert!(!challenge.expired());
+        // Model the deadline passing after the entry check, during the sleep recheck.
         challenge.deadline = Instant::now();
+        assert!(challenge.expired());
         challenge.confirm();
         assert_eq!(guard.read(&mut [0]).unwrap(), 0);
     }

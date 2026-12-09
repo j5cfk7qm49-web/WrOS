@@ -106,7 +106,7 @@ impl LockInput for Entry {
             0xff51 => KeyCode::Left,
             0xff53 => KeyCode::Right,
             0xff57 => KeyCode::End,
-            0x75 if mods.ctrl => KeyCode::Char('u'),
+            0x75 | 0x55 if mods.ctrl => KeyCode::Char('u'),
             _ if !mods.ctrl && !mods.alt => {
                 self.form.password.insert_text(text);
                 self.dirty |= was_empty != self.form.password.is_empty();
@@ -188,13 +188,8 @@ struct Locker {
     resume_sync: Option<u64>,
 }
 
-struct AttemptFailure {
-    step: &'static str,
-    error: io::Error,
-}
-
-fn step<T>(name: &'static str, result: io::Result<T>) -> Result<T, AttemptFailure> {
-    result.map_err(|error| AttemptFailure { step: name, error })
+fn step<T>(name: &'static str, result: io::Result<T>) -> Result<T, &'static str> {
+    result.map_err(|_| name)
 }
 
 impl Locker {
@@ -243,6 +238,7 @@ impl Locker {
                     if self.logind.epoch() == epoch
                         && self.logind.preparing()
                         && self.presenter.phase() == Phase::Locked
+                        && !challenge.expired()
                     {
                         challenge.confirm();
                     }
@@ -269,7 +265,7 @@ impl Locker {
         Ok(())
     }
 
-    fn authentication(&mut self, user: &str) -> Result<(), AttemptFailure> {
+    fn authentication(&mut self, user: &str) -> Result<(), &'static str> {
         if std::mem::take(&mut self.presenter.input().invalidated)
             && let Some(attempt) = &mut self.attempt
         {
@@ -371,7 +367,7 @@ impl Locker {
         Ok(())
     }
 
-    fn run(&mut self, user: &str, home: &Path) -> Result<(), AttemptFailure> {
+    fn run(&mut self, user: &str, home: &Path) -> Result<(), &'static str> {
         let mut palette = None;
         let mut clock: Option<Time> = None;
         let mut reported_locked = false;
@@ -592,12 +588,9 @@ pub fn run() -> io::Result<i32> {
     };
     match locker.run(&user, &home) {
         Ok(()) => Ok(0),
-        Err(failure) => {
-            // These errors describe runtime operations. Keep input and proof data out of the log.
-            let message = format!(
-                "wros-wayland-locker: attempt failed: {}: {}",
-                failure.step, failure.error,
-            );
+        Err(step) => {
+            // Only log the fixed operation name. Errors can contain input or proof data.
+            let message = format!("wros-wayland-locker: attempt failed: {step}");
             if let Ok(message) = CString::new(message) {
                 log(&message);
             } else {
@@ -711,6 +704,22 @@ mod tests {
         entry.key(0, "new entry", modifiers);
         entry.key(0xff1b, "", modifiers);
         assert!(entry.form.password.is_empty());
+    }
+
+    #[test]
+    fn ctrl_u_clears_the_password_with_caps_lock_on_or_off() {
+        let mut entry = Entry::new("writer");
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        for (caps, sym, text) in [(false, 0x75, "u"), (true, 0x55, "U")] {
+            entry.keyboard_status("English (US)", caps);
+            entry.key(sym, text, Modifiers::default());
+            assert_eq!(entry.form.password.text(), text);
+            entry.key(sym, "\u{15}", ctrl);
+            assert!(entry.form.password.is_empty());
+        }
     }
 
     #[test]
