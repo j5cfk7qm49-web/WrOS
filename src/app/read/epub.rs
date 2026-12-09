@@ -415,6 +415,26 @@ impl App {
             .is_some_and(super::reader::Reader::has_selection)
     }
 
+    #[cfg(test)]
+    pub(crate) fn epub_layout_measure(&self) -> Option<usize> {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .and_then(super::reader::Reader::layout_measure)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn epub_is_loading(&self) -> bool {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .is_some_and(super::reader::Reader::is_loading)
+    }
+
     pub(in crate::app) fn epub_quote_context(
         &self,
     ) -> Option<(

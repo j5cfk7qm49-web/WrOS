@@ -5,7 +5,7 @@ use grimoire_core::epub::layout::LogicalPosition;
 use grimoire_core::epub::locator::{SuggestedLocator, suggest_locator};
 use grimoire_core::sources;
 use grimoire_core::unicode_segmentation::UnicodeSegmentation;
-use grimoire_core::unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use grimoire_core::unicode_width::UnicodeWidthStr;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
@@ -794,14 +794,14 @@ fn push_wrapped_word(out: &mut Vec<String>, current: &mut String, word: &str, wi
     }
     let mut chunk = String::new();
     let mut chunk_w = 0usize;
-    for ch in word.chars() {
-        let ch_w = ch.width().unwrap_or(0);
-        if chunk_w > 0 && chunk_w + ch_w > width {
+    for g in word.graphemes(true) {
+        let g_w = g.width();
+        if chunk_w > 0 && chunk_w + g_w > width {
             out.push(std::mem::take(&mut chunk));
             chunk_w = 0;
         }
-        chunk.push(ch);
-        chunk_w += ch_w;
+        chunk.push_str(g);
+        chunk_w += g_w;
         if chunk_w >= width {
             out.push(std::mem::take(&mut chunk));
             chunk_w = 0;
@@ -1286,20 +1286,7 @@ impl App {
             &before_cursor,
             &after_cursor,
         );
-        let marker_rel = inserted
-            .rfind(&marker)
-            .context("The citation marker could not be placed here.")?;
-        let bracket_len = marker.find(']').map_or(marker.len(), |i| i + 1);
-        let expected_range =
-            (before_cursor.len() + marker_rel)..(before_cursor.len() + marker_rel + bracket_len);
-        let candidate = format!("{before_cursor}{inserted}{after_cursor}");
-        let marker_recognized = citations::markers(&candidate)
-            .iter()
-            .any(|m| m.range == expected_range && m.items.is_ok());
-        anyhow::ensure!(
-            marker_recognized,
-            "Move the cursor out of a code block or inline code before quoting."
-        );
+        validate_quote_insertion(&before_cursor, &inserted, &after_cursor, &marker)?;
 
         // 6. Persist the accepted source record FIRST. On failure, leave draft untouched.
         if needs_save {
@@ -1327,6 +1314,101 @@ impl App {
         self.clear_epub_selection();
         Ok(())
     }
+}
+
+fn validate_quote_insertion(
+    before_cursor: &str,
+    inserted: &str,
+    after_cursor: &str,
+    marker: &str,
+) -> Result<()> {
+    let marker_rel = inserted
+        .rfind(marker)
+        .context("The citation marker could not be placed here.")?;
+    let bracket_len = marker.find(']').map_or(marker.len(), |i| i + 1);
+    let insert_start = before_cursor.len();
+    let insert_len = inserted.len();
+    let marker_start = insert_start + marker_rel;
+    let expected_range = marker_start..(marker_start + bracket_len);
+    let has_locator_note = marker.len() > bracket_len;
+    let locator_note_range =
+        has_locator_note.then_some((marker_start + bracket_len, marker_start + marker.len()));
+
+    let original = format!("{before_cursor}{after_cursor}");
+    let candidate = format!("{before_cursor}{inserted}{after_cursor}");
+
+    // 1. Check the export's own private-note ranges (`notes::note_ranges`, used by
+    //    `PreparedCitations::from_raw`): refuse if the cursor is inside a `%% ... %%` note
+    //    (or splitting `%%`), or if the insertion changes which existing text is inside a note
+    //    (for example an unmatched `%%` pairing with `%%wros-locator ...%%`).
+    let orig_notes = grimoire_core::notes::note_ranges(&original);
+    let splits_fence = before_cursor.ends_with('%') && after_cursor.starts_with('%');
+    let cursor_in_note = splits_fence
+        || orig_notes.iter().any(|&(a, b)| {
+            (a < insert_start && insert_start < b)
+                || (insert_start == b
+                    && (b.saturating_sub(a) < 4 || !original[a..b].ends_with("%%")))
+        });
+    anyhow::ensure!(
+        !cursor_in_note,
+        "Move the cursor out of a %% private note before quoting."
+    );
+
+    let mut expected_notes: Vec<(usize, usize)> = orig_notes
+        .iter()
+        .map(|&(a, b)| {
+            if b <= insert_start {
+                (a, b)
+            } else {
+                (a + insert_len, b + insert_len)
+            }
+        })
+        .collect();
+    if let Some(loc_range) = locator_note_range {
+        expected_notes.push(loc_range);
+        expected_notes.sort_by_key(|&(a, _)| a);
+    }
+    let cand_notes = grimoire_core::notes::note_ranges(&candidate);
+    anyhow::ensure!(
+        cand_notes == expected_notes,
+        "An unclosed %% private note in this draft would hide text when inserting this citation. Close or remove the %% note first."
+    );
+
+    // 2. Verify the citation scanner recognizes the marker at the inserted position
+    //    (not trapped inside a code block, inline code, link, or HTML block).
+    let marker_recognized = citations::markers(&candidate)
+        .iter()
+        .any(|m| m.range == expected_range && m.items.is_ok());
+    anyhow::ensure!(
+        marker_recognized,
+        "Move the cursor out of a code block or inline code before quoting."
+    );
+
+    // 3. Verify the marker (and any attached wros-locator) survives export's own
+    //    `PreparedCitations::from_raw` pass.
+    let before_prepared = citations::PreparedCitations::from_raw(&original);
+    let after_prepared = citations::PreparedCitations::from_raw(&candidate);
+    let before_ok = before_prepared
+        .markers()
+        .iter()
+        .filter(|m| m.items.is_ok())
+        .count();
+    let after_markers = after_prepared.markers();
+    let after_ok = after_markers.iter().filter(|m| m.items.is_ok()).count();
+    let bracket_text = &marker[..bracket_len];
+    let public_marker_ok = after_ok == before_ok + 1
+        && after_markers.iter().any(|m| {
+            after_prepared.public_text.get(m.range.clone()) == Some(bracket_text)
+                && m.items.as_ref().is_ok_and(|items| {
+                    !has_locator_note || (items.len() == 1 && items[0].locator.is_some())
+                })
+        });
+    anyhow::ensure!(
+        public_marker_ok,
+        "Move the cursor into ordinary draft prose before quoting."
+    );
+
+    Ok(())
 }
 
 fn text_around_cursor(editor: &grimoire_core::editor::Editor) -> (String, String) {
@@ -1820,5 +1902,149 @@ mod tests {
             "wide CJK line exceeded width 6: {cjk:?}"
         );
         assert_eq!(cjk, vec!["中文測", "試寬度", "換行"]);
+
+        // Combining acute accent at exact row edge must stay attached to its base `a`.
+        let combining = wrap_plain("aaaa\u{0301}b", 4);
+        assert_eq!(combining, vec!["aaaa\u{0301}", "b"]);
+        assert!(combining.iter().all(|l| l.width() <= 4));
+
+        // Wide CJK character at a 1-cell remaining edge must wrap onto the next row.
+        let edge_cjk = wrap_plain("abc漢d", 4);
+        assert_eq!(edge_cjk, vec!["abc", "漢d"]);
+        assert!(edge_cjk.iter().all(|l| l.width() <= 4));
+    }
+
+    #[test]
+    fn validate_quote_insertion_blocks_private_notes_and_unmatched_fences_but_exports_normal_locator()
+     {
+        let marker_plain = format_citation_with_locator("rao2023", false, None).unwrap();
+        let marker_ch =
+            format_citation_with_locator("rao2023", false, Some(&CiteLocator::Chapter("3".into())))
+                .unwrap();
+        let extracted = ExtractedQuote {
+            blocks: vec![QuoteBlock {
+                lines: vec![vec![QuoteRun {
+                    text: "The estuary froze overnight.".into(),
+                    style: RunStyle::default(),
+                }]],
+            }],
+            plain: "The estuary froze overnight.".into(),
+            word_count: 4,
+        };
+
+        // 1. Cursor inside a `%% ... %%` private note must be refused.
+        let before_in_note = "Public line.\n\n%% private note ";
+        let after_in_note = " still private %%";
+        let ins_in_note = format_quote_markdown(
+            &extracted,
+            false,
+            &marker_plain,
+            before_in_note,
+            after_in_note,
+        );
+        let err =
+            validate_quote_insertion(before_in_note, &ins_in_note, after_in_note, &marker_plain)
+                .unwrap_err();
+        assert!(
+            err.to_string().contains("private note"),
+            "unexpected error: {err}"
+        );
+
+        // 2. Unmatched `%%` before a public paragraph: inserting `%%wros-locator ...%%` would
+        //    close the stray `%%` and drop the existing paragraph + quote on export. Must refuse.
+        let before_unmatched = "%% stray opener\n\nExisting public paragraph. ";
+        let after_unmatched = "";
+        let ins_ch = format_quote_markdown(
+            &extracted,
+            false,
+            &marker_ch,
+            before_unmatched,
+            after_unmatched,
+        );
+        let err = validate_quote_insertion(before_unmatched, &ins_ch, after_unmatched, &marker_ch)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("unclosed %% private note"),
+            "unexpected error: {err}"
+        );
+
+        // 3. Normal paragraph with a chapter locator succeeds AND exports with the quote + locator.
+        let before_ok = "The journal notes ";
+        let after_ok = "";
+        let ins_ok = format_quote_markdown(&extracted, false, &marker_ch, before_ok, after_ok);
+        validate_quote_insertion(before_ok, &ins_ok, after_ok, &marker_ch).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        std::fs::create_dir_all(&root).unwrap();
+        scaffold(&root).unwrap();
+        let mut snap = sources::Snapshot::open(&root).unwrap();
+        let rec = json!({
+            "id": "rao2023",
+            "type": "book",
+            "title": "Along the Estuary",
+            "author": [{ "family": "Rao", "given": "Mira" }],
+            "issued": { "date-parts": [[2023]] },
+            "publisher": "Estuary Press",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        snap.sources.add(rec).unwrap();
+        snap.save(&root).unwrap();
+
+        let project = Project::load(&root).unwrap();
+        let scene = project
+            .nodes
+            .iter()
+            .find(|n| n.area == grimoire_core::project::Area::Manuscript && n.path.is_file())
+            .unwrap()
+            .path
+            .clone();
+        let chapter_body = format!("{before_ok}{ins_ok}{after_ok}");
+        std::fs::write(
+            &scene,
+            format!("---\ntitle: Essay\n---\n\n{chapter_body}\n"),
+        )
+        .unwrap();
+        let mut project = Project::load(&root).unwrap();
+        project.meta.export_profile = "mla-9".into();
+        project.meta.mla = MlaDetails {
+            name: "A. Writer".into(),
+            surname: "Writer".into(),
+            instructor: "Prof. Gray".into(),
+            course: "Literature".into(),
+            date: "9 December 2026".into(),
+        };
+
+        let report = export(
+            &project,
+            &ExportOptions {
+                docx: true,
+                pdf: false,
+                epub: false,
+                markdown: false,
+                paperback: false,
+                paperback_pdf: false,
+                trim: None,
+                parts: None,
+                scope: Scope::Whole,
+            },
+        )
+        .unwrap();
+        let (typst, _) = report.mla_document.expect("mla typst output");
+        let plain = extract_typst_text(&typst);
+        assert!(
+            plain.contains("The estuary froze overnight"),
+            "exported text missing quote: {plain}"
+        );
+        assert!(
+            plain.contains("(Rao, ch. 3)"),
+            "exported text missing MLA chapter citation: {plain}"
+        );
+        assert!(
+            !plain.contains("wros-locator"),
+            "raw wros-locator note leaked into export: {plain}"
+        );
     }
 }

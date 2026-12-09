@@ -14658,17 +14658,36 @@ fn epub_quote_preview_scroll_clamps_and_width_reflow_keeps_selection() {
     }
     assert!(desk.app.epub_has_selection());
 
-    // Resize terminal width (width-only reflow): selection must survive once reloaded.
-    desk.term.backend_mut().resize(84, 35);
+    assert_eq!(
+        desk.app.epub_layout_measure(),
+        Some(76),
+        "initial 120-column read view should use the 76-cell measure"
+    );
+
+    // Resize to 70 columns so reading_measure(70 - 2) == 68 forces a real width-only reflow.
+    desk.term.backend_mut().resize(70, 35);
     desk.draw();
+    assert!(
+        desk.app.epub_is_loading(),
+        "resizing below 78 columns must start a width-only reflow reload"
+    );
     for _ in 0..200 {
         desk.app.tick_deck();
         desk.draw();
-        if desk.shows("Paragraph 01") {
+        if !desk.app.epub_is_loading() && desk.app.epub_layout_measure() == Some(68) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    assert!(
+        !desk.app.epub_is_loading(),
+        "width-only reflow did not finish in time"
+    );
+    assert_eq!(
+        desk.app.epub_layout_measure(),
+        Some(68),
+        "reloaded chapter must use the narrower 68-cell measure"
+    );
     assert!(
         desk.app.epub_has_selection(),
         "width-only reflow must preserve logical EPUB selection"
@@ -14689,7 +14708,17 @@ fn epub_quote_preview_scroll_clamps_and_width_reflow_keeps_selection() {
         "pressing Up once from the bottom of the preview must scroll immediately"
     );
 
-    // Confirming still inserts the quote cleanly.
+    // Trigger another width-only reflow while the preview is already open (70 -> 60 cols,
+    // measure 68 -> 58), and press Enter immediately while the reload is still in flight.
+    desk.term.backend_mut().resize(60, 35);
+    desk.draw();
+    assert!(
+        desk.app.epub_is_loading(),
+        "resizing while preview is open must trigger a width-only reflow"
+    );
     desk.key(KeyCode::Enter);
-    assert!(desk.app.editor.text().contains("Paragraph 01"));
+    assert!(
+        desk.app.editor.text().contains("Paragraph 01"),
+        "confirming a quote during a width-only reflow must still insert cleanly"
+    );
 }

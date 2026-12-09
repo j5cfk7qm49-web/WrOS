@@ -145,6 +145,16 @@ impl Reader {
         self.selection.is_some() && self.caret.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn layout_measure(&self) -> Option<usize> {
+        self.chapter.as_ref().map(|ch| ch.layout.measure)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
     pub(crate) fn has_panel(&self) -> bool {
         self.panel.is_some()
     }
@@ -255,13 +265,13 @@ impl Reader {
         self.save_place();
         self.flush_if_dirty();
         self.loading = Some((target, landing));
-        self.chapter = None;
         self.link = None;
         if !preserve_selection {
+            self.chapter = None;
             self.caret = None;
             self.selection = None;
+            self.top = 0;
         }
-        self.top = 0;
         self.error = None;
         true
     }
@@ -309,6 +319,7 @@ impl Reader {
                         match result {
                             Ok(chapter) => notice = self.show_chapter(*chapter, target, landing),
                             Err(error) => {
+                                self.chapter = None;
                                 self.caret = None;
                                 self.selection = None;
                                 self.error = Some(error.to_string());
@@ -962,7 +973,7 @@ impl Reader {
                 &mut self.top,
                 body,
                 layer,
-                (visible && self.panel.is_none()).then_some(&self.worker),
+                (visible && self.panel.is_none() && self.loading.is_none()).then_some(&self.worker),
             );
         } else {
             self.pictures.cancel();
