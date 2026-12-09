@@ -1623,7 +1623,8 @@ class Service:
                      '--drive-skip-shortcuts']
         if only is not None:
             escaped = re.sub(r'([\\*?\[\]{}])', r'\\\1', only)
-            arguments += ['--dirs-only', '--include', '/' + escaped]
+            # rclone matches a directory only with a trailing slash; '/name' alone matches files.
+            arguments += ['--dirs-only', '--include', '/' + escaped + '/']
         arguments.append('wros-google:' + folder)
         with tempfile.TemporaryFile() as errors:
             with subprocess.Popen(['/usr/bin/rclone', *arguments], env=self.env,
