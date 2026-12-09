@@ -22,6 +22,7 @@ use crate::library::{
 
 const INTENT: &str = ".wros-epub-publication-v1";
 const MAX_INTENT: u64 = 512 * 1024;
+const OCCUPIED: &str = "An EPUB path is occupied by an unrelated file";
 
 #[derive(Clone)]
 pub enum EpubDestination {
@@ -141,18 +142,51 @@ impl PagedBrain {
             None => return Err("The stored EPUB is missing".into()),
         };
         if attachment.filed_path.is_none()
-            && file.metadata()?.nlink() > 1
-            && let Some(path) = existing_readable(&root, &file)?
             && let Some((owner, mut edition)) = self.epub_owner(hash, false)?
         {
             // rc35 may have rewritten the edition without the private field.
-            // The surviving name must be a link to the verified backup inode.
-            set_filing(&mut edition, hash, &path);
-            let edit = self.local_edit(Change::PutEdition {
-                key: owner,
-                edition,
-            })?;
-            self.append(edit)?;
+            // A surviving name must be a link to the verified backup inode. If
+            // none survived (a restore brings back only the backup), file the
+            // verified backup again under a free name.
+            let surviving = if file.metadata()?.nlink() > 1 {
+                existing_readable(&root, &file)?
+            } else {
+                None
+            };
+            if let Some(path) = surviving {
+                set_filing(&mut edition, hash, &path);
+                let edit = self.local_edit(Change::PutEdition {
+                    key: owner,
+                    edition,
+                })?;
+                self.append(edit)?;
+            } else {
+                let before = Some(fingerprint(&edition)?);
+                let filed = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
+                set_filing(&mut edition, hash, &filed);
+                let after = fingerprint(&edition)?;
+                let link = Link {
+                    media: attachment.media.clone(),
+                    path: filed,
+                    inode: Inode::of(&file)?,
+                };
+                let edit = self.local_edit(Change::PutEdition {
+                    key: owner,
+                    edition,
+                })?;
+                self.publish_epub(
+                    &root,
+                    Intent {
+                        key: owner,
+                        before,
+                        after,
+                        links: vec![link],
+                        moves: Vec::new(),
+                    },
+                    edit,
+                    Some(&file),
+                )?;
+            }
         }
         Ok(file)
     }
@@ -179,7 +213,7 @@ impl PagedBrain {
         let Some((owner, mut edition)) = self.epub_owner(hash, true)? else {
             let root = Directory::open(self.library_root()?)?;
             let path = backup_path(hash);
-            if verify_path(&root, &path, &attachment.media)?.is_none() {
+            if verify_backup(&root, hash, &attachment.media, replacement)?.is_none() {
                 let file = &replacement.ok_or("Locate the original EPUB")?.file;
                 let _guard = self.journal.lock_library_publication()?;
                 let (folder, name) = parent(&root, &path, true)?.ok_or("Missing EPUB folder")?;
@@ -191,23 +225,24 @@ impl PagedBrain {
         let root = Directory::open(&root_path)?;
         let path = attachment.filed_path.ok_or("Missing EPUB filing path")?;
         let backed = backup_path(hash);
-        let backup = verify_path(&root, &backed, &attachment.media)?;
+        let backup = verify_backup(&root, hash, &attachment.media, replacement)?;
+        let readable = verify_path(&root, &path, &attachment.media);
+        if let Ok(Some(_)) = readable {
+            // The readable name survived: it can rebuild a missing backup link.
+            if backup.is_none() {
+                let _guard = self.journal.lock_library_publication()?;
+                let existing =
+                    verify_path(&root, &path, &attachment.media)?.ok_or("Missing EPUB")?;
+                let (folder, name) = parent(&root, &backed, true)?.ok_or("Missing EPUB folder")?;
+                folder.link(&existing, name)?;
+            }
+            return Ok(());
+        }
         let file = backup
             .as_ref()
             .or_else(|| replacement.map(|staged| &staged.file))
             .ok_or("Locate the original EPUB")?;
-        match verify_path(&root, &path, &attachment.media) {
-            Ok(Some(_)) => {
-                if backup.is_none() {
-                    let _guard = self.journal.lock_library_publication()?;
-                    let existing =
-                        verify_path(&root, &path, &attachment.media)?.ok_or("Missing EPUB")?;
-                    let (folder, name) =
-                        parent(&root, &backed, true)?.ok_or("Missing EPUB folder")?;
-                    folder.link(&existing, name)?;
-                }
-                return Ok(());
-            }
+        match readable {
             Ok(None) if backup.is_some() => {
                 let _guard = self.journal.lock_library_publication()?;
                 let (folder, name) = parent(&root, &path, true)?.ok_or("Missing EPUB folder")?;
@@ -286,8 +321,20 @@ impl PagedBrain {
         let inode = Inode::of(file)?;
         if let Some((_, owner)) = &owner {
             let path = filing(owner, &media.sha256).ok_or("Invalid EPUB filing")?;
-            let existing = verify_path(&root, path, media)?
-                .ok_or("Find the missing EPUB again before sharing it")?;
+            let existing = match verify_path(&root, path, media)? {
+                Some(existing) => existing,
+                None if backup.is_some() => {
+                    // A restore brings back the verified backup but not the
+                    // readable link. Rebuild it; an occupied name still fails
+                    // the verification above.
+                    let _guard = self.journal.lock_library_publication()?;
+                    let (folder, name) = parent(&root, path, true)?.ok_or("Missing EPUB folder")?;
+                    folder.link(file, name)?;
+                    verify_path(&root, path, media)?
+                        .ok_or("Find the missing EPUB again before sharing it")?
+                }
+                None => return Err("Find the missing EPUB again before sharing it".into()),
+            };
             if backup.is_none() || Inode::of(&existing)? != inode {
                 return Err(
                     "The readable EPUB and its backup link differ. Find the EPUB again.".into(),
@@ -696,7 +743,8 @@ impl PagedBrain {
                 if referenced {
                     continue;
                 }
-                if matches_inode(root, &link.path, &link.media, &link.inode)? {
+                // An unrelated file that took the planned name is not ours to remove.
+                if holds_inode(root, &link.path, &link.media, &link.inode)? {
                     let (folder, name) =
                         parent(root, &link.path, false)?.ok_or("Missing EPUB directory")?;
                     fs::remove_file(folder.fd_path().join(name))?;
@@ -891,9 +939,48 @@ fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
         return Ok(false);
     };
     if Inode::of(&file)? != *inode {
-        return Err("An EPUB path is occupied by an unrelated file".into());
+        return Err(OCCUPIED.into());
     }
     Ok(true)
+}
+
+/// Like `matches_inode`, but a different file at the path is "not ours", not an error.
+fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
+    match matches_inode(root, path, media, inode) {
+        Err(error) if is_unrelated(error.as_ref()) => Ok(false),
+        other => other,
+    }
+}
+
+fn is_unrelated(error: &(dyn std::error::Error + Send + Sync)) -> bool {
+    let text = error.to_string();
+    text == OCCUPIED || text == Directory::DIFFERS
+}
+
+/// Verify the backup entry. A damaged entry is set aside under its own name when
+/// a verified original is at hand, so the original can take its place.
+fn verify_backup(
+    root: &Directory<'_>,
+    hash: &str,
+    media: &Media,
+    replacement: Option<&StagedEpub>,
+) -> Result<Option<File>> {
+    let path = backup_path(hash);
+    match verify_path(root, &path, media) {
+        Err(error) if replacement.is_some() && error.to_string() == Directory::DIFFERS => {
+            let (folder, name) = parent(root, &path, false)?.ok_or("Missing EPUB folder")?;
+            let mut number = 0_u32;
+            loop {
+                let aside = format!("{name}.damaged-{number}");
+                match folder.rename(name, &folder, &aside) {
+                    Ok(()) => return Ok(None),
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        other => other,
+    }
 }
 
 fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<()> {
@@ -909,7 +996,13 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
     } else {
         (&step.after, &step.before)
     };
-    let at_source = matches_inode(root, from, &step.media, &step.inode)?;
+    // Undoing a move that never happened can find an unrelated file at the
+    // name it would have moved to. Leave that file alone and keep rolling back.
+    let at_source = if forward {
+        matches_inode(root, from, &step.media, &step.inode)?
+    } else {
+        holds_inode(root, from, &step.media, &step.inode)?
+    };
     let at_target = matches_inode(root, to, &step.media, &step.inode)?;
     match (at_source, at_target) {
         (false, true) => Ok(()),
@@ -1281,6 +1374,238 @@ mod tests {
             assert_eq!(library.join(saved).exists(), committed);
             assert!(!library.join(INTENT).exists());
         }
+    }
+
+    fn imported(brain: &mut PagedBrain, library: &Path, source: &Path) -> (EditionKey, Media) {
+        saved(
+            brain
+                .import_epub(
+                    EpubDestination::New(edition("Tide", "Rao")),
+                    &stage(library, source),
+                    false,
+                )
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_lost_backup_link_is_rebuilt_from_the_readable_name_without_a_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(&backed).unwrap();
+        brain.restore_epub(key, &media.sha256, None).unwrap();
+        assert_eq!(
+            fs::metadata(library.join("Books/Rao_Mira/Tide.epub"))
+                .unwrap()
+                .ino(),
+            fs::metadata(&backed).unwrap().ino()
+        );
+    }
+
+    #[test]
+    fn a_verified_original_repairs_a_damaged_backup_and_keeps_the_damaged_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let base = library.join("Books/Rao_Mira/Tide.epub");
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(&base).unwrap();
+        fs::remove_file(&backed).unwrap();
+        fs::write(&backed, b"damaged bytes").unwrap();
+        assert!(brain.restore_epub(key, &media.sha256, None).is_err());
+        let staged = stage(&library, &source);
+        brain
+            .restore_epub(key, &media.sha256, Some(&staged))
+            .unwrap();
+        let damaged = library.join(format!("{}.damaged-0", backup_path(&media.sha256)));
+        assert_eq!(fs::read(damaged).unwrap(), b"damaged bytes");
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+    }
+
+    #[test]
+    fn a_restored_backup_without_a_readable_name_is_filed_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let base = library.join("Books/Rao_Mira/Tide.epub");
+        let backed = library.join(backup_path(&media.sha256));
+        // rc35 rewrites the edition without its filing map; a restore has no name.
+        let mut edition = brain.edition(key).unwrap().unwrap();
+        edition.bibliography.remove(EPUB_FILING_FIELD);
+        let edit = brain
+            .local_edit(Change::PutEdition { key, edition })
+            .unwrap();
+        brain.append(edit).unwrap();
+        fs::remove_file(&base).unwrap();
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+        let filed = brain.epub_attachments(key).unwrap();
+        let path = filed[0].filed_path.clone().unwrap();
+        assert_eq!(
+            fs::metadata(library.join(path)).unwrap().ino(),
+            fs::metadata(&backed).unwrap().ino()
+        );
+    }
+
+    #[test]
+    fn a_restored_book_can_be_shared_before_it_is_opened() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (_, media) = imported(&mut brain, &library, &source);
+        fs::remove_file(library.join("Books/Rao_Mira/Tide.epub")).unwrap();
+        let outcome = brain
+            .import_epub(
+                EpubDestination::New(edition("Another", "Lee")),
+                &stage(&library, &source),
+                false,
+            )
+            .unwrap();
+        assert!(matches!(outcome, EpubImport::Duplicate { .. }));
+        assert!(library.join("Books/Rao_Mira/Tide.epub").exists());
+        assert_eq!(media.sha256.len(), 64);
+    }
+
+    fn second_fixture(root: &Path) -> PathBuf {
+        let project = root.join("draft2");
+        let chapter = project.join("manuscript/01-Part/01-Chapter");
+        fs::create_dir_all(&chapter).unwrap();
+        fs::write(project.join("novel.toml"), "title = \"Surf\"").unwrap();
+        fs::write(chapter.join("01-Scene.md"), "The surf rose.").unwrap();
+        let project = grimoire_core::project::Project::load(&project).unwrap();
+        grimoire_core::export::export(
+            &project,
+            &grimoire_core::export::ExportOptions {
+                docx: false,
+                pdf: false,
+                epub: true,
+                markdown: false,
+                paperback: false,
+                paperback_pdf: false,
+                trim: None,
+                parts: None,
+                scope: grimoire_core::export::Scope::Whole,
+            },
+        )
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|path| path.extension() == Some(OsStr::new("epub")))
+        .unwrap()
+    }
+
+    fn pending_key(brain: &mut PagedBrain) -> EditionKey {
+        brain.refresh_view().unwrap();
+        let edit = brain
+            .local_edit(Change::CreateWork {
+                place: Place::default(),
+                edition: edition("Tide", "Rao"),
+            })
+            .unwrap();
+        EditionKey {
+            work: NodeId::Note(edit.id),
+            edition: edit.id,
+        }
+    }
+
+    #[test]
+    fn rollback_of_a_rename_keeps_going_when_a_later_target_was_taken() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let root = Directory::open(&library).unwrap();
+        // The first rename happened; the second target was taken by another file.
+        let step = |source: PathBuf, at: &str, before: &str, after: &str| {
+            let staged = stage(&library, &source);
+            let (folder, name) = parent(&root, at, true).unwrap().unwrap();
+            folder.link(&staged.file, name).unwrap();
+            Move {
+                media: staged.media().clone(),
+                before: before.into(),
+                after: after.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            }
+        };
+        let first = step(
+            fixture(temp.path()),
+            "Books/Rao_Mira/Uno.epub",
+            "Books/Rao_Mira/One.epub",
+            "Books/Rao_Mira/Uno.epub",
+        );
+        let second = step(
+            second_fixture(temp.path()),
+            "Books/Rao_Mira/Two.epub",
+            "Books/Rao_Mira/Two.epub",
+            "Books/Rao_Mira/Deux.epub",
+        );
+        fs::write(library.join("Books/Rao_Mira/Deux.epub"), b"someone else").unwrap();
+        let intent = Intent {
+            key: pending_key(&mut brain),
+            before: None,
+            after: "unused".into(),
+            links: Vec::new(),
+            moves: vec![first, second],
+        };
+        write_intent(&root, &intent).unwrap();
+        brain.reconcile_epub(&root, &intent).unwrap();
+        assert!(library.join("Books/Rao_Mira/One.epub").exists());
+        assert!(!library.join("Books/Rao_Mira/Uno.epub").exists());
+        assert_eq!(
+            fs::read(library.join("Books/Rao_Mira/Deux.epub")).unwrap(),
+            b"someone else"
+        );
+        assert!(!library.join(INTENT).exists());
+    }
+
+    #[test]
+    fn rollback_of_an_import_removes_its_links_even_when_another_file_took_a_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let staged = stage(&library, &fixture(temp.path()));
+        let root = Directory::open(&library).unwrap();
+        let backup = backup_path(&staged.media().sha256);
+        let (folder, name) = parent(&root, &backup, true).unwrap().unwrap();
+        folder.link(&staged.file, name).unwrap();
+        fs::create_dir_all(library.join("Books/Rao_Mira")).unwrap();
+        fs::write(library.join("Books/Rao_Mira/Tide.epub"), b"someone else").unwrap();
+        let links = [backup.as_str(), "Books/Rao_Mira/Tide.epub"]
+            .into_iter()
+            .map(|path| Link {
+                media: staged.media().clone(),
+                path: path.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            })
+            .collect();
+        let intent = Intent {
+            key: pending_key(&mut brain),
+            before: None,
+            after: "unused".into(),
+            links,
+            moves: Vec::new(),
+        };
+        write_intent(&root, &intent).unwrap();
+        brain.reconcile_epub(&root, &intent).unwrap();
+        assert!(!library.join(&backup).exists());
+        assert_eq!(
+            fs::read(library.join("Books/Rao_Mira/Tide.epub")).unwrap(),
+            b"someone else"
+        );
+        assert!(!library.join(INTENT).exists());
     }
 
     #[test]

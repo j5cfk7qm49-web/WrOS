@@ -315,11 +315,13 @@ impl<'a> Directory<'a> {
         self.file.sync_all()
     }
 
+    pub(crate) const DIFFERS: &'static str = "The stored EPUB differs from its fingerprint";
+
     pub(crate) fn verify(&self, name: &str, media: &Media) -> Result<File> {
         let mut file = self.open_file(OsStr::new(name))?;
         let before = file.metadata()?;
         if before.len() != media.size || before.len() > MAX_ARCHIVE_BYTES {
-            return Err("The stored EPUB differs from its fingerprint".into());
+            return Err(Self::DIFFERS.into());
         }
         let (hash, size) = hash_media(&mut (&mut file).take(MAX_ARCHIVE_BYTES + 1), io::sink())?;
         let after = file.metadata()?;
@@ -328,7 +330,7 @@ impl<'a> Directory<'a> {
             || before.ctime() != after.ctime()
             || before.ctime_nsec() != after.ctime_nsec()
         {
-            return Err("The stored EPUB differs from its fingerprint".into());
+            return Err(Self::DIFFERS.into());
         }
         file.rewind()?;
         Ok(file)
