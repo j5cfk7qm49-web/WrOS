@@ -10,7 +10,7 @@ Grimoire, and `docs/UPSTREAM.md` allows only bug fixes and small local changes i
 because every WrOS line there is a conflict at the next upstream merge. Round 61 adds about 200
 lines to it, including a change inside `set_data_dir`.
 
-Branch: keep working on `neon/data-dir-tests` (tip `d99e7d61` once I push it; pull first). Commit
+Branch: keep working on `neon/data-dir-tests` (tip `5c19adff`, your round-61 commit as applied; pull first). Commit
 on top:
 
 1. Take everything back out of `crates/grimoire-core/src/paths.rs`, so it matches `f9cbfdfc`
