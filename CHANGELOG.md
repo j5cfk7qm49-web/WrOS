@@ -2,6 +2,9 @@
 
 ## 0.1.0~rc36 · In development
 
+- Open and read long EPUB sections on the HP Stream. End goes to the last
+  screen of the current section.
+
 - Add DRM-free EPUBs to Commonplace from the laptop, USB, or the `WrOS` folder
   in Google Drive. The edition keeps the original filename, and Commonplace
   files a checked copy under `Books` by author and title. Corrections update the

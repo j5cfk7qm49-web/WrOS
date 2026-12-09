@@ -5,14 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use grimoire_core::epub::limits::{MAX_BOOK_SCAN_BYTES, MAX_LAYOUT_MEMORY_BYTES};
+use grimoire_core::epub::layout::ChapterRows;
+use grimoire_core::epub::limits::MAX_BOOK_SCAN_BYTES;
 use grimoire_core::epub::reading::{self, MAX_HITS};
 use grimoire_core::epub::{
-    ChapterLayout, EpubError, EpubReader, LayoutOptions, LimitKind, Package, display_label,
+    ChapterStream, EpubError, EpubReader, FixedLayoutKind, LimitKind, LogicalPosition, Package,
+    display_label,
 };
 
 use super::pictures::Request;
-use super::{Chapter, ContentsRow, Target};
+use super::{Chapter, ContentsRow, Landing, Navigation, Target};
 
 pub(super) struct Info {
     pub title: String,
@@ -85,7 +87,7 @@ impl Info {
 
 pub(super) enum Event {
     Opened(Result<Info, EpubError>),
-    Chapter(Result<Box<Chapter>, EpubError>),
+    Chapter(Result<Box<Rendered>, EpubError>),
     Hits(Arc<AtomicBool>, Vec<reading::Hit>, usize),
     Searched(Arc<AtomicBool>, bool, bool),
     PictureSize(Request, crate::epub_image::Size),
@@ -94,8 +96,10 @@ pub(super) enum Event {
 
 enum Work {
     Chapter {
-        target: Target,
+        request: Navigation,
         width: usize,
+        rows: usize,
+        ready: Receiver<()>,
     },
     Search {
         query: String,
@@ -136,6 +140,7 @@ impl Worker {
                     return;
                 }
                 let mut scan: Option<Scan> = None;
+                let mut current: Option<Current> = None;
                 loop {
                     if stop.load(Ordering::Relaxed) {
                         return;
@@ -159,14 +164,22 @@ impl Worker {
                         return;
                     };
                     match command {
-                        Work::Chapter { target, width } => {
+                        Work::Chapter {
+                            request,
+                            width,
+                            rows,
+                            ready,
+                        } => {
+                            // The UI releases the previous window before we allocate its replacement.
+                            if ready.recv().is_err() {
+                                return;
+                            }
                             requested.store(false, Ordering::Relaxed);
-                            book.reset_scan();
                             let deadline = Instant::now() + Duration::from_secs(5);
+                            let check = || check(&stop, deadline);
                             let result =
-                                chapter(&mut book, &target, width, &|| check(&stop, deadline))
-                                    .map(Box::new);
-                            if events.send(Event::Chapter(result)).is_err() {
+                                render(&mut book, &mut current, request, width, rows, &check);
+                            if events.send(Event::Chapter(result.map(Box::new))).is_err() {
                                 return;
                             }
                         }
@@ -228,13 +241,23 @@ impl Worker {
         })
     }
 
-    pub fn load(&self, target: Target, width: usize) -> bool {
+    pub fn load(&self, request: Navigation, width: usize, rows: usize) -> Option<mpsc::Sender<()>> {
+        let (start, ready) = mpsc::channel();
         self.foreground.store(true, Ordering::Relaxed);
-        if self.input.try_send(Work::Chapter { target, width }).is_ok() {
-            true
+        if self
+            .input
+            .try_send(Work::Chapter {
+                request,
+                width,
+                rows,
+                ready,
+            })
+            .is_ok()
+        {
+            Some(start)
         } else {
             self.foreground.store(false, Ordering::Relaxed);
-            false
+            None
         }
     }
 
@@ -263,45 +286,157 @@ fn check(stop: &AtomicBool, deadline: Instant) -> Result<(), EpubError> {
     Ok(())
 }
 
-fn chapter(
+struct Current {
+    model: Arc<ChapterStream>,
+    rows: ChapterRows,
+    index: usize,
+    note: bool,
+    heading: Option<String>,
+}
+
+pub(super) struct Rendered {
+    pub chapter: Chapter,
+    pub top: usize,
+    pub notice: Option<String>,
+}
+
+fn render(
     book: &mut EpubReader<File>,
-    target: &Target,
+    current: &mut Option<Current>,
+    request: Navigation,
     width: usize,
+    rows: usize,
     check: &dyn Fn() -> Result<(), EpubError>,
-) -> Result<Chapter, EpubError> {
-    let mut model = book.read_spine_item_checked(target.index, check)?;
-    let heading = reading::heading(&model);
-    let note = target.fragment.as_deref().and_then(|id| {
-        let anchor = model.ids.get(id)?;
-        model
-            .notes
-            .iter()
-            .position(|note| note.id == id && note.anchor == *anchor)
-    });
-    if let Some(note) = note {
-        model.blocks = std::mem::take(&mut model.notes[note].blocks);
-        model.layout = grimoire_core::epub::FixedLayoutKind::Reflowable;
-        model.notes.clear();
+) -> Result<Rendered, EpubError> {
+    if let Navigation::Chapter(target, _) = &request
+        && current.as_ref().is_none_or(|open| {
+            open.index != target.index
+                || open.note
+                || target
+                    .fragment
+                    .as_deref()
+                    .is_some_and(|id| open.model.notes.iter().any(|note| note.id == id))
+        })
+    {
+        // Only one parsed foreground chapter is retained.
+        *current = None;
+        book.reset_scan();
+        *current = Some(Current::open(book, target, width, check)?);
     }
-    check()?;
-    let layout = layout(&model, width)?;
-    check()?;
-    Ok(Chapter {
-        model,
-        layout,
-        heading,
-        note: note.is_some(),
+    let open = current.as_mut().ok_or(EpubError::Cancelled)?;
+    if open.rows.measure() != width {
+        open.rows = ChapterRows::new(&open.model, width, check)?;
+    }
+    let model = &open.model;
+    let mut notice = None;
+    let row = match request {
+        Navigation::Row(row) => row,
+        Navigation::End => open.rows.len().saturating_sub(rows),
+        Navigation::Reflow(Some(pos)) => {
+            open.rows.row_for_position(model, &pos, check)?.unwrap_or(0)
+        }
+        Navigation::Reflow(None) => 0,
+        Navigation::Chapter(target, landing) => match landing {
+            Landing::Start => Some(0),
+            Landing::Last(place) | Landing::Bookmark(place) => {
+                let row = if let Some(pos) = place.resolve(model) {
+                    open.rows.row_for_position(model, &pos, check)?
+                } else {
+                    None
+                };
+                if row.is_none() {
+                    notice = Some(
+                        "Could not find that place. Open Contents or move to the passage again."
+                            .into(),
+                    );
+                }
+                row
+            }
+            Landing::Back(place) => {
+                if let Some(pos) = place.and_then(|p| p.resolve(model)) {
+                    open.rows.row_for_position(model, &pos, check)?
+                } else {
+                    None
+                }
+            }
+            Landing::Link => match target.fragment {
+                Some(id) if !open.note => {
+                    let row = if let Some(anchor) = model.ids.get(&id) {
+                        open.rows.row_for_anchor(model, anchor, check)?
+                    } else {
+                        None
+                    };
+                    if row.is_none() {
+                        notice = Some("That link target is missing or ambiguous.".into());
+                    }
+                    row
+                }
+                _ => Some(0),
+            },
+            Landing::Hit(hit) => {
+                if let Some(block) = model.blocks.get(hit.block) {
+                    open.rows.row_for_position(
+                        model,
+                        &LogicalPosition {
+                            block_index: hit.block,
+                            anchor: block.anchor.clone(),
+                            byte_offset: hit.range.start,
+                        },
+                        check,
+                    )?
+                } else {
+                    None
+                }
+            }
+        }
+        .unwrap_or(0),
+    };
+    let row = row.min(open.rows.len().saturating_sub(1));
+    let layout = open.rows.window(model, row, rows, check)?;
+    let top = row - layout.row_range.start;
+    Ok(Rendered {
+        chapter: Chapter {
+            model: Arc::clone(model),
+            layout,
+            heading: open.heading.clone(),
+            note: open.note,
+            total_rows: open.rows.len(),
+        },
+        top,
+        notice,
     })
 }
 
-fn layout(
-    model: &grimoire_core::epub::ChapterStream,
-    width: usize,
-) -> Result<ChapterLayout, EpubError> {
-    let mut options = LayoutOptions::for_width(width);
-    options.default_figure_height = 0;
-    options.max_memory_bytes = MAX_LAYOUT_MEMORY_BYTES / 2;
-    ChapterLayout::layout_chapter(model, options)
+impl Current {
+    fn open(
+        book: &mut EpubReader<File>,
+        target: &Target,
+        width: usize,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Self, EpubError> {
+        let mut model = book.read_spine_item_checked(target.index, check)?;
+        let heading = reading::heading(&model);
+        let note = target.fragment.as_deref().and_then(|id| {
+            let anchor = model.ids.get(id)?;
+            model
+                .notes
+                .iter()
+                .position(|note| note.id == id && note.anchor == *anchor)
+        });
+        if let Some(note) = note {
+            model.blocks = std::mem::take(&mut model.notes[note].blocks);
+            model.layout = FixedLayoutKind::Reflowable;
+            model.notes.clear();
+        }
+        let rows = ChapterRows::new(&model, width, check)?;
+        Ok(Self {
+            model: Arc::new(model),
+            rows,
+            index: target.index,
+            note: note.is_some(),
+            heading,
+        })
+    }
 }
 
 struct Scan {

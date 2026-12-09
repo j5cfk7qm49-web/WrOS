@@ -32,7 +32,9 @@ USB mount after either outcome.
   Open the imported EPUB with Wi-Fi off. Check Contents, book search and a
   linked note. Bookmark a passage, switch to Write and back, then close and
   reopen the book. Repeat on the text console with a picture caption and
-  check that the passage and bookmark are still available.
+  check that the passage and bookmark are still available. With a long section,
+  scroll several screens, press End, and check that search and selection work
+  near the end and after resizing.
 
   On the graphical desk, scroll an illustrated page through both edges of
   the reading area, then open the menu over it. Check the caption, clipping

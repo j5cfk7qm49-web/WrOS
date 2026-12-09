@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use grimoire_core::epub::{FigureBox, FixedLayoutKind, limits::MAX_LAYOUT_MEMORY_BYTES};
+use grimoire_core::epub::{FigureBox, FixedLayoutKind, layout::READER_LAYOUT_BYTES};
 use ratatui::layout::Rect;
 use wros_graphics::unifont::{CELL_HEIGHT, CELL_WIDTH};
 use wros_wayland::image::{Bitmap, Placement};
@@ -123,6 +123,7 @@ impl Pictures {
         chapter: &mut Chapter,
         top: &mut usize,
         body: Rect,
+        pin_end: bool,
         layer: &mut Vec<Placement>,
         worker: Option<&Worker>,
     ) {
@@ -182,8 +183,15 @@ impl Pictures {
                 });
                 chapter
                     .layout
-                    .resize_figure(index, height, top, MAX_LAYOUT_MEMORY_BYTES / 2);
+                    .resize_figure(index, height, top, READER_LAYOUT_BYTES);
             }
+        }
+        if pin_end {
+            *top = chapter
+                .layout
+                .lines
+                .len()
+                .saturating_sub(usize::from(body.height));
         }
         let visible = |figure: &&FigureBox| {
             figure.start_line < *top + usize::from(body.height)

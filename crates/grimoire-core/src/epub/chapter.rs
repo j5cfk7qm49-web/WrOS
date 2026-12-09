@@ -27,7 +27,7 @@ const MAX_VERSE_INDENT: usize = 16;
 /// `element_path` records 1-based child element indices from the XHTML document
 /// root (matching EPUB CFI structural steps), making positions deterministic
 /// across repeated parses and terminal resizes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeAnchor {
     pub element_path: Vec<u32>,
     pub id: Option<String>,
@@ -162,7 +162,7 @@ pub struct RunStyle {
 }
 
 /// An internal link target resolved inside the same EPUB archive.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LinkTarget {
     pub path: String,
     pub fragment: Option<String>,

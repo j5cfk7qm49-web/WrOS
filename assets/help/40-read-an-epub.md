@@ -5,6 +5,8 @@ Open **read** with the r tile or Super+2. Choose a work and press Enter to see i
 ## Read a book
 
 Use Up and Down to scroll a line, and Page Up and Page Down to move a screen.
+Press End to go to the last screen of the section. Long sections open and
+scroll the same way as short ones.
 Press [ or ] for the previous or next section. Press **t** for **Contents**.
 Choose an entry with the arrows and press Enter to jump.
 
