@@ -176,7 +176,9 @@ pkgs.testers.runNixOSTest {
         reader.send_key("ret")
         wait_ocr(r"Estuary\.epub")
         reader.send_key("ret")
-        wait_ocr("New work and edition")
+        # The first row, "New work and edition", is highlighted and OCR cannot read it.
+        # The next screen only appears on the new-work path, which proves the choice.
+        wait_ocr("Type to filter editions")
         reader.send_key("ret")
         wait_ocr("Review the new EPUB edition")
         reader.send_key("ret")
