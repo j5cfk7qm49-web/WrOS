@@ -156,7 +156,8 @@ pub fn valid_page(page: &str) -> bool {
 pub struct PreparedCitations {
     /// Text with all private `%% ... %%` notes stripped (matching `notes::strip_notes`).
     pub public_text: String,
-    attached_locators: Vec<Option<CiteLocator>>,
+    /// Each locator with the end of its citation in `public_text`.
+    attached_locators: Vec<(usize, CiteLocator)>,
 }
 
 impl PreparedCitations {
@@ -167,7 +168,7 @@ impl PreparedCitations {
         let note_ranges = crate::notes::note_ranges(raw);
         let eligible = eligible_text_ranges(raw);
         let raw_markers = markers(raw);
-        let mut attached_locators = Vec::new();
+        let mut attached_locators: Vec<(usize, Range<usize>, CiteLocator)> = Vec::new();
 
         for marker in raw_markers {
             // Skip markers inside any private note (they disappear during strip_notes).
@@ -190,10 +191,23 @@ impl PreparedCitations {
             {
                 attached = parse_wros_locator_note(&raw[ns + 2..ne - 2]);
             }
-            attached_locators.push(attached);
+            if let Some(locator) = attached {
+                // Where this citation ends once the private notes are gone.
+                let public_end = crate::notes::strip_notes(&raw[..marker.range.end]).len();
+                attached_locators.push((public_end, marker.range.clone(), locator));
+            }
         }
 
         let public_text = crate::notes::strip_notes(raw).into_owned();
+        // Keep a locator only when the same citation text ends there afterwards.
+        let attached_locators = attached_locators
+            .into_iter()
+            .filter(|(end, range, _)| {
+                let len = range.end - range.start;
+                *end >= len && public_text.get(end - len..*end) == raw.get(range.clone())
+            })
+            .map(|(end, _, locator)| (end, locator))
+            .collect();
         Self {
             public_text,
             attached_locators,
@@ -204,7 +218,12 @@ impl PreparedCitations {
     /// notes attached as typed `CiteLocator` values.
     pub fn markers(&self) -> Vec<Marker<'_>> {
         let mut out = markers(&self.public_text);
-        for (marker, loc) in out.iter_mut().zip(&self.attached_locators) {
+        for marker in &mut out {
+            let loc = self
+                .attached_locators
+                .iter()
+                .find(|(end, _)| *end == marker.range.end)
+                .map(|(_, locator)| locator);
             if let (Ok(items), Some(locator)) = (&mut marker.items, loc)
                 && items.len() == 1
                 && items[0].page.is_none()
@@ -230,7 +249,15 @@ fn eligible_text_ranges(text: &str) -> Vec<Range<usize>> {
                 excluded -= 1;
             }
             Event::Text(_) if excluded == 0 => {
-                if let Some(previous) = ranges.last_mut().filter(|prev| prev.end == range.start) {
+                // Emphasis marks split prose into several text events; they do
+                // not make it code, a link or HTML, so bridge the gap.
+                if let Some(previous) = ranges.last_mut().filter(|prev| {
+                    prev.end == range.start
+                        || (prev.end < range.start
+                            && text[prev.end..range.start]
+                                .chars()
+                                .all(|c| matches!(c, '*' | '_' | '~')))
+                }) {
                     previous.end = range.end;
                 } else {
                     ranges.push(range);
@@ -380,6 +407,32 @@ pub fn escape_quote_percent_delimiters(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locator_label_with_markdown_delimiters_is_kept() {
+        let prepared =
+            PreparedCitations::from_raw(r#"A [@a]%%wros-locator v1 ch. "Part *One*"%% here."#);
+        let markers = prepared.markers();
+        let items = markers[0].items.as_ref().unwrap();
+        assert_eq!(
+            items[0].locator,
+            Some(CiteLocator::Chapter("Part *One*".into()))
+        );
+        let in_code = PreparedCitations::from_raw("`[@a]%%wros-locator v1 ch. \"Part *One*\"%%`");
+        assert!(in_code.markers().is_empty());
+    }
+
+    #[test]
+    fn a_locator_stays_with_its_own_citation_when_an_earlier_one_holds_a_private_note() {
+        let prepared = PreparedCitations::from_raw("[@%%private%%a] [@b]%%wros-locator v1 ch. 3%%");
+        let markers = prepared.markers();
+        assert_eq!(markers.len(), 2);
+        assert_eq!(markers[0].items.as_ref().unwrap()[0].locator, None);
+        assert_eq!(
+            markers[1].items.as_ref().unwrap()[0].locator,
+            Some(CiteLocator::Chapter("3".into()))
+        );
+    }
 
     #[test]
     fn pages_can_be_a_list_of_pages_and_ranges() {

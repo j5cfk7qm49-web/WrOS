@@ -28,6 +28,20 @@ pub struct Place {
 
 impl Place {
     pub fn capture(chapter: &ChapterStream, position: &LogicalPosition) -> Option<Self> {
+        if chapter.blocks.is_empty() && position.block_index == 0 {
+            // A fixed page with no readable text still has a start to return to.
+            return Some(Self {
+                href: chapter.path.clone(),
+                version: chapter.version,
+                block: 0,
+                grapheme: 0,
+                element: Vec::new(),
+                cfi: None,
+                before: String::new(),
+                excerpt: String::new(),
+                after: String::new(),
+            });
+        }
         let block = chapter.blocks.get(position.block_index)?;
         let text = block_text(block);
         let byte = position.byte_offset.min(text.len());
@@ -49,6 +63,16 @@ impl Place {
     pub fn resolve(&self, chapter: &ChapterStream) -> Option<LogicalPosition> {
         if self.href != chapter.path {
             return None;
+        }
+        if chapter.blocks.is_empty() && self.block == 0 && self.element.is_empty() {
+            return Some(LogicalPosition {
+                block_index: 0,
+                anchor: super::NodeAnchor {
+                    element_path: vec![1],
+                    id: None,
+                },
+                byte_offset: 0,
+            });
         }
         if self.version == chapter.version
             && let Some(block) = chapter.blocks.get(self.block)
@@ -72,8 +96,9 @@ impl Place {
         let mut found = None;
         for (index, block) in chapter.blocks.iter().enumerate() {
             let text = block_text(block);
-            for (byte, _) in text.match_indices(&self.excerpt) {
-                if !self.agrees(&text, byte) {
+            // Overlapping matches count too: `aba` is ambiguous in `ababa`.
+            for (byte, _) in text.grapheme_indices(true) {
+                if !text[byte..].starts_with(&self.excerpt) || !self.agrees(&text, byte) {
                     continue;
                 }
                 if found.is_some() {
@@ -276,10 +301,19 @@ pub fn scan(
                 && range.start < end
             {
                 if range.start >= folded_byte {
+                    if range.start != folded_byte {
+                        // Starts inside a letter's folded form (`i` in `İ`).
+                        ranges.next();
+                        continue;
+                    }
                     source_start = lead + source.start;
                 }
                 if range.end > end {
                     break;
+                }
+                if range.end != end {
+                    ranges.next();
+                    continue;
                 }
                 if hits.len() == remaining {
                     more = true;
@@ -369,6 +403,64 @@ mod tests {
             chapter("<p>The moon over the estuary</p><p>The moon over the estuary</p>");
         duplicate.version += 1;
         assert!(saved.resolve(&duplicate).is_none());
+    }
+
+    #[test]
+    fn place_rejects_an_ambiguous_excerpt_even_when_its_matches_overlap() {
+        let chapter = |body: &str| {
+            parse_xhtml_chapter(
+                "chapter.xhtml",
+                &format!("<html><body>{body}</body></html>"),
+                false,
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let original = chapter("<p>aba</p>");
+        let saved = Place::capture(&original, &position(&original.blocks[0], 0, 0)).unwrap();
+        let mut overlapping = chapter("<p>ababa</p>");
+        overlapping.version += 1;
+        assert!(saved.resolve(&overlapping).is_none());
+        let mut single = chapter("<p>xxaba</p>");
+        single.version += 1;
+        assert_eq!(saved.resolve(&single).unwrap().byte_offset, 2);
+    }
+
+    #[test]
+    fn search_hits_only_whole_folded_letters() {
+        let chapter = parse_xhtml_chapter(
+            "chapter.xhtml",
+            "<html><body><p>\u{130}</p><p>I</p></body></html>",
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let (hits, _) = scan(&chapter, &query("i"), 200, || true);
+        assert_eq!(hits.iter().map(|hit| hit.block).collect::<Vec<_>>(), [1]);
+        let (hits, _) = scan(&chapter, &query("\u{130}"), 200, || true);
+        assert_eq!(hits.iter().map(|hit| hit.block).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn a_page_without_readable_text_can_still_hold_a_place() {
+        let chapter = parse_xhtml_chapter(
+            "page.xhtml",
+            "<html><body></body></html>",
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(chapter.blocks.is_empty());
+        let top = LogicalPosition {
+            block_index: 0,
+            anchor: super::super::NodeAnchor {
+                element_path: vec![1],
+                id: None,
+            },
+            byte_offset: 0,
+        };
+        let saved = Place::capture(&chapter, &top).unwrap();
+        assert_eq!(saved.resolve(&chapter), Some(top));
     }
 
     #[test]

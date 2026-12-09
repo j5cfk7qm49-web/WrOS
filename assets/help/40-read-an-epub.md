@@ -9,8 +9,9 @@ Press [ or ] for the previous or next section. Press **t** for **Contents**.
 Choose an entry with the arrows and press Enter to jump.
 
 Books use your WrOS type and colours. Headings, lists, emphasis, verse and
-tables keep their structure. The graphical desk shows JPEG, PNG, WebP and
-the first frame of a GIF as you scroll. A fixed page made of one picture
+simple tables keep their structure. A table too complex to draw shows the notice
+**Table shown as text** and gives its text in reading order, not the original
+grid. The graphical desk shows JPEG, PNG, WebP and the first frame of a GIF as you scroll. A fixed page made of one picture
 fits the reading pane. Captions are live text. On the text console, and
 when a picture cannot be shown, look for the caption or description.
 If neither is available, the reader shows **[Image]**. Drawings supplied

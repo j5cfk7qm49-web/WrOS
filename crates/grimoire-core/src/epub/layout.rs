@@ -232,12 +232,14 @@ impl ChapterLayout {
                         0,
                         &root_anchor,
                         "This page's original layout is not kept.",
+                        false,
                     )?;
                     if chapter.blocks.is_empty() {
                         builder.emit_notice(
                             0,
                             &root_anchor,
                             "This fixed-layout page contains no readable text.",
+                            true,
                         )?;
                     }
                     builder.emit_blank(0, &root_anchor)?;
@@ -527,11 +529,14 @@ impl LayoutBuilder {
         })
     }
 
+    /// A display-only line. When `mapped` is false its cells carry no source
+    /// positions, so a search or bookmark in the text that follows cannot land on it.
     fn emit_notice(
         &mut self,
         block_index: usize,
         anchor: &NodeAnchor,
         text: &str,
+        mapped: bool,
     ) -> Result<(), EpubError> {
         let run = Run {
             anchor: anchor.clone(),
@@ -545,7 +550,14 @@ impl LayoutBuilder {
             is_notice: true,
             ..Default::default()
         };
-        self.emit_wrapped_runs(block_index, anchor, &[run], 0, 0, None, style_override, 0)
+        let first = self.lines.len();
+        self.emit_wrapped_runs(block_index, anchor, &[run], 0, 0, None, style_override, 0)?;
+        if !mapped {
+            for line in &mut self.lines[first..] {
+                line.cells.clear();
+            }
+        }
+        Ok(())
     }
 
     fn emit_block(&mut self, block_index: usize, block: &Block) -> Result<(), EpubError> {
@@ -631,7 +643,8 @@ impl LayoutBuilder {
         for vline in verse_lines {
             if vline.runs.is_empty() || vline.runs.iter().all(|r| r.text.trim().is_empty()) {
                 self.emit_blank(block_index, anchor)?;
-                byte_cursor += 1;
+                // The row draws blank, but its source bytes still count.
+                byte_cursor += vline.runs.iter().map(|run| run.text.len()).sum::<usize>() + 1;
                 continue;
             }
             let indent = vline.indent.min(max_indent);
@@ -660,7 +673,7 @@ impl LayoutBuilder {
     ) -> Result<(), EpubError> {
         let mut byte_cursor = 0usize;
         if table.complex {
-            self.emit_notice(block_index, anchor, "Table shown as text")?;
+            self.emit_notice(block_index, anchor, "Table shown as text", false)?;
         }
         if let Some(caption) = &table.caption {
             let run = Run {
@@ -778,7 +791,7 @@ impl LayoutBuilder {
                 Some(alt) => format!("[Image: {alt}]"),
                 None => "[Image]".into(),
             };
-            self.emit_notice(block_index, anchor, &text)?;
+            self.emit_notice(block_index, anchor, &text, true)?;
         }
         if !fig.caption.is_empty() {
             self.emit_wrapped_runs(
@@ -901,7 +914,23 @@ impl LayoutBuilder {
         let mut units = Vec::new();
         let max_units = (4 * 1024 * 1024) / size_of::<GraphemeUnit<'_>>();
 
+        // Segment the combined text, so a style change inside a grapheme cannot
+        // make a wrap point there. A grapheme takes the style, link and anchor
+        // of the run it starts in.
+        let mut run_starts = Vec::with_capacity(runs.len());
         for run in runs {
+            run_starts.push(logical_text.len());
+            logical_text.push_str(&run.text);
+        }
+        let mut run_index = 0;
+        for (byte_start, g) in logical_text.grapheme_indices(true) {
+            if units.len() >= max_units {
+                return Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
+            }
+            while run_index + 1 < runs.len() && run_starts[run_index + 1] <= byte_start {
+                run_index += 1;
+            }
+            let run = &runs[run_index];
             let style = SpanStyle {
                 bold: base_style.bold || run.style.strong,
                 italic: base_style.italic || run.style.emphasis,
@@ -909,30 +938,27 @@ impl LayoutBuilder {
                 is_note_ref: base_style.is_note_ref || run.is_note_ref,
                 is_notice: base_style.is_notice,
             };
-            for g in run.text.graphemes(true) {
-                if units.len() >= max_units {
-                    return Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
-                }
-                let byte_start = logical_text.len();
-                logical_text.push_str(g);
-                let is_newline = g == "\n" || g == "\r\n";
-                let is_space = !is_newline && g.chars().all(char::is_whitespace);
-                let cell_width = if is_newline {
-                    0
-                } else {
-                    grapheme_cell_width(g)
-                };
-                units.push(GraphemeUnit {
-                    text: g,
-                    byte_start,
-                    cell_width,
-                    style,
-                    link: run.link.as_ref(),
-                    anchor: &run.anchor,
-                    is_space,
-                    is_newline,
-                });
-            }
+            let is_newline = g
+                == "
+" || g
+                == "
+";
+            let is_space = !is_newline && g.chars().all(char::is_whitespace);
+            let cell_width = if is_newline {
+                0
+            } else {
+                grapheme_cell_width(g)
+            };
+            units.push(GraphemeUnit {
+                text: g,
+                byte_start,
+                cell_width,
+                style,
+                link: run.link.as_ref(),
+                anchor: &run.anchor,
+                is_space,
+                is_newline,
+            });
         }
 
         if units.is_empty() {
@@ -1001,6 +1027,22 @@ impl LayoutBuilder {
                     }
 
                     let line_slice = &segment[pos..vis_end];
+                    // Charge the cell mappings before building them: each one
+                    // clones its anchor, id included.
+                    let projected: usize = line_slice
+                        .iter()
+                        .filter(|unit| unit.cell_width > 0)
+                        .map(|unit| {
+                            std::mem::size_of::<CellMapping>()
+                                + unit.anchor.element_path.len() * std::mem::size_of::<u32>()
+                                + unit.anchor.id.as_ref().map_or(0, String::len)
+                        })
+                        .sum();
+                    if self.estimated_bytes.saturating_add(projected)
+                        > self.options.max_memory_bytes
+                    {
+                        return Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
+                    }
                     let display_line = build_display_line(
                         block_index,
                         block_anchor,
@@ -1399,6 +1441,80 @@ mod tests {
         }
         let rejoined: String = layout.lines.iter().map(DisplayLine::plain_text).collect();
         assert_eq!(rejoined, cjk);
+    }
+
+    #[test]
+    fn never_splits_a_grapheme_across_a_style_change() {
+        let emoji = "\u{1F469}\u{1F3FD}\u{200D}\u{1F52C}";
+        let mut bold = plain_run(
+            &[1, 2, 1],
+            &format!("{}\u{1F469}\u{1F3FD}\u{200D}", "a".repeat(9)),
+        );
+        bold.style.strong = true;
+        let mut italic = plain_run(&[1, 2, 1, 1], "\u{1F52C}");
+        italic.style.emphasis = true;
+        let ch = stream_of(vec![Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::Paragraph {
+                runs: vec![bold, italic],
+            },
+        }]);
+        // The whole emoji is 2 cells and fits after nine letters in 11 cells.
+        let layout = ChapterLayout::layout_chapter(&ch, LayoutOptions::for_width(11)).unwrap();
+        assert_eq!(layout.lines.len(), 1);
+        assert_eq!(
+            layout.lines[0].plain_text(),
+            format!("{}{emoji}", "a".repeat(9))
+        );
+    }
+
+    #[test]
+    fn blank_verse_rows_count_every_source_byte() {
+        let verse = |text: &str| VerseLine {
+            indent: 0,
+            runs: vec![plain_run(&[1, 2, 1], text)],
+        };
+        let ch = stream_of(vec![Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::Preformatted {
+                lines: vec![verse("A"), verse("\u{a0}\u{a0}"), verse("\u{e9}")],
+            },
+        }]);
+        let layout = ChapterLayout::layout_chapter(&ch, LayoutOptions::for_width(40)).unwrap();
+        let offset = layout
+            .lines
+            .iter()
+            .flat_map(|line| &line.cells)
+            .find(|cell| cell.logical.byte_offset > 2)
+            .map(|cell| cell.logical.byte_offset);
+        // "A\n" is 2 bytes; two no-break spaces and their newline are 5 more.
+        assert_eq!(offset, Some(7));
+    }
+
+    #[test]
+    fn a_table_notice_does_not_take_the_first_field_position() {
+        let ch = stream_of(vec![Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::Table(TableBlock {
+                caption: None,
+                rows: vec![TableRow {
+                    fields: vec![TableField {
+                        header: Some("Station".to_owned()),
+                        value: "North Pier".to_owned(),
+                    }],
+                }],
+                complex: true,
+            }),
+        }]);
+        let layout = ChapterLayout::layout_chapter(&ch, LayoutOptions::for_width(40)).unwrap();
+        let line = layout
+            .line_for_position(&LogicalPosition {
+                block_index: 0,
+                anchor: anchor(&[1, 2, 1]),
+                byte_offset: 0,
+            })
+            .unwrap();
+        assert!(layout.lines[line].plain_text().starts_with("Station"));
     }
 
     #[test]

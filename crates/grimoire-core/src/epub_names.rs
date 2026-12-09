@@ -78,7 +78,8 @@ impl AuthorName {
 
     fn cleaned_raw(&self) -> Option<String> {
         if let Some(sort) = self.sort_name.as_deref() {
-            let cleaned = clean_base(sort);
+            // A comma marks the surname boundary, with or without a space after it.
+            let cleaned = clean_base(&sort.replace(',', ", "));
             if !cleaned.is_empty() {
                 return Some(cleaned);
             }
@@ -426,6 +427,20 @@ fn is_windows_device_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sort_name_comma_files_the_same_with_or_without_a_space() {
+        let spaced = author_folder(&[AuthorName::with_sort_name("Rao, Mira")]);
+        assert_eq!(spaced, "Rao_Mira");
+        assert_eq!(
+            author_folder(&[AuthorName::with_sort_name("Rao,Mira")]),
+            spaced
+        );
+        assert_eq!(
+            author_folder(&[AuthorName::with_sort_name("Rao Mira")]),
+            spaced
+        );
+    }
 
     #[test]
     fn design_examples_match_exactly() {
