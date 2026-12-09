@@ -73,6 +73,6 @@ WrOS accepts DRM-free EPUBs up to 128 MiB. If you have a DRM download ticket, ge
 
 Commonplace files the EPUB under `Books/<Author>/<Title>.epub`, for example `Books/Rao_Mira/Along_the_Estuary.epub`. Your edition keeps the full title, credits and original filename.
 
-On an edition, press **e** to correct its details. Review the proposed file path and press Enter to save the edition and move the file. Esc cancels. If several editions share the EPUB, its first filing edition controls its name. Correcting one of the other editions saves its details and leaves the file where it is.
+On an edition, press **e** to correct its details. If the correction changes where the EPUB is filed, review the proposed file path and press Enter to save the edition and move the file, or press Esc to cancel. If several editions share the EPUB, its first filing edition controls its name. Correcting one of the other editions leaves the shared file where it is. If that edition files no EPUB of its own, no path is shown and Enter saves its details. If it also files a different EPUB, the proposed path is for that one.
 
 If a stored copy has changed, **Find the EPUB again…** lets you use the Commonplace backup link or locate the original EPUB. A different file can be added as a separate attachment.
