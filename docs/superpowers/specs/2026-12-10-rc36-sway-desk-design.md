@@ -122,8 +122,14 @@ For a writer this means:
   (F11), Project notes (Outline beside Write) and Pins.
   - Library, Review and Brain join when rc37 and rc38 add them; any `DeskView` is tileable.
   - A view appears at most once per desk. Write and Second editor are different views.
-- **Saved state.** A desk is its tree plus the focused leaf, and a screen setup is its desks.
+- **Saved state.** A desk is its tree, the focused leaf, and the open book's identity (the
+  book hash the pair keeps today, so a Read view reopens its book). Each output holds its own
+  desks, and a screen setup is its outputs, each with its desks and which desk shows. That is
+  what tells Write and Help on one screen apart from the same views on two.
   - The record is keyed by project, then by screen setup: the sorted output names and sizes.
+  - Slice 1 saves one output with one desk. Slices 4 and 5 add the rest without a version
+    change. They also cap the number of screen setups kept, dropping the least recently used,
+    so the record stays under its size limit.
   - Path: `data_dir/desk-layouts/<project-key>.json`, version 1, at most 16 KiB, written
     atomically.
   - Unreadable or invalid means a single Write view, and the file is left in place for a look.
@@ -154,8 +160,9 @@ For a writer this means:
   - Closing the box returns focus to the view that opened it, without dropping a key.
   - A modal confirmation is never a floating window. It stays in the focused view, and every
     other window refuses keys and clicks, as `pair_modal()` does today.
-- **Hidden windows** stop drawing and release buffers and pictures. They redraw on the next
-  frame callback after being shown.
+- **Hidden windows** stop drawing and release buffers and pictures. Showing a window, or
+  changing its size or layout, redraws it straight away. Wayland frame callbacks are one-shot,
+  and a hidden window has none pending, so the redraw must not wait for one.
 - **Sway restart or crash:** the session ends as today and recovery runs. On the next sign-in
   the saved layout comes back.
 
