@@ -210,39 +210,18 @@ pub(crate) fn log_lock_event(message: &str) {
     }
 }
 
-fn wayland_lock_handoff(
-    terminal: &mut crate::display::Terminal,
-    suspend: bool,
-    transition_theme: Option<&crate::theme::Theme>,
-) -> Result<()> {
+fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) -> Result<()> {
     let t0 = std::time::Instant::now();
     log_lock_event(&format!("wayland_lock_handoff entered (suspend={suspend})"));
-    let default_theme = wros_shell::grimoire_theme::default_theme();
-    let theme = transition_theme.unwrap_or(&default_theme);
-    let config_path = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .and_then(|home| {
-            let dir = home.join(".local/state/wros/swaylock");
-            wros_shell::swaylock_theme::write_theme_files(theme, &dir).ok()
-        });
-    log_lock_event(&format!(
-        "write_theme_files done (+{}ms, config={})",
-        t0.elapsed().as_millis(),
-        config_path.is_some()
-    ));
-
     crate::display::suspend(terminal)?;
+    terminal.backend_mut().prepare_wayland_lock()?;
     log_lock_event(&format!(
         "display::suspend done (+{}ms); spawning {WAYLAND_LOCKER}",
         t0.elapsed().as_millis()
     ));
     let mut cmd = Command::new(WAYLAND_LOCKER);
-    if let Some(ref cfg) = config_path {
-        cmd.arg("--config").arg(cfg);
-    }
     if suspend {
-        cmd.arg("--suspend");
+        cmd.arg("--suspend-from-desk");
     }
     let mut child = match cmd.spawn() {
         Ok(child) => {
@@ -258,7 +237,7 @@ fn wayland_lock_handoff(
                 "failed to start {WAYLAND_LOCKER}: {err} (+{}ms)",
                 t0.elapsed().as_millis()
             ));
-            return Err(err).context("starting swaylock session locker");
+            return Err(err).context("starting the Wayland session locker");
         }
     };
     let status = crate::display::wait_for(terminal, &mut child)?;
@@ -281,8 +260,18 @@ fn wayland_lock_handoff(
             ));
             bail!("System suspend was refused");
         }
+    } else {
+        // Ordinary Lock returns success after unlock. Sleep only confirms coverage.
+        terminal
+            .backend_mut()
+            .confirm_wayland_unlock()
+            .context("checking pending writing input after unlock")?;
     }
     crate::display::resume(terminal).context("restoring writing display after unlock")?;
+    log_lock_event(&format!(
+        "writing display resumed after unlock (+{}ms)",
+        t0.elapsed().as_millis()
+    ));
     Ok(())
 }
 
@@ -296,7 +285,7 @@ pub fn handoff(
         bail!("Console locking is unavailable in this session");
     }
     if crate::session::wayland() {
-        return wayland_lock_handoff(terminal, suspend, transition_theme);
+        return wayland_lock_handoff(terminal, suspend);
     }
     if input.is_none() && !crate::display::windowed(terminal) {
         bail!("Writing input could not be retired");

@@ -9,10 +9,13 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     rc::Rc,
     sync::mpsc::RecvTimeoutError,
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+use wros_wayland::WindowEvent;
 
 #[cfg(all(target_os = "linux", feature = "gui-drm"))]
 type Tty = wros_graphics::Screen<io::Stdout>;
@@ -24,7 +27,7 @@ pub struct WaylandState {
     pub(super) presenter: Rc<RefCell<wros_wayland::Presenter>>,
     pub(super) id: wros_wayland::WindowId,
     primary: bool,
-    queued: std::collections::VecDeque<wros_wayland::WindowEvent>,
+    events: WaylandEvents,
     ready_marked: bool,
     frame_changed: bool,
     pub(super) pictures: std::rc::Rc<std::cell::RefCell<super::FramePictures>>,
@@ -51,7 +54,7 @@ impl WaylandState {
             presenter,
             id,
             primary,
-            queued: std::collections::VecDeque::new(),
+            events: WaylandEvents::default(),
             ready_marked: false,
             frame_changed: true,
             pictures: Default::default(),
@@ -160,6 +163,9 @@ impl WaylandState {
         &mut self,
         wait: Duration,
     ) -> Result<io::Result<super::InputEvent>, RecvTimeoutError> {
+        if self.events.input_held() {
+            return Err(RecvTimeoutError::Timeout);
+        }
         wait_for_wayland_input(wait, |remaining| self.receive_once(remaining))
     }
 
@@ -167,8 +173,8 @@ impl WaylandState {
         &mut self,
         wait: Duration,
     ) -> Result<io::Result<super::InputEvent>, RecvTimeoutError> {
-        if let Some(ev) = self.queued.pop_front() {
-            return Ok(Ok(super::InputEvent::Wayland(ev)));
+        if !self.events.queued.is_empty() {
+            return self.pop_event();
         }
         // poll(2) uses whole milliseconds. A positive sub-millisecond wait still blocks.
         let timeout = if wait.is_zero() {
@@ -176,28 +182,14 @@ impl WaylandState {
         } else {
             wait.max(Duration::from_millis(1))
         };
-        let pending = self.presenter.borrow_mut().poll_events(timeout);
+        let pending = self
+            .presenter
+            .borrow_mut()
+            .poll_events_allow_empty_read(timeout);
         match pending {
             Ok(events) => {
-                for ev in events {
-                    match ev {
-                        wros_wayland::WindowEvent::FrameDone { .. } => {
-                            self.maybe_mark_ready();
-                        }
-                        wros_wayland::WindowEvent::CloseRequested { window }
-                            if window == self.id =>
-                        {
-                            return Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
-                        }
-                        _ => {
-                            self.queued.push_back(ev);
-                        }
-                    }
-                }
-                self.queued
-                    .pop_front()
-                    .map(|event| Ok(super::InputEvent::Wayland(event)))
-                    .ok_or(std::sync::mpsc::RecvTimeoutError::Timeout)
+                self.queue_events(events);
+                self.pop_event()
             }
             Err(err) => {
                 if err.kind() == io::ErrorKind::BrokenPipe {
@@ -207,6 +199,161 @@ impl WaylandState {
                 }
             }
         }
+    }
+
+    fn pop_event(&mut self) -> Result<io::Result<super::InputEvent>, RecvTimeoutError> {
+        match self.events.queued.pop_front() {
+            Some(WindowEvent::CloseRequested { window }) if window == self.id => {
+                Err(RecvTimeoutError::Disconnected)
+            }
+            Some(event) => Ok(Ok(super::InputEvent::Wayland(event))),
+            None => Err(RecvTimeoutError::Timeout),
+        }
+    }
+
+    fn queue_events(&mut self, events: Vec<WindowEvent>) {
+        if self.events.queue(self.id, events) {
+            self.maybe_mark_ready();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct WaylandEvents {
+    queued: VecDeque<WindowEvent>,
+    // The primary polls the shared connection and gates input for both windows.
+    lock_input: Option<LockInput>,
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandEvents {
+    fn input_held(&self) -> bool {
+        self.lock_input
+            .as_ref()
+            .is_some_and(|lock| !lock.unlock_confirmed)
+    }
+
+    fn queue(&mut self, id: wros_wayland::WindowId, events: Vec<WindowEvent>) -> bool {
+        let mut frame_done = false;
+        for event in events {
+            match event {
+                WindowEvent::FrameDone { .. } => frame_done = true,
+                WindowEvent::CloseRequested { window } if window == id => {
+                    // Keep the primary close ahead of input, including while locking.
+                    self.queued.push_front(event);
+                    break;
+                }
+                _ => {
+                    if self
+                        .lock_input
+                        .as_mut()
+                        .is_none_or(|lock| lock.accepts(&event))
+                    {
+                        self.queued.push_back(event);
+                    }
+                }
+            }
+        }
+        frame_done
+    }
+
+    fn confirm_unlock(
+        &mut self,
+        id: wros_wayland::WindowId,
+        poll_pending: impl FnOnce() -> io::Result<Vec<WindowEvent>>,
+    ) -> io::Result<bool> {
+        if !self.input_held() {
+            return Ok(false);
+        }
+        // Include focus changes from every poll since arming, even if nothing is pending now.
+        let frame_done = self.queue(id, poll_pending()?);
+        let mut lost_window = None;
+        let mut keep_from = self.queued.len();
+        for (index, event) in self.queued.iter().enumerate() {
+            match *event {
+                WindowEvent::FocusLost { window } => lost_window = Some(window),
+                WindowEvent::FocusGained { window } => {
+                    // Returning to the same window marks the boundary. A later
+                    // paired switch moves focus to a different window.
+                    if lost_window.take() == Some(window) {
+                        keep_from = index;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.discard_input_before(keep_from);
+        if let Some(lock) = &mut self.lock_input {
+            lock.unlock_confirmed = true;
+        }
+        Ok(frame_done)
+    }
+
+    fn finish_resume(&mut self) {
+        // Sleep only confirms coverage. Discard input through the last focus loss,
+        // just as if each loss had cleared the queue while polling.
+        if self.input_held()
+            && let Some(last_loss) = self
+                .queued
+                .iter()
+                .rposition(|event| matches!(event, WindowEvent::FocusLost { .. }))
+        {
+            self.discard_input_before(last_loss + 1);
+        }
+        self.lock_input = None;
+    }
+
+    fn discard_input_before(&mut self, keep_from: usize) {
+        let mut index = 0;
+        self.queued.retain(|event| {
+            let keep = index >= keep_from || is_lifecycle_event(event);
+            index += 1;
+            keep
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_lifecycle_event(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::CloseRequested { .. }
+            | WindowEvent::Resized { .. }
+            | WindowEvent::FrameDone { .. }
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LockInput {
+    refocused: bool,
+    unlock_confirmed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl LockInput {
+    fn arm(queued: &mut VecDeque<WindowEvent>, pending: &mut Vec<WindowEvent>) -> Self {
+        queued.retain(is_lifecycle_event);
+        pending.retain(is_lifecycle_event);
+        Self::default()
+    }
+
+    fn accepts(&mut self, event: &WindowEvent) -> bool {
+        if is_lifecycle_event(event) {
+            return true;
+        }
+        // The compositor can restore focus before the locker child exits.
+        match event {
+            WindowEvent::FocusGained { .. } => self.refocused = true,
+            WindowEvent::FocusLost { .. } => {
+                let was_refocused = std::mem::take(&mut self.refocused);
+                // Before confirmation, retain even the first loss as part of the history.
+                return !self.unlock_confirmed || was_refocused;
+            }
+            _ => {}
+        }
+        self.refocused
     }
 }
 
@@ -355,11 +502,49 @@ impl Backend {
     pub fn resume_window(&mut self) -> io::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
+            Self::Wayland(wl) if wl.events.lock_input.is_some() => {
+                let events = wl
+                    .presenter
+                    .borrow_mut()
+                    .poll_events_allow_empty_read(Duration::ZERO)?;
+                wl.queue_events(events);
+                wl.events.finish_resume();
+                Ok(())
+            }
+            #[cfg(target_os = "linux")]
             Self::Wayland(wl) => wl.presenter.borrow_mut().drain_input(),
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
             Self::Window(window) => window.paused(false),
             Self::Tty(_) => Ok(()),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn prepare_wayland_lock(&mut self) -> io::Result<()> {
+        if let Self::Wayland(wl) = self {
+            // Establish the boundary before starting the locker, including any old focus events.
+            let mut events = wl
+                .presenter
+                .borrow_mut()
+                .poll_events_allow_empty_read(Duration::ZERO)?;
+            wl.events.lock_input = Some(LockInput::arm(&mut wl.events.queued, &mut events));
+            wl.queue_events(events);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn confirm_wayland_unlock(&mut self) -> io::Result<()> {
+        if let Self::Wayland(wl) = self
+            && wl.events.confirm_unlock(wl.id, || {
+                wl.presenter
+                    .borrow_mut()
+                    .poll_events_allow_empty_read(Duration::ZERO)
+            })?
+        {
+            wl.maybe_mark_ready();
+        }
+        Ok(())
     }
 
     pub fn receive(
@@ -384,10 +569,15 @@ impl Backend {
         match self {
             #[cfg(target_os = "linux")]
             Self::Wayland(wl) => {
-                let _ = wl
+                let pending = wl
                     .presenter
                     .borrow_mut()
-                    .poll_events(std::time::Duration::from_millis(50));
+                    .poll_events_allow_empty_read(Duration::from_millis(50));
+                if let Ok(events) = pending
+                    && wl.events.lock_input.is_some()
+                {
+                    wl.queue_events(events);
+                }
                 Ok(())
             }
             #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
@@ -464,6 +654,475 @@ impl ratatui::backend::Backend for Backend {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_handoff_keeps_keys_sent_with_restored_focus() {
+        use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        use wros_wayland::{
+            Modifiers, PixelSize, PointerButton, WindowConfig, surface::SurfaceTable,
+        };
+
+        let mut table = SurfaceTable::new();
+        let window = table
+            .open_window(
+                WindowConfig::new("wros.grimoire", "Grimoire"),
+                PixelSize {
+                    width: 640,
+                    height: 400,
+                },
+            )
+            .unwrap();
+        table.handle_keyboard_enter(window);
+        table.drain_events(); // The initial focus was already handled before the lock request.
+
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+        table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+        table.handle_keyboard_leave(window);
+        table.handle_key('y'.into(), Some("y".into()), Modifiers::default(), true);
+        table.handle_pointer_enter(window, 8.0, 8.0);
+        table.handle_pointer_button(PointerButton::Left, true);
+        table.handle_keyboard_enter(window);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+
+        // One poll while waiting for the child can see both the lock and the unlock.
+        events.queue(window, table.drain_events());
+        events.confirm_unlock(window, || Ok(Vec::new())).unwrap();
+        assert_eq!(
+            events
+                .queued
+                .iter()
+                .filter_map(wros_wayland::to_crossterm_event)
+                .collect::<Vec<_>>(),
+            [
+                Event::FocusGained,
+                Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE)),
+            ]
+        );
+    }
+
+    #[test]
+    fn wayland_handoff_gates_both_paired_windows() {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let primary = table
+            .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
+            .unwrap();
+        let companion = table
+            .open_window(
+                WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+                size,
+            )
+            .unwrap();
+
+        for (initial, restored) in [(primary, companion), (companion, primary)] {
+            table.handle_keyboard_enter(initial);
+            table.drain_events();
+            let mut events = WaylandEvents {
+                lock_input: Some(LockInput::default()),
+                ..WaylandEvents::default()
+            };
+
+            table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+            // A focus change before the locker takes focus must not leave queued input.
+            table.handle_keyboard_enter(restored);
+            table.handle_key('y'.into(), Some("y".into()), Modifiers::default(), true);
+            table.handle_keyboard_leave(restored);
+            table.handle_key('z'.into(), Some("z".into()), Modifiers::default(), true);
+            table.handle_keyboard_enter(restored);
+            table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+
+            events.queue(initial, table.drain_events());
+            events.confirm_unlock(initial, || Ok(Vec::new())).unwrap();
+            assert_eq!(
+                events.queued,
+                [
+                    WindowEvent::FocusGained { window: restored },
+                    WindowEvent::Key {
+                        window: restored,
+                        keysym: 'a'.into(),
+                        text: Some("a".into()),
+                        modifiers: Modifiers::default(),
+                        pressed: true,
+                    },
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn wayland_handoff_keeps_paired_typing_after_confirmed_unlock() -> io::Result<()> {
+        check_paired_typing_during_resume(true)
+    }
+
+    #[test]
+    fn wayland_sleep_handoff_discards_typing_before_a_focus_switch() -> io::Result<()> {
+        check_paired_typing_during_resume(false)
+    }
+
+    fn check_paired_typing_during_resume(unlock_confirmed: bool) -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
+        let companion = table.open_window(
+            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            size,
+        )?;
+        table.handle_keyboard_enter(primary);
+        table.drain_events();
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+
+        table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+        table.handle_keyboard_leave(primary);
+        if unlock_confirmed {
+            events.confirm_unlock(primary, || Ok(table.drain_events()))?;
+        } else {
+            events.queue(primary, table.drain_events());
+        }
+
+        table.handle_keyboard_enter(primary);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+        table.handle_keyboard_enter(companion);
+        table.handle_key('c'.into(), Some("c".into()), Modifiers::default(), true);
+        events.queue(primary, table.drain_events());
+        events.finish_resume();
+
+        let key = |window, ch: char| WindowEvent::Key {
+            window,
+            keysym: ch.into(),
+            text: Some(ch.to_string()),
+            modifiers: Modifiers::default(),
+            pressed: true,
+        };
+        let mut expected = VecDeque::new();
+        if unlock_confirmed {
+            expected.extend([
+                WindowEvent::FocusGained { window: primary },
+                key(primary, 'a'),
+                key(primary, 'b'),
+                WindowEvent::FocusLost { window: primary },
+            ]);
+        }
+        expected.extend([
+            WindowEvent::FocusGained { window: companion },
+            key(companion, 'c'),
+        ]);
+        assert_eq!(events.queued, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn wayland_unlock_keeps_paired_typing_still_unread_at_confirmation() -> io::Result<()> {
+        check_paired_typing_before_confirmation(false, false)
+    }
+
+    #[test]
+    fn wayland_unlock_keeps_paired_typing_after_a_focus_loss_polled_earlier() -> io::Result<()> {
+        check_paired_typing_before_confirmation(true, false)
+    }
+
+    #[test]
+    fn wayland_unlock_keeps_paired_typing_when_confirmation_has_no_pending_events() -> io::Result<()>
+    {
+        check_paired_typing_before_confirmation(true, true)
+    }
+
+    fn check_paired_typing_before_confirmation(
+        poll_loss: bool,
+        poll_switch: bool,
+    ) -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
+        let companion = table.open_window(
+            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            size,
+        )?;
+        table.handle_keyboard_enter(primary);
+        table.drain_events();
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+
+        table.handle_keyboard_leave(primary);
+        if poll_loss {
+            events.queue(primary, table.drain_events());
+        }
+        table.handle_keyboard_enter(primary);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+        if poll_loss {
+            events.queue(primary, table.drain_events());
+        }
+        table.handle_keyboard_enter(companion);
+        table.handle_key('c'.into(), Some("c".into()), Modifiers::default(), true);
+        if poll_switch {
+            events.queue(primary, table.drain_events());
+        }
+        assert!(events.input_held());
+        events.confirm_unlock(primary, || Ok(table.drain_events()))?;
+        assert!(!events.input_held());
+
+        let typing = events
+            .queued
+            .iter()
+            .filter_map(|event| match event {
+                WindowEvent::Key { window, text, .. } => Some((*window, text.as_deref())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            typing,
+            [
+                (primary, Some("a")),
+                (primary, Some("b")),
+                (companion, Some("c"))
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wayland_unlock_uses_the_last_same_window_focus_return() -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let window = table.open_window(
+            WindowConfig::new("wros.grimoire", "Grimoire"),
+            PixelSize {
+                width: 640,
+                height: 400,
+            },
+        )?;
+        table.handle_keyboard_enter(window);
+        table.drain_events();
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+
+        table.handle_keyboard_leave(window);
+        table.handle_keyboard_enter(window);
+        table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+        events.queue(window, table.drain_events());
+        table.handle_keyboard_leave(window);
+        events.queue(window, table.drain_events());
+        table.handle_keyboard_enter(window);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        events.confirm_unlock(window, || Ok(table.drain_events()))?;
+
+        assert_eq!(
+            events.queued,
+            [
+                WindowEvent::FocusGained { window },
+                WindowEvent::Key {
+                    window,
+                    keysym: 'a'.into(),
+                    text: Some("a".into()),
+                    modifiers: Modifiers::default(),
+                    pressed: true,
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wayland_unlock_drops_queued_typeahead_and_keys_before_refocus() -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let window = SurfaceTable::new().open_window(
+            WindowConfig::new("wros.grimoire", "Grimoire"),
+            PixelSize {
+                width: 640,
+                height: 400,
+            },
+        )?;
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+        let key = |ch: char| WindowEvent::Key {
+            window,
+            keysym: ch.into(),
+            text: Some(ch.to_string()),
+            modifiers: Modifiers::default(),
+            pressed: true,
+        };
+        events.queue(window, vec![WindowEvent::FocusGained { window }, key('x')]);
+        assert_eq!(events.queued.back(), Some(&key('x')));
+
+        // Inject a key directly because SurfaceTable already drops unfocused keys.
+        events.confirm_unlock(window, || {
+            Ok(vec![
+                WindowEvent::FocusLost { window },
+                key('y'),
+                WindowEvent::FocusGained { window },
+                key('a'),
+            ])
+        })?;
+        assert_eq!(
+            events.queued,
+            [WindowEvent::FocusGained { window }, key('a')]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wayland_unlock_drops_prelock_typing_already_queued() -> io::Result<()> {
+        check_delayed_wayland_unlock(true)
+    }
+
+    #[test]
+    fn wayland_unlock_drops_prelock_typing_still_unread() -> io::Result<()> {
+        check_delayed_wayland_unlock(false)
+    }
+
+    fn check_delayed_wayland_unlock(poll_before_exit: bool) -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
+        let companion = table.open_window(
+            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            size,
+        )?;
+        table.handle_keyboard_enter(primary);
+        table.drain_events();
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+
+        table.handle_keyboard_enter(companion);
+        table.handle_key('y'.into(), Some("y".into()), Modifiers::default(), true);
+        if poll_before_exit {
+            events.queue(primary, table.drain_events());
+            assert!(matches!(
+                events.queued.back(),
+                Some(WindowEvent::Key { text: Some(text), .. }) if text == "y"
+            ));
+        }
+
+        // The wait loop sees the helper exit before polling a return to a different window.
+        table.handle_keyboard_leave(companion);
+        table.handle_close_request(companion);
+        table.handle_keyboard_enter(primary);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        events.confirm_unlock(primary, || Ok(table.drain_events()))?;
+        assert_eq!(
+            events.queued,
+            [WindowEvent::CloseRequested { window: companion }]
+        );
+
+        table.handle_keyboard_enter(companion);
+        table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+        events.queue(primary, table.drain_events());
+
+        let key = |window, ch: char| WindowEvent::Key {
+            window,
+            keysym: ch.into(),
+            text: Some(ch.to_string()),
+            modifiers: Modifiers::default(),
+            pressed: true,
+        };
+        assert_eq!(
+            events.queued,
+            [
+                WindowEvent::CloseRequested { window: companion },
+                WindowEvent::FocusLost { window: primary },
+                WindowEvent::FocusGained { window: companion },
+                key(companion, 'b'),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn arming_wayland_lock_preserves_lifecycle_events_and_drops_stale_input() {
+        use wros_wayland::{
+            Modifiers, PixelSize, PointerButton, WindowConfig, surface::SurfaceTable,
+        };
+
+        let mut table = SurfaceTable::new();
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let primary = table
+            .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
+            .unwrap();
+        let companion = table
+            .open_window(
+                WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+                size,
+            )
+            .unwrap();
+        table.handle_configure(primary, PixelSize { width: 800, ..size });
+        table.handle_keyboard_enter(primary);
+        table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+        let mut queued = VecDeque::from(table.drain_events());
+        table.handle_keyboard_enter(companion);
+        table.handle_key('y'.into(), Some("y".into()), Modifiers::default(), true);
+        table.handle_pointer_enter(companion, 8.0, 8.0);
+        table.handle_pointer_button(PointerButton::Left, true);
+        table.handle_pointer_leave(companion);
+        table.handle_close_request(companion);
+        table.handle_frame_done(primary);
+        let mut pending = table.drain_events();
+
+        let mut handoff = LockInput::arm(&mut queued, &mut pending);
+        assert!(matches!(
+            queued.make_contiguous(),
+            [WindowEvent::Resized { window, .. }] if *window == primary
+        ));
+        assert_eq!(
+            pending,
+            [
+                WindowEvent::CloseRequested { window: companion },
+                WindowEvent::FrameDone { window: primary },
+            ]
+        );
+        for event in pending {
+            if handoff.accepts(&event) {
+                queued.push_back(event);
+            }
+        }
+        table.handle_keyboard_leave(companion);
+        for event in table.drain_events() {
+            assert!(matches!(event, WindowEvent::FocusLost { .. }));
+            assert!(handoff.accepts(&event));
+        }
+        assert!(queued.contains(&WindowEvent::CloseRequested { window: companion }));
+    }
 
     #[test]
     fn wayland_housekeeping_keeps_waiting_for_input() {

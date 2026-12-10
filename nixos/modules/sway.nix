@@ -28,9 +28,8 @@ let
     install -m 755 ${wrosRoot + "/nixos/scripts/wros-session-lock"} "$out/libexec/wros-session-lock"
     substituteInPlace "$out/libexec/wros-session-lock" \
       --replace-fail "#!/usr/bin/python3 -I" "#!${pkgs.python3}/bin/python3 -I" \
-      --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
-      --replace-fail "/usr/lib/wros/swaylock-unwrapped" "${pkgs.swaylock}/bin/.swaylock-wrapped" \
-      --replace-fail "/usr/bin/swaymsg" "${pkgs.sway}/bin/swaymsg"
+      --replace-fail "/usr/lib/wros/wros-wayland-locker" "${wrosPkgs.wros-greeter}/bin/wros-wayland-locker" \
+      --replace-fail "/usr/lib/wros/sway-unwrapped" "${pkgs.sway-unwrapped}/bin/sway"
   '';
   wrosOutputsOn = pkgs.runCommand "wros-outputs-on" { } ''
     mkdir -p "$out/libexec"
@@ -42,7 +41,7 @@ let
   swayidleWritingConf = ''
     # WrOS writing-session idle rules: screen off after ${toString idleScreenOffSec}s${
       lib.optionalString cfg.idleLock
-        ", supervised lock after ${toString idleLockSec}s, confirm swaylock before sleep,"
+        ", supervised lock after ${toString idleLockSec}s, confirm compositor coverage before sleep,"
     }
     # and power outputs back on after resume.
     # Logind keeps os/config/60-wros-power-guard.conf (IdleAction=ignore; no auto-suspend).
@@ -108,7 +107,7 @@ in
       # second sway on the system next to the pkgs.sway the greeter launcher and wros-lock
       # trust. Install pkgs.sway ourselves so every launcher and check sees one sway.
       package = null;
-      extraPackages = [ pkgs.swaylock pkgs.swayidle ];
+      extraPackages = [ pkgs.swayidle ];
     };
 
     environment.etc."wros/sway-base.conf" = {

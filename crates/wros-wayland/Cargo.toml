@@ -16,5 +16,6 @@ wros-graphics = { workspace = true }
 libc = { workspace = true }
 memmap2 = "0.9.12"
 wayland-client = "0.31.15"
-wayland-protocols = { version = "0.32.13", features = ["client"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 xkbcommon = { version = "0.9.0", default-features = false }
+zeroize = { workspace = true }
