@@ -1,4 +1,9 @@
-/* WrOS RC36 bar prototype mock-ups — default Grimoire theme, 8x16 Unifont grid */
+/* WrOS RC36 bar prototype mock-ups — default Grimoire theme, 8x16 Unifont grid.
+   Font note: these pages load nothing from outside the repository, and the
+   repository holds Unifont only as a compressed hex file, not a font the
+   browser can use. The pages assume Unifont is installed on the reader's
+   computer and fall back to another monospace font if it is not. Widths and
+   wrapping can then differ a little from the real 8x16 cells. */
 :root {
   --bg: #000000;
   --accent: #d6ad60;
@@ -155,7 +160,6 @@ a:hover { text-decoration: underline; }
 
 .tile.filled .tile-box {
   background: currentColor;
-  color: #000000;
 }
 
 .tile.filled .tile-letter {
@@ -374,7 +378,7 @@ a:hover { text-decoration: underline; }
 .view-box {
   flex: 1 1 auto;
   border: 1px solid var(--border);
-  padding: 10px 18px;
+  padding: 28px 18px 10px;
   overflow: hidden;
   position: relative;
 }
@@ -385,7 +389,7 @@ a:hover { text-decoration: underline; }
 
 .view-box-title {
   position: absolute;
-  top: -9px;
+  top: 4px;
   left: 12px;
   background: var(--bg);
   padding: 0 6px;

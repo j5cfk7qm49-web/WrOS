@@ -32,7 +32,7 @@
         <dt>What is lost or duplicated</dt>
         <dd><strong>Duplicated:</strong> nothing on screen (maximum prose height — saves 26 px over Option A and 74 px over Option B in top-bottom splits). <strong>Lost:</strong> always-visible menu bar titles (<code>File Edit View Project Tools Settings Help</code>), the upper InfoBar’s per-view details, the lower ProgressBar (word-count bar, daily words, music marquee, status messages), Grimoire’s custom pixel-art analog clock and keycap dropdown panels (unless re-implemented as Grimoire overlays triggered by swaybar clicks), and keyboard traversal of bar widgets via <code>Esc</code> + Right.</dd>
         <dt>What it would take to build</dt>
-        <dd>Enable <code>bar {{ position top; mode dock; workspace_buttons no; status_command wros-bar-status }}</code> in <code>nixos/modules/sway.nix</code>, add a small status/click-relay daemon (<code>wros-bar-status</code>) + local Unix socket bridge to Grimoire, add a no-bar render mode in <code>src/ui.rs</code>, and re-home ProgressBar/messages/menus. <strong>Rough size:</strong> medium (2–4 PRs; ~900–1,500 LOC, plus ongoing dual-bar maintenance with console/Foot).</dd>
+        <dd>Enable a <code>bar</code> block with one setting per line: <code>position top</code>, <code>mode dock</code>, <code>workspace_buttons no</code>, <code>status_command wros-bar-status</code> in <code>nixos/modules/sway.nix</code>, add a small status/click-relay daemon (<code>wros-bar-status</code>) + local Unix socket bridge to Grimoire, add a no-bar render mode in <code>src/ui.rs</code>, and re-home ProgressBar/messages/menus. <strong>Rough size:</strong> medium (2–4 PRs; ~900–1,500 LOC, plus ongoing dual-bar maintenance with console/Foot).</dd>
       </dl>
     </aside>
 
