@@ -817,9 +817,12 @@ impl WaylandPresenter {
             },
         );
         self.state.layers.add(id, output);
-        self.connection
-            .flush()
-            .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
+        if let Err(err) = self.connection.flush() {
+            // Leave nothing the caller can't reach: destroy the surface and drop its slot,
+            // so a retry doesn't create a second bar on the same edge.
+            self.close_window(id);
+            return Err(map_wayland_err("Wayland flush failed", err));
+        }
         Ok(id)
     }
 
@@ -1595,6 +1598,29 @@ mod tests {
         assert_eq!(presenter.layer_shell_support(), LayerShellSupport::Absent);
         let err = presenter.open_bar(OutputId(10), BarEdge::Top, 16).err();
         assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
+        Ok(())
+    }
+
+    #[test]
+    fn a_layer_open_that_cannot_flush_leaves_nothing_behind()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Nobody reads the other end, so the socket fills and a flush eventually fails.
+        let (mut presenter, _wire) = layer_presenter(&[10], true)?;
+        let mut opened = 0;
+        let mut failed = false;
+        for _ in 0..100_000 {
+            match presenter.open_bar(OutputId(10), BarEdge::Top, 16) {
+                Ok(_) => opened += 1,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        assert!(failed, "the socket never filled");
+        assert_eq!(presenter.state.layers.len(), opened, "layers");
+        assert_eq!(presenter.state.live.len(), opened, "live");
+        assert_eq!(presenter.state.table.window_count(), opened, "slots");
         Ok(())
     }
 
