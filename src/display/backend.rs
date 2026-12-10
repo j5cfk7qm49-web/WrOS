@@ -226,8 +226,22 @@ struct WaylandEvents {
 #[cfg(target_os = "linux")]
 impl WaylandEvents {
     fn queue(&mut self, id: wros_wayland::WindowId, events: Vec<WindowEvent>) -> bool {
+        self.queue_batch(id, events, None)
+    }
+
+    fn queue_batch(
+        &mut self,
+        id: wros_wayland::WindowId,
+        events: Vec<WindowEvent>,
+        restored_focus_index: Option<usize>,
+    ) -> bool {
         let mut frame_done = false;
-        for event in events {
+        for (index, event) in events.into_iter().enumerate() {
+            if restored_focus_index == Some(index)
+                && let Some(lock) = &mut self.lock_input
+            {
+                lock.unlock_confirmed = true;
+            }
             match event {
                 WindowEvent::FrameDone { .. } => frame_done = true,
                 WindowEvent::CloseRequested { window } if window == id => {
@@ -257,9 +271,24 @@ impl WaylandEvents {
         if self.lock_input.is_none() {
             return Ok(false);
         }
-        // The helper can exit before the wait loop reads the locker taking focus.
-        // Drain the ready events with provisional rules before confirming later input.
-        let frame_done = self.queue(id, poll_pending()?);
+        // The helper can exit before the wait loop reads both lock and unlock.
+        let pending = poll_pending()?;
+        let mut lost_window = None;
+        let mut restored_focus_index = None;
+        for (index, event) in pending.iter().enumerate() {
+            match *event {
+                WindowEvent::FocusLost { window } => lost_window = Some(window),
+                WindowEvent::FocusGained { window } => {
+                    // A paired switch moves focus to the other window. A return
+                    // to the same window lets us keep typing after the earlier loss.
+                    if lost_window.take() == Some(window) {
+                        restored_focus_index = Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let frame_done = self.queue_batch(id, pending, restored_focus_index);
         if let Some(lock) = &mut self.lock_input {
             lock.unlock_confirmed = true;
         }
@@ -782,6 +811,95 @@ mod tests {
             key(companion, 'c'),
         ]);
         assert_eq!(events.queued, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn wayland_unlock_keeps_paired_typing_still_unread_at_confirmation() -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
+        let companion = table.open_window(
+            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            size,
+        )?;
+        table.handle_keyboard_enter(primary);
+        table.drain_events();
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+
+        table.handle_keyboard_leave(primary);
+        table.handle_keyboard_enter(primary);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+        table.handle_keyboard_enter(companion);
+        table.handle_key('c'.into(), Some("c".into()), Modifiers::default(), true);
+        events.confirm_unlock(primary, || Ok(table.drain_events()))?;
+
+        let typing = events
+            .queued
+            .iter()
+            .filter_map(|event| match event {
+                WindowEvent::Key { window, text, .. } => Some((*window, text.as_deref())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            typing,
+            [
+                (primary, Some("a")),
+                (primary, Some("b")),
+                (companion, Some("c"))
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wayland_unlock_drops_queued_typeahead_and_keys_before_refocus() -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let window = SurfaceTable::new().open_window(
+            WindowConfig::new("wros.grimoire", "Grimoire"),
+            PixelSize {
+                width: 640,
+                height: 400,
+            },
+        )?;
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+        let key = |ch: char| WindowEvent::Key {
+            window,
+            keysym: ch.into(),
+            text: Some(ch.to_string()),
+            modifiers: Modifiers::default(),
+            pressed: true,
+        };
+        events.queue(window, vec![WindowEvent::FocusGained { window }, key('x')]);
+        assert_eq!(events.queued.back(), Some(&key('x')));
+
+        // Inject a key directly because SurfaceTable already drops unfocused keys.
+        events.confirm_unlock(window, || {
+            Ok(vec![
+                WindowEvent::FocusLost { window },
+                key('y'),
+                WindowEvent::FocusGained { window },
+                key('a'),
+            ])
+        })?;
+        assert_eq!(
+            events.queued,
+            [WindowEvent::FocusGained { window }, key('a')]
+        );
         Ok(())
     }
 
