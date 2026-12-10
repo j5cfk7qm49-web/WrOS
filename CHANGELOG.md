@@ -18,7 +18,8 @@
   fixed-layout pages still open.
 - Read EPUBs offline in read. Jump from Contents, search the book, follow
   footnotes, and save named bookmarks. Last place and bookmarks stay on the
-  laptop. The text console shows captions and image descriptions.
+  laptop. The text console shows captions and image descriptions. Older EPUB 2
+  books with HTML character names open.
 - Keep Contents open during resize and keep the EPUB open if closing fails to
   save a bookmark. Find handles full Unicode case folding, including Greek
   final sigma.

@@ -11,6 +11,7 @@ use quick_xml::name::{QName, ResolveResult};
 use quick_xml::{NsReader, Reader};
 
 use super::limits::{EpubError, LimitKind, MAX_XML_ATTRIBUTES, MAX_XML_DEPTH, MAX_XML_EVENTS};
+use super::xhtml_entities::resolve_xhtml_entity;
 
 /// Decode UTF-8 (optional BOM) or BOM-marked UTF-16 (LE/BE) to a UTF-8 string.
 pub(crate) fn decode_xml_bytes(bytes: &[u8]) -> Result<String, EpubError> {
@@ -66,10 +67,19 @@ pub(crate) struct BoundedXml<'a> {
     depth: usize,
     root_seen: bool,
     doctype_seen: bool,
+    allow_xhtml_entities: bool,
 }
 
 impl<'a> BoundedXml<'a> {
     pub(crate) fn new(xml: &'a str) -> Self {
+        Self::with_entity_mode(xml, false)
+    }
+
+    pub(crate) fn new_chapter(xml: &'a str) -> Self {
+        Self::with_entity_mode(xml, true)
+    }
+
+    fn with_entity_mode(xml: &'a str, allow_xhtml_entities: bool) -> Self {
         let mut reader = NsReader::from_str(xml);
         reader.config_mut().trim_text(false);
         reader.config_mut().check_end_names = true;
@@ -79,6 +89,7 @@ impl<'a> BoundedXml<'a> {
             depth: 0,
             root_seen: false,
             doctype_seen: false,
+            allow_xhtml_entities,
         }
     }
 
@@ -114,14 +125,14 @@ impl<'a> BoundedXml<'a> {
                 if self.depth > MAX_XML_DEPTH {
                     return Err(EpubError::LimitExceeded(LimitKind::XmlDepth));
                 }
-                check_attribute_count(e)?;
+                check_attribute_count(e, self.allow_xhtml_entities)?;
             }
             Event::Empty(e) => {
                 self.check_root()?;
                 if self.depth + 1 > MAX_XML_DEPTH {
                     return Err(EpubError::LimitExceeded(LimitKind::XmlDepth));
                 }
-                check_attribute_count(e)?;
+                check_attribute_count(e, self.allow_xhtml_entities)?;
             }
             Event::End(_) => {
                 self.depth = self.depth.saturating_sub(1);
@@ -150,7 +161,11 @@ impl<'a> BoundedXml<'a> {
                 return Err(EpubError::Damaged("text outside the XML root".into()));
             }
             Event::GeneralRef(r) => {
-                resolve_general_ref(r)?;
+                if self.allow_xhtml_entities {
+                    resolve_chapter_general_ref(r)?;
+                } else {
+                    resolve_general_ref(r)?;
+                }
             }
             Event::Eof if !self.root_seen || self.depth != 0 => {
                 return Err(EpubError::Damaged("incomplete XML document".into()));
@@ -172,7 +187,7 @@ impl<'a> BoundedXml<'a> {
     }
 }
 
-fn check_attribute_count(e: &BytesStart<'_>) -> Result<(), EpubError> {
+fn check_attribute_count(e: &BytesStart<'_>, allow_xhtml_entities: bool) -> Result<(), EpubError> {
     let mut count = 0usize;
     for attr in e.attributes() {
         let attr =
@@ -182,8 +197,16 @@ fn check_attribute_count(e: &BytesStart<'_>) -> Result<(), EpubError> {
             return Err(EpubError::LimitExceeded(LimitKind::XmlAttributes));
         }
         if attr.value.contains(&b'&') {
-            attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(|_| EpubError::Damaged("invalid XML attribute entity".into()))?;
+            let res = if allow_xhtml_entities {
+                attr.normalized_value_with(
+                    quick_xml::XmlVersion::Implicit1_0,
+                    1,
+                    resolve_xhtml_entity,
+                )
+            } else {
+                attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            };
+            res.map_err(|_| EpubError::Damaged("invalid XML attribute entity".into()))?;
         }
     }
     Ok(())
@@ -209,31 +232,52 @@ pub(crate) fn local_name(raw: &[u8]) -> &[u8] {
 /// Read an attribute by its local name (matching with or without namespace prefix)
 /// and unescape predefined/numeric XML references.
 pub(crate) fn attr_local(e: &BytesStart<'_>, target: &[u8]) -> Result<Option<String>, EpubError> {
-    attr_matching(e, |name| {
-        !name.starts_with(b"xmlns:") && local_name(name) == target
-    })
+    attr_matching(
+        e,
+        |name| !name.starts_with(b"xmlns:") && local_name(name) == target,
+        false,
+    )
+}
+
+/// Read a chapter attribute by its local name and unescape predefined XML,
+/// numeric, and fixed XHTML 1.0 named character references.
+pub(crate) fn attr_local_chapter(
+    e: &BytesStart<'_>,
+    target: &[u8],
+) -> Result<Option<String>, EpubError> {
+    attr_matching(
+        e,
+        |name| !name.starts_with(b"xmlns:") && local_name(name) == target,
+        true,
+    )
 }
 
 pub(crate) fn attr_unqualified(
     e: &BytesStart<'_>,
     target: &[u8],
 ) -> Result<Option<String>, EpubError> {
-    attr_matching(e, |name| name == target)
+    attr_matching(e, |name| name == target, false)
 }
 
 fn attr_matching(
     e: &BytesStart<'_>,
     matches: impl Fn(&[u8]) -> bool,
+    allow_xhtml_entities: bool,
 ) -> Result<Option<String>, EpubError> {
     for attr in e.attributes() {
         let attr =
             attr.map_err(|err| EpubError::Damaged(format!("malformed XML attribute: {err}")))?;
         if matches(attr.key.as_ref()) {
-            let val = attr
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(|err| {
-                    EpubError::Damaged(format!("invalid XML attribute entity: {err}"))
-                })?;
+            let val = if allow_xhtml_entities {
+                attr.normalized_value_with(
+                    quick_xml::XmlVersion::Implicit1_0,
+                    1,
+                    resolve_xhtml_entity,
+                )
+            } else {
+                attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            }
+            .map_err(|err| EpubError::Damaged(format!("invalid XML attribute entity: {err}")))?;
             return Ok(Some(val.into_owned()));
         }
     }
@@ -246,8 +290,27 @@ pub(crate) fn unescape_text<'a>(raw: &'a str) -> Result<Cow<'a, str>, EpubError>
         .map_err(|e| EpubError::Damaged(format!("unsupported or malformed XML entity: {e}")))
 }
 
+/// Unescape XHTML chapter text using numeric references and the fixed XHTML 1.0 entity table.
+pub(crate) fn unescape_chapter_text<'a>(raw: &'a str) -> Result<Cow<'a, str>, EpubError> {
+    quick_xml::escape::unescape_with(raw, resolve_xhtml_entity)
+        .map_err(|e| EpubError::Damaged(format!("unsupported or malformed XML entity: {e}")))
+}
+
 /// Resolve a `quick-xml` `Event::GeneralRef` (predefined XML entity or numeric character reference).
 pub(crate) fn resolve_general_ref(r: &BytesRef<'_>) -> Result<String, EpubError> {
+    resolve_general_ref_with(r, quick_xml::escape::resolve_predefined_entity)
+}
+
+/// Resolve a `quick-xml` `Event::GeneralRef` in an XHTML chapter using numeric
+/// references and the fixed XHTML 1.0 entity table.
+pub(crate) fn resolve_chapter_general_ref(r: &BytesRef<'_>) -> Result<String, EpubError> {
+    resolve_general_ref_with(r, resolve_xhtml_entity)
+}
+
+fn resolve_general_ref_with(
+    r: &BytesRef<'_>,
+    resolve_named: impl Fn(&str) -> Option<&'static str>,
+) -> Result<String, EpubError> {
     if let Some(ch) = r
         .resolve_char_ref()
         .map_err(|e| EpubError::Damaged(format!("malformed XML character reference: {e}")))?
@@ -256,7 +319,7 @@ pub(crate) fn resolve_general_ref(r: &BytesRef<'_>) -> Result<String, EpubError>
     }
     let name = std::str::from_utf8(r.as_ref())
         .map_err(|_| EpubError::Damaged("non-UTF-8 XML entity reference".into()))?;
-    if let Some(resolved) = quick_xml::escape::resolve_predefined_entity(name) {
+    if let Some(resolved) = resolve_named(name) {
         return Ok(resolved.to_owned());
     }
     Err(EpubError::Damaged(format!(
@@ -292,4 +355,33 @@ pub fn sanitize_label(input: &str) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_chapter_text_resolves_inline_xhtml_entities_while_strict_rejects() {
+        assert_eq!(
+            unescape_chapter_text("Caf&eacute;&nbsp;&mdash;&hellip;&copy;").unwrap(),
+            "Caf\u{00E9}\u{00A0}\u{2014}\u{2026}\u{00A9}"
+        );
+        assert_eq!(
+            unescape_chapter_text("a&amp;nbsp;b &#x2014; &#160;").unwrap(),
+            "a&nbsp;b \u{2014} \u{00A0}"
+        );
+        assert!(matches!(
+            unescape_chapter_text("bad &notarealname; ref"),
+            Err(EpubError::Damaged(_))
+        ));
+        assert!(matches!(
+            unescape_text("Caf&eacute;"),
+            Err(EpubError::Damaged(_))
+        ));
+        assert!(matches!(
+            unescape_text("a&nbsp;b"),
+            Err(EpubError::Damaged(_))
+        ));
+    }
 }
