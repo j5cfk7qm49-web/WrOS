@@ -79,3 +79,24 @@ an assumption.
 `WrOS-Neon-result-r73.zip` with the patch and `NEON_REPORT.md` (what you found about the bars
 today, a summary of each mock-up, and the report's decision list). Offer the zip as a download
 here and paste `NEON_REPORT.md` in the chat.
+
+## Addendum (owner, 2026-12-10): explore sway across as much of WrOS as possible
+
+The owner wants the exploration to cover as much of WrOS as possible, not just the paired
+views. In Deliverable B, add a section that goes through every part of WrOS and asks whether
+sway could manage it, and what that would look like:
+
+- every view: Write, read (EPUB now, the rc37 PDF page view next), Outline, Study, Brain,
+  Library, Review, Settings, the tutorial and the music pane;
+- boxes and overlays: Find anything (Ctrl-K), the menus, the Wi-Fi, sound, battery and clock
+  panels, confirmations, the Quote into draft preview, catalogue search, the help (F1);
+- the bars (tie this to Deliverable A), messages and notifications, focus mode (Ctrl-D);
+- sign-in (the greeter), the lock screen, the installer, the live session and the recovery menu;
+- multiple monitors, and what a second screen could show.
+
+For each, say: what sway would do (a tiled window, a floating window, a scratchpad, a
+workspace, an output), what Grimoire would still own, what the terminal session does instead,
+and the risks (security of sign-in, lock and installer isolation; focus and saving across
+windows; memory on the HP Stream). Then rank the parts by how much a writer gains against the
+risk and work, and turn the top ones into the rc37-and-later slices. The terminal version must
+stay complete on its own.
