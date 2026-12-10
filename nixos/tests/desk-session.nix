@@ -87,6 +87,7 @@ pkgs.testers.runNixOSTest {
                     return first, second
             time.sleep(0.2)
             tree = sway_tree()
+        print(desk.execute("journalctl -b -o cat | grep -F wros-desk: | tail -20")[1])
         raise AssertionError(f"no {layout} pair at {ratio} with slot {focus} focused: {tree}")
 
     def wait_three_nested(focus_app_id):

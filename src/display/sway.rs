@@ -62,8 +62,11 @@ pub enum Arrange {
     Solo,
 }
 
+/// Names the check that failed (its line in this file), so the journal says why.
+#[track_caller]
 fn failure() -> io::Error {
-    io::Error::other("unexpected sway layout")
+    let at = std::panic::Location::caller();
+    io::Error::other(format!("unexpected sway layout (sway.rs:{})", at.line()))
 }
 
 struct Connection {
@@ -564,7 +567,10 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
     };
     match arrange_once(&mut conn, &layout, wide) {
         Ok(tiles) => Ok(Some(tiles)),
-        Err(_) => arrange_once(&mut conn, &layout, wide).map(Some),
+        Err(first) => {
+            crate::console_lock::log_desk_event(&format!("arranging failed, retrying: {first}"));
+            arrange_once(&mut conn, &layout, wide).map(Some)
+        }
     }
 }
 

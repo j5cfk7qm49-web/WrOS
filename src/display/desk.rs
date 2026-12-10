@@ -293,6 +293,9 @@ impl Desk {
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("sway worker stopped")),
             };
+            if let Err(err) = &result {
+                crate::console_lock::log_desk_event(&format!("arranging the desk failed: {err}"));
+            }
             let flight = self.flight.take()?;
             let expected_companions = flight
                 .layout
