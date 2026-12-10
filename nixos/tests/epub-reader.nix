@@ -226,7 +226,9 @@ pkgs.testers.runNixOSTest {
         wait_for_plymouth_prompt(reader)
         reader.send_chars("epub-disk-passphrase")
         reader.send_key("ret")
-        reader.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=120)
+        greeter = "pgrep -u _greetd -x wros-greeter"
+        session_ready = "test -f /run/user/1000/wros-session-ready"
+        reader.wait_until_succeeds(greeter, timeout=120)
         # The greeter process starts before its form takes keys; typing at once loses
         # characters (epub12: pam AUTH_ERR). Let it settle, and retry the password once.
         time.sleep(8)
@@ -236,13 +238,14 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("writer-secret-password")
         reader.send_key("ret")
         try:
-            reader.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=45)
+            reader.wait_until_succeeds(session_ready, timeout=45)
         except Exception:
             reader.screenshot("epub-sign-in-retry")
             time.sleep(10)  # PAM's failure delay, then the form takes the password again
-            reader.send_chars("writer-secret-password")
-            reader.send_key("ret")
-            reader.wait_until_succeeds("test -f /run/user/1000/wros-session-ready", timeout=120)
+            if reader.execute(session_ready)[0] != 0 and reader.execute(greeter)[0] == 0:
+                reader.send_chars("writer-secret-password")
+                reader.send_key("ret")
+            reader.wait_until_succeeds(session_ready, timeout=120)
         reader.wait_until_succeeds("test -b /dev/disk/by-label/ESTUARY", timeout=60)
         reader.send_key("meta_l-2")
         time.sleep(0.5)
@@ -340,7 +343,8 @@ pkgs.testers.runNixOSTest {
         wait_picture()
         reader.screenshot("epub-fixed-picture")
         reader.succeed("command -v openvt && command -v runuser")
-        reader.wait_until_fails("pgrep -x wros-epub-picture", timeout=15)
+        picture_worker = "pgrep -f '^[^ ]*/wros-epub-picture( |$)'"
+        reader.wait_until_fails(picture_worker, timeout=15)
         reader.succeed("openvt -c 3 -s -f -- runuser -u writer -- env TERM=linux WROS_SESSION=console grimoire")
         reader.wait_until_tty_matches("3", "File  Edit  View", timeout=30)
         reader.send_key("meta_l-2")
@@ -354,7 +358,7 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("[")
         reader.wait_until_tty_matches("3", "Reeds at the waterline", timeout=30)
         reader.wait_until_tty_matches("3", "The west bank", timeout=30)
-        reader.fail("pgrep -x wros-epub-picture")
+        reader.fail(picture_worker)
         reader.screenshot("epub-console-alternative")
 
         # 2. F1 opens read help; F10 opens the menu bar; a note opens and Back returns.
@@ -388,14 +392,14 @@ pkgs.testers.runNixOSTest {
         reader.send_key("meta_l-2")
         reader.wait_until_tty_matches("3", "The full green plate", timeout=30)
         reader.succeed("grep -rF 'Console draft survives.' /home/writer/Documents/Grimoire/manuscript")
-        reader.fail("pgrep -x wros-epub-picture")
+        reader.fail(picture_worker)
 
         # 4. Mixed Hebrew, Latin, digits, punctuation, CJK and combining marks chapter.
         reader.send_chars("]")
         reader.wait_until_tty_matches("3", "Mixed scripts", timeout=30)
         reader.wait_until_tty_matches("3", "Tide log 2026", timeout=30)
         reader.wait_until_tty_matches("3", "estuary", timeout=30)
-        reader.fail("pgrep -x wros-epub-picture")
+        reader.fail(picture_worker)
         reader.screenshot("epub-console-mixed-script")
   '';
 }
