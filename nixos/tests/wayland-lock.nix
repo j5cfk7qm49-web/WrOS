@@ -304,13 +304,34 @@ pkgs.testers.runNixOSTest {
             pw_ocr = ocr(frame, f"{10 * cell_w}x{cell_h}+{field_x + cell_w}+{field_y}", 7, scale)
             print(f"password label OCR (informational): {pw_ocr!r}")
 
-    def covered_frame(frame, scale):
+    def qemu_inactive_frame(pixels, width, height):
+        # QEMU draws "Display output is not active." near the centre of an inactive scanout.
+        left, right = (width // 2 - 128) * 3, (width // 2 + 128) * 3
+        top, bottom = height // 2 - 16, height // 2 + 16
+        if left < 0 or top < 0:
+            return False
+        stride = width * 3
+        message_colours = set()
+        for y in range(height):
+            row = pixels[y * stride:(y + 1) * stride]
+            if top <= y < bottom:
+                if any(row[:left]) or any(row[right:]):
+                    return False
+                message = row[left:right]
+                message_colours.update(zip(message[::3], message[1::3], message[2::3]))
+            elif any(row):
+                return False
+        return message_colours == {(0, 0, 0), (170, 170, 170)}
+
+    def covered_frame(frame, scale, *, allow_inactive=False):
         with frame.open("rb") as ppm:
             assert ppm.readline() == b"P6\n"
             width, height = map(int, ppm.readline().split())
             assert ppm.readline() == b"255\n"
             pixels = bytearray(ppm.read())
         assert len(pixels) == width * height * 3
+        if allow_inactive and qemu_inactive_frame(pixels, width, height):
+            return True
         stride = width * 3
         # The top-left pixel is outside the cursor mask. Sway uses solid red
         # while the lock is active but no lock client is connected.
@@ -373,19 +394,20 @@ pkgs.testers.runNixOSTest {
                 and all(matches_glyph(frame, (2 + col) * cell_w, header_rows * cell_h, scale, glyph)
                         for col, (_, glyph) in enumerate(TITLE_GLYPHS)))
 
-    def check_cover(machine, head=None, frame=None, scale=None):
+    def check_cover(machine, head=None, frame=None, scale=None, *, allow_inactive=False):
         if frame is None:
             scale = output_scale(machine, head)
             with tempfile.TemporaryDirectory() as tmp:
-                check_cover(machine, head, scanout(machine, Path(tmp) / "cover.ppm", head), scale)
+                check_cover(machine, head, scanout(machine, Path(tmp) / "cover.ppm", head), scale,
+                            allow_inactive=allow_inactive)
             return
-        if not covered_frame(frame, scale):
+        if not covered_frame(frame, scale, allow_inactive=allow_inactive):
             artifact = machine.out_dir / f"wayland-lock-fail-cover-{head or 0}.png"
             # Like the VM driver's screenshot method, use its PNG-capable converter.
             artifact.write_bytes(subprocess.check_output(["pnmtopng", str(frame)]))
             raise AssertionError(f"scanout {head or 0} shows neither a solid fallback cover nor the lock form")
 
-    def probe_logind_cycle(machine, pid, fail, submit_during_sleep=True):
+    def probe_logind_cycle(machine, pid, fail, submit_during_sleep=True, *, allow_inactive=False):
         # Keep the real ExecStartPre and substitute only the sleep payload. This
         # observes the root challenge and gives deterministic time to inject input.
         override_dir = "/run/systemd/system/systemd-suspend.service.d"
@@ -423,7 +445,7 @@ pkgs.testers.runNixOSTest {
                 )
                 assert "checking password" not in lines, f"Enter during sleep started PAM: {lines}"
             assert machine.succeed(LOCKER + " -o").strip() == pid
-            check_cover(machine)
+            check_cover(machine, allow_inactive=allow_inactive)
         finally:
             machine.succeed(
                 f"touch {release}; rm -f {override}; systemctl daemon-reload; "
@@ -855,7 +877,9 @@ pkgs.testers.runNixOSTest {
             assert restarted_pid in pids_after and pids_after == pids_before, (
                 f"expected single idle locker {restarted_pid} ({pids_before}), got {pids_after}"
             )
-            probe_logind_cycle(wayland, restarted_pid, fail=False, submit_during_sleep=False)
+            # The short idle timer can power off the scanout again during the sleep probe.
+            probe_logind_cycle(wayland, restarted_pid, fail=False, submit_during_sleep=False,
+                               allow_inactive=True)
             wayland.fail(ASSERT_SUSPEND)
         finally:
             wayland.execute(f"kill {test_idle_pid} 2>/dev/null || true")
@@ -863,6 +887,7 @@ pkgs.testers.runNixOSTest {
         # Submit once the screen is awake. Enter during sleep may be discarded.
         run_in_sway(wayland, "/run/current-system/sw/libexec/wros-outputs-on")
         wait_outputs_power(wayland, True, "idle-lock-after-resume")
+        check_cover(wayland)
         wayland.send_chars("wrong-password\n")
         wait_or_dump(wayland, "swayidle-password-rejected", lambda: wayland.wait_until_succeeds(
             f"journalctl -b _PID={restarted_pid} --grep 'password rejected'", timeout=10,
