@@ -75,6 +75,7 @@ pkgs.testers.runNixOSTest {
     ${encryptedDisk.pythonPreamble}
     import subprocess
     import tempfile
+    from datetime import timedelta
     from typing import cast
 
     def wait_picture():
@@ -92,9 +93,9 @@ pkgs.testers.runNixOSTest {
 
     wait_tty = reader.wait_until_tty_matches
 
-    def wait_tty_or_dump(tty, pattern, timeout=30):
+    def wait_tty_or_dump(tty: str, regexp: str, timeout: timedelta | float = 30) -> None:
         try:
-            wait_tty(tty, pattern, timeout=timeout)
+            wait_tty(tty, regexp, timeout=timeout)
         except Exception:
             reader.screenshot(f"epub-tty{tty}-fail")
             print(f"tty {tty} at failure:\n{reader.get_tty_text(tty)}")
