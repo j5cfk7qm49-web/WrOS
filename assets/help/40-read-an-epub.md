@@ -1,6 +1,9 @@
 # Read an EPUB
 
-Open **read** with the r tile or Super+2. Choose a work and press Enter to see its editions. Press Enter on an edition to choose its EPUB. If it has none, Enter opens the import picker.
+Open **read** with the r tile or Ctrl-K. On the graphical desk, Super+2
+opens it too. Press F1 for this topic from the works or editions list.
+Choose a work and press Enter to see its editions. Press Enter on an
+edition to choose its EPUB. If it has none, Enter opens the import picker.
 
 ## Read a book
 
@@ -102,6 +105,7 @@ one with the arrows or page keys and press Enter to go there. Press **e** to
 cancels. If a bookmark's passage cannot be found, you can still keep the
 bookmark and return to the chapter from Contents.
 If WrOS can't save a reading place, it shows a message and tries again.
+If Esc can't save it, the book stays open so you can try again.
 
 Last place and bookmarks stay on this laptop. They follow the EPUB's bytes
 when you correct its Commonplace filename. Use Super+1 to write and Super+2
@@ -109,13 +113,19 @@ to return to your book, including on the text console.
 
 ## Add a book
 
-Choose **Add an EPUB…** in **File** while in read, or search for that action in **Find anything**. In the works or editions list, **a** opens the same picker. On an edition, **m** accepts a full file path.
+Choose **File › Add an EPUB…** while in read, or search for **Add an EPUB…**
+in **Find anything**. In the works or editions list, lowercase **a** opens
+the same picker. On an edition, **m** accepts a full file path. Finish any
+open Outline or Study edit before opening the picker from a pair.
 
 Choose **This laptop**, a **USB stick**, or **Google Drive**. Use the arrows and Enter to browse. On Drive, put the book in the **WrOS** folder or a folder inside it. A Drive import brings down one book for offline use. If Drive is unavailable, go back and try the laptop or USB. Press Esc while copying to cancel and remove the unfinished copy.
 
 From the works list, choose an existing edition or **New work and edition**. Type to filter the existing editions. Review the title, authors and publication details before adding a new edition. Press **e** and enter a correction such as `title = Along the Estuary`, then press Enter to apply it. Press Enter again to file the EPUB.
+If the save fails, the review stays open so you can correct the details
+or try again.
 
 If Commonplace already has the same bytes, open the existing edition or **Attach a reference to the same file**. A renamed download of the same book still counts as the same EPUB.
+Adding it again to its own edition opens the EPUB.
 
 WrOS accepts DRM-free EPUBs up to 128 MiB. If you have a DRM download ticket, get the actual EPUB first. Damaged books and books over a safety limit get separate messages.
 An EPUB needs a section WrOS can show. A fixed-layout book can still have

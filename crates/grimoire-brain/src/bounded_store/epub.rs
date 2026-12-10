@@ -32,8 +32,15 @@ pub enum EpubDestination {
 }
 
 pub enum EpubImport {
-    Saved { key: EditionKey, media: Media },
-    Duplicate { key: EditionKey, title: String },
+    Saved {
+        key: EditionKey,
+        media: Media,
+        already_attached: bool,
+    },
+    Duplicate {
+        key: EditionKey,
+        title: String,
+    },
 }
 
 pub struct EpubAttachment {
@@ -41,7 +48,7 @@ pub struct EpubAttachment {
     pub filed_path: Option<String>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EpubPaths {
     version: Option<String>,
     moves: Vec<Move>,
@@ -71,7 +78,7 @@ struct Link {
     inode: Inode,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Move {
     media: Media,
     before: String,
@@ -79,7 +86,7 @@ struct Move {
     inode: Inode,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Inode {
     device: u64,
     number: u64,
@@ -342,7 +349,11 @@ impl PagedBrain {
                 .into_iter()
                 .find(|existing| existing.sha256 == media.sha256)
                 .ok_or("This EPUB is no longer attached")?;
-            return Ok(EpubImport::Saved { key, media });
+            return Ok(EpubImport::Saved {
+                key,
+                media,
+                already_attached: true,
+            });
         }
 
         let mut updated = match destination {
@@ -411,6 +422,7 @@ impl PagedBrain {
         Ok(EpubImport::Saved {
             key,
             media: media.clone(),
+            already_attached,
         })
     }
 
@@ -1135,7 +1147,7 @@ mod tests {
 
     fn saved(outcome: EpubImport) -> (EditionKey, Media) {
         match outcome {
-            EpubImport::Saved { key, media } => (key, media),
+            EpubImport::Saved { key, media, .. } => (key, media),
             EpubImport::Duplicate { .. } => panic!("expected saved EPUB"),
         }
     }

@@ -72,7 +72,8 @@ impl ReadEpub {
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
         if let Some(book) = &mut self.book {
-            return book.edit_field(KeyCode::Null, Some(text));
+            book.edit_field(KeyCode::Null, Some(text));
+            return true;
         }
         if let Some(editor) = self.editor() {
             let text: String = text
@@ -84,7 +85,7 @@ impl ReadEpub {
             self.refresh |= matches!(self.dialog, Some(Dialog::Destination(..)));
             return true;
         }
-        false
+        self.active()
     }
 
     /// Search the editions again for the destination filter after paste, undo or redo.
@@ -103,7 +104,8 @@ impl ReadEpub {
 
     pub(super) fn edit_history(&mut self, redo: bool) -> bool {
         if let Some(book) = &mut self.book {
-            return book.field_history(redo);
+            book.field_history(redo);
+            return true;
         }
         let destination = matches!(self.dialog, Some(Dialog::Destination(..)));
         if let Some(editor) = self.editor() {
@@ -115,7 +117,7 @@ impl ReadEpub {
             self.refresh |= destination;
             return true;
         }
-        false
+        self.active()
     }
 
     fn show(&mut self, dialog: Dialog) {
@@ -384,9 +386,24 @@ impl App {
     }
 
     pub(in crate::app) fn add_an_epub(&mut self) {
+        use crate::app::outline::DeskView;
         self.overlay = crate::app::Overlay::None;
-        self.switch_desk_view(crate::app::outline::DeskView::Read);
+        if self.desk_view != DeskView::Read
+            && self.pair.mode != crate::app::pair::Mode::Solo
+            && self.pair_modal()
+        {
+            self.msg = "Finish the open edit before adding an EPUB.".into();
+            return;
+        }
+        self.switch_desk_view(DeskView::Read);
+        if self.desk_view != DeskView::Read {
+            return;
+        }
         if self.commonplace.store.is_none() {
+            return;
+        }
+        if let Some(notice) = self.commonplace.read.suspend_epub() {
+            self.msg = notice;
             return;
         }
         self.commonplace.read.epub.dialog = None;
@@ -400,6 +417,7 @@ impl App {
         self.commonplace.read.epub.book.is_some()
             || self.commonplace.read.epub.active()
             || matches!(self.commonplace.read.prompt, Some((Input::Attach(_), _)))
+            || (self.commonplace.read.prompt.is_none() && self.commonplace.read.import.is_none())
     }
 
     pub(crate) fn epub_book_open(&self) -> bool {
@@ -538,8 +556,11 @@ impl App {
         if let Some(book) = &mut self.commonplace.read.epub.book {
             self.msg.clear();
             if book.key(key, &mut self.msg) {
-                self.msg = book.suspend().unwrap_or_default();
-                self.commonplace.read.epub.book = None;
+                if let Some(notice) = book.suspend() {
+                    self.msg = notice;
+                } else {
+                    self.commonplace.read.epub.book = None;
+                }
             }
             return true;
         }
@@ -673,33 +694,62 @@ impl App {
                 msg = "Opened the edition that already has this EPUB".into();
                 None
             }
-            (
-                Dialog::Review(staged, destination, None)
-                | Dialog::Duplicate(staged, destination, _, _),
-                KeyCode::Enter,
-            ) => {
-                match store
-                    .import_epub(destination.clone(), &staged, selected == 1)
-                    .map_err(anyhow::Error::msg)?
-                {
-                    EpubImport::Saved { key, media } => {
-                        read.select_epub_edition(store, key)?;
-                        msg = format!("EPUB saved · {}", display_label(&media.name));
-                        None
+            (dialog @ (Dialog::Review(_, _, None) | Dialog::Duplicate(..)), KeyCode::Enter) => {
+                let (staged, destination, duplicate) = match dialog {
+                    Dialog::Review(staged, destination, _) => (staged, destination, None),
+                    Dialog::Duplicate(staged, destination, key, title) => {
+                        (staged, destination, Some((key, title)))
                     }
-                    EpubImport::Duplicate { key, title } => {
+                    _ => unreachable!(),
+                };
+                match store.import_epub(destination.clone(), &staged, selected == 1) {
+                    Ok(EpubImport::Saved {
+                        key,
+                        media,
+                        already_attached,
+                    }) => {
+                        read.select_epub_edition(store, key)?;
+                        if already_attached {
+                            let file = store
+                                .epub_attachments(key)
+                                .map_err(anyhow::Error::msg)?
+                                .into_iter()
+                                .find(|file| file.media.sha256 == media.sha256)
+                                .context("This EPUB is no longer attached")?;
+                            msg = read.open_attached_epub(store, key, &file);
+                            read.epub.dialog.take()
+                        } else {
+                            msg = format!("EPUB saved · {}", display_label(&media.name));
+                            None
+                        }
+                    }
+                    Ok(EpubImport::Duplicate { key, title }) => {
                         read.epub.selected = 0;
                         Some(Dialog::Duplicate(staged, destination, key, title))
+                    }
+                    Err(error) => {
+                        msg = error.to_string();
+                        Some(match duplicate {
+                            Some((key, title)) => {
+                                Dialog::Duplicate(staged, destination, key, title)
+                            }
+                            None => Dialog::Review(staged, destination, None),
+                        })
                     }
                 }
             }
             (Dialog::Correct(id, edition, paths), KeyCode::Enter) => {
-                store
-                    .confirm_epub_edition(id, edition, paths)
-                    .map_err(anyhow::Error::msg)?;
-                read.refresh(store)?;
-                msg = "Edition details and EPUB filenames saved".into();
-                None
+                match store.confirm_epub_edition(id, edition.clone(), paths.clone()) {
+                    Ok(()) => {
+                        read.refresh(store)?;
+                        msg = "Edition details and EPUB filenames saved".into();
+                        None
+                    }
+                    Err(error) => {
+                        msg = error.to_string();
+                        Some(Dialog::Correct(id, edition, paths))
+                    }
+                }
             }
             (dialog, key @ (KeyCode::Up | KeyCode::Down)) => {
                 let len = match &dialog {
@@ -836,6 +886,24 @@ fn suggest_edition(staged: &StagedEpub) -> Edition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_visible_epub_dialog_keeps_paste_and_history_out_of_a_hidden_prompt() {
+        let mut read = ReadDesk::default();
+        read.prompt(Input::New, "");
+        read.prompt.as_mut().unwrap().1.insert_str("Tide");
+        let id = EditionKey {
+            work: NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            edition: grimoire_brain::model::OpId {
+                clock: 1,
+                device: 1,
+            },
+        };
+        read.epub.show(Dialog::Files(id, Vec::new()));
+        read.edit_history(false);
+        read.paste("wrong");
+        assert_eq!(read.prompt.as_ref().unwrap().1.text(), "Tide");
+    }
 
     #[test]
     fn the_review_box_copes_with_a_book_that_has_no_creator_date_or_publisher() {

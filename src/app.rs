@@ -6413,7 +6413,13 @@ impl App {
     /// Ctrl-D: show just the prose and any urgent warnings, or return to the desk.
     pub fn toggle_focus_mode(&mut self) {
         if self.pair.available && self.pair.mode != pair::Mode::Solo {
+            let expanding = self.pair.mode == pair::Mode::Pair;
             self.pair_command(pair::Command::Focus);
+            if expanding && self.expanded_write() {
+                self.manual_scroll = false;
+                self.last_caret = None;
+                self.observe_deck(grimoire_core::tutorial::Event::FocusEntered);
+            }
             return;
         }
         if self.focus_mode {
@@ -6435,6 +6441,12 @@ impl App {
         // Short, so the hint beside it (which names the way out) fits.
         self.msg = "focus mode".into();
         self.save_deck();
+    }
+
+    fn expanded_write(&self) -> bool {
+        self.pair.mode == pair::Mode::Focus
+            && self.desk_view == outline::DeskView::Write
+            && self.open.is_some()
     }
 
     /// Nothing left to write in (the scene was closed or deleted): focus
@@ -6588,13 +6600,14 @@ impl App {
     /// below it.
     pub fn follow_caret(&mut self, rows: &[grimoire_core::editor::VisRow]) {
         let h = self.edit_height;
+        let focused_write = self.focus_mode || self.expanded_write();
         let key = (
             self.editor.cy,
             self.editor.cx,
             self.editor.lines.len(),
             self.edit_width,
             h,
-            self.focus_mode,
+            focused_write,
         );
         let moved = self.last_caret != Some(key);
         let cursor_moved = self
@@ -6608,7 +6621,7 @@ impl App {
             // Clamp document bounds, NOT the stationary caret. Otherwise a
             // wheel scroll is undone on the very next frame.
             self.editor.scroll = self.editor.scroll.min(rows.len().saturating_sub(1));
-        } else if self.focus_mode && self.typewriter {
+        } else if focused_write && self.typewriter {
             self.editor.centre_on_cursor(rows, h);
         } else {
             self.editor.keep_room_below(rows, h, 3.min(h / 4));
