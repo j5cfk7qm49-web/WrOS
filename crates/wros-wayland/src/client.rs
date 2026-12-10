@@ -1,7 +1,12 @@
 //! Linux Wayland client backed by `wl_shm`, `xdg_shell`, `wl_seat`, and `xkbcommon`.
 
 use crate::{
-    Modifiers, PixelSize, PointerButton, WindowConfig, WindowEvent, WindowId,
+    BarEdge, LayerShellSupport, Modifiers, OutputChange, OutputId, OutputInfo, PixelRect,
+    PixelSize, PointerButton, WindowConfig, WindowEvent, WindowId,
+    layer::{
+        LayerBook, LayerKeyboard, LayerLevel, LayerSpec, MAX_LAYER_SHELL_VERSION, OutputTable,
+        resolve_configure,
+    },
     shm::{BUFFER_COUNT, buffer_bytes, stride_bytes},
     surface::{DEFAULT_PIXELS, SurfaceSlot, SurfaceTable},
 };
@@ -26,6 +31,10 @@ use wayland_client::{
     },
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
 use xkbcommon::xkb::{self, compose};
 use zeroize::Zeroizing;
 
@@ -202,21 +211,40 @@ impl ShmPool {
     }
 }
 
+enum LiveRole {
+    Toplevel {
+        xdg_surface: xdg_surface::XdgSurface,
+        xdg_toplevel: xdg_toplevel::XdgToplevel,
+    },
+    Layer(ZwlrLayerSurfaceV1),
+}
+
 struct LiveWindow {
     surface: wl_surface::WlSurface,
-    xdg_surface: xdg_surface::XdgSurface,
-    xdg_toplevel: xdg_toplevel::XdgToplevel,
+    role: LiveRole,
     pool: Option<ShmPool>,
     configured: bool,
 }
 
 impl LiveWindow {
+    fn is_layer(&self) -> bool {
+        matches!(self.role, LiveRole::Layer(_))
+    }
+
     fn destroy(self) {
         if let Some(pool) = self.pool {
             pool.destroy();
         }
-        self.xdg_toplevel.destroy();
-        self.xdg_surface.destroy();
+        match self.role {
+            LiveRole::Toplevel {
+                xdg_surface,
+                xdg_toplevel,
+            } => {
+                xdg_toplevel.destroy();
+                xdg_surface.destroy();
+            }
+            LiveRole::Layer(layer_surface) => layer_surface.destroy(),
+        }
         self.surface.destroy();
     }
 }
@@ -476,7 +504,10 @@ struct ClientState {
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
-    outputs: Vec<wl_output::WlOutput>,
+    output_proxies: HashMap<u32, wl_output::WlOutput>,
+    output_table: OutputTable,
+    layer_shell: Option<(ZwlrLayerShellV1, u32)>,
+    layers: LayerBook,
     output_scale: i32,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -488,6 +519,38 @@ struct ClientState {
     next_pool_id: u64,
 }
 
+impl ClientState {
+    /// Tear down one layer surface (closed by the compositor, or its output went away):
+    /// destroy its protocol objects and SHM pool, drop its slot, and tell the caller
+    /// with a `CloseRequested` event. Safe to call twice.
+    fn drop_layer_surface(&mut self, id: WindowId) {
+        self.layers.remove(id);
+        if let Some(live) = self.live.remove(&id) {
+            self.surface_to_window
+                .remove(&live.surface.id().protocol_id());
+            live.destroy();
+        }
+        if self.table.window(id).is_some() {
+            self.table.handle_close_request(id);
+            self.table.close_window(id);
+        }
+    }
+
+    /// The output's global went away: drop it and every layer surface on it.
+    fn remove_output(&mut self, name: u32) {
+        let output = OutputId(name);
+        self.output_table.remove(output);
+        for id in self.layers.remove_output(output) {
+            self.drop_layer_surface(id);
+        }
+        if let Some(proxy) = self.output_proxies.remove(&name)
+            && proxy.version() >= 3
+        {
+            proxy.release();
+        }
+    }
+}
+
 impl Default for ClientState {
     fn default() -> Self {
         Self {
@@ -495,7 +558,10 @@ impl Default for ClientState {
             shm: None,
             wm_base: None,
             seat: None,
-            outputs: Vec::new(),
+            output_proxies: HashMap::new(),
+            output_table: OutputTable::default(),
+            layer_shell: None,
+            layers: LayerBook::default(),
             output_scale: 1,
             keyboard: None,
             pointer: None,
@@ -529,6 +595,10 @@ impl WaylandPresenter {
         queue
             .roundtrip(&mut state)
             .map_err(|err| io::Error::other(format!("Wayland registry roundtrip failed: {err}")))?;
+        // Second round trip so every output's name, scale and `done` have arrived.
+        queue
+            .roundtrip(&mut state)
+            .map_err(|err| io::Error::other(format!("Wayland output roundtrip failed: {err}")))?;
         if state.compositor.is_none() || state.shm.is_none() || state.wm_base.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -597,8 +667,10 @@ impl WaylandPresenter {
             id,
             LiveWindow {
                 surface,
-                xdg_surface,
-                xdg_toplevel,
+                role: LiveRole::Toplevel {
+                    xdg_surface,
+                    xdg_toplevel,
+                },
                 pool: None,
                 configured: false,
             },
@@ -613,6 +685,7 @@ impl WaylandPresenter {
     }
 
     pub fn close_window(&mut self, id: WindowId) {
+        self.state.layers.remove(id);
         if let Some(live) = self.state.live.remove(&id) {
             self.state
                 .surface_to_window
@@ -624,6 +697,130 @@ impl WaylandPresenter {
             self.primary_window = self.state.live.keys().next().copied();
         }
         let _ = self.connection.flush();
+    }
+
+    /// Whether the compositor offers `zwlr_layer_shell_v1`. Absence is a normal value:
+    /// the caller falls back to per-view bars.
+    pub fn layer_shell_support(&self) -> LayerShellSupport {
+        LayerShellSupport::from_offered(
+            self.state.layer_shell.as_ref().map(|(_, version)| *version),
+        )
+    }
+
+    /// Outputs the compositor has fully announced, in advertised order.
+    pub fn outputs(&self) -> Vec<OutputInfo> {
+        self.state.output_table.announced()
+    }
+
+    /// Outputs added or removed since the last call. Bars on a removed output are already
+    /// gone by then (each reported as `CloseRequested`).
+    pub fn take_output_changes(&mut self) -> Vec<OutputChange> {
+        self.state.output_table.take_changes()
+    }
+
+    /// Whether `id` is a layer-shell surface (bar or overlay) rather than a toplevel.
+    pub fn is_layer_surface(&self, id: WindowId) -> bool {
+        self.state.layers.contains(id)
+    }
+
+    /// The output a layer surface was created on.
+    pub fn layer_output(&self, id: WindowId) -> Option<OutputId> {
+        self.state.layers.output_of(id)
+    }
+
+    /// Open a bar on `output`: full width, `height` pixels, on the top layer, anchored to
+    /// `edge`, with an exclusive zone equal to `height` and no keyboard interactivity.
+    /// Draw into it with `window_mut(id).raster` and `present(id)`, as for a toplevel.
+    pub fn open_bar(
+        &mut self,
+        output: OutputId,
+        edge: BarEdge,
+        height: u32,
+    ) -> io::Result<WindowId> {
+        self.open_layer_surface(output, LayerSpec::bar(edge, height)?)
+    }
+
+    /// Open an overlay-layer surface at `rect` (output-local pixels) with `on_demand`
+    /// keyboard interactivity. Key events arrive as `WindowEvent::Key` for the returned
+    /// id once the compositor gives it focus; Esc handling stays with the caller. Close it
+    /// with `close_window`.
+    pub fn open_overlay(&mut self, output: OutputId, rect: PixelRect) -> io::Result<WindowId> {
+        self.open_layer_surface(output, LayerSpec::overlay(rect)?)
+    }
+
+    fn open_layer_surface(&mut self, output: OutputId, spec: LayerSpec) -> io::Result<WindowId> {
+        let support = self.layer_shell_support();
+        let Some((shell, _)) = self.state.layer_shell.clone() else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "compositor does not offer zwlr_layer_shell_v1",
+            ));
+        };
+        if spec.keyboard == LayerKeyboard::OnDemand && !support.supports_on_demand() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "zwlr_layer_shell_v1 is older than version 4 (no on_demand keyboard)",
+            ));
+        }
+        let Some(output_proxy) = self.state.output_proxies.get(&output.raw()).cloned() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "unknown or removed output",
+            ));
+        };
+        let Some(compositor) = self.state.compositor.clone() else {
+            return Err(io::Error::other("wl_compositor unavailable"));
+        };
+        let id = self.state.table.open_window(
+            WindowConfig::new(spec.namespace, spec.namespace),
+            spec.initial_pixels(),
+        )?;
+        let qh = self.queue.handle();
+        let surface = compositor.create_surface(&qh, ());
+        let level = match spec.level {
+            LayerLevel::Top => zwlr_layer_shell_v1::Layer::Top,
+            LayerLevel::Overlay => zwlr_layer_shell_v1::Layer::Overlay,
+        };
+        let layer_surface = shell.get_layer_surface(
+            &surface,
+            Some(&output_proxy),
+            level,
+            spec.namespace.to_owned(),
+            &qh,
+            id,
+        );
+        layer_surface.set_size(spec.size.0, spec.size.1);
+        layer_surface.set_anchor(Anchor::from_bits_truncate(spec.anchors.bits()));
+        layer_surface.set_exclusive_zone(spec.exclusive_zone);
+        layer_surface.set_margin(
+            spec.margin.top,
+            spec.margin.right,
+            spec.margin.bottom,
+            spec.margin.left,
+        );
+        layer_surface.set_keyboard_interactivity(match spec.keyboard {
+            LayerKeyboard::None => KeyboardInteractivity::None,
+            LayerKeyboard::OnDemand => KeyboardInteractivity::OnDemand,
+        });
+        surface.commit();
+
+        self.state
+            .surface_to_window
+            .insert(surface.id().protocol_id(), id);
+        self.state.live.insert(
+            id,
+            LiveWindow {
+                surface,
+                role: LiveRole::Layer(layer_surface),
+                pool: None,
+                configured: false,
+            },
+        );
+        self.state.layers.add(id, output);
+        self.connection
+            .flush()
+            .map_err(|err| map_wayland_err("Wayland flush failed", err))?;
+        Ok(id)
     }
 
     pub fn window(&self, id: WindowId) -> Option<&SurfaceSlot> {
@@ -909,6 +1106,7 @@ delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_surface::WlSurface);
+delegate_noop!(ClientState: ignore ZwlrLayerShellV1);
 
 impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
     fn event(
@@ -919,13 +1117,19 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        else {
-            return;
+        let (name, interface, version) = match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => (name, interface, version),
+            wl_registry::Event::GlobalRemove { name } => {
+                if state.output_proxies.contains_key(&name) {
+                    state.remove_output(name);
+                }
+                return;
+            }
+            _ => return,
         };
         match interface.as_str() {
             "wl_compositor" => {
@@ -941,34 +1145,77 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 state.seat = Some(registry.bind(name, version.min(7), qh, ()));
             }
             "wl_output" => {
+                state.output_table.add(OutputId(name));
                 state
-                    .outputs
-                    .push(registry.bind(name, version.min(3), qh, ()));
+                    .output_proxies
+                    .insert(name, registry.bind(name, version.min(4), qh, name));
+            }
+            "zwlr_layer_shell_v1" => {
+                let bound = version.min(MAX_LAYER_SHELL_VERSION);
+                state.layer_shell = Some((registry.bind(name, bound, qh, ()), bound));
             }
             _ => {}
         }
     }
 }
 
-impl Dispatch<wl_output::WlOutput, ()> for ClientState {
+impl Dispatch<wl_output::WlOutput, u32> for ClientState {
     fn event(
         state: &mut Self,
         _: &wl_output::WlOutput,
         event: wl_output::Event,
-        _: &(),
+        name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Scale { factor } = event {
-            let scale = factor.max(1);
-            state.output_scale = scale;
-            let scale_u32 = u32::try_from(scale).unwrap_or(1);
-            for (id, live) in &state.live {
-                live.surface.set_buffer_scale(scale);
-                if let Some(slot) = state.table.window_mut(*id) {
-                    slot.set_scale(scale_u32);
+        let output = OutputId(*name);
+        match event {
+            wl_output::Event::Name { name } => state.output_table.set_name(output, name),
+            wl_output::Event::Done => state.output_table.mark_done(output),
+            wl_output::Event::Scale { factor } => {
+                let scale = factor.max(1);
+                state.output_table.set_scale(output, scale);
+                state.output_scale = scale;
+                let scale_u32 = u32::try_from(scale).unwrap_or(1);
+                // Layer surfaces keep a scale-1 buffer; the compositor scales them.
+                for (id, live) in state.live.iter().filter(|(_, live)| !live.is_layer()) {
+                    live.surface.set_buffer_scale(scale);
+                    if let Some(slot) = state.table.window_mut(*id) {
+                        slot.set_scale(scale_u32);
+                    }
                 }
             }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, WindowId> for ClientState {
+    fn event(
+        state: &mut Self,
+        layer_surface: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        window_id: &WindowId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer_surface.ack_configure(serial);
+                if let Some(live) = state.live.get_mut(window_id) {
+                    live.configured = true;
+                }
+                if let Some(current) = state.table.window(*window_id).map(|slot| slot.pixels_size) {
+                    let pixels = resolve_configure(current, width, height);
+                    state.table.handle_configure(*window_id, pixels);
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => state.drop_layer_surface(*window_id),
+            _ => {}
         }
     }
 }
@@ -1271,11 +1518,14 @@ mod tests {
             DEFAULT_PIXELS,
         )?;
         let live = &presenter.state.live[&companion];
-        let deleted = [
-            live.xdg_toplevel.id(),
-            live.xdg_surface.id(),
-            live.surface.id(),
-        ];
+        let LiveRole::Toplevel {
+            xdg_surface,
+            xdg_toplevel,
+        } = &live.role
+        else {
+            return Err("companion is not a toplevel".into());
+        };
+        let deleted = [xdg_toplevel.id(), xdg_surface.id(), live.surface.id()];
         presenter.close_window(companion);
         for id in deleted {
             // wl_display.delete_id (object 1, opcode 1, 12 bytes), and nothing else.
@@ -1300,6 +1550,141 @@ mod tests {
                 .map(|error| error.kind()),
             Some(io::ErrorKind::BrokenPipe)
         );
+        Ok(())
+    }
+
+    /// A presenter on a socket nobody answers, with a fake output and layer shell bound
+    /// the way the registry would have bound them.
+    fn layer_presenter(
+        outputs: &[u32],
+        with_shell: bool,
+    ) -> Result<(WaylandPresenter, UnixStream), Box<dyn std::error::Error>> {
+        let (client, wire) = UnixStream::pair()?;
+        let connection = Connection::from_socket(client)?;
+        let queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let mut state = ClientState {
+            compositor: Some(registry.bind(1, 5, &qh, ())),
+            shm: Some(registry.bind(2, 1, &qh, ())),
+            ..ClientState::default()
+        };
+        if with_shell {
+            state.layer_shell = Some((registry.bind(3, 4, &qh, ()), 4));
+        }
+        for &name in outputs {
+            state.output_table.add(OutputId(name));
+            state
+                .output_proxies
+                .insert(name, registry.bind(name, 4, &qh, name));
+            state.output_table.mark_done(OutputId(name));
+        }
+        let presenter = WaylandPresenter {
+            connection,
+            queue,
+            state,
+            primary_window: None,
+        };
+        Ok((presenter, wire))
+    }
+
+    #[test]
+    fn missing_layer_shell_is_a_value_and_opening_is_unsupported()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut presenter, _wire) = layer_presenter(&[10], false)?;
+        assert_eq!(presenter.layer_shell_support(), LayerShellSupport::Absent);
+        let err = presenter.open_bar(OutputId(10), BarEdge::Top, 16).err();
+        assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
+        Ok(())
+    }
+
+    #[test]
+    fn bars_register_and_unplugging_an_output_drops_only_its_surfaces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut presenter, _wire) = layer_presenter(&[10, 11], true)?;
+        assert_eq!(
+            presenter.layer_shell_support(),
+            LayerShellSupport::Available { version: 4 }
+        );
+        let top = presenter.open_bar(OutputId(10), BarEdge::Top, 16)?;
+        let bottom = presenter.open_bar(OutputId(10), BarEdge::Bottom, 32)?;
+        let other = presenter.open_bar(OutputId(11), BarEdge::Top, 16)?;
+        let menu = presenter.open_overlay(
+            OutputId(11),
+            PixelRect {
+                x: 8,
+                y: 16,
+                width: 160,
+                height: 96,
+            },
+        )?;
+        assert!(presenter.is_layer_surface(top));
+        assert_eq!(presenter.layer_output(menu), Some(OutputId(11)));
+        assert_eq!(
+            presenter.window(top).map(|s| s.pixels_size.height),
+            Some(16)
+        );
+        assert_eq!(
+            presenter.window(bottom).map(|s| s.pixels_size.height),
+            Some(32)
+        );
+
+        // Configure the first bar and present it, so a pool and buffers exist to be freed.
+        presenter.state.table.handle_configure(
+            top,
+            PixelSize {
+                width: 640,
+                height: 16,
+            },
+        );
+        if let Some(live) = presenter.state.live.get_mut(&top) {
+            live.configured = true;
+        }
+        assert!(presenter.present(top)?);
+        assert!(presenter.state.live[&top].pool.is_some());
+
+        let _ = presenter.state.table.drain_events();
+        presenter.state.remove_output(10);
+
+        assert!(presenter.window(top).is_none());
+        assert!(presenter.window(bottom).is_none());
+        assert!(!presenter.state.live.contains_key(&top));
+        assert!(!presenter.state.live.contains_key(&bottom));
+        assert_eq!(presenter.state.surface_to_window.len(), 2);
+        assert!(presenter.window(other).is_some());
+        assert!(presenter.window(menu).is_some());
+        assert_eq!(presenter.state.layers.len(), 2);
+        assert_eq!(
+            presenter.take_output_changes(),
+            vec![
+                OutputChange::Added(OutputId(10)),
+                OutputChange::Added(OutputId(11)),
+                OutputChange::Removed(OutputId(10)),
+            ]
+        );
+        let closed: Vec<WindowId> = presenter
+            .state
+            .table
+            .drain_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                WindowEvent::CloseRequested { window } => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed.len(), 2);
+        assert!(closed.contains(&top) && closed.contains(&bottom));
+
+        // A late present, a repeat teardown and a new bar on the dead output are all quiet.
+        assert!(!presenter.present(top)?);
+        presenter.state.drop_layer_surface(top);
+        presenter.state.remove_output(10);
+        let err = presenter.open_bar(OutputId(10), BarEdge::Top, 16).err();
+        assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::NotFound));
+
+        presenter.close_window(menu);
+        assert!(!presenter.is_layer_surface(menu));
+        assert_eq!(presenter.state.layers.len(), 1);
         Ok(())
     }
 
