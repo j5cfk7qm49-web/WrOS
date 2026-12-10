@@ -69,11 +69,15 @@ switch between an inline quotation and a block quote or to choose **Printed
 page**, **Chapter** or **No locator**, and press **Space** to tick or untick
 **Author named in my sentence**. Type in the **Value** field to edit the
 locator, press **Backspace** to remove the last character, or press **Delete**
-to clear the whole value. Use Up and Down to scroll a long passage.
+to clear the whole value. You can paste up to 64 bytes into this field.
+WrOS tells you if the whole value won't fit. Use Up and Down to scroll a
+long passage.
 
 Press **Enter** to save the source record to project sources and insert the
 quote and citation into your draft as one Undo step. In a side-by-side pair with
-Write, focus moves to your draft for the edit. Undo removes the quote and
+Write, focus moves to your draft for the edit, even if you expanded read
+with Ctrl-D. Your draft then fills the screen. WrOS adds a space if an
+inline quote touches a word. Undo removes the quote and
 citation while keeping the source record in your project.
 If the draft changes on disk while the source is saving, read keeps your
 selection and tells you the source was saved. Reopen the draft before quoting.

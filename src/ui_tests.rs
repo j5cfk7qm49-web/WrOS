@@ -14636,9 +14636,20 @@ fn epub_quote_covers_locators_preview_edits_undo_and_mla_export() {
     for _ in 0..5 {
         desk.key(KeyCode::Backspace);
     }
+    desk.app.paste(&"1".repeat(63));
+    desk.key(KeyCode::Char('é'));
+    assert!(desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.app.paste("2");
+    desk.draw();
+    assert!(!desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.app.paste("3");
+    desk.draw();
+    assert!(desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.key(KeyCode::Delete);
     desk.typed("42");
     // Toggle Author named in my sentence on and back off.
     desk.key(KeyCode::Tab); // field 3: Author named in my sentence
+    assert!(desk.shows("Space tick or untick"));
     desk.key(KeyCode::Char(' '));
     assert!(desk.shows("[x] Author named in my sentence"));
     desk.key(KeyCode::Char(' '));
@@ -15040,6 +15051,16 @@ fn epub_quote_in_paired_mode_takes_focus_to_write_on_confirm() {
         "confirming a quote in paired mode must focus Write"
     );
     assert!(desk.app.editor.text().contains("The tide"));
+
+    desk.app.switch_desk_view(DeskView::Read);
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
 }
 
 #[cfg(target_os = "linux")]

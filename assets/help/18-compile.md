@@ -47,6 +47,9 @@ citation and Esc cancels. One Undo removes the inserted citation.
 
 For a book you cite by chapter, or a printed page label that isn't a plain page number, type a private note right after the citation, with nothing between them: `[@rao2023]%%wros-locator v1 ch. 3%%` cites chapter 3, `[@rao2023]%%wros-locator v1 ch. "Part *One*"%%` cites a chapter by name, and `[@rao2023]%%wros-locator v1 page "xii"%%` cites a page label exactly as printed. Put a name or label in double quotes, and write `\u0025` for a percent sign. Keep labels on one line, up to 64 bytes. Word and PDF show the locator in the citation. If you go back to rc35, the ordinary citation and Works Cited still appear. The chapter or literal page label appears again when you export on rc36. The note works only straight after a citation that has no page of its own, and only in plain prose, not inside code, a link or an image. A note anywhere else is left out like any other `%% note %%`. Markdown export removes these notes like all private notes.
 
+Word and PDF check the citation in the prose that's left after private
+notes are removed. Keep the whole citation together in your draft.
+
 The **Catalogue** header shows whether online search is on. To turn it off,
 open **Settings › Writing › Manuscript** and toggle **Search catalogues online
 from @ and Add a source**. Project and Commonplace sources remain available offline.

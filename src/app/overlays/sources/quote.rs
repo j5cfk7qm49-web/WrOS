@@ -778,9 +778,23 @@ pub(crate) fn format_quote_markdown(
             }
         }
         let body = pieces.join(" / ");
+        let prefix = if before_cursor
+            .graphemes(true)
+            .next_back()
+            .is_some_and(|cluster| cluster.chars().any(char::is_alphanumeric))
+        {
+            " "
+        } else {
+            ""
+        };
+        let suffix = if after_cursor.starts_with(char::is_alphanumeric) {
+            " "
+        } else {
+            ""
+        };
         match trailing_period {
-            Some(p) => format!("\"{body}\" {marker}{p}"),
-            None => format!("\"{body}\" {marker}"),
+            Some(p) => format!("{prefix}\"{body}\" {marker}{p}{suffix}"),
+            None => format!("{prefix}\"{body}\" {marker}{suffix}"),
         }
     }
 }
@@ -904,7 +918,26 @@ pub(super) fn draw_quote<'a>(
         lines.push(Line::from(truncate(&format!("  {row}"), width)));
     }
 
-    "Tab field   ←/→/Space change   ↑/↓ scroll   Enter insert   Esc cancel"
+    match quote.field {
+        2 => "Tab field   Type a value   ↑/↓ scroll   Enter insert   Esc cancel",
+        3 => "Tab field   Space tick or untick   ↑/↓ scroll   Enter insert   Esc cancel",
+        _ => "Tab field   ←/→/Space change   ↑/↓ scroll   Enter insert   Esc cancel",
+    }
+}
+
+pub(super) fn append_locator(
+    quote: &mut QuotePreview,
+    input: impl Iterator<Item = char>,
+    notice: &mut String,
+) {
+    for c in input.filter(|c| !c.is_control()) {
+        if quote.locator_value.len() + c.len_utf8() > citations::MAX_LOCATOR_BYTES {
+            *notice = "Keep the locator within 64 UTF-8 bytes.".into();
+            return;
+        }
+        quote.locator_value.push(c);
+        notice.clear();
+    }
 }
 
 pub(super) fn on_quote_key(quote: &mut QuotePreview, key: Key, notice: &mut String) -> bool {
@@ -965,12 +998,7 @@ pub(super) fn on_quote_key(quote: &mut QuotePreview, key: Key, notice: &mut Stri
         Key::Char(c)
             if quote.field == 2 && quote.locator_kind != LocatorKind::None && !c.is_control() =>
         {
-            if quote.locator_value.len() + c.len_utf8() <= citations::MAX_LOCATOR_BYTES {
-                quote.locator_value.push(c);
-                notice.clear();
-            } else {
-                *notice = "Keep the locator within 64 UTF-8 bytes.".to_owned();
-            }
+            append_locator(quote, std::iter::once(c), notice);
         }
         _ => (),
     }
@@ -1284,7 +1312,7 @@ impl App {
         );
 
         // In paired mode, take focus to the Write target for the checked edit.
-        if self.pair.mode == pair::Mode::Pair
+        if matches!(self.pair.mode, pair::Mode::Pair | pair::Mode::Focus)
             && self
                 .pair
                 .saved
@@ -1530,6 +1558,20 @@ mod tests {
         };
         let md = format_quote_markdown(&extracted, false, "[@rao2019, p. 42]", "Rao notes ", "");
         assert_eq!(md, "\"The tide turned\" [@rao2019, p. 42].");
+        assert_eq!(
+            format_quote_markdown(
+                &extracted,
+                false,
+                "[@rao2019, p. 42]",
+                "Rao notes",
+                "Then she left."
+            ),
+            " \"The tide turned\" [@rao2019, p. 42]. "
+        );
+        assert_eq!(
+            format_quote_markdown(&extracted, false, "[@rao2019, p. 42]", "(", ")"),
+            "\"The tide turned\" [@rao2019, p. 42]."
+        );
 
         let question = ExtractedQuote {
             blocks: vec![QuoteBlock {
