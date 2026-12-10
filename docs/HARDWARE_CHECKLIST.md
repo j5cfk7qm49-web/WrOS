@@ -49,7 +49,8 @@ USB mount after either outcome.
 2. Unlock with your password. Check the sentence.
 3. Repeat on AC power.
 4. Settings › System › Battery and power › **Lock and suspend**, then wake the
-   laptop with the power button and unlock.
+   laptop with the power button and start typing the password as soon as the
+   lock screen is visible. The first password character should register.
 5. Settings › System › Battery and power › **Lock writing session**, close the
    lid while it is locked, then open it.
 6. Without restarting, close and open the lid twice more.
@@ -62,9 +63,9 @@ USB mount after either outcome.
 9. On the internal panel, record at least 20 warm lock and unlock cycles
    and five first cycles after sign-in. Time from the lock action to a visible
    form, and from Enter to a visible desk that takes the next key. Compare
-   wrong-password delay with rc35. Record combined idle PSS for the locker
-   and supervisor once both buffers have been used, sway's PSS separately,
-   and peaks during PAM, HDMI attach and resize.
+   wrong-password delay with rc35. Record combined idle PSS for the locker,
+   supervisor and its recovery watcher once both buffers have been used.
+   Record sway's PSS separately, and peaks during PAM, HDMI attach and resize.
 
 The rc36 release limits are 500 ms warm p95 and 1 s for the first lock and
 unlock, with at most 30 MiB combined idle PSS on the internal panel.

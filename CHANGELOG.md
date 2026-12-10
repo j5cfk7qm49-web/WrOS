@@ -76,6 +76,10 @@
   keeps typing across paired views once the desk is back.
 - You can unlock and return to the same page after WrOS restores a failed
   lock form.
+- If the service watching the lock stops, WrOS keeps the desk covered and
+  returns to sign-in. After waking, the lock accepts the first password keys
+  typed after input is ready. When a display becomes too large for the form,
+  WrOS can make room for a password box on another display.
 - WrOS fixes a display problem that could leave a monitor dark when it was
   turned back on.
 

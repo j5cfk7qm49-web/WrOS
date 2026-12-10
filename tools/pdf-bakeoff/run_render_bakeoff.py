@@ -23,6 +23,13 @@ DEFAULT_FIXTURES = [
     "06-rotated-90",
 ]
 
+COMPARE_FIXTURES = (
+    "01-latex-single",
+    "04-zh-hans-cid",
+    "05-zh-hant-vertical",
+    "06-rotated-90",
+)
+
 
 def prepare_private_out_dir(out_arg: Path | None, prefix: str) -> Path:
     """Return a private 0700 output directory owned by the current user."""
@@ -169,6 +176,77 @@ def load_gray_array(out_dir: Path, engine: str, fixture: str, width: int, info: 
         img = Image.frombytes("RGBA", (info["width"], info["height"]), raw).convert("L")
         return np.asarray(img, dtype=np.uint8)
     raise ValueError(engine)
+
+
+def render_ok(info: dict) -> bool:
+    return "error" not in info and info.get("width", 0) > 0 and info.get("height", 0) > 0
+
+
+def evaluate_quality(
+    out_dir: Path,
+    comp_dir: Path,
+    render_results: dict,
+    fixtures: list[str] = DEFAULT_FIXTURES,
+) -> dict:
+    quality = {}
+    for fixture in fixtures:
+        comp_png = comp_dir / f"compare-{fixture}.png"
+        if fixture in COMPARE_FIXTURES:
+            comp_png.unlink(missing_ok=True)
+
+        key = f"{fixture}@1366"
+        ref_info = render_results[key]["pdftoppm_gray"]
+        if not render_ok(ref_info):
+            err = ref_info.get("error", "reference render produced no raster")
+            quality[fixture] = {
+                "error": err,
+                "pdfium": {"error": err},
+                "hayro": {"error": err},
+            }
+            continue
+
+        ref = load_gray_array(out_dir, "pdftoppm", fixture, 1366, ref_info)
+        quality[fixture] = {"ref_shape": list(ref.shape)}
+        loaded = {}
+        for name, result_key in [("pdfium", "pdfium_rgba"), ("hayro", "hayro_rgba")]:
+            info = render_results[key][result_key]
+            if not render_ok(info):
+                quality[fixture][name] = {
+                    "error": info.get("error", "render produced no raster"),
+                }
+                continue
+            arr = load_gray_array(out_dir, name, fixture, 1366, info)
+            loaded[name] = arr
+            mh = min(ref.shape[0], arr.shape[0])
+            mw = min(ref.shape[1], arr.shape[1])
+            diff = np.abs(ref[:mh, :mw].astype(np.int16) - arr[:mh, :mw].astype(np.int16))
+            mad = float(np.mean(diff))
+            gt32 = float(np.mean(diff > 32) * 100.0)
+            quality[fixture][name] = {
+                "shape": list(arr.shape),
+                "size_match": list(arr.shape) == list(ref.shape),
+                "mean_abs_diff": round(mad, 4),
+                "pct_diff_gt_32": round(gt32, 4),
+            }
+
+        if fixture in COMPARE_FIXTURES and "pdfium" in loaded and "hayro" in loaded:
+            make_comparison_png(ref, loaded["pdfium"], loaded["hayro"], comp_png)
+    return quality
+
+
+def format_quality_row(fixture: str, q: dict) -> str:
+    rs = (
+        f"{q['ref_shape'][1]}x{q['ref_shape'][0]}"
+        if "ref_shape" in q
+        else "ERROR"
+    )
+
+    def fmt(entry: dict) -> str:
+        if "error" in entry:
+            return f"{'ERROR':>10} {'-':>10}"
+        return f"{entry['mean_abs_diff']:>10.3f} {entry['pct_diff_gt_32']:>9.3f}%"
+
+    return f"{fixture:<22} {rs:<11} {fmt(q['pdfium'])} {fmt(q['hayro'])}"
 
 
 def make_comparison_png(
@@ -378,33 +456,7 @@ def main() -> None:
                 args.bin, args.pdftoppm, mode, width, pdf_path, out_prefix, runs=args.runs
             )
 
-    quality = {}
-    for fixture in DEFAULT_FIXTURES:
-        key = f"{fixture}@1366"
-        ref = load_gray_array(out_dir, "pdftoppm", fixture, 1366, render_results[key]["pdftoppm_gray"])
-        pdfium_g = load_gray_array(
-            out_dir, "pdfium", fixture, 1366, render_results[key]["pdfium_rgba"]
-        )
-        hayro_g = load_gray_array(
-            out_dir, "hayro", fixture, 1366, render_results[key]["hayro_rgba"]
-        )
-
-        quality[fixture] = {"ref_shape": list(ref.shape)}
-        for name, arr in [("pdfium", pdfium_g), ("hayro", hayro_g)]:
-            mh = min(ref.shape[0], arr.shape[0])
-            mw = min(ref.shape[1], arr.shape[1])
-            diff = np.abs(ref[:mh, :mw].astype(np.int16) - arr[:mh, :mw].astype(np.int16))
-            mad = float(np.mean(diff))
-            gt32 = float(np.mean(diff > 32) * 100.0)
-            quality[fixture][name] = {
-                "shape": list(arr.shape),
-                "size_match": list(arr.shape) == list(ref.shape),
-                "mean_abs_diff": round(mad, 4),
-                "pct_diff_gt_32": round(gt32, 4),
-            }
-
-        if fixture in ("01-latex-single", "04-zh-hans-cid", "05-zh-hant-vertical", "06-rotated-90"):
-            make_comparison_png(ref, pdfium_g, hayro_g, comp_dir / f"compare-{fixture}.png")
+    quality = evaluate_quality(out_dir, comp_dir, render_results)
 
     robustness = run_robustness(args.bin, args.pdftoppm, args.fixtures, out_dir)
 
@@ -433,12 +485,7 @@ def main() -> None:
         f"{'Hayro_MAD':>10} {'Hayro>32%':>10}"
     )
     for f, q in quality.items():
-        rs = f"{q['ref_shape'][1]}x{q['ref_shape'][0]}"
-        p, h = q["pdfium"], q["hayro"]
-        print(
-            f"{f:<22} {rs:<11} {p['mean_abs_diff']:>10.3f} {p['pct_diff_gt_32']:>9.3f}% "
-            f"{h['mean_abs_diff']:>10.3f} {h['pct_diff_gt_32']:>9.3f}%"
-        )
+        print(format_quality_row(f, q))
 
     print("\n=== SECTION 3: ROBUSTNESS (10s timeout) ===")
     for case, engines in robustness.items():
