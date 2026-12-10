@@ -189,7 +189,7 @@ impl Worker {
                             }
                         }
                         Work::Search { query, cancel } => {
-                            book.clear_spine_checkpoint();
+                            book.start_scan();
                             scan = Some(Scan {
                                 query,
                                 cancel,
@@ -491,7 +491,7 @@ impl Scan {
         }
         match result {
             Ok(model) => {
-                let (hits, overflow) =
+                let (hits, end) =
                     reading::scan(&model, &self.query, self.remaining, || check().is_ok());
                 if interrupted.load(Ordering::Relaxed) {
                     return Ok(false);
@@ -500,13 +500,10 @@ impl Scan {
                 if !hits.is_empty() {
                     events.send(Event::Hits(Arc::clone(&self.cancel), hits, self.index))?;
                 }
-                if overflow {
+                if end == reading::ScanEnd::MoreMatches {
                     return self.finish(book, events, self.partial, true);
                 }
-                // The section was fully scanned and its hits sent. A foreground
-                // request arriving now is not a reason to call the search partial.
-                let stopped = check().is_err();
-                self.partial |= stopped && !interrupted.load(Ordering::Relaxed);
+                self.partial |= end == reading::ScanEnd::Interrupted;
             }
             Err(_) => self.partial = true,
         }

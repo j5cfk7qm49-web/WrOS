@@ -9,7 +9,8 @@ Press End to go to the last screen of the section. If you resize read during
 the jump, End uses the new pane size. Long sections open and scroll the same
 way as short ones.
 Press [ or ] for the previous or next section. Press **t** for **Contents**.
-Choose an entry with the arrows and press Enter to jump.
+Choose an entry with the arrows and press Enter to jump. If the view is
+still resizing, Contents stays open so you can try again.
 
 Books use your WrOS type and colours. Headings, lists, emphasis, verse and
 simple tables keep their structure. A table too complex to draw shows the notice
@@ -38,6 +39,8 @@ from a note or goes back to the edition.
 
 Press **v** to put a caret at the first visible text. Use the arrows to move it.
 Hold Shift with an arrow to select. Esc clears the caret and selection.
+At the end of a section, Shift with an arrow can select the last character
+on its own. The highlight shows which characters will go into the quote.
 Resizing read keeps your selection. If you scroll while the text reflows, read
 applies the keys in order when the new lines are ready. If you open **Find in
 book…** first, the scroll waits until you close Find. Jumping to a result uses
@@ -86,6 +89,8 @@ reading to go to the next or previous match. Press Ctrl-F again to keep reading
 while the search continues. Esc cancels a search in progress.
 If the list reaches 200 matches, try a narrower phrase. Partial results mean
 the search could only cover part of the book.
+Find matches whole characters, even when a letter folds to more than one
+character. For example, Greek final sigma matches uppercase sigma.
 
 ## Keep a place
 
@@ -96,6 +101,7 @@ one with the arrows or page keys and press Enter to go there. Press **e** to
 **Rename bookmark…**. Delete opens **Remove bookmark?**. Enter confirms and Esc
 cancels. If a bookmark's passage cannot be found, you can still keep the
 bookmark and return to the chapter from Contents.
+If WrOS can't save a reading place, it shows a message and tries again.
 
 Last place and bookmarks stay on this laptop. They follow the EPUB's bytes
 when you correct its Commonplace filename. Use Super+1 to write and Super+2
