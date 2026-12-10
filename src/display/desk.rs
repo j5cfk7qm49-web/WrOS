@@ -622,11 +622,11 @@ mod tests {
     use super::*;
     use crate::app::Setup;
     use crate::display::sway::tests::{FakeTree, run_arrange};
-    use wros_wayland::{CellPos, WindowId, surface::SurfaceTable};
     use grimoire_core::project::{self, Project};
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
+    use wros_wayland::{CellPos, WindowId, surface::SurfaceTable};
 
     fn paired_app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
