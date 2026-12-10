@@ -51,7 +51,8 @@ the selection, the preview opens when those arrow presses have been applied.
 
 The **Quote into draft…** preview shows the exact passage in logical order, the
 edition's source record, and the target project and document. Block quotes keep
-line breaks. Inline quotes use slashes in their place. Quotes keep spaces between
+line breaks. Inline quotes use slashes in their place and leave out blank lines,
+so a stanza break disappears there. Quotes keep spaces between
 words in verse and preformatted passages, but leave out their indentation. If you
 select a period or comma on its own, it stays inside the quotation marks. Use **Tab** and
 **Shift-Tab** to move between fields. Press **Left**, **Right** or **Space** to
