@@ -150,15 +150,17 @@ struct ProjectSources<'a> {
 impl Widget for ProjectSources<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let Self { dialog, theme: t } = self;
-        let width = if matches!(dialog.page, Page::Pick { .. }) {
-            100
-        } else {
-            68
+        let width = match dialog.page {
+            Page::Pick { .. } => 100,
+            Page::Quote(_) => 88.min(area.width.saturating_sub(2)).max(area.width.min(76)),
+            _ => 68,
         };
-        let height = if matches!(dialog.page, Page::Form { .. }) {
-            24
-        } else {
-            20
+        let height = match dialog.page {
+            Page::Form { .. } => 24,
+            Page::Quote(_) => 24
+                .min(area.height.saturating_sub(2))
+                .max(area.height.min(20)),
+            _ => 20,
         };
         let r = centred(area, width.min(area.width), height.min(area.height));
         Clear.render(r, buf);
@@ -176,6 +178,7 @@ impl Widget for ProjectSources<'_> {
             } => "Edit source",
             Page::Form { .. } => "Add a source",
             Page::Import { .. } => "Import sources",
+            Page::Quote(_) => "Quote into draft…",
         };
         let block = pane_block(title, true, t);
         let inner = block.inner(r);
@@ -522,6 +525,14 @@ impl Widget for ProjectSources<'_> {
                     "Enter preview   Esc cancel"
                 }
             }
+            Page::Quote(quote) => super::quote::draw_quote(
+                quote,
+                inner,
+                active,
+                t,
+                &mut lines,
+                !dialog.notice.is_empty(),
+            ),
         };
         if !dialog.notice.is_empty() {
             lines.push(Line::styled(

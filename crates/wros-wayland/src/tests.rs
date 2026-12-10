@@ -221,6 +221,7 @@ fn wayland_two_surfaces_get_independent_frames_and_input() {
             WindowEvent::PointerMove {
                 window: win_b,
                 cell: CellPos { column: 3, row: 2 },
+                pixel: (24, 32),
             },
             WindowEvent::PointerButton {
                 window: win_b,

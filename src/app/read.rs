@@ -38,6 +38,11 @@ use crate::geometry::to_u16;
 mod lookup;
 use lookup::Kind as LookupKind;
 
+#[cfg(target_os = "linux")]
+pub(in crate::app) mod epub;
+#[cfg(target_os = "linux")]
+mod reader;
+
 const PAGE: u16 = 32;
 const SORTS: [(Sort, &str); 6] = [
     (Sort::Title, "Title"),
@@ -149,10 +154,45 @@ pub(super) struct ReadDesk {
     attach: Option<Receiver<Result<grimoire_brain::library::Media, String>>>,
     attaching: Option<EditionKey>,
     catalogue: Option<CataloguePrompt>,
+    #[cfg(target_os = "linux")]
+    epub: epub::ReadEpub,
 }
 
 impl ReadDesk {
+    pub(super) fn has_panel(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.epub.active()
+            || self
+                .epub
+                .book
+                .as_ref()
+                .is_some_and(reader::Reader::has_panel)
+        {
+            return true;
+        }
+        self.prompt.is_some() || self.import.is_some()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn set_epub_data_dir(&mut self, path: PathBuf) {
+        self.epub.test_data = Some(path);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) fn cancel_epub_review(&mut self) {
+        self.epub = epub::ReadEpub::default();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn suspend_epub(&mut self) -> Option<String> {
+        self.epub.book.as_mut()?.suspend()
+    }
+
     pub(super) fn has_input(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.epub.editing() {
+            return true;
+        }
         self.prompt.is_some()
     }
 
@@ -179,6 +219,10 @@ impl ReadDesk {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
+        #[cfg(target_os = "linux")]
+        if self.epub.paste(text) {
+            return;
+        }
         if !self.accepts_text() {
             return;
         }
@@ -194,6 +238,10 @@ impl ReadDesk {
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) {
+        #[cfg(target_os = "linux")]
+        if self.epub.edit_history(redo) {
+            return;
+        }
         if !self.accepts_text() {
             return;
         }
@@ -225,6 +273,11 @@ impl ReadDesk {
     }
 
     pub(super) fn scroll(&mut self, down: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(book) = &mut self.epub.book {
+            book.scroll(down, false);
+            return;
+        }
         if let Some((Input::Catalogue(_), _)) = self.prompt
             && let Some(catalogue) = &mut self.catalogue
         {
@@ -441,7 +494,9 @@ impl ReadDesk {
             Input::AddEdition(work) => {
                 anyhow::ensure!(!value.is_empty(), "Enter an edition label");
                 let mut record = if let Some((_, edition)) = self.editions.get(self.edition) {
-                    edition.bibliography.clone()
+                    let mut record = edition.bibliography.clone();
+                    record.remove(grimoire_brain::library::EPUB_FILING_FIELD);
+                    record
                 } else {
                     let title = self.open.as_ref().map_or("", |(_, title)| title);
                     let kind = self
@@ -465,6 +520,11 @@ impl ReadDesk {
                     .map_err(anyhow::Error::msg)?
                     .ok_or_else(|| anyhow::anyhow!("This edition is no longer available"))?;
                 update_metadata(&mut edition, value)?;
+                #[cfg(target_os = "linux")]
+                if self.preview_epub_correction(store, key, &edition)? {
+                    self.prompt = None;
+                    return Ok(None);
+                }
                 store
                     .save_edition(key, edition)
                     .map_err(anyhow::Error::msg)?;
@@ -529,7 +589,7 @@ impl ReadDesk {
                 .map_err(anyhow::Error::msg)?
                 .into_iter()
                 .any(|(_, existing)| {
-                    sources::library_fingerprint(&existing.bibliography)
+                    sources::library_fingerprint(&existing.source_bibliography())
                         .is_ok_and(|found| found == fingerprint)
                 });
             if !same {
@@ -657,6 +717,16 @@ impl ReadDesk {
         store: &mut PagedBrain,
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
+        #[cfg(target_os = "linux")]
+        if let Err(error) = self.epub.refresh_destination(store) {
+            return Some(Err(error));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(book) = &mut self.epub.book
+            && let Some(notice) = book.tick()
+        {
+            return Some(Ok(notice));
+        }
         if visible
             && matches!(self.prompt, Some((Input::Catalogue(_), _)))
             && let Some(catalogue) = &mut self.catalogue
@@ -772,7 +842,8 @@ pub(crate) fn keep_in_commonplace(
         .find_editions(edition.title(), 32)
         .map_err(anyhow::Error::msg)?;
     if let Some((key, _)) = candidates.iter().find(|(_, existing)| {
-        sources::library_fingerprint(&existing.bibliography).is_ok_and(|found| found == fingerprint)
+        sources::library_fingerprint(&existing.source_bibliography())
+            .is_ok_and(|found| found == fingerprint)
     }) {
         return Ok(*key);
     }
@@ -876,6 +947,10 @@ impl App {
     }
 
     pub(super) fn on_read_key(&mut self, key: KeyEvent) {
+        #[cfg(target_os = "linux")]
+        if self.on_read_epub_key(key) {
+            return;
+        }
         if key.code == KeyCode::Esc && self.commonplace.read.can_open_menu() {
             self.open_menu();
             return;
@@ -920,6 +995,10 @@ impl App {
 
 pub(crate) fn info(app: &App) -> String {
     let desk = &app.commonplace.read;
+    #[cfg(target_os = "linux")]
+    if let Some(book) = &desk.epub.book {
+        return format!("read · {}", book.title());
+    }
     let dot = crate::ui::info_separator(app.linux_console);
     if let Some((_, title)) = &desk.open {
         return if desk.editions.is_empty() {
@@ -944,8 +1023,44 @@ pub(crate) fn info(app: &App) -> String {
     format!("read{dot}{count} {works}{dot}{scope}{filter}{dot}{sort}")
 }
 
-pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) {
+pub(crate) fn epub_picture_pending(app: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    return (app.desk_view == super::outline::DeskView::Read
+        || app.pair.mode == super::pair::Mode::Pair
+            && app
+                .pair
+                .saved
+                .as_ref()
+                .is_some_and(|pair| pair.views.contains(&super::outline::DeskView::Read)))
+        && app
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .is_some_and(reader::Reader::picture_pending);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+pub(crate) fn draw(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    theme: &Theme,
+    pictures: Option<&mut crate::display::FramePictures>,
+    visible: bool,
+) {
     let desk = &mut app.commonplace.read;
+    #[cfg(target_os = "linux")]
+    if desk.epub.draw(frame, area, theme, pictures, visible) {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (pictures, visible);
     // The key hints use the bottom edge, leaving the shelf the same height.
     let panel = Block::new()
         .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
@@ -958,6 +1073,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
     let hint = match (&desk.prompt, &desk.import, &desk.open) {
         (Some((input, _)), _, _) => input.hint(),
         (_, Some(_), _) => "Enter Add works · Esc Cancel",
+        // Enter opens an EPUB only where the EPUB reader is built.
+        (_, _, Some(_)) if cfg!(target_os = "linux") => {
+            "↑↓ Edition · Enter EPUB · B Add edition · E Edit details · M Attach file · Esc Back"
+        }
         (_, _, Some(_)) => "↑↓ Edition · B Add edition · E Edit details · M Attach file · Esc Back",
         _ => concat!(
             "Enter Editions · @ Search · F Filter · S Sort · T Type · ",
@@ -1196,6 +1315,7 @@ mod tests {
         };
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         library.open_catalogue('d');
+        assert!(library.has_panel());
         library.paste("10.1000/fixture");
         library
             .key(&mut store, enter, &handle, fixture.path(), true)
@@ -1212,6 +1332,8 @@ mod tests {
         );
 
         library.close_catalogue();
+        assert!(library.catalogue.is_some());
+        assert!(!library.has_panel());
         library.prompt(Input::New, "An unfinished title");
         assert!(library.poll(&mut store, true).is_none());
 

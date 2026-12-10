@@ -54,6 +54,8 @@ pub(crate) use help::lay_out as help_lay_out;
 pub(crate) use menu::about_row;
 pub use sources::SourceDialog;
 pub(super) use sources::catalogue_row;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use sources::quote::AFTER_QUOTE_SOURCE_SAVE;
 
 impl App {
     /// Whether the box that's up has somewhere for typed words to go. A

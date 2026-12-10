@@ -93,6 +93,10 @@ impl App {
         let rows = match title {
             Title::File => {
                 let mut rows = vec![];
+                #[cfg(target_os = "linux")]
+                if self.desk_view == DeskView::Read {
+                    rows.push(BarRow::new("Add an EPUB…", write_key("A"), Action::AddEpub));
+                }
                 if !self.conflicts().is_empty() {
                     rows.push(BarRow::new("Settle conflicts…", "", Action::Conflicts));
                 }
@@ -175,8 +179,28 @@ impl App {
                     "",
                     Action::OutlineBeside,
                 )];
+                rows.extend(
+                    self.pair
+                        .choices(self.desk_view)
+                        .into_iter()
+                        .map(|command| {
+                            let (name, keys) = command.text();
+                            BarRow::new(name, keys, Action::DeskPair(command))
+                        }),
+                );
+                #[cfg(target_os = "linux")]
+                if self.desk_view == DeskView::Read && self.epub_book_open() {
+                    rows.push(
+                        BarRow::new("Quote into draft…", "q", Action::QuoteIntoDraft).dim_unless(
+                            self.epub_has_selection(),
+                            "Select words in the book first (v, then Shift+arrows).",
+                        ),
+                    );
+                }
                 if self.desk_view == DeskView::Write {
-                    if writing || self.focus_mode {
+                    if self.pair.mode == crate::app::pair::Mode::Solo
+                        && (writing || self.focus_mode)
+                    {
                         rows.push(BarRow::new(
                             if self.focus_mode {
                                 "Leave focus mode"
@@ -500,6 +524,14 @@ impl App {
     /// Where `action` lives on the bar, as "Tools › Notes" (Find anything
     /// shows it, so searching teaches the menus).
     pub fn bar_path(&self, action: &Action) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if *action == Action::AddEpub {
+            return Some("File in read".into());
+        }
+        #[cfg(target_os = "linux")]
+        if *action == Action::QuoteIntoDraft {
+            return Some("View in read".into());
+        }
         for title in Title::ALL {
             for row in self.bar_rows(title) {
                 if row.action == *action {

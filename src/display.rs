@@ -1,7 +1,32 @@
 //! The normal terminal build and the installed graphical writing screen.
 
 mod backend;
+#[cfg(target_os = "linux")]
+pub mod desk;
+#[cfg(target_os = "linux")]
+mod sway;
 pub type Terminal = ratatui::Terminal<backend::Backend>;
+
+#[cfg(target_os = "linux")]
+pub type FramePictures = Vec<wros_wayland::image::Placement>;
+#[cfg(not(target_os = "linux"))]
+pub struct FramePictures;
+
+#[cfg(target_os = "linux")]
+pub enum InputEvent {
+    Terminal(ratatui::crossterm::event::Event),
+    Wayland(wros_wayland::WindowEvent),
+}
+
+#[cfg(target_os = "linux")]
+pub fn frame_pictures(
+    terminal: &Terminal,
+) -> Option<std::rc::Rc<std::cell::RefCell<FramePictures>>> {
+    match terminal.backend() {
+        backend::Backend::Wayland(state) => Some(state.pictures.clone()),
+        _ => None,
+    }
+}
 
 pub fn init() -> std::io::Result<Terminal> {
     #[cfg(target_os = "linux")]
@@ -134,19 +159,15 @@ pub fn receive(
     terminal: &mut Terminal,
     input: &Option<wros_input::Input>,
     wait: std::time::Duration,
-) -> Result<std::io::Result<ratatui::crossterm::event::Event>, std::sync::mpsc::RecvTimeoutError> {
-    let received = match input {
-        Some(input) => input.recv_with_pointer(wait),
-        None => terminal
-            .backend_mut()
-            .receive(wait)
-            .map(|event| event.map(Into::into)),
+) -> Result<std::io::Result<InputEvent>, std::sync::mpsc::RecvTimeoutError> {
+    let Some(input) = input else {
+        return terminal.backend_mut().receive(wait);
     };
-    received.map(|event| {
+    input.recv_with_pointer(wait).map(|event| {
         event.map(|input| {
             // Move the DRM cursor before dispatching the cell event or painting another frame.
             terminal.backend_mut().observe(&input.event, input.pointer);
-            input.event
+            InputEvent::Terminal(input.event)
         })
     })
 }

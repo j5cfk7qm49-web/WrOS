@@ -46,7 +46,7 @@ Workspaces save both documents, each cursor/selection/scroll position, the activ
 
 Press `F11` to show or hide the independent editor. The first press opens Choose secondary document: type a scene, character, note or research title and press Enter. To replace its document safely, use Ctrl-K or *View › Choose second document…*. Both panes are fully editable, each with its own undo/redo, cursor, selection and scroll. Clipboard, find/replace and spelling commands target the focused buffer; the clipboard and dictionary are shared. Tab or a click changes the focused editor; commands act on that buffer. Hiding never discards it. At 80×24 the two editors stack; wider writing areas put them side by side.
 
-Only one authoritative editor may own a canonical file. Choosing a document already open focuses its existing pane, including symlink/hard-link aliases on Linux. Both buffers use the existing autosave/history/conflict/recovery path and raw YAML frontmatter. Strict focus hides the secondary; leave with Ctrl-D before using F11. A secondary and an old read-only reference are retained but not drawn simultaneously. No file is copied merely to open another view.
+Only one authoritative editor may own a canonical file. Choosing a document already open focuses its existing pane, including symlink/hard-link aliases on Linux. Both buffers use the existing autosave/history/conflict/recovery path and raw YAML frontmatter. Strict focus hides the secondary; leave with Ctrl-D before using F11. A secondary and an old read-only reference are retained but not drawn simultaneously. No file is copied merely to open another view. To show a different desk view alongside Write, see *Side-by-side views*.
 
 ## Sticky-note pins
 
@@ -197,10 +197,13 @@ You can install offline.
 
 The W r O S tiles switch between Write, read, Outline and Study. Click a tile,
 or press Super+1 through Super+4. From the menus, Left from File reaches the
-tiles. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
+tiles. On the plain-text console, Super doesn't reach WrOS, so use Find anything
+(Ctrl-K) or the menu bar tiles instead. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away. After you unlock, keep typing where you left
-off.
+Lock saves and locks right away. On the graphical desk, WrOS drops stray keys
+typed while the lock screen is opening. After you unlock, keep typing where
+you left off. Once the desk is back, switching to the other side of a pair
+keeps the keys you typed there.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open

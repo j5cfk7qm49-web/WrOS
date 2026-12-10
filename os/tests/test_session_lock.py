@@ -174,13 +174,21 @@ class SessionLock(unittest.TestCase):
 
     def test_authenticated_unlock_requests_focus_before_releasing_waiters(self):
         command = b'[app_id="^wros[.]grimoire$"] focus'
-        request = struct.pack('<6sII', b'i3-ipc', len(command), 0) + command
-        for reply, message in (
-            (b'[{"success":true}]', 'restored writing focus after unlock'),
-            (b'[{"success":false}]', 'could not restore writing focus after unlock:'),
-            (None, 'could not restore writing focus after unlock:'),
+        get_tree = struct.pack('<6sII', b'i3-ipc', 0, 4)
+        focus_request = struct.pack('<6sII', b'i3-ipc', len(command), 0) + command
+        outside_pair = b'{"nodes":[{"focused":true},{"app_id":"wros.grimoire.companion","focused":false}]}'
+        companion = b'{"nodes":[{"app_id":"wros.grimoire.companion","focused":true,"fullscreen_mode":1}]}'
+        success = b'[{"success":true}]'
+        restored = 'restored writing focus after unlock'
+        failed = 'could not restore writing focus after unlock:'
+        for tree, reply, message in (
+            (outside_pair, success, restored),
+            (outside_pair, b'[{"success":false}]', failed),
+            (outside_pair, None, failed),
+            (b'invalid JSON', success, restored),
+            (companion, None, 'kept companion focus after unlock'),
         ):
-            with self.subTest(reply=reply), \
+            with self.subTest(tree=tree, reply=reply), \
                     mock.patch.object(lock.ctypes, 'CDLL') as native, \
                     mock.patch.object(lock, 'peer', return_value=(200, os.geteuid())), \
                     mock.patch.object(lock, 'run_attempt', return_value=b'U'), \
@@ -193,14 +201,18 @@ class SessionLock(unittest.TestCase):
                 ipc, sway = socket.socketpair()
                 with first, display, ipc, sway:
                     sway.settimeout(1)
+                    sway.sendall(struct.pack('<6sII', b'i3-ipc', len(tree), 4) + tree)
                     if reply is None:
                         sway.shutdown(socket.SHUT_WR)
                     else:
                         sway.sendall(struct.pack('<6sII', b'i3-ipc', len(reply), 0) + reply)
 
                     def finish_unlock(_waiters):
+                        request = get_tree if tree == companion else get_tree + focus_request
                         with sway.makefile('rb') as stream:
                             self.assertEqual(stream.read(len(request)), request)
+                            sway.setblocking(False)
+                            self.assertIsNone(stream.read(1))
 
                     with mock.patch.object(lock.Waiters, 'finish_unlock', autospec=True,
                                            side_effect=finish_unlock) as finish:

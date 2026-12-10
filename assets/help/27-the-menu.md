@@ -17,6 +17,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 
 ## File
 
+- **Add an EPUB…** opens the laptop, USB and Google Drive picker while in read. See *Read an EPUB*.
 - **Settle conflicts…**: only there when a sync service has left two copies of a scene that disagree. See *Sync & conflicts*.
 - **New project…** and **Open another project…**: see *Your projects*. On the shelf, *Import a project…* brings in a project from Google Drive, a USB stick or this laptop. Choose *A draft (Word, Markdown, text)* there for a draft file, or *Open a copy…* on the shelf for a project ZIP.
 - **MLA 9 paper details…**: set up the details for an MLA paper before export.
@@ -36,8 +37,12 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 
 ## View
 
+- **Pair with Write**, **Pair with read**, **Pair with Outline** and **Pair with Study** choose the companion. **Focus other view**, **Swap sides** and **Close side-by-side** manage the pair.
+- **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** arrange it.
+- **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** apply in the matching orientation. **Toggle focus mode** gives the active view the screen or restores the pair. See *Side-by-side views*.
 - The W r O S tiles switch views: **Write** (`Super+1`) returns to the manuscript, **read** (`Super+2`) shows works and editions, **Outline** (`Super+3`) opens your personal outline, and **Study** (`Super+4`) opens cards. You can also use **Find anything**.
 - In read, press `F` to edit the active filter. An empty filter shows all works. Use `Page Up` and `Page Down` when the list spans several pages.
+- **Quote into draft…** (`q`): while reading an EPUB with text selected, preview the quote and citation before inserting into Write. See *Read an EPUB*.
 - **Study** opens cards made in Outline notes. Press Enter to reveal an answer, then choose a grade from 0 to 5. Press F for a tag or saved search. The S tile takes its theme colour when cards are due, and the upper bottom bar shows how many are left today. When updating from rc35, Study keeps your review history and uses it to work out new due dates.
 - Outline opens to **Today**. Press `N` to add a note, `Enter` to edit or save, and `Esc` to cancel an edit. Use `↑` and `↓` to choose a note, `→` to open its children, and `←` to go back. `P` shows named pages, where `N` adds a page. `T` returns to Today.
 - **Outline beside Write** opens the notes tagged for this project. A note created in that list receives the project tag. Press `Esc` outside an edit to return to the manuscript, or select the W tile. You can also click either pane.

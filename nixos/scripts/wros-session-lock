@@ -104,20 +104,48 @@ def terminate_compositor(ipc, pidfd):
             pass
 
 
+def ipc_request(ipc, reply, kind, request, limit):
+    ipc.sendall(struct.pack('<6sII', b'i3-ipc', len(request), kind) + request)
+    magic, length, reply_kind = struct.unpack('<6sII', reply.read(14))
+    if magic != b'i3-ipc' or reply_kind != kind or length > limit:
+        raise ValueError('unexpected IPC reply header')
+    payload = reply.read(length)
+    if len(payload) != length:
+        raise ValueError('short IPC reply')
+    return json.loads(payload)
+
+
+def companion_has_focus(tree):
+    nodes = [tree]
+    while nodes:
+        node = nodes.pop()
+        if not isinstance(node, dict):
+            continue
+        if node.get('app_id') == 'wros.grimoire.companion' and node.get('focused') is True:
+            return True
+        for key in ('nodes', 'floating_nodes'):
+            children = node.get(key)
+            if isinstance(children, list):
+                nodes.extend(children)
+    return False
+
+
 def restore_writing_focus(ipc):
     """Focus Grimoire over the already verified writer's IPC connection."""
     command = b'[app_id="^wros[.]grimoire$"] focus'
     try:
         ipc.settimeout(0.3)
-        ipc.sendall(struct.pack('<6sII', b'i3-ipc', len(command), 0) + command)
         with ipc.makefile('rb') as reply:
-            magic, length, kind = struct.unpack('<6sII', reply.read(14))
-            if magic != b'i3-ipc' or kind != 0 or length > 4096:
-                raise ValueError('unexpected IPC reply header')
-            payload = reply.read(length)
-            if len(payload) != length:
-                raise ValueError('short IPC reply')
-            results = json.loads(payload)
+            try:
+                tree = ipc_request(ipc, reply, 4, b'', 2 * 1024 * 1024)  # GET_TREE
+            except (OSError, ValueError, struct.error, RecursionError) as err:
+                _log(f'could not check paired focus after unlock: {err}')
+            else:
+                # Focusing the primary would take a fullscreen companion out of fullscreen.
+                if companion_has_focus(tree):
+                    _log('kept companion focus after unlock')
+                    return
+            results = ipc_request(ipc, reply, 0, command, 4096)
         if not isinstance(results, list) or not any(
             isinstance(result, dict) and result.get('success') is True for result in results
         ):

@@ -733,6 +733,7 @@ impl WaylandPresenter {
             slot.ring.release(buf_index);
             return Err(io::Error::other("SHM blit failed"));
         }
+        crate::image::composite(&slot.images, pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
 
@@ -750,12 +751,28 @@ impl WaylandPresenter {
 
     /// Dispatch pending Wayland events, optionally waiting up to `timeout` for readable input.
     pub fn poll_events(&mut self, timeout: Duration) -> io::Result<Vec<WindowEvent>> {
+        self.poll_window_events(timeout, false)
+    }
+
+    /// Also accept a readable batch that only acknowledges destroyed objects.
+    pub fn poll_events_allow_empty_read(
+        &mut self,
+        timeout: Duration,
+    ) -> io::Result<Vec<WindowEvent>> {
+        self.poll_window_events(timeout, true)
+    }
+
+    fn poll_window_events(
+        &mut self,
+        timeout: Duration,
+        allow_empty_read: bool,
+    ) -> io::Result<Vec<WindowEvent>> {
         poll_queue(
             &self.connection,
             &mut self.queue,
             &mut self.state,
             timeout,
-            false,
+            allow_empty_read,
         )?;
         self.present_pending()?;
         Ok(self.state.table.drain_events())
@@ -1223,7 +1240,68 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{io::Write, os::unix::net::UnixStream};
     use wayland_client::{DispatchError, backend::WaylandError};
+
+    #[test]
+    fn closing_the_companion_tolerates_a_delete_only_read() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (client, mut wire) = UnixStream::pair()?;
+        let connection = Connection::from_socket(client)?;
+        let queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let state = ClientState {
+            compositor: Some(registry.bind(1, 5, &qh, ())),
+            wm_base: Some(registry.bind(2, 5, &qh, ())),
+            ..ClientState::default()
+        };
+        let mut presenter = WaylandPresenter {
+            connection,
+            queue,
+            state,
+            primary_window: None,
+        };
+        let primary = presenter.open_window(
+            WindowConfig::new("wros.grimoire", "Grimoire"),
+            DEFAULT_PIXELS,
+        )?;
+        let companion = presenter.open_window(
+            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            DEFAULT_PIXELS,
+        )?;
+        let live = &presenter.state.live[&companion];
+        let deleted = [
+            live.xdg_toplevel.id(),
+            live.xdg_surface.id(),
+            live.surface.id(),
+        ];
+        presenter.close_window(companion);
+        for id in deleted {
+            // wl_display.delete_id (object 1, opcode 1, 12 bytes), and nothing else.
+            for word in [1u32, (12 << 16) | 1, id.protocol_id()] {
+                wire.write_all(&word.to_ne_bytes())?;
+            }
+        }
+
+        assert!(
+            presenter
+                .poll_events_allow_empty_read(Duration::ZERO)?
+                .is_empty()
+        );
+        assert_eq!(presenter.primary_window(), Some(primary));
+        assert!(presenter.window(companion).is_none());
+
+        drop(wire);
+        assert_eq!(
+            presenter
+                .poll_events_allow_empty_read(Duration::ZERO)
+                .err()
+                .map(|error| error.kind()),
+            Some(io::ErrorKind::BrokenPipe)
+        );
+        Ok(())
+    }
 
     #[test]
     fn disconnect_io_errors_map_to_broken_pipe() {

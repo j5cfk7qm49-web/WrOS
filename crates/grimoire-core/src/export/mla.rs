@@ -170,21 +170,26 @@ pub(super) fn validate(p: &Project, b: &Book) -> Result<()> {
 
 fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
     let mut paragraphs = Vec::new();
-    let public: Vec<_> = b
+    let prepared: Vec<_> = b
         .source_indices
         .iter()
-        .map(|&i| notes::strip_notes(&p.nodes[i].body))
+        .map(|&i| citations::PreparedCitations::from_raw(&p.nodes[i].body))
         .collect();
     let mark = (1..)
         .map(|n| MARK.repeat(n))
-        .find(|mark| public.iter().all(|scene| !scene.contains(mark)))
+        .find(|mark| {
+            prepared
+                .iter()
+                .all(|scene| !scene.public_text.contains(mark))
+        })
         .context("Could not reserve citation positions")?;
     let mut ordered = Vec::new();
-    for (&id, text) in b.source_indices.iter().zip(&public) {
+    for (&id, scene_prepared) in b.source_indices.iter().zip(&prepared) {
+        let text = scene_prepared.public_text.as_str();
         let mut saved = Vec::new();
         let mut masked = String::new();
         let mut start = 0;
-        for cite in citations::markers(text) {
+        for cite in scene_prepared.markers() {
             let items = cite.items.map_err(|e| anyhow::anyhow!("{e}"))?;
             masked.push_str(&text[start..cite.range.start]);
             write!(masked, "{mark}{}{mark}", saved.len())?;
@@ -642,7 +647,11 @@ mod tests {
         .unwrap();
         fs::write(root.join("sources.json"), r#"[{"id":"baron","type":"article-journal","title":"Redefining Reading: The Impact of Digital Communication Media","author":[{"family":"Baron","given":"Naomi S."}],"container-title":"PMLA","volume":"128","issue":"1","issued":{"date-parts":[[2013,1]]},"page":"193-200"}]"#).unwrap();
         let source = root.join("manuscript/01-Introduction.md");
-        let original = "Some *written* prose [@baron, p. 194].[^fn]\n\n%% [@private] %%\n\n[^fn]: A public note [-@baron, p. 194].\n";
+        let original = concat!(
+            "Some *written* prose [@baron, p. 194].[^fn]\n\n",
+            "“The number was 100&#37;&#37;” [@baron]%%wros-locator v1 ch. 3%%.\n\n",
+            "%% [@private] %%\n\n[^fn]: A public note [-@baron, p. 194].\n",
+        );
         fs::write(&source, original).unwrap();
         let project = Project::load(root).unwrap();
         let opts = ExportOptions {
@@ -672,6 +681,16 @@ mod tests {
             text
         };
         let doc = read("word/document.xml");
+        let parsed = roxmltree::Document::parse(&doc).unwrap();
+        let body: String = parsed
+            .descendants()
+            .filter(|node| node.has_tag_name("t"))
+            .filter_map(|node| node.text())
+            .collect();
+        assert!(
+            body.contains("“The number was 100%%” (Baron, ch. 3)."),
+            "{body}"
+        );
         assert!(doc.contains("Works Cited") && doc.contains("w:pageBreakBefore"));
         assert!(doc.contains("w:footnoteReference") && doc.contains("PMLA"));
         assert!(!doc.contains("Introduction") && !doc.contains("[@baron"));

@@ -50,6 +50,26 @@ A note can have `aliases` too. WrOS only changes the one line it means to, so Ob
 
 Before rc22, this file was `novel.toml`. WrOS still reads that name and renames the file to `project.toml` when it opens the project.
 
+## Commonplace EPUBs
+
+EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
+in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
+name for the same bytes in `files/` so Commonplace's encrypted backup and
+Go back to rc35 can still use the attachment. Readable filenames can be
+restored from those verified bytes. If that second name holds damaged bytes,
+choosing the original EPUB again repairs it, and the damaged copy is kept in
+`.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
+If both names are missing, choosing the original restores them when they
+are free. If the two names point to separate copies, move the readable
+copy aside and try the repair again.
+
+Reading places and bookmarks live separately in `~/.local/share/grimoire/reader/`
+by default. They stay on this laptop through a filename correction. Restoring
+the Commonplace backup brings back the book and its edition.
+
+Side-by-side arrangements also stay on this laptop. WrOS saves them per
+project under `~/.local/share/grimoire/desk-pairs/` by default.
+
 ## Your settings
 
 Kept in `~/.config/grimoire/`: `settings.toml`, `theme.toml`, `music.toml`, and `dictionary.txt`, your spelling list for all projects.
