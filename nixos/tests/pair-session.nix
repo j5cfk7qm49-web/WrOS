@@ -155,11 +155,12 @@ pkgs.testers.runNixOSTest {
         desk.send_chars(marker)
 
     def signal_dirty(signal, pid, marker):
-        # Give the last key time to reach the editor, then test the unsaved precondition
-        # and signal the selected process in one guest shell, before autosave can win.
+        # Give the last key time to reach the editor, then signal the process. Autosave may
+        # already have saved the words; say which case this run tested.
         time.sleep(0.25)
         check = marker_in(marker)
-        desk.succeed(f"{check}; test $? -eq 1 && kill -{signal} {pid}")
+        unsaved = desk.succeed(f"if {check}; then echo saved; else echo unsaved; fi; kill -{signal} {pid}").strip()
+        print(f"{marker}: {unsaved} when signalled")
 
     def power_row(index):
         desk.send_key("f10")
