@@ -93,8 +93,11 @@ pkgs.testers.runNixOSTest {
     def wait_ocr(pattern, timeout=60):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            text = reader.get_screen_text()
-            if re.search(pattern, text, re.I):
+            # Tesseract can read nothing from one rendering of the dark blue panes,
+            # so look through the driver's differently processed readings too.
+            texts = reader.get_screen_text_variants()
+            text = "\n---\n".join(texts)
+            if any(re.search(pattern, variant, re.I) for variant in texts):
                 return
             time.sleep(0.3)
         reader.screenshot("epub-ocr-fail")
