@@ -200,6 +200,7 @@ class Launcher:
         return env
 
     def console(self, notice=None):
+        self.console_warmth()
         env = self.base_environment()
         env.setdefault('TERM', 'linux')
         env['WROS_SESSION'] = 'console'
@@ -238,8 +239,10 @@ class Launcher:
         except OSError:
             return self.entered_graphical
         finally:
+            # Sway released DRM. The console's Warm screen is applied only if a console
+            # session follows (console()); sign-in runs under sway and must start from
+            # standard colours, not the console's table.
             self.entered_graphical |= ready.exists() and not ready.is_symlink()
-            self.display_handoff('finish-compositor')
         return self.entered_graphical
 
     def _run_bounded_compositor(self, command, env, ready):
@@ -279,6 +282,10 @@ class Launcher:
             return True
         return False
 
+    def console_warmth(self):
+        """Apply the console's saved Warm screen for a session that draws without sway."""
+        return self.display_handoff('finish-compositor')
+
     def display_handoff(self, verb):
         if self.exists(DISPLAY):
             try:
@@ -303,6 +310,7 @@ class Launcher:
     def start(self):
         kind, notice = self.choice()
         if kind == 'drm-native':
+            self.console_warmth()
             env = self.base_environment()
             env.update({'TERM': 'linux', 'WROS_SESSION': 'drm'})
             if notice:

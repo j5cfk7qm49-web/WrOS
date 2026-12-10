@@ -60,7 +60,7 @@ fn unsupported_missing_and_oversized_protocols_never_set_a_curve() {
 fn explicit_reset_sets_identity_on_each_output_before_releasing_it() {
     let server = Server::start("positive");
     let mut screen = connect(&server).unwrap();
-    screen.identity().unwrap();
+    assert_eq!(screen.identity().unwrap(), 2, "outputs reset");
     assert!(
         server
             .log()

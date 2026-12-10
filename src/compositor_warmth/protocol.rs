@@ -41,7 +41,8 @@ pub(super) struct Protocol {
     serial: u64,
 }
 
-pub(crate) fn reset_gamma() -> Result<()> {
+/// Sends the standard colour curve to every output and returns how many it reached.
+pub(crate) fn reset_gamma() -> Result<usize> {
     Protocol::connect()?.identity()
 }
 
@@ -136,11 +137,12 @@ impl Protocol {
         }
     }
 
-    pub(super) fn identity(&mut self) -> Result<()> {
+    pub(super) fn identity(&mut self) -> Result<usize> {
         self.write_gamma(Warmth {
             enabled: false,
             ..Warmth::default()
         })?;
+        let outputs = self.state.outputs.len();
         // Sway schedules the KMS commit for an output frame. Keep the
         // control alive briefly so disconnect cannot cancel the queued LUT.
         let deadline = Instant::now() + Duration::from_millis(150);
@@ -148,7 +150,8 @@ impl Protocol {
             self.wait(-1, Some(deadline))?;
         }
         self.clear();
-        self.sync()
+        self.sync()?;
+        Ok(outputs)
     }
 
     /// Poll the protocol and the actor's wake pipe. With no preview there is no

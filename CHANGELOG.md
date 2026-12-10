@@ -96,6 +96,15 @@
   WrOS can make room for a password box on another display.
 - WrOS fixes a display problem that could leave a monitor dark when it was
   turned back on.
+- Camera brightness starts working at once. WrOS gives wluma a starting
+  brightness for a dark, dim, normal and bright room, and your own
+  adjustments replace them. A fall to a dim level no longer jumps the screen
+  to full brightness.
+- The sign-in screen no longer turns blue at first. The console's Warm screen
+  colour table was still applied at every start-up and after each writing
+  session, before sign-in. It now applies only when you write on the text
+  console. The sign-in screen also notes in the journal when it resets the
+  colours (`wros-reset-gamma`).
 
 **Please check on your laptop**
 
@@ -124,6 +133,16 @@
 - Record lock and unlock timings and memory against the HP Stream budgets.
   Try **Go back** to rc35 and check manual lock, idle lock and guarded sleep,
   and that your EPUB attachments still list.
+- Turn on automatic brightness with the webcam. Cover the camera, then
+  uncover it in a bright room. Check that the brightness follows within a
+  few seconds, then dim it by hand once and check that WrOS keeps your level
+  for that light. `~/.local/share/wluma/eDP-1-proxy.yaml` lists dark, dim,
+  normal and bright, and `journalctl -b | grep wluma` shows each level it learns.
+- Restart the laptop and watch the sign-in screen: it should show its normal
+  colours from the first moment, and again after you sign out. If it is still
+  blue at first, send `journalctl -b -u wros-display` and
+  `journalctl -b | grep wros-reset-gamma`.
+
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 

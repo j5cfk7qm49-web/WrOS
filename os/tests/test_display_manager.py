@@ -64,6 +64,7 @@ class WaylandDisplayTests(unittest.TestCase):
             backlight=lambda: ('eDP-1', self.device), proxy=self.proxy,
             reset_gamma=lambda: self.events.append(('identity',)),
             sample=lambda output: self.luma, camera=lambda: self.video,
+            wluma_data=self.root / 'data',
             table=self.table, wall_clock=lambda: datetime(2026, 1, 1, 23, tzinfo=timezone.utc),
         )
 
@@ -205,18 +206,19 @@ class WaylandDisplayTests(unittest.TestCase):
         self.display.automatic(enabled=True, webcam=True)
         brightness = self.device / 'brightness'
         proposed = self.proxy / 'brightness'
-        proposed.write_text('60\n')
+        offset = 1000  # The stand-in's numbers are the real ones plus 10 to the digits in the maximum.
+        proposed.write_text(f'{offset + 60}\n')
         self.display.tick()
         self.assertEqual(int(brightness.read_text()), 60)
         brightness.write_text('70\n')  # Another brightnessctl client or a physical key.
-        proposed.write_text('35\n')
+        proposed.write_text(f'{offset + 35}\n')
         self.display.tick()
         self.assertEqual(int(brightness.read_text()), 70)
-        self.assertEqual(int(proposed.read_text()), 70)
+        self.assertEqual(int(proposed.read_text()), offset + 70)
         self.display.manual('55%')
-        self.assertEqual(int(proposed.read_text()), 55)
+        self.assertEqual(int(proposed.read_text()), offset + 55)
         self.assertIn('wluma', self.active)
-        proposed.write_text('1\n')
+        proposed.write_text(f'{offset + 1}\n')
         self.display.tick()
         self.assertEqual(int(brightness.read_text()), 5)
 
@@ -232,8 +234,57 @@ class WaylandDisplayTests(unittest.TestCase):
         self.assertEqual(int((self.device / 'brightness').read_text()), 65)
         self.display.tick(resumed=True)
         self.assertIn('wluma', self.active)
-        self.assertEqual(int((self.proxy / 'brightness').read_text()), 65)
+        self.assertEqual(int((self.proxy / 'brightness').read_text()), 1065)
         self.assertNotIn('Webcam unavailable', self.display.status()['message'])
+
+    def wluma_writes(self, value):
+        # wluma opens the brightness file once for reading and writing, writes the number over
+        # the first characters and seeks back. It never truncates (it expects a kernel file).
+        with (self.proxy / 'brightness').open('r+') as stand_in:
+            stand_in.write(str(value))
+
+    def test_a_shorter_number_from_wluma_cannot_leave_digits_behind_and_jump_to_full_brightness(self):
+        (self.device / 'brightness').write_text('14400\n')
+        (self.device / 'max_brightness').write_text('96000\n')
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.display.automatic(enabled=True, webcam=True)
+        offset = int((self.proxy / 'max_brightness').read_text()) - 96000
+        real = self.device / 'brightness'
+        # wluma fades the backlight down to a dark room's level, passing through four digits.
+        for level in (13200, 10200, 9800, 9000, 7400, 4800):
+            self.wluma_writes(offset + level)
+            self.display.tick()
+            self.assertEqual(int(real.read_text()), level, f'after wluma wrote {level}')
+
+    def test_a_first_camera_start_gives_every_room_light_a_starting_brightness(self):
+        (self.device / 'max_brightness').write_text('96000\n')
+        (self.device / 'brightness').write_text('14400\n')
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.display.automatic(enabled=True, webcam=True)
+        offset = int((self.proxy / 'max_brightness').read_text()) - 96000
+        data = (self.root / 'data' / 'eDP-1-proxy.yaml').read_text()
+        self.assertIn('output_name: eDP-1-proxy\n', data)
+        levels = {}
+        for entry in data.split('- lux: ')[1:]:
+            lux, luma, brightness = entry.replace('  luma: ', '').replace('  brightness: ', '').split()
+            self.assertEqual(luma, '0')
+            levels[lux] = int(brightness) - offset
+        self.assertEqual(list(levels), ['dark', 'dim', 'normal', 'bright'])
+        self.assertEqual(sorted(levels.values()), list(levels.values()))
+        self.assertGreaterEqual(min(levels.values()), 96000 // 20)
+        self.assertLessEqual(max(levels.values()), 96000)
+        config = self.events[-1][2]
+        self.assertIn('name = "eDP-1-proxy"', config)
+        self.assertIn(f'min_brightness = {offset + 1}', config)
+
+    def test_what_wluma_has_learned_is_never_replaced_by_the_starting_brightness(self):
+        folder = self.root / 'data'
+        folder.mkdir()
+        learned = 'output_name: eDP-1-proxy\nentries: []\n'
+        (folder / 'eDP-1-proxy.yaml').write_text(learned)
+        self.display.tick(outputs=(('eDP-1', True),))
+        self.display.automatic(enabled=True, webcam=True)
+        self.assertEqual((folder / 'eDP-1-proxy.yaml').read_text(), learned)
 
     def test_small_rgb_sample_reads_only_pixel_luminance(self):
         self.assertEqual(self.night.frame_luma(b'P6\n1 1\n255\n\xff\xff\xff'), 1.0)
