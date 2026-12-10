@@ -455,16 +455,9 @@ impl Desk {
                     }
                     return None;
                 }
-                WindowEvent::FocusGained { .. }
-                | WindowEvent::PointerButton { pressed: true, .. }
-                | WindowEvent::Key { pressed: true, .. } => {
-                    if self.flight.is_some() && matches!(event, WindowEvent::FocusGained { .. }) {
+                _ => {
+                    if !activate_view_from_input(app, view, &event) {
                         return None;
-                    }
-                    app.activate_paired_view(view);
-                    if let Some(pair) = &mut app.pair.saved {
-                        pair.focus = view;
-                        app.pair.pending = true;
                     }
                     if matches!(event, WindowEvent::PointerButton { .. }) {
                         let target = if is_primary {
@@ -480,7 +473,6 @@ impl Desk {
                         }
                     }
                 }
-                _ => return None,
             }
         }
         wros_wayland::to_crossterm_event(&event)
@@ -571,6 +563,23 @@ impl Desk {
     }
 }
 
+fn activate_view_from_input(app: &mut App, view: DeskView, event: &WindowEvent) -> bool {
+    // A keyboard enter queued during mapping can arrive after IPC has already
+    // focused the requested tile. Only writer input should change the saved focus.
+    if !matches!(
+        event,
+        WindowEvent::PointerButton { pressed: true, .. } | WindowEvent::Key { pressed: true, .. }
+    ) {
+        return false;
+    }
+    app.activate_paired_view(view);
+    if let Some(pair) = &mut app.pair.saved {
+        pair.focus = view;
+        app.pair.pending = true;
+    }
+    true
+}
+
 fn draw_view(
     terminal: &mut Terminal,
     app: &mut App,
@@ -598,4 +607,101 @@ fn draw_view(
         app.caret = caret;
     }
     result.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Setup;
+    use crate::display::sway::tests::{FakeTree, run_arrange};
+    use grimoire_core::project::Project;
+    use wros_wayland::{CellPos, WindowId, surface::SurfaceTable};
+
+    fn paired_app() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with(
+            Project::load(dir.path()).unwrap(),
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.pair.available = true;
+        app.pair
+            .command(pair::Command::PairWith(DeskView::Read), DeskView::Write);
+        (dir, app)
+    }
+
+    fn companion_window() -> WindowId {
+        SurfaceTable::new()
+            .open_window(
+                WindowConfig::new(sway::COMPANION, "Grimoire"),
+                PixelSize {
+                    width: 640,
+                    height: 400,
+                },
+            )
+            .unwrap()
+    }
+
+    fn confirm_pair(app: &mut App, tree: FakeTree) -> (Vec<String>, FakeTree) {
+        assert!(app.pair.pending);
+        let pair = app.pair.saved.clone().unwrap();
+        let (result, commands, tree) = run_arrange(tree, Arrange::Pair(pair.clone(), None));
+        assert_eq!(result.unwrap().unwrap().focus, pair.focus_slot());
+        app.activate_paired_view(pair.focus);
+        // Simulate the in-memory confirmation without writing to the data directory.
+        app.pair.pending = false;
+        (commands, tree)
+    }
+
+    #[test]
+    fn late_companion_focus_notification_leaves_the_requested_view_focused() {
+        for (orientation, ratio) in [(Orientation::Horizontal, 500), (Orientation::Vertical, 600)] {
+            let (_dir, mut app) = paired_app();
+            let pair = app.pair.saved.as_mut().unwrap();
+            pair.orientation = orientation;
+            pair.ratio = ratio;
+            let mut tree = FakeTree::new(1280, 800);
+            // Mapping gave the companion focus. Deliver that notification only
+            // after IPC has focused the primary and the desk has confirmed it.
+            assert!(tree.apply("[con_id=202] focus"));
+            let event = WindowEvent::FocusGained {
+                window: companion_window(),
+            };
+            let (_, tree) = confirm_pair(&mut app, tree);
+
+            assert!(!activate_view_from_input(&mut app, DeskView::Read, &event));
+            assert!(!app.pair.pending);
+            assert_eq!(app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
+            assert_eq!(app.desk_view, DeskView::Write);
+            assert_eq!(tree.focused_id(), Some(101));
+        }
+    }
+
+    #[test]
+    fn clicking_the_companion_after_confirmation_keeps_it_focused() {
+        let (_dir, mut app) = paired_app();
+        let (_, mut tree) = confirm_pair(&mut app, FakeTree::new(1280, 800));
+        assert!(tree.apply("[con_id=202] focus"));
+        let window = companion_window();
+        let enter = WindowEvent::FocusGained { window };
+        assert!(!activate_view_from_input(&mut app, DeskView::Read, &enter));
+        let click = WindowEvent::PointerButton {
+            window,
+            cell: CellPos { column: 1, row: 1 },
+            button: PointerButton::Left,
+            pressed: true,
+        };
+        assert!(activate_view_from_input(&mut app, DeskView::Read, &click));
+        let (commands, tree) = confirm_pair(&mut app, tree);
+        assert_eq!(commands, ["[con_id=202] focus"]);
+        assert_eq!(tree.focused_id(), Some(202));
+        assert_eq!(app.pair.saved.as_ref().unwrap().focus, DeskView::Read);
+        assert_eq!(app.desk_view, DeskView::Read);
+        assert!(!app.pair.pending);
+    }
 }

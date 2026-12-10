@@ -2,8 +2,9 @@
 
 On the graphical desk, open **View** or **Find anything**. Choose **Pair with
 Write**, **Pair with read**, **Pair with Outline**, or **Pair with Study**.
-The current view and the chosen view start at equal widths. To replace one
-of them, focus the view you want to keep and choose another companion.
+The current view and the chosen view start at equal widths. The current
+view keeps keyboard focus. To replace one of them, focus the view you
+want to keep and choose another companion.
 
 Click a view or press Ctrl-Alt-Tab for **Focus other view**. The W r O S
 tiles and Super+1 through Super+4 also open or focus their views. Opening
@@ -22,9 +23,10 @@ Press Esc during a drag to put the divider back where it was.
 - Ctrl-Alt-Left and Ctrl-Alt-Right **Move divider left** or **Move divider right**.
 - Ctrl-Alt-Up and Ctrl-Alt-Down **Move divider up** or **Move divider down**.
 
-Each project remembers its arrangement on this laptop. If there is room
-for only one view, switch views to continue. The arrangement is available
-again when the screen can fit both tiles.
+Each project remembers its arrangement on this laptop. When you return
+to a project, its pair opens with the last focused view ready for the
+keyboard. If there is room for only one view, switch views to continue.
+The arrangement is available again when the screen can fit both tiles.
 
 ## Give one view the screen
 

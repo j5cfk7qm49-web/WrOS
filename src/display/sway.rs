@@ -330,7 +330,7 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct FakeTree {
+    pub(in crate::display) struct FakeTree {
         layout: String,
         parent_rect: Rect,
         nodes: Vec<FakeNode>,
@@ -375,7 +375,7 @@ mod tests {
     }
 
     impl FakeTree {
-        fn new(width: u32, height: u32) -> Self {
+        pub(in crate::display) fn new(width: u32, height: u32) -> Self {
             let pid = std::process::id();
             let first_w = width / 2;
             Self {
@@ -457,7 +457,14 @@ mod tests {
             }
         }
 
-        fn apply(&mut self, cmd: &str) -> bool {
+        pub(in crate::display) fn focused_id(&self) -> Option<u64> {
+            self.nodes
+                .iter()
+                .find(|node| node.focused)
+                .map(|node| node.id)
+        }
+
+        pub(in crate::display) fn apply(&mut self, cmd: &str) -> bool {
             if self.fail_commands {
                 return false;
             }
@@ -618,7 +625,7 @@ mod tests {
         }
     }
 
-    fn run_arrange(
+    pub(in crate::display) fn run_arrange(
         mut tree: FakeTree,
         request: Arrange,
     ) -> (io::Result<Option<Tiles>>, Vec<String>, FakeTree) {
