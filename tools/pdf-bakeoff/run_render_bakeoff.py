@@ -23,6 +23,13 @@ DEFAULT_FIXTURES = [
     "06-rotated-90",
 ]
 
+COMPARE_FIXTURES = (
+    "01-latex-single",
+    "04-zh-hans-cid",
+    "05-zh-hant-vertical",
+    "06-rotated-90",
+)
+
 
 def prepare_private_out_dir(out_arg: Path | None, prefix: str) -> Path:
     """Return a private 0700 output directory owned by the current user."""
@@ -183,6 +190,10 @@ def evaluate_quality(
 ) -> dict:
     quality = {}
     for fixture in fixtures:
+        comp_png = comp_dir / f"compare-{fixture}.png"
+        if fixture in COMPARE_FIXTURES:
+            comp_png.unlink(missing_ok=True)
+
         key = f"{fixture}@1366"
         ref_info = render_results[key]["pdftoppm_gray"]
         if not render_ok(ref_info):
@@ -218,14 +229,8 @@ def evaluate_quality(
                 "pct_diff_gt_32": round(gt32, 4),
             }
 
-        if (
-            fixture in ("01-latex-single", "04-zh-hans-cid", "05-zh-hant-vertical", "06-rotated-90")
-            and "pdfium" in loaded
-            and "hayro" in loaded
-        ):
-            make_comparison_png(
-                ref, loaded["pdfium"], loaded["hayro"], comp_dir / f"compare-{fixture}.png"
-            )
+        if fixture in COMPARE_FIXTURES and "pdfium" in loaded and "hayro" in loaded:
+            make_comparison_png(ref, loaded["pdfium"], loaded["hayro"], comp_png)
     return quality
 
 

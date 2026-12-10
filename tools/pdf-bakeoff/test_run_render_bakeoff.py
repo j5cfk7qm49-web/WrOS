@@ -102,6 +102,12 @@ class FailedRenderReportTest(unittest.TestCase):
             fake_bin = write_exec(tmp / "fake-pdf-bakeoff", FAKE_BIN)
             fake_pdftoppm = write_exec(tmp / "fake-pdftoppm", FAKE_PDFTOPPM)
             out_dir = tmp / "out"
+            out_dir.mkdir(mode=0o700)
+            os.chmod(out_dir, 0o700)
+            comp_dir = out_dir / "comparisons"
+            comp_dir.mkdir()
+            stale_png = comp_dir / "compare-01-latex-single.png"
+            stale_png.write_bytes(b"stale comparison png")
 
             proc = subprocess.run(
                 [
@@ -147,6 +153,30 @@ class FailedRenderReportTest(unittest.TestCase):
                 ["01-broken-xref", "01-deleted-contents", "01-truncated-half"],
             )
             self.assertIn("=== SECTION 3: ROBUSTNESS", proc.stdout)
+
+    def test_failed_reference_render_removes_stale_comparison_png(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import run_render_bakeoff
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            comp_dir = tmp / "comparisons"
+            comp_dir.mkdir()
+            stale_png = comp_dir / "compare-01-latex-single.png"
+            stale_png.write_bytes(b"stale comparison png")
+
+            render_results = {
+                "01-latex-single@1366": {
+                    "pdftoppm_gray": {"error": "reference render failed"},
+                    "pdfium_rgba": {"width": 4, "height": 4},
+                    "hayro_rgba": {"width": 4, "height": 4},
+                }
+            }
+            quality = run_render_bakeoff.evaluate_quality(
+                tmp, comp_dir, render_results, fixtures=["01-latex-single"]
+            )
+            self.assertIn("error", quality["01-latex-single"])
+            self.assertFalse(stale_png.exists())
 
 
 if __name__ == "__main__":
