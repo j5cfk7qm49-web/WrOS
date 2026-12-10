@@ -348,7 +348,7 @@ pkgs.testers.runNixOSTest {
         reader.wait_until_fails(picture_worker, timeout=15)
         reader.succeed("openvt -c 3 -s -f -- runuser -u writer -- env TERM=linux WROS_SESSION=console grimoire")
         reader.wait_until_tty_matches("3", "File  Edit  View", timeout=30)
-        reader.send_key("meta_l-2")
+        find_action("read")
         reader.wait_until_tty_matches("3", "Along the Estuary", timeout=30)
         reader.send_key("ret")
         reader.send_key("ret")
@@ -383,14 +383,15 @@ pkgs.testers.runNixOSTest {
         # 3. read -> Write -> read: draft text and reading place (section 2) both survive.
         reader.send_chars("]")
         reader.wait_until_tty_matches("3", "The full green plate", timeout=30)
-        reader.send_key("meta_l-1")
+        find_action("Write")
         reader.wait_until_tty_matches("3", "Paired draft remains editable", timeout=30)
+        find_action("Scene One")
         reader.send_chars(" Console draft survives.")
         reader.wait_until_succeeds(
             "grep -rF 'Console draft survives.' /home/writer/Documents/Grimoire/manuscript",
             timeout=30,
         )
-        reader.send_key("meta_l-2")
+        find_action("read")
         reader.wait_until_tty_matches("3", "The full green plate", timeout=30)
         reader.succeed("grep -rF 'Console draft survives.' /home/writer/Documents/Grimoire/manuscript")
         reader.fail(picture_worker)
