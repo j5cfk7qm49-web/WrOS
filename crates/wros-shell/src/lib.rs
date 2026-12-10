@@ -16,7 +16,6 @@ pub mod grimoire_theme;
 pub mod logo;
 pub mod look;
 pub mod paths;
-pub mod swaylock_theme;
 pub mod tile_colours;
 
 fn to_u16(n: usize) -> u16 {
