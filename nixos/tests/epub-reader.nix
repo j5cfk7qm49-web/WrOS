@@ -90,6 +90,18 @@ pkgs.testers.runNixOSTest {
                 time.sleep(0.25)
         raise AssertionError("the EPUB picture did not reach the sway surface")
 
+    wait_tty = reader.wait_until_tty_matches
+
+    def wait_tty_or_dump(tty, pattern, timeout=30):
+        try:
+            wait_tty(tty, pattern, timeout=timeout)
+        except Exception:
+            reader.screenshot(f"epub-tty{tty}-fail")
+            print(f"tty {tty} at failure:\n{reader.get_tty_text(tty)}")
+            raise
+
+    reader.wait_until_tty_matches = wait_tty_or_dump
+
     def wait_ocr(pattern, timeout=60):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
