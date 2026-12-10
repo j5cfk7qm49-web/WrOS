@@ -167,12 +167,14 @@ After a wrong password, wait briefly for the box to be ready and try again.
 
 If the form stops working, your page stays covered while WrOS brings it back.
 When it comes back, enter your password to return to the same page.
-After three failures, sign in again to reopen your saved work. A monitor you
-plug in while locked is covered too. A monitor that comes back on while locked
-shows the lock screen. If a display stays blank, use the password box on the
-laptop screen. When you choose Sleep, WrOS can retry a slow-starting lock
-before it asks the laptop to sleep. In the console session, a separate text
-screen asks for your password.
+If the service that watches the lock stops, WrOS returns you to sign-in with
+your page still covered. If the form fails three times, sign in again to
+reopen your saved work. A monitor you plug in while locked is covered too.
+A monitor that comes back on while locked shows the lock screen. If a display
+stays blank, use the password box on another display. When you choose Sleep,
+WrOS can retry a slow-starting lock before it asks the laptop to sleep. Start
+typing your password after the laptop wakes. In the console session, a separate
+text screen asks for your password.
 
 In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. If a system task

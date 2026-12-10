@@ -415,7 +415,7 @@ class WaylandSleepProof(unittest.TestCase):
 
     def active(self, session_lookup=lambda _: '5', session_info=None):
         return module.wayland_lock_active(
-            session_lookup=session_lookup, session_info=session_info or (lambda _: self.SESSION))
+            session_lookup=session_lookup, session_info=session_info or (lambda _, deadline: self.SESSION))
 
     def test_confirmed_live_locker_is_challenged_then_revalidated(self):
         self.assertTrue(self.active())
@@ -446,8 +446,8 @@ class WaylandSleepProof(unittest.TestCase):
 
     def test_no_challenge_on_other_session_inactive_vt_or_ambiguity(self):
         self.assertFalse(self.active(session_lookup=lambda pid: str(pid)))
-        self.assertFalse(self.active(session_info=lambda _: self.SESSION | {'Active': 'no'}))
-        self.assertFalse(self.active(session_info=lambda _: self.SESSION | {'TTY': 'tty2'}))
+        self.assertFalse(self.active(session_info=lambda *_: self.SESSION | {'Active': 'no'}))
+        self.assertFalse(self.active(session_info=lambda *_: self.SESSION | {'TTY': 'tty2'}))
         self.paths.return_value *= 2
         self.assertFalse(self.active())
         self.stream.sendall.assert_not_called()
@@ -473,6 +473,58 @@ class WaylandSleepProof(unittest.TestCase):
 
         self.stream.recv.side_effect = change_identity
         self.assertFalse(self.active())
+        self.stream.sendall.assert_called_once_with(self.NONCE)
+
+    def test_slow_validation_and_final_rechecks_share_the_nonce_deadline(self):
+        now = 0
+        self.preparing.side_effect = lambda deadline: deadline == 1.5
+
+        def session_info(_, deadline):
+            nonlocal now
+            self.assertEqual(deadline, 1.5)
+            now += 1.125 if now == 0 else 0.125
+            return self.SESSION
+
+        def reply(_):
+            nonlocal now
+            self.assertEqual(now, 1.125)
+            self.assertEqual(self.stream.settimeout.call_args.args, (0.375,))
+            now += 0.125
+            return self.NONCE
+
+        def send(_):
+            self.assertEqual(self.stream.settimeout.call_args.args, (0.375,))
+
+        self.stream.recv.side_effect = reply
+        self.stream.sendall.side_effect = send
+        with mock.patch.object(module.time, 'monotonic', side_effect=lambda: now):
+            self.assertTrue(self.active(session_info=session_info))
+        self.stream.sendall.assert_called_once_with(self.NONCE)
+
+    def test_candidate_scan_expiry_refuses_to_send_the_nonce(self):
+        now = 0
+
+        def paths(*_):
+            nonlocal now
+            yield Path('proof'), 201, 1000
+            now = 1.5
+
+        self.paths.side_effect = paths
+        with mock.patch.object(module.time, 'monotonic', side_effect=lambda: now):
+            self.assertFalse(self.active())
+        self.stream.sendall.assert_not_called()
+
+    def test_final_checks_finishing_after_the_deadline_refuse_the_proof(self):
+        now = 0
+
+        def preparing(_):
+            nonlocal now
+            now += 1
+            return True
+
+        self.preparing.side_effect = preparing
+        with mock.patch.object(module.time, 'monotonic', side_effect=lambda: now):
+            self.assertFalse(self.active())
         self.stream.sendall.assert_called_once_with(self.NONCE)
 
     def test_missing_console_proof_logs_a_wayland_refusal(self):

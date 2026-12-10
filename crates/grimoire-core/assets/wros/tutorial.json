@@ -312,7 +312,7 @@
     "title": "Locking and sleep",
     "help_topic": "wros",
     "event": "SessionUnlocked",
-    "instructions": "Open Settings › System › Battery and power and choose Lock writing session. WrOS saves first, then asks for your password. The graphical lock shows your keyboard layout and Caps Lock. Type your password and press Enter to finish this lesson. Lock and suspend also puts the laptop to sleep. Lesson 46 covers the lid choice."
+    "instructions": "Open Settings › System › Battery and power and choose Lock writing session. WrOS saves first, then asks for your password. The graphical lock shows your keyboard layout and Caps Lock. Type your password and press Enter to finish this lesson. Lock and suspend also puts the laptop to sleep. Type your password once the laptop wakes. Lesson 46 covers the lid choice."
   },
   {
     "id": 46,

@@ -90,6 +90,35 @@ class SessionLock(unittest.TestCase):
         self.assertEqual(sleep.recv(1), b'F')
         self.assertFalse(self.path.exists())
 
+    def test_readiness_in_same_receive_as_begin_unlock_is_not_acknowledged(self):
+        sleep = self.client(b'S')
+        result = []
+        owner = threading.Thread(target=lambda: result.append(
+            lock.run_attempt(self.pidfd, self.child, self.owner, self.waiters)), daemon=True)
+        owner.start()
+        self.locker.sendall(b'L')
+        self.assertEqual(self.locker.recv(1), b'R')
+        self.locker.sendall(b'RBU')
+        self.finish()
+        owner.join(timeout=2)
+        self.assertEqual(result, [b'U'])
+        self.waiters.finish_unlock()
+        self.assertEqual(sleep.recv(1), b'F')
+
+    def test_owner_watch_ends_session_on_eof_and_disarms_on_completion(self):
+        for completion in (b'', b'X'):
+            with self.subTest(completion=completion), \
+                    mock.patch.object(lock, 'terminate_compositor') as end:
+                read, write = os.pipe()
+                with os.fdopen(read, 'rb') as reader, os.fdopen(write, 'wb') as writer:
+                    writer.write(completion)
+                    writer.close()
+                    self.assertEqual(lock.watch_owner(reader.fileno(), self.owner, self.pidfd), 0)
+                if completion:
+                    end.assert_not_called()
+                else:
+                    end.assert_called_once_with(self.owner, self.pidfd)
+
     def test_pre_suspend_desk_deadline_allows_recovery_before_asking_logind(self):
         clock = mock.Mock()
         clock.side_effect = [0, lock.STARTUP + lock.RETRY]

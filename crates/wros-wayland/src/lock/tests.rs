@@ -101,6 +101,15 @@ impl Fixture {
         self.message(self.registry, 0, &data);
     }
 
+    fn add_output(&mut self, name: u32) -> (u32, u32) {
+        self.global(name, "wl_output", 3);
+        self.dispatch();
+        let _output = self.request();
+        let surface = self.request().arg(0);
+        let role = self.request().arg(0);
+        (surface, role)
+    }
+
     fn message(&mut self, object: u32, opcode: u16, bytes: &[u8]) {
         let mut packet = object.to_ne_bytes().to_vec();
         packet.extend_from_slice(
@@ -309,6 +318,42 @@ fn editing_repeats_on_the_seat_schedule_but_enter_and_invalidated_input_do_not()
 }
 
 #[test]
+fn resume_sync_accepts_only_later_keys_in_the_same_dispatch() {
+    let mut f = Fixture::new();
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.dispatch();
+    assert!(f.client.state.xkb.load_named_layout("us", ""));
+    f.event(f.keyboard, 4, &[2, 0, 0, 0, 0]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_first_frame(11, 640, 480, 1);
+
+    for preparing in [true, false] {
+        let serial = f.client.completed_sync() + 1;
+        f.client.set_accepting_input(!preparing);
+        f.client.block_input_until_sync(serial);
+        f.client.sync(serial);
+        f.client.flush().unwrap();
+        let callback = f.request().arg(0);
+        f.event(f.keyboard, 3, &[3, 0, 30, 1]); // a, before the barrier
+        f.event(callback, 0, &[4]);
+        f.event(f.keyboard, 3, &[5, 0, 48, 1]); // b, after the barrier
+        f.dispatch();
+        assert_eq!(f.client.completed_sync(), serial);
+        assert_eq!(
+            f.client.input().keys.as_slice(),
+            if preparing {
+                &[]
+            } else {
+                &[keysyms::KEY_b][..]
+            }
+        );
+    }
+}
+
+#[test]
 fn an_oversized_hotplug_keeps_the_focused_form_and_can_later_fit_at_scale_one() {
     let mut f = Fixture::new();
     f.event(f.role, 0, &[11, 640, 480]);
@@ -346,6 +391,77 @@ fn an_oversized_hotplug_keeps_the_focused_form_and_can_later_fit_at_scale_one() 
     f.surface = surface;
     f.requests_for_first_frame(13, 4200, 200, 1);
     assert!(f.client.state.focused_form());
+}
+
+#[test]
+fn resizing_an_unfocused_form_past_the_limit_frees_its_pool_for_a_waiting_output() {
+    let mut f = Fixture::new();
+    let (_, second) = f.add_output(6);
+    let (_, third) = f.add_output(7);
+    f.event(f.role, 0, &[11, 4096, 2160]);
+    f.event(second, 0, &[12, 4096, 2160]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.dispatch();
+    assert_eq!(f.paint(), 2);
+    f.event(third, 0, &[13, 4096, 2160]);
+    f.dispatch();
+    assert_eq!(f.paint(), 0);
+    f.event(second, 0, &[14, 5120, 2880]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    let outputs = &f.client.state.outputs;
+    assert!(f.client.state.focused_form());
+    assert!(outputs[&6].surface.as_ref().unwrap().pool.is_none());
+    assert!(outputs[&7].surface.as_ref().unwrap().committed);
+}
+
+#[test]
+fn an_oversized_focused_form_waits_boundedly_for_an_alternate_buffer_release() {
+    for release in [true, false] {
+        let mut f = Fixture::new();
+        f.event(f.role, 0, &[11, 640, 480]);
+        f.event(f.keyboard, 1, &[1, f.surface, 0]);
+        f.event(f.lock, 0, &[]);
+        f.dispatch();
+        assert_eq!(f.paint(), 1);
+        f.requests_for_first_frame(11, 640, 480, 1);
+
+        let focused_role = f.role;
+        (f.surface, f.role) = f.add_output(6);
+        f.event(f.role, 0, &[12, 640, 480]);
+        f.dispatch();
+        assert_eq!(f.paint(), 1);
+        let buffers = f.requests_for_first_frame(12, 640, 480, 1);
+        f.event(f.role, 0, &[13, 640, 480]);
+        f.dispatch();
+        assert_eq!(f.paint(), 1);
+        f.request(); // configure acknowledgement
+        f.requests_for_commit(buffers[1], 640, 480, 1);
+
+        f.event(focused_role, 0, &[14, 5120, 2880]);
+        f.event(f.role, 0, &[15, 640, 480]);
+        f.dispatch();
+        assert_eq!(f.paint(), 0);
+        assert!(!f.client.can_unlock());
+        assert!(f.client.release_deadline.is_some());
+        if release {
+            f.event(buffers[0], 0, &[]);
+            f.dispatch();
+            assert_eq!(f.paint(), 1);
+            assert!(
+                f.client.state.outputs[&6]
+                    .surface
+                    .as_ref()
+                    .unwrap()
+                    .committed
+            );
+            assert!(f.client.release_deadline.is_none());
+        } else {
+            f.client.release_deadline = Some(Instant::now());
+            assert!(f.client.paint(|_, _| {}).is_err());
+        }
+    }
 }
 
 #[test]
@@ -391,13 +507,13 @@ fn an_oversized_focused_form_yields_to_a_committed_form_and_recovers_after_resiz
     assert_eq!(f.paint(), 0);
     assert_eq!(f.client.phase(), Phase::Locked);
     assert!(!f.client.can_unlock());
+    for _ in 0..3 {
+        let _ = f.request();
+    } // Old SHM buffers and pool.
     for object in [focused_role, focused_surface] {
         let destroy = f.request();
         assert_eq!((destroy.object, destroy.opcode), (object, 0));
     }
-    for _ in 0..3 {
-        let _ = f.request();
-    } // Old SHM buffers and pool.
     let replacement_surface = f.request().arg(0);
     let replacement = f.request();
     assert_eq!((replacement.object, replacement.opcode), (f.lock, 1));

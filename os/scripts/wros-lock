@@ -354,24 +354,31 @@ def _writing_sway(directory, uid, proc_root):
     return False
 
 
-def _session_fields(sid):
+def _session_fields(sid, deadline):
     fields = _wayland_query(['/usr/bin/loginctl', '--no-pager', 'show-session', sid,
         '-p', 'User', '-p', 'Active', '-p', 'Remote', '-p', 'TTY', '-p', 'VTNr',
-        '-p', 'Seat', '-p', 'Type', '-p', 'Class'])
+        '-p', 'Seat', '-p', 'Type', '-p', 'Class'], deadline)
     return dict(line.split('=', 1) for line in fields.splitlines() if '=' in line)
 
 
-def _wayland_query(arguments):
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('Wayland lock proof timed out')
+    return remaining
+
+
+def _wayland_query(arguments, deadline):
     result = subprocess.run(arguments, stdin=subprocess.DEVNULL, capture_output=True, env=ENV,
-                            timeout=0.5, check=True)
+                            timeout=min(0.5, _remaining(deadline)), check=True)
     require(len(result.stdout) <= 8192)
     return result.stdout.decode('ascii').strip()
 
 
-def _preparing_for_sleep():
+def _preparing_for_sleep(deadline):
     value = _wayland_query(['/usr/bin/busctl', '--system', '--timeout=500ms', 'get-property',
         'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager',
-        'PreparingForSleep'])
+        'PreparingForSleep'], deadline)
     return value == 'b true'
 
 
@@ -419,10 +426,7 @@ def _proof_sockets(runtime, deadline):
 def _exact_reply(stream, nonce, deadline):
     reply = bytearray()
     while len(reply) < len(nonce):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        stream.settimeout(remaining)
+        stream.settimeout(_remaining(deadline))
         data = stream.recv(len(nonce) - len(reply))
         if not data:
             return False
@@ -433,9 +437,10 @@ def _exact_reply(stream, nonce, deadline):
 def wayland_lock_active(proc_root=Path('/proc'), runtime=Path('/run/user'),
                         session_lookup=caller_session, session_info=_session_fields):
     """Check a live compositor-confirmed lock and latch it for this logind sleep cycle."""
+    # Keep this budget in step with the locker's proof connection deadline.
     deadline = time.monotonic() + 1.5
     try:
-        if not _preparing_for_sleep():
+        if not _preparing_for_sleep(deadline):
             return False
         for binary in (WAYLAND_LOCKER, SWAY_UNWRAPPED, SESSION_LAUNCHER, SESSION_PYTHON):
             trusted_file(binary, executable=True)
@@ -445,15 +450,16 @@ def wayland_lock_active(proc_root=Path('/proc'), runtime=Path('/run/user'),
                 with ExitStack() as stack:
                     stream = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                     try:
-                        stream.settimeout(min(0.3, max(0.001, deadline - time.monotonic())))
+                        stream.settimeout(min(0.3, _remaining(deadline)))
                         stream.connect(str(path))
                         lock_pid, uid, locker, ld = _pinned_peer(stream, stack, proc_root, WAYLAND_LOCKER)
                         require((lock_pid, uid) == (expected_pid, expected_uid))
+                        stream.settimeout(min(0.3, _remaining(deadline)))
                         sway_pid, sway_uid, sway, sd = _wayland_peer(stream, stack, proc_root)
                         require(uid == sway_uid and _writing_sway(sd, uid, proc_root))
                         sid = session_lookup(lock_pid)
                         require(session_lookup(sway_pid) == sid
-                                and session_allowed(session_info(sid), uid, composited=True))
+                                and session_allowed(session_info(sid, deadline), uid, composited=True))
                         require(_alive(locker) and _alive(sway))
                     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                         continue
@@ -461,18 +467,20 @@ def wayland_lock_active(proc_root=Path('/proc'), runtime=Path('/run/user'),
                         return False
                     verified.enter_context(stack.pop_all())
                     candidate = (stream, locker, ld, lock_pid, sway, sd, sway_pid, sid, uid)
-            if candidate is None or time.monotonic() >= deadline:
+            if candidate is None:
                 return False
             stream, locker, ld, lock_pid, sway, sd, sway_pid, sid, uid = candidate
             nonce = os.urandom(32)
+            stream.settimeout(_remaining(deadline))
             stream.sendall(nonce)
             return (_exact_reply(stream, nonce, deadline)
                     and _alive(locker) and _alive(sway)
                     and _matches_process(ld, uid, WAYLAND_LOCKER)
                     and _matches_process(sd, uid, SWAY_UNWRAPPED)
                     and session_lookup(lock_pid) == sid == session_lookup(sway_pid)
-                    and session_allowed(session_info(sid), uid, composited=True)
-                    and _preparing_for_sleep() and _alive(locker) and _alive(sway))
+                    and session_allowed(session_info(sid, deadline), uid, composited=True)
+                    and _preparing_for_sleep(deadline) and _alive(locker) and _alive(sway)
+                    and time.monotonic() < deadline)
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return False
 

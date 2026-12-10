@@ -2,7 +2,7 @@
 
 `Ctrl` can be `Cmd` wherever your terminal sends it.
 
-On the WrOS lock screen, `Enter` checks your password. `Esc` or `Ctrl+U` clears the box, even with Caps Lock on.
+On the WrOS lock screen, `Enter` checks your password. After sleep, type your password once the laptop wakes. `Esc` or `Ctrl+U` clears the box, even with Caps Lock on.
 Use `Left`, `Right`, `Home`, `End`, `Backspace` or `Delete` to edit your entry.
 Hold an editing key to repeat it.
 
