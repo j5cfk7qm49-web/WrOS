@@ -43,6 +43,12 @@ pkgs.testers.runNixOSTest {
         command = f"swaymsg -s {path} {arguments}"
         return desk.succeed("su -s /bin/sh writer -c " + shlex.quote(command))
 
+    def sway_exit():
+        # sway closes the IPC socket as it exits, before replying, so swaymsg reports
+        # "Unable to receive IPC response". The callers check the session really ended.
+        path = f"/run/user/1000/sway-ipc.1000.{desk.succeed(SWAY).strip()}.sock"
+        desk.execute("su -s /bin/sh writer -c " + shlex.quote(f"swaymsg -s {path} exit"))
+
     def sway_tree():
         return json.loads(sway("-t get_tree"))
 
@@ -250,7 +256,7 @@ pkgs.testers.runNixOSTest {
         desk.send_key("ctrl-alt-tab")
         wait_pair("splitv", 0.60, 1)
         old_sway, old_app = writer_pids()
-        sway("exit")
+        sway_exit()
         signed_out(old_sway, old_app)
         sign_in()
         wait_pair("splitv", 0.60, 1)
@@ -414,7 +420,7 @@ pkgs.testers.runNixOSTest {
     with subtest("Foot keeps a single terminal with working view switching and Write focus mode"):
         # Leave a saved graphical pair on disk to exercise Foot opening that project.
         old_sway, old_app = writer_pids()
-        sway("exit")
+        sway_exit()
         signed_out(old_sway, old_app)
         settings = '{"version":1,"session":"graphical","backend":"foot"}'
         desk.succeed("runuser -u writer -- sh -c " + shlex.quote(
