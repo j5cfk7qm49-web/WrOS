@@ -221,9 +221,12 @@ def seed_wluma(folder, output, maximum, offset):
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Written in full beside it, then linked into place: a failed write leaves nothing that
     # would count as existing data, and the link never replaces a file wluma made meanwhile.
-    temporary = folder / f'.{path.name}.{os.getpid()}.tmp'
+    # mkstemp creates a new file of its own (O_EXCL), so a link planted at the name is never
+    # followed, and only that file is removed.
+    handle, name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=folder)
+    temporary = Path(name)
     try:
-        with temporary.open('w', encoding='utf-8') as data:
+        with os.fdopen(handle, 'w', encoding='utf-8') as data:
             data.write(wluma_start_data(output, maximum, offset))
             data.flush()
             os.fsync(data.fileno())
