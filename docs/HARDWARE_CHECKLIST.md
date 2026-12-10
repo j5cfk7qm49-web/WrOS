@@ -42,9 +42,10 @@ USB mount after either outcome.
   fixed page with text. Record peak memory, page-turn latency and idle CPU
   with Wi-Fi off on the HP Stream, including a refused oversized image.
 
-With Write and Study paired, open Find anything in Write and click Study.
+With Write and Study open on the graphical desk (or three views such as Write
+beside read over Outline), open Find anything in Write and click another view.
 Keep typing in the box, then press Esc. Check that Write takes the next key
-and you can switch to Study again.
+and that Ctrl-Alt-Arrows move focus between views.
 
 ## 2. Lid, lock and sleep
 

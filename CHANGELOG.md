@@ -42,16 +42,22 @@
   label from a citation's private note. Rc35 still reads the ordinary
   citation and Works Cited. Export checks the public text for citations after
   removing private notes in one pass.
-- Pair Write, read, Outline or Study on the graphical desk. Swap the views,
-  change orientation, or drag the divider. Each project remembers its pair,
-  and Ctrl-D expands the active view and brings the pair back.
-- Keep the keyboard in the current view when opening a pair, and restore the
-  project's last focused view when returning to its pair.
-- Keep the keyboard with an open box when you click the other view. Foot
-  shows one view and leaves out the pair commands.
-- Keep the current pair if another view can't open. Closing a catalogue
-  search gives the other view its controls back. Typewriter scrolling works
-  when Write fills the screen from a pair.
+- Arrange up to four views (Write, read, Outline and Study) on the graphical
+  desk, side by side or stacked up to one nesting level deep. Move focus with
+  Ctrl-Alt-Arrows or Ctrl-Alt-Tab, move dividers with Ctrl-Alt-Shift-Arrows
+  or by dragging, swap with Ctrl-Alt-S, equalise with Ctrl-Alt-E, and expand
+  or restore the layout with Ctrl-D. Views below 34 columns or 10 rows show a
+  narrow-view notice instead of breaking the layout.
+- Each project remembers its graphical desk layout per screen setup under
+  `desk-layouts/`, migrating earlier two-view pairs automatically. Going back
+  to rc35 ignores the new layout file cleanly.
+- Keep the keyboard in the current view when opening another view, and restore
+  the project's last focused view when returning to a project.
+- Keep the keyboard with an open box when you click another view. Foot and
+  the text console show one view and leave out the graphical desk commands.
+- Keep the current arrangement if another view can't open or Sway does not
+  match. Closing a catalogue search gives the other views their controls back.
+  Typewriter scrolling works when Write fills the screen from a multi-view desk.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).

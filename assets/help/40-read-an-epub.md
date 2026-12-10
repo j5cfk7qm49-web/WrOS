@@ -74,7 +74,7 @@ WrOS tells you if the whole value won't fit. Use Up and Down to scroll a
 long passage.
 
 Press **Enter** to save the source record to project sources and insert the
-quote and citation into your draft as one Undo step. In a side-by-side pair with
+quote and citation into your draft as one Undo step. When read and Write are open together on the graphical desk with
 Write, focus moves to your draft for the edit. If you expanded read with
 Ctrl-D, your draft is expanded instead. WrOS adds a space if an
 inline quote touches a word. Undo removes the quote and

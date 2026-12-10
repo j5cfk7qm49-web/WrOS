@@ -33,9 +33,9 @@ pub const TOPICS: &[Topic] = &[
     topic!("books", "Your projects", "26-your-projects.md"),
     topic!("read-an-epub", "Read an EPUB", "40-read-an-epub.md"),
     topic!(
-        "side-by-side-views",
-        "Side-by-side views",
-        "41-side-by-side-views.md"
+        "the-graphical-desk",
+        "The graphical desk",
+        "41-the-graphical-desk.md"
     ),
     topic!("outline", "The outline", "02-the-outline.md"),
     topic!("writing", "Writing", "03-writing.md"),

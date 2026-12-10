@@ -37,10 +37,10 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 
 ## View
 
-- **Pair with Write**, **Pair with read**, **Pair with Outline** and **Pair with Study** choose the companion. **Focus other view**, **Swap sides** and **Close side-by-side** manage the pair.
-  In Foot, the menu leaves out the pair commands. Switch views with the tiles or Ctrl-K.
-- **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** arrange it.
-- **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** apply in the matching orientation. **Toggle focus mode** gives the active view the screen or restores the pair. See *Side-by-side views*.
+- **Open Write beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**, and the matching **Open … below** rows open up to four views on the graphical desk. **Close this view**, **Equalise views**, **Focus next view**, **Focus view left/right/up/down**, and **Swap with next view** arrange them.
+  In Foot and on the text console, the menu leaves out these commands. Switch views with the tiles or Ctrl-K.
+- **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** adjust a two-view split.
+- **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** resize the focused split. **Toggle focus mode** gives the active view the screen or restores the layout. See *The graphical desk*.
 - The W r O S tiles switch views: **Write** (`Super+1`) returns to the manuscript, **read** (`Super+2`) shows works and editions, **Outline** (`Super+3`) opens your personal outline, and **Study** (`Super+4`) opens cards. You can also use **Find anything**.
 - In read, press `F` to edit the active filter. An empty filter shows all works. Use `Page Up` and `Page Down` when the list spans several pages.
 - **Quote into draft…** (`q`): while reading an EPUB with text selected, preview the quote and citation before inserting into Write. See *Read an EPUB*.
