@@ -1143,6 +1143,10 @@ pub fn format_setup_key(outputs: &[(String, u32, u32)]) -> String {
 struct Record {
     version: u8,
     setups: BTreeMap<String, Option<Layout>>,
+    /// The screen setup saved most recently. Before WrOS knows the screens (at sign-in, or
+    /// with one view, when it doesn't ask sway), it restores that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<String>,
 }
 
 /// Legacy `desk-pairs/<key>.json` record format from earlier rc36 builds.
@@ -1205,9 +1209,15 @@ fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
     if record.version != 1 {
         return None;
     }
-    let layout = record
-        .setups
-        .get(setup_key)
+    let last = record
+        .last
+        .as_deref()
+        .and_then(|key| record.setups.get(key));
+    let exact = (setup_key != DEFAULT_SETUP)
+        .then(|| record.setups.get(setup_key))
+        .flatten();
+    let layout = exact
+        .or(last)
         .or_else(|| record.setups.get(DEFAULT_SETUP))
         .and_then(|entry| entry.clone())?;
     layout.valid().then_some(layout)
@@ -1274,7 +1284,11 @@ fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Res
         }
     }
     setups.insert(setup_key.to_owned(), layout.cloned());
-    let record = Record { version: 1, setups };
+    let record = Record {
+        version: 1,
+        setups,
+        last: Some(setup_key.to_owned()),
+    };
     let bytes = serde_json::to_string(&record).map_err(io::Error::other)?;
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(io::Error::other("desk layout record exceeds 16 KiB"));
@@ -1495,6 +1509,26 @@ mod tests {
             Command::from_key(key(KeyCode::Char('e'), ca)),
             Some(Command::Equalise)
         );
+    }
+
+    #[test]
+    fn before_the_screens_are_known_the_last_saved_setup_is_restored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("desk.json");
+        let layout = Layout {
+            root: Node::Container {
+                orientation: Orientation::Vertical,
+                display: DisplayMode::Split,
+                shares: vec![600, 400],
+                children: vec![Node::leaf(DeskView::Write), Node::leaf(DeskView::Outline)],
+            },
+            focus: DeskView::Outline,
+            book: None,
+        };
+        save_record(&path, "Virtual-1:1280x800", Some(&layout)).unwrap();
+        // At sign-in the screens aren't known yet, so the key is the default.
+        assert_eq!(load_record(&path, DEFAULT_SETUP), Some(layout.clone()));
+        assert_eq!(load_record(&path, "Virtual-1:1280x800"), Some(layout));
     }
 
     #[test]
