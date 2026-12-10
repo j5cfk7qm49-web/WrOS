@@ -50,8 +50,9 @@ cursor in Write first and keeps your selection. If read is still extending
 the selection, the preview opens when those arrow presses have been applied.
 
 The **Quote into draft…** preview shows the exact passage in logical order, the
-edition's source record, and the target project and document. The preview keeps
-spaces between words in preformatted passages. If you select a period or comma
+edition's source record, and the target project and document. Quotes keep the words,
+line breaks and spaces between words in verse and preformatted passages, but not
+verse indentation. If you select a period or comma
 on its own, it stays inside the quotation marks. Use **Tab** and
 **Shift-Tab** to move between fields. Press **Left**, **Right** or **Space** to
 switch between an inline quotation and a block quote or to choose **Printed
