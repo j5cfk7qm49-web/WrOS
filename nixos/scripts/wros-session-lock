@@ -115,13 +115,17 @@ def ipc_request(ipc, reply, kind, request, limit):
     return json.loads(payload)
 
 
+# The desk's other views (slice 1 of the sway desk): unlocking keeps focus in whichever has it.
+DESK_VIEWS = frozenset(f'wros.grimoire.view-{n}' for n in (1, 2, 3))
+
+
 def companion_has_focus(tree):
     nodes = [tree]
     while nodes:
         node = nodes.pop()
         if not isinstance(node, dict):
             continue
-        if node.get('app_id') == 'wros.grimoire.companion' and node.get('focused') is True:
+        if node.get('app_id') in DESK_VIEWS and node.get('focused') is True:
             return True
         for key in ('nodes', 'floating_nodes'):
             children = node.get(key)
