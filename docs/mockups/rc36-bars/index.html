@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WrOS RC36 — Real-Size Bar Prototypes</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="page-header">
+    <h1>WrOS RC36 — Real-Size Bar Prototypes</h1>
+    <div class="nav-links">
+      <span>Default theme: <strong>Grimoire</strong> · Font: <strong>GNU Unifont (8×16 cells)</strong> · Sizes: <strong>1366×768</strong> &amp; <strong>1920×1080</strong></span>
+    </div>
+  </header>
+  <main class="content-wrap">
+    <div class="callout">
+      <strong>How bars work today (checked in code):</strong>
+      In <code>src/display/desk.rs</code> and <code>src/ui.rs</code> (<code>draw_desk_tile</code> → <code>draw_surface</code>),
+      both windows of a paired layout call <code>draw_surface(..., compact=true, fullscreen=false)</code>.
+      The <code>compact</code> flag hides Write’s left outline/scenery pane and commonplace side outline,
+      but <strong>both views still draw full bars</strong>: the 16 px <code>TopBar</code> (W r O S tiles, menus,
+      save/backup marks, Power), the 16 px <code>InfoBar</code> (view details and Wi-Fi, sound, battery, clock keycaps),
+      and the 16 px <code>ProgressBar</code> (project word count, progress bar, daily words, messages/track).
+      Every mock-up below is rendered at exact <strong>1:1 pixels</strong> (no CSS downscaling) so you can judge
+      real screen density on both the HP Stream (1366×768) and a 1920×1080 display.
+    </div>
+
+    <div class="card-grid">
+      <div class="card"><h2>Option A — One shared WrOS bar</h2><p>One WrOS top bar (16px) and one pair of bottom bars (32px) across the full output; tiled views below draw no bars of their own.</p><ul><li><a href="option-a-write-read-1366x768.html">Write | read (60:40 left-right) — 1366×768 (HP Stream)</a></li><li><a href="option-a-write-read-1920x1080.html">Write | read (60:40 left-right) — 1920×1080 (1080p)</a></li><li><a href="option-a-write-outline-1366x768.html">Write over Outline (50:50 top-bottom) — 1366×768 (HP Stream)</a></li><li><a href="option-a-write-outline-1920x1080.html">Write over Outline (50:50 top-bottom) — 1920×1080 (1080p)</a></li></ul></div><div class="card"><h2>Option B — Per-view bars, as today</h2><p>Each tiled Grimoire window draws its own full TopBar (16px), InfoBar (16px), and ProgressBar (16px) — confirmed in src/ui.rs:107-180 and src/display/desk.rs:345-377.</p><ul><li><a href="option-b-write-read-1366x768.html">Write | read (60:40 left-right) — 1366×768 (HP Stream)</a></li><li><a href="option-b-write-read-1920x1080.html">Write | read (60:40 left-right) — 1920×1080 (1080p)</a></li><li><a href="option-b-write-outline-1366x768.html">Write over Outline (50:50 top-bottom) — 1366×768 (HP Stream)</a></li><li><a href="option-b-write-outline-1920x1080.html">Write over Outline (50:50 top-bottom) — 1920×1080 (1080p)</a></li></ul></div><div class="card"><h2>Option C — Swaybar</h2><p>Sway’s own swaybar (22px top dock) displays W r O S tiles, focused view label, save/backup marks, Wi-Fi, sound, battery, clock, and Power via a JSON status_command; Grimoire views draw no bars of their own.</p><ul><li><a href="option-c-write-read-1366x768.html">Write | read (60:40 left-right) — 1366×768 (HP Stream)</a></li><li><a href="option-c-write-read-1920x1080.html">Write | read (60:40 left-right) — 1920×1080 (1080p)</a></li><li><a href="option-c-write-outline-1366x768.html">Write over Outline (50:50 top-bottom) — 1366×768 (HP Stream)</a></li><li><a href="option-c-write-outline-1920x1080.html">Write over Outline (50:50 top-bottom) — 1920×1080 (1080p)</a></li></ul></div>
+    </div>
+  </main>
+
+<section class="tradeoffs-wrap">
+  <h2>Trade-offs across the three bar designs (no choice is final)</h2>
+  <table class="tradeoffs">
+    <thead>
+      <tr>
+        <th>Dimension</th>
+        <th>A. One shared WrOS bar</th>
+        <th>B. Per-view bars (today)</th>
+        <th>C. Swaybar</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Chrome height (1366×768)</td>
+        <td>48 px (3 rows: 1 top + 2 bottom) in both LR and TB splits.</td>
+        <td>48 px in LR; <strong>96 px (6 rows)</strong> in TB splits.</td>
+        <td><strong>22 px</strong> (1 top dock bar) in both LR and TB splits.</td>
+      </tr>
+      <tr>
+        <td>Duplication</td>
+        <td>None — one set of tiles, menus, marks, keycaps, and progress.</td>
+        <td>Full duplication of all 3 bars in both views; 68-col tile clips <code>Help</code>.</td>
+        <td>None on screen, but duplicates bar logic against console/Foot.</td>
+      </tr>
+      <tr>
+        <td>Menus (Esc / F10 / mouse)</td>
+        <td>Always visible in shared top bar; Esc/F10/mouse all work as today.</td>
+        <td>Visible in each view; Esc/F10/mouse work inside the focused tile.</td>
+        <td>No menu bar in swaybar; Esc/F10 must open an in-view overlay or Ctrl-K.</td>
+      </tr>
+      <tr>
+        <td>Focus indicator</td>
+        <td>Shared tiles show both paired views + focused tile; bottom bar follows focus.</td>
+        <td>Each tile lights its own letter — bars do not show which tile has focus.</td>
+        <td>Swaybar tiles show both paired views + focused tile via IPC/status JSON.</td>
+      </tr>
+      <tr>
+        <td>View details &amp; progress</td>
+        <td>Focused view’s InfoBar + full ProgressBar always visible.</td>
+        <td>Both views show their own InfoBar, but ProgressBar is duplicated.</td>
+        <td>InfoBar details and ProgressBar/marquee are lost unless re-homed.</td>
+      </tr>
+      <tr>
+        <td>Keycap panels &amp; keyboard access</td>
+        <td>Full WrOS keycaps, live pixel clock, Esc→Right keyboard traversal.</td>
+        <td>Full WrOS keycaps &amp; keyboard traversal (duplicated in both tiles).</td>
+        <td>Mouse click events only (no keyboard focus in swaybar); text/Pango blocks.</td>
+      </tr>
+      <tr>
+        <td>Ctrl-D focus mode</td>
+        <td>Hides shared bars + fullscreens active view; keeps 1-row warning.</td>
+        <td>Fullscreens active view + hides its 3 bars; keeps 1-row warning.</td>
+        <td>Fullscreen covers dock swaybar; keeps 1-row in-view warning.</td>
+      </tr>
+      <tr>
+        <td>Lock &amp; text console</td>
+        <td><code>ext-session-lock-v1</code> covers all; console keeps identical bars.</td>
+        <td><code>ext-session-lock-v1</code> covers all; console uses exact same code.</td>
+        <td><code>ext-session-lock-v1</code> covers all; console must keep WrOS bars.</td>
+      </tr>
+      <tr>
+        <td>Build &amp; maintenance cost</td>
+        <td>Medium-large (layer-shell bar surfaces + overlay routing, 3–5 PRs).</td>
+        <td>Zero to keep (already shipped); small PR to polish focus cue.</td>
+        <td>Medium (<code>wros-bar-status</code> + IPC click bridge + re-homing menus/progress).</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+</body>
+</html>
