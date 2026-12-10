@@ -248,6 +248,7 @@ fn is_lifecycle_event(event: &WindowEvent) -> bool {
 #[derive(Default)]
 struct LockInput {
     refocused: bool,
+    unlock_confirmed: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -266,7 +267,11 @@ impl LockInput {
         match event {
             WindowEvent::FocusGained { .. } => self.refocused = true,
             WindowEvent::FocusLost { .. } => {
-                self.refocused = false;
+                let was_refocused = std::mem::take(&mut self.refocused);
+                if self.unlock_confirmed {
+                    // A switch between desk windows can follow valid typing during resume.
+                    return was_refocused;
+                }
                 queued.retain(is_lifecycle_event);
             }
             _ => {}
@@ -449,6 +454,15 @@ impl Backend {
             wl.queue_events(events);
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn confirm_wayland_unlock(&mut self) {
+        if let Self::Wayland(wl) = self
+            && let Some(lock) = &mut wl.lock_input
+        {
+            lock.unlock_confirmed = true;
+        }
     }
 
     pub fn receive(
@@ -662,6 +676,77 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn wayland_handoff_keeps_paired_typing_after_confirmed_unlock() -> io::Result<()> {
+        check_paired_typing_during_resume(true)
+    }
+
+    #[test]
+    fn wayland_sleep_handoff_discards_typing_before_a_focus_switch() -> io::Result<()> {
+        check_paired_typing_during_resume(false)
+    }
+
+    fn check_paired_typing_during_resume(unlock_confirmed: bool) -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let size = PixelSize {
+            width: 640,
+            height: 400,
+        };
+        let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
+        let companion = table.open_window(
+            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            size,
+        )?;
+        table.handle_keyboard_enter(primary);
+        table.drain_events();
+        let mut handoff = LockInput::default();
+        let mut queued = VecDeque::new();
+        let mut queue_events = |handoff: &mut LockInput, events: Vec<WindowEvent>| {
+            for event in events {
+                if handoff.accepts(&event, &mut queued) {
+                    queued.push_back(event);
+                }
+            }
+        };
+
+        table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+        table.handle_keyboard_leave(primary);
+        queue_events(&mut handoff, table.drain_events());
+
+        handoff.unlock_confirmed = unlock_confirmed;
+        table.handle_keyboard_enter(primary);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+        table.handle_keyboard_enter(companion);
+        table.handle_key('c'.into(), Some("c".into()), Modifiers::default(), true);
+        queue_events(&mut handoff, table.drain_events());
+
+        let key = |window, ch: char| WindowEvent::Key {
+            window,
+            keysym: ch.into(),
+            text: Some(ch.to_string()),
+            modifiers: Modifiers::default(),
+            pressed: true,
+        };
+        let mut expected = VecDeque::new();
+        if unlock_confirmed {
+            expected.extend([
+                WindowEvent::FocusGained { window: primary },
+                key(primary, 'a'),
+                key(primary, 'b'),
+                WindowEvent::FocusLost { window: primary },
+            ]);
+        }
+        expected.extend([
+            WindowEvent::FocusGained { window: companion },
+            key(companion, 'c'),
+        ]);
+        assert_eq!(queued, expected);
+        Ok(())
     }
 
     #[test]

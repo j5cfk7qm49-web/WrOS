@@ -260,6 +260,9 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
             ));
             bail!("System suspend was refused");
         }
+    } else {
+        // Ordinary Lock returns success after unlock. Sleep only confirms coverage.
+        terminal.backend_mut().confirm_wayland_unlock();
     }
     crate::display::resume(terminal).context("restoring writing display after unlock")?;
     log_lock_event(&format!(

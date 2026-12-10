@@ -198,7 +198,8 @@ or press Super+1 through Super+4. From the menus, Left from File reaches the
 tiles. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
 Lock saves and locks right away. After you unlock, keep typing where you left
-off.
+off. On the graphical desk, the first keys you type still count if you switch
+to the other side of a pair right away.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open

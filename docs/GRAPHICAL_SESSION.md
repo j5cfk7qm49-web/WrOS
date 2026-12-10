@@ -68,7 +68,10 @@ object-deletion messages while it waits for the unlock confirmation. It waits
 for the confirmation before reporting success. The supervisor logs any focus
 request failure and completes the unlock. On a desk-initiated lock, Grimoire
 keeps input that arrives with the restored focus while it waits for the
-supervisor to exit.
+supervisor to exit. After the Lock helper reports successful unlock, input
+from either paired window stays in order across focus switches during display
+resume. The Sleep helper reports that the lock screen is ready, so focus loss
+still clears queued input during the Sleep handoff.
 
 Manual, idle and suspend requests share a supervisor. The desk allows retries
 before it requests sleep. The swayidle hook keeps its shorter readiness wait
