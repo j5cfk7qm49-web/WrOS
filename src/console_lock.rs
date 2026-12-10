@@ -262,7 +262,10 @@ fn wayland_lock_handoff(terminal: &mut crate::display::Terminal, suspend: bool) 
         }
     } else {
         // Ordinary Lock returns success after unlock. Sleep only confirms coverage.
-        terminal.backend_mut().confirm_wayland_unlock();
+        terminal
+            .backend_mut()
+            .confirm_wayland_unlock()
+            .context("checking pending writing input after unlock")?;
     }
     crate::display::resume(terminal).context("restoring writing display after unlock")?;
     log_lock_event(&format!(

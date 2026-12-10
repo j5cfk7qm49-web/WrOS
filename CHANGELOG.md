@@ -55,8 +55,8 @@
   finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
   before requesting sleep.
 - Unlocking returns the keyboard to the writing desk, even after a display
-  change. Grimoire keeps the first keys you type there, even if you switch to
-  the other side of a pair right away.
+  change. Grimoire drops stray keys typed while the lock screen opens and
+  keeps typing across paired views once the desk is back.
 - You can unlock and return to the same page after WrOS restores a failed
   lock form.
 - WrOS fixes a display problem that could leave a monitor dark when it was
