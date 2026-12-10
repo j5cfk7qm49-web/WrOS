@@ -719,7 +719,7 @@ mod tests {
             .unwrap();
         let companion = table
             .open_window(
-                WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+                WindowConfig::new("wros.grimoire.view-1", "Grimoire"),
                 size,
             )
             .unwrap();
@@ -779,7 +779,7 @@ mod tests {
         };
         let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
         let companion = table.open_window(
-            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            WindowConfig::new("wros.grimoire.view-1", "Grimoire"),
             size,
         )?;
         table.handle_keyboard_enter(primary);
@@ -858,7 +858,7 @@ mod tests {
         };
         let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
         let companion = table.open_window(
-            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            WindowConfig::new("wros.grimoire.view-1", "Grimoire"),
             size,
         )?;
         table.handle_keyboard_enter(primary);
@@ -1012,7 +1012,7 @@ mod tests {
         };
         let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
         let companion = table.open_window(
-            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+            WindowConfig::new("wros.grimoire.view-1", "Grimoire"),
             size,
         )?;
         table.handle_keyboard_enter(primary);
@@ -1082,7 +1082,7 @@ mod tests {
             .unwrap();
         let companion = table
             .open_window(
-                WindowConfig::new("wros.grimoire.companion", "Grimoire"),
+                WindowConfig::new("wros.grimoire.view-1", "Grimoire"),
                 size,
             )
             .unwrap();

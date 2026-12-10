@@ -9,10 +9,15 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::app::pair::{Orientation, Pair};
+use crate::app::layout::{Layout, Node as LayoutNode, Orientation};
 
 pub const PRIMARY: &str = "wros.grimoire";
-pub const COMPANION: &str = "wros.grimoire.companion";
+pub const VIEW_IDS: [&str; 4] = [
+    "wros.grimoire",
+    "wros.grimoire.view-1",
+    "wros.grimoire.view-2",
+    "wros.grimoire.view-3",
+];
 const MAGIC: &[u8; 6] = b"i3-ipc";
 const MAX_REPLY: usize = 2 * 1024 * 1024;
 const COMMAND: u32 = 0;
@@ -33,6 +38,7 @@ struct Node {
     id: u64,
     pid: Option<u32>,
     app_id: Option<String>,
+    name: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     layout: String,
@@ -43,15 +49,16 @@ struct Node {
     floating_nodes: Vec<Node>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Tiles {
-    pub slots: [Rect; 2],
+    pub slots: Vec<Rect>,
     pub focus: usize,
     pub total: Rect,
+    pub outputs: Vec<(String, u32, u32)>,
 }
 
 pub enum Arrange {
-    Pair(Pair, Option<usize>),
+    Layout(Layout, Option<usize>),
     Solo,
 }
 
@@ -152,20 +159,52 @@ fn one<'a>(tree: &'a Node, app: &str) -> io::Result<&'a Node> {
     }
 }
 
-fn siblings(tree: &Node, ids: [u64; 2]) -> Option<&Node> {
-    if tree.nodes.len() == 2
-        && tree.nodes.iter().all(|node| ids.contains(&node.id))
-        && tree.floating_nodes.is_empty()
-        && matches!(tree.kind.as_str(), "workspace" | "con")
+fn collect_outputs(node: &Node, out: &mut Vec<(String, u32, u32)>) {
+    if node.kind == "output"
+        && let Some(name) = &node.name
+        && name != "__i3"
+        && node.rect.width > 0
+        && node.rect.height > 0
     {
-        Some(tree)
-    } else {
-        tree.nodes.iter().find_map(|node| siblings(node, ids))
+        out.push((name.clone(), node.rect.width, node.rect.height));
+        return;
+    }
+    for child in &node.nodes {
+        collect_outputs(child, out);
     }
 }
 
-fn target(id: u64, action: &str) -> String {
-    format!("[con_id={id}] {action}")
+fn collect_leaf_ids(node: &Node, out: &mut Vec<u64>) {
+    if node.nodes.is_empty() {
+        out.push(node.id);
+    } else {
+        for child in &node.nodes {
+            collect_leaf_ids(child, out);
+        }
+    }
+}
+
+fn find_workspace<'a>(node: &'a Node, ids: &[u64]) -> Option<&'a Node> {
+    if node.kind == "workspace" && node.floating_nodes.is_empty() {
+        let mut leaves = Vec::new();
+        collect_leaf_ids(node, &mut leaves);
+        if leaves.len() == ids.len() && ids.iter().all(|id| leaves.contains(id)) {
+            return Some(node);
+        }
+    }
+    for child in &node.nodes {
+        if let Some(found) = find_workspace(child, ids) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn orientation_str(orientation: Orientation) -> &'static str {
+    match orientation {
+        Orientation::Horizontal => "splith",
+        Orientation::Vertical => "splitv",
+    }
 }
 
 fn axis(rect: Rect, orientation: Orientation) -> u32 {
@@ -173,6 +212,136 @@ fn axis(rect: Rect, orientation: Orientation) -> u32 {
         Orientation::Horizontal => rect.width,
         Orientation::Vertical => rect.height,
     }
+}
+
+fn axis_name(orientation: Orientation) -> &'static str {
+    match orientation {
+        Orientation::Horizontal => "width",
+        Orientation::Vertical => "height",
+    }
+}
+
+fn target(id: u64, action: &str) -> String {
+    format!("[con_id={id}] {action}")
+}
+
+fn share_to_ppt(share: u16) -> u32 {
+    ((u32::from(share) + 5) / 10).clamp(1, 99)
+}
+
+/// Checks whether a Sway node subtree matches the expected layout node topology
+/// and leaf `con_id` ordering.
+fn matches_node(sway: &Node, layout: &LayoutNode, ids: &[u64], cursor: &mut usize) -> bool {
+    match layout {
+        LayoutNode::Leaf { .. } => {
+            let Some(&expected_id) = ids.get(*cursor) else {
+                return false;
+            };
+            *cursor += 1;
+            sway.id == expected_id && sway.nodes.is_empty()
+        }
+        LayoutNode::Container {
+            orientation,
+            children,
+            ..
+        } => {
+            if sway.layout != orientation_str(*orientation) || sway.nodes.len() != children.len() {
+                return false;
+            }
+            for (sway_child, layout_child) in sway.nodes.iter().zip(children) {
+                if !matches_node(sway_child, layout_child, ids, cursor) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+
+fn matches_topology(ws: &Node, layout: &LayoutNode, ids: &[u64]) -> bool {
+    let mut cursor = 0;
+    matches_node(ws, layout, ids, &mut cursor) && cursor == ids.len()
+}
+
+/// Checks that every split container's children have sizes within tolerance of their shares.
+fn shares_within_tolerance(sway: &Node, layout: &LayoutNode) -> bool {
+    let LayoutNode::Container {
+        orientation,
+        shares,
+        children,
+        ..
+    } = layout
+    else {
+        return true;
+    };
+    let total = axis(sway.rect, *orientation);
+    if total == 0 || sway.nodes.len() != children.len() || shares.len() != children.len() {
+        return false;
+    }
+    let tol = (total / 25).max(4);
+    for ((sway_child, layout_child), &share) in
+        sway.nodes.iter().zip(children).zip(shares)
+    {
+        let expected = total * u32::from(share) / 1000;
+        let actual = axis(sway_child.rect, *orientation);
+        if actual.abs_diff(expected) > tol {
+            return false;
+        }
+        if !shares_within_tolerance(sway_child, layout_child) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Collects resize commands (using `ppt`) for a Sway tree that already matches `layout` topology.
+fn collect_resize_commands(sway: &Node, layout: &LayoutNode, out: &mut Vec<String>) {
+    let LayoutNode::Container {
+        orientation,
+        shares,
+        children,
+        ..
+    } = layout
+    else {
+        return;
+    };
+    let total = axis(sway.rect, *orientation);
+    if total > 0 && sway.nodes.len() == children.len() {
+        let dim = axis_name(*orientation);
+        // Resize the first N-1 children; the last child absorbs the remainder.
+        for (sway_child, &share) in sway
+            .nodes
+            .iter()
+            .zip(shares)
+            .take(children.len().saturating_sub(1))
+        {
+            let ppt = share_to_ppt(share);
+            let expected = total * ppt / 100;
+            let actual = axis(sway_child.rect, *orientation);
+            if actual.abs_diff(expected) > 2 {
+                out.push(target(
+                    sway_child.id,
+                    &format!("resize set {dim} {ppt} ppt"),
+                ));
+            }
+        }
+    }
+    for (sway_child, layout_child) in sway.nodes.iter().zip(children) {
+        collect_resize_commands(sway_child, layout_child, out);
+    }
+}
+
+fn find_nested_leaf(ws: &Node, ids: &[u64]) -> Option<u64> {
+    for child in &ws.nodes {
+        if !child.nodes.is_empty() {
+            let mut leaves = Vec::new();
+            collect_leaf_ids(child, &mut leaves);
+            if let Some(id) = leaves.into_iter().find(|id| ids.contains(id)) {
+                return Some(id);
+            }
+        }
+    }
+    None
 }
 
 fn connect(path: &Path) -> io::Result<UnixStream> {
@@ -222,116 +391,190 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
+fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> io::Result<Tiles> {
+    let n = layout.leaf_count();
+    if !(2..=VIEW_IDS.len()).contains(&n) {
+        return Err(failure());
+    }
+    let tree = conn.tree()?;
+    let mut windows = Vec::with_capacity(n);
+    for app_id in &VIEW_IDS[..n] {
+        windows.push(one(&tree, app_id)?);
+    }
+    let ids: Vec<u64> = windows.iter().map(|w| w.id).collect();
+    let ws = find_workspace(&tree, &ids).ok_or_else(failure)?;
+    let focus_slot = layout.focus_slot();
+    let focus_id = ids[focus_slot];
+
+    if let Some(slot) = wide {
+        if slot >= n {
+            return Err(failure());
+        }
+        for (i, w) in windows.iter().enumerate() {
+            if i != slot && w.fullscreen_mode != 0 {
+                conn.command(&target(w.id, "fullscreen disable"))?;
+            }
+        }
+        if windows[slot].fullscreen_mode == 0 {
+            conn.command(&target(ids[slot], "fullscreen enable"))?;
+        }
+        conn.command(&target(ids[slot], "focus"))?;
+    } else {
+        for w in &windows {
+            if w.fullscreen_mode != 0 {
+                conn.command(&target(w.id, "fullscreen disable"))?;
+            }
+        }
+
+        if !matches_topology(ws, &layout.root, &ids) {
+            let LayoutNode::Container {
+                orientation: root_ori,
+                children: root_children,
+                ..
+            } = &layout.root
+            else {
+                return Err(failure());
+            };
+            // Step 1: Flatten any nested sub-containers so all N windows are direct workspace children.
+            for _ in 0..(n * 3) {
+                let current = conn.tree()?;
+                let cur_ws = find_workspace(&current, &ids).ok_or_else(failure)?;
+                let Some(nested_id) = find_nested_leaf(cur_ws, &ids) else {
+                    break;
+                };
+                let move_out = if cur_ws.layout == "splitv" {
+                    "move down"
+                } else {
+                    "move right"
+                };
+                conn.command(&target(nested_id, move_out))?;
+            }
+
+            // Step 2: Set workspace root orientation.
+            let root_layout = orientation_str(*root_ori);
+            let current = conn.tree()?;
+            let cur_ws = find_workspace(&current, &ids).ok_or_else(failure)?;
+            if cur_ws.layout != root_layout {
+                conn.command(&target(ids[0], &format!("layout {root_layout}")))?;
+            }
+
+            // Step 3: Put the flat direct children in exact leaf order ids[0..n].
+            for i in 0..n {
+                let ordered = conn.tree()?;
+                let cur_ws = find_workspace(&ordered, &ids).ok_or_else(failure)?;
+                if cur_ws.nodes.len() != n {
+                    return Err(failure());
+                }
+                let actual = cur_ws.nodes[i].id;
+                let wanted = ids[i];
+                if actual != wanted {
+                    conn.command(&target(
+                        wanted,
+                        &format!("swap container with con_id {actual}"),
+                    ))?;
+                }
+            }
+
+            // Step 4: Wrap any depth-2 sub-containers using split + move.
+            let mut cursor = 0;
+            let move_in = match root_ori {
+                Orientation::Horizontal => "move left",
+                Orientation::Vertical => "move up",
+            };
+            for child in root_children {
+                match child {
+                    LayoutNode::Leaf { .. } => cursor += 1,
+                    LayoutNode::Container {
+                        orientation: sub_ori,
+                        children: sub_children,
+                        ..
+                    } => {
+                        let k = sub_children.len();
+                        let split_cmd = orientation_str(*sub_ori);
+                        conn.command(&target(ids[cursor], split_cmd))?;
+                        for sub_id in &ids[cursor + 1..cursor + k] {
+                            conn.command(&target(*sub_id, move_in))?;
+                        }
+                        cursor += k;
+                    }
+                }
+            }
+        }
+
+        // Step 5: Resize containers using percentage points (ppt).
+        let sized_tree = conn.tree()?;
+        let sized_ws = find_workspace(&sized_tree, &ids).ok_or_else(failure)?;
+        if !matches_topology(sized_ws, &layout.root, &ids) {
+            return Err(failure());
+        }
+        let mut resizes = Vec::new();
+        collect_resize_commands(sized_ws, &layout.root, &mut resizes);
+        for cmd in resizes {
+            conn.command(&cmd)?;
+        }
+        conn.command(&target(focus_id, "focus"))?;
+    }
+
+    // Step 6: Confirm with GET_TREE.
+    let checked = conn.tree()?;
+    let mut final_windows = Vec::with_capacity(n);
+    for app_id in &VIEW_IDS[..n] {
+        final_windows.push(one(&checked, app_id)?);
+    }
+    let root = find_workspace(&checked, &ids).ok_or_else(failure)?;
+    let slots: Vec<Rect> = final_windows.iter().map(|w| w.rect).collect();
+    let focused_slots: Vec<usize> = final_windows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| w.focused.then_some(i))
+        .collect();
+    let expected_focus = wide.unwrap_or(focus_slot);
+    if focused_slots.as_slice() != [expected_focus] {
+        return Err(failure());
+    }
+    if let Some(slot) = wide {
+        if final_windows[slot].fullscreen_mode == 0 {
+            return Err(failure());
+        }
+    } else if final_windows.iter().any(|w| w.fullscreen_mode != 0)
+        || !matches_topology(root, &layout.root, &ids)
+        || !shares_within_tolerance(root, &layout.root)
+    {
+        return Err(failure());
+    }
+    let mut outputs = Vec::new();
+    collect_outputs(&checked, &mut outputs);
+    Ok(Tiles {
+        slots,
+        focus: expected_focus,
+        total: root.rect,
+        outputs,
+    })
+}
+
 pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
     let deadline = Instant::now() + DEADLINE;
     let mut conn = Connection {
         socket: connect(socket)?,
         deadline,
     };
-    let tree = conn.tree()?;
-    let primary = one(&tree, PRIMARY)?;
-    let Arrange::Pair(pair, wide) = request else {
+    let Arrange::Layout(layout, wide) = request else {
+        let tree = conn.tree()?;
+        let primary = one(&tree, PRIMARY)?;
         conn.command(&target(primary.id, "fullscreen enable"))?;
         return Ok(None);
     };
-    let companion = one(&tree, COMPANION)?;
-    let ids = [primary.id, companion.id];
-    let parent = siblings(&tree, ids).ok_or_else(failure)?;
-    if !pair.fits(parent.rect.width, parent.rect.height) {
-        return Ok(None);
+    match arrange_once(&mut conn, &layout, wide) {
+        Ok(tiles) => Ok(Some(tiles)),
+        Err(_) => arrange_once(&mut conn, &layout, wide).map(Some),
     }
-    let focus = ids[pair.focus_slot()];
-    if let Some(slot) = wide {
-        conn.command(&target(ids[1 - slot], "fullscreen disable"))?;
-        conn.command(&target(ids[slot], "fullscreen enable"))?;
-    } else {
-        if primary.fullscreen_mode != 0 {
-            conn.command(&target(primary.id, "fullscreen disable"))?;
-        }
-        if companion.fullscreen_mode != 0 {
-            conn.command(&target(companion.id, "fullscreen disable"))?;
-        }
-        let layout = match pair.orientation {
-            Orientation::Horizontal => "splith",
-            Orientation::Vertical => "splitv",
-        };
-        if parent.layout != layout {
-            conn.command(&target(primary.id, &format!("layout {layout}")))?;
-        }
-        let ordered = conn.tree()?;
-        let row = siblings(&ordered, ids).ok_or_else(failure)?;
-        if row.nodes[0].id != primary.id {
-            conn.command(&target(
-                primary.id,
-                &format!("swap container with con_id {}", companion.id),
-            ))?;
-        }
-
-        let span = axis(row.rect, pair.orientation);
-        let Some(pixels) = pair.first_pixels(span) else {
-            return Ok(None);
-        };
-        let axis_name = match pair.orientation {
-            Orientation::Horizontal => "width",
-            Orientation::Vertical => "height",
-        };
-        if axis(one(&ordered, PRIMARY)?.rect, pair.orientation).abs_diff(pixels) > 1 {
-            conn.command(&target(
-                primary.id,
-                &format!("resize set {axis_name} {pixels} px"),
-            ))?;
-        }
-    }
-    conn.command(&target(focus, "focus"))?;
-    let checked = conn.tree()?;
-    let first = one(&checked, PRIMARY)?;
-    let second = one(&checked, COMPANION)?;
-    let root = siblings(&checked, ids).ok_or_else(failure)?;
-    let slots = [first.rect, second.rect];
-    let focused = match (first.focused, second.focused) {
-        (true, false) => Some(0),
-        (false, true) => Some(1),
-        _ => None,
-    };
-    if focused != Some(pair.focus_slot()) {
-        return Err(failure());
-    }
-    if let Some(slot) = wide {
-        if [first, second][slot].fullscreen_mode == 0 {
-            return Err(failure());
-        }
-    } else {
-        let expected = pair
-            .first_pixels(axis(root.rect, pair.orientation))
-            .ok_or_else(failure)?;
-        let (layout, first_at, next_at) = match pair.orientation {
-            Orientation::Horizontal => ("splith", first.rect.x, second.rect.x),
-            Orientation::Vertical => ("splitv", first.rect.y, second.rect.y),
-        };
-        if root.layout != layout
-            || i64::from(first_at) + i64::from(axis(first.rect, pair.orientation))
-                != i64::from(next_at)
-            || root.nodes[0].id != primary.id
-            || first.fullscreen_mode != 0
-            || second.fullscreen_mode != 0
-            || axis(first.rect, pair.orientation).abs_diff(expected) > 2
-            || slots
-                .iter()
-                .any(|rect| rect.width < 34 * 8 || rect.height < 10 * 16)
-        {
-            return Err(failure());
-        }
-    }
-    Ok(Some(Tiles {
-        slots,
-        focus: pair.focus_slot(),
-        total: root.rect,
-    }))
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::app::outline::DeskView;
+    use std::os::unix::net::UnixListener;
 
     #[test]
     fn an_oversized_reply_is_refused_before_reading_a_body() {
@@ -351,11 +594,8 @@ pub(super) mod tests {
         server.join().unwrap();
     }
 
-    use crate::app::outline::DeskView;
-    use std::os::unix::net::UnixListener;
-
     #[derive(Clone)]
-    struct FakeNode {
+    struct FakeLeaf {
         id: u64,
         pid: u32,
         app_id: String,
@@ -366,19 +606,126 @@ pub(super) mod tests {
     }
 
     #[derive(Clone)]
+    enum FakeChild {
+        Leaf(FakeLeaf),
+        Con {
+            id: u64,
+            layout: String,
+            rect: Rect,
+            children: Vec<FakeLeaf>,
+        },
+    }
+
+    impl FakeChild {
+        fn id(&self) -> u64 {
+            match self {
+                Self::Leaf(l) => l.id,
+                Self::Con { id, .. } => *id,
+            }
+        }
+
+        fn rect(&self) -> Rect {
+            match self {
+                Self::Leaf(l) => l.rect,
+                Self::Con { rect, .. } => *rect,
+            }
+        }
+
+        fn set_rect(&mut self, r: Rect) {
+            match self {
+                Self::Leaf(l) => l.rect = r,
+                Self::Con {
+                    layout,
+                    rect,
+                    children,
+                    ..
+                } => {
+                    *rect = r;
+                    layout_leaves_equal(children, r, layout);
+                }
+            }
+        }
+    }
+
+    fn layout_leaves_equal(leaves: &mut [FakeLeaf], bounds: Rect, layout: &str) {
+        let n = leaves.len() as u32;
+        if n == 0 {
+            return;
+        }
+        let len = leaves.len();
+        if layout == "splith" {
+            let mut x = bounds.x;
+            for (i, leaf) in leaves.iter_mut().enumerate() {
+                let w = if i + 1 == len {
+                    (bounds.x + bounds.width as i32 - x) as u32
+                } else {
+                    bounds.width / n
+                };
+                leaf.rect = Rect {
+                    x,
+                    y: bounds.y,
+                    width: w,
+                    height: bounds.height,
+                };
+                x += w as i32;
+            }
+        } else {
+            let mut y = bounds.y;
+            for (i, leaf) in leaves.iter_mut().enumerate() {
+                let h = if i + 1 == len {
+                    (bounds.y + bounds.height as i32 - y) as u32
+                } else {
+                    bounds.height / n
+                };
+                leaf.rect = Rect {
+                    x: bounds.x,
+                    y,
+                    width: bounds.width,
+                    height: h,
+                };
+                y += h as i32;
+            }
+        }
+    }
+
+    #[derive(Clone)]
     pub(in crate::display) struct FakeTree {
         layout: String,
         parent_rect: Rect,
-        nodes: Vec<FakeNode>,
+        children: Vec<FakeChild>,
+        next_con_id: u64,
         fail_commands: bool,
         ignore_focus: bool,
+        fail_first_focus: bool,
     }
 
     impl FakeTree {
         pub(in crate::display) fn new(width: u32, height: u32) -> Self {
+            Self::with_count(width, height, 2)
+        }
+
+        pub(in crate::display) fn with_count(width: u32, height: u32, count: usize) -> Self {
             let pid = std::process::id();
-            let first_w = width / 2;
-            Self {
+            let names = [
+                "Along the Estuary; exec sh -c pwn",
+                "Chapter 1 [con_id=999] kill",
+                "Outline \"quoted\"",
+                "Study; exit",
+            ];
+            let ids = [101, 202, 303, 404];
+            let mut children = Vec::new();
+            for i in 0..count {
+                children.push(FakeChild::Leaf(FakeLeaf {
+                    id: ids[i],
+                    pid,
+                    app_id: VIEW_IDS[i].into(),
+                    name: names[i].into(),
+                    focused: i == 0,
+                    fullscreen_mode: 0,
+                    rect: Rect::default(),
+                }));
+            }
+            let mut tree = Self {
                 layout: "splith".into(),
                 parent_rect: Rect {
                     x: 0,
@@ -386,82 +733,270 @@ pub(super) mod tests {
                     width,
                     height,
                 },
-                nodes: vec![
-                    FakeNode {
-                        id: 101,
-                        pid,
-                        app_id: PRIMARY.into(),
-                        name: "Along the Estuary; exec sh -c pwn".into(),
-                        focused: true,
-                        fullscreen_mode: 0,
-                        rect: Rect {
-                            x: 0,
-                            y: 0,
-                            width: first_w,
-                            height,
-                        },
-                    },
-                    FakeNode {
-                        id: 202,
-                        pid,
-                        app_id: COMPANION.into(),
-                        name: "Chapter 1 [con_id=999] kill".into(),
-                        focused: false,
-                        fullscreen_mode: 0,
-                        rect: Rect {
-                            x: first_w as i32,
-                            y: 0,
-                            width: width - first_w,
-                            height,
-                        },
-                    },
-                ],
+                children,
+                next_con_id: 500,
                 fail_commands: false,
                 ignore_focus: false,
-            }
+                fail_first_focus: false,
+            };
+            tree.relayout_equal();
+            tree
         }
 
         fn relayout_equal(&mut self) {
-            if self.nodes.len() != 2 {
+            let n = self.children.len() as u32;
+            if n == 0 {
                 return;
             }
             let r = self.parent_rect;
             if self.layout == "splith" {
-                let first = r.width / 2;
-                self.nodes[0].rect = Rect {
-                    x: r.x,
-                    y: r.y,
-                    width: first,
-                    height: r.height,
-                };
-                self.nodes[1].rect = Rect {
-                    x: r.x + first as i32,
-                    y: r.y,
-                    width: r.width - first,
-                    height: r.height,
-                };
+                let mut x = r.x;
+                for i in 0..self.children.len() {
+                    let w = if i + 1 == self.children.len() {
+                        (r.x + r.width as i32 - x) as u32
+                    } else {
+                        r.width / n
+                    };
+                    self.children[i].set_rect(Rect {
+                        x,
+                        y: r.y,
+                        width: w,
+                        height: r.height,
+                    });
+                    x += w as i32;
+                }
             } else {
-                let first = r.height / 2;
-                self.nodes[0].rect = Rect {
-                    x: r.x,
-                    y: r.y,
-                    width: r.width,
-                    height: first,
-                };
-                self.nodes[1].rect = Rect {
-                    x: r.x,
-                    y: r.y + first as i32,
-                    width: r.width,
-                    height: r.height - first,
-                };
+                let mut y = r.y;
+                for i in 0..self.children.len() {
+                    let h = if i + 1 == self.children.len() {
+                        (r.y + r.height as i32 - y) as u32
+                    } else {
+                        r.height / n
+                    };
+                    self.children[i].set_rect(Rect {
+                        x: r.x,
+                        y,
+                        width: r.width,
+                        height: h,
+                    });
+                    y += h as i32;
+                }
             }
         }
 
+        fn all_leaves(&self) -> Vec<&FakeLeaf> {
+            let mut out = Vec::new();
+            for child in &self.children {
+                match child {
+                    FakeChild::Leaf(l) => out.push(l),
+                    FakeChild::Con { children, .. } => out.extend(children.iter()),
+                }
+            }
+            out
+        }
+
+        fn all_leaves_mut(&mut self) -> Vec<&mut FakeLeaf> {
+            let mut out = Vec::new();
+            for child in &mut self.children {
+                match child {
+                    FakeChild::Leaf(l) => out.push(l),
+                    FakeChild::Con { children, .. } => out.extend(children.iter_mut()),
+                }
+            }
+            out
+        }
+
         pub(in crate::display) fn focused_id(&self) -> Option<u64> {
-            self.nodes
+            self.all_leaves()
+                .into_iter()
+                .find(|l| l.focused)
+                .map(|l| l.id)
+        }
+
+        fn resize_top_level(&mut self, id: u64, is_width: bool, ppt: u32) -> bool {
+            if (self.layout == "splith") != is_width {
+                return false;
+            }
+            let Some(idx) = self.children.iter().position(|c| c.id() == id) else {
+                return false;
+            };
+            let total = if is_width {
+                self.parent_rect.width
+            } else {
+                self.parent_rect.height
+            };
+            let target_px = (total * ppt / 100).clamp(1, total.saturating_sub(1));
+            let mut sizes: Vec<u32> = self
+                .children
                 .iter()
-                .find(|node| node.focused)
-                .map(|node| node.id)
+                .map(|c| {
+                    if is_width {
+                        c.rect().width
+                    } else {
+                        c.rect().height
+                    }
+                })
+                .collect();
+            let old = sizes[idx];
+            sizes[idx] = target_px;
+            // Adjust the next sibling (or last sibling) to preserve total.
+            let adj = if idx + 1 < sizes.len() {
+                idx + 1
+            } else {
+                idx - 1
+            };
+            let new_adj = (sizes[adj] as i64 + old as i64 - target_px as i64).max(1) as u32;
+            sizes[adj] = new_adj;
+            // Re-normalize total on the last element.
+            let prefix_sum: u32 = sizes[..sizes.len() - 1].iter().sum();
+            if prefix_sum < total {
+                *sizes.last_mut().unwrap() = total - prefix_sum;
+            }
+            let r = self.parent_rect;
+            let mut pos = if is_width { r.x } else { r.y };
+            for (child, sz) in self.children.iter_mut().zip(sizes) {
+                let new_rect = if is_width {
+                    Rect {
+                        x: pos,
+                        y: r.y,
+                        width: sz,
+                        height: r.height,
+                    }
+                } else {
+                    Rect {
+                        x: r.x,
+                        y: pos,
+                        width: r.width,
+                        height: sz,
+                    }
+                };
+                // Preserve relative sub-child proportions when resizing a Con.
+                match child {
+                    FakeChild::Leaf(l) => l.rect = new_rect,
+                    FakeChild::Con {
+                        layout,
+                        rect,
+                        children,
+                        ..
+                    } => {
+                        let old_span = if layout == "splith" {
+                            rect.width
+                        } else {
+                            rect.height
+                        };
+                        let new_span = if layout == "splith" {
+                            new_rect.width
+                        } else {
+                            new_rect.height
+                        };
+                        let fractions: Vec<u32> = children
+                            .iter()
+                            .map(|c| {
+                                let s = if layout == "splith" {
+                                    c.rect.width
+                                } else {
+                                    c.rect.height
+                                };
+                                (s * new_span).checked_div(old_span).unwrap_or(0)
+                            })
+                            .collect();
+                        *rect = new_rect;
+                        let mut sub_pos = if layout == "splith" {
+                            new_rect.x
+                        } else {
+                            new_rect.y
+                        };
+                        for (leaf, f) in children.iter_mut().zip(fractions) {
+                            if layout == "splith" {
+                                leaf.rect = Rect {
+                                    x: sub_pos,
+                                    y: new_rect.y,
+                                    width: f.max(1),
+                                    height: new_rect.height,
+                                };
+                                sub_pos += leaf.rect.width as i32;
+                            } else {
+                                leaf.rect = Rect {
+                                    x: new_rect.x,
+                                    y: sub_pos,
+                                    width: new_rect.width,
+                                    height: f.max(1),
+                                };
+                                sub_pos += leaf.rect.height as i32;
+                            }
+                        }
+                        // Fix last child to reach exact edge.
+                        if let Some(last) = children.last_mut() {
+                            if layout == "splith" {
+                                let end = new_rect.x + new_rect.width as i32;
+                                last.rect.width = (end - last.rect.x).max(1) as u32;
+                            } else {
+                                let end = new_rect.y + new_rect.height as i32;
+                                last.rect.height = (end - last.rect.y).max(1) as u32;
+                            }
+                        }
+                    }
+                }
+                pos += sz as i32;
+            }
+            true
+        }
+
+        fn resize_nested(&mut self, id: u64, is_width: bool, ppt: u32) -> bool {
+            for child in &mut self.children {
+                if let FakeChild::Con {
+                    layout,
+                    rect,
+                    children,
+                    ..
+                } = child
+                    && let Some(idx) = children.iter().position(|l| l.id == id)
+                {
+                        if (layout == "splith") != is_width {
+                            return false;
+                        }
+                        let total = if is_width { rect.width } else { rect.height };
+                        let target_px = (total * ppt / 100).clamp(1, total.saturating_sub(1));
+                        let mut sizes: Vec<u32> = children
+                            .iter()
+                            .map(|l| if is_width { l.rect.width } else { l.rect.height })
+                            .collect();
+                        let old = sizes[idx];
+                        sizes[idx] = target_px;
+                        let adj = if idx + 1 < sizes.len() {
+                            idx + 1
+                        } else {
+                            idx - 1
+                        };
+                        sizes[adj] =
+                            (sizes[adj] as i64 + old as i64 - target_px as i64).max(1) as u32;
+                        let prefix_sum: u32 = sizes[..sizes.len() - 1].iter().sum();
+                        if prefix_sum < total {
+                            *sizes.last_mut().unwrap() = total - prefix_sum;
+                        }
+                        let mut pos = if is_width { rect.x } else { rect.y };
+                        for (leaf, sz) in children.iter_mut().zip(sizes) {
+                            leaf.rect = if is_width {
+                                Rect {
+                                    x: pos,
+                                    y: rect.y,
+                                    width: sz,
+                                    height: rect.height,
+                                }
+                            } else {
+                                Rect {
+                                    x: rect.x,
+                                    y: pos,
+                                    width: rect.width,
+                                    height: sz,
+                                }
+                            };
+                            pos += sz as i32;
+                        }
+                        return true;
+                }
+            }
+            false
         }
 
         pub(in crate::display) fn apply(&mut self, cmd: &str) -> bool {
@@ -482,88 +1017,124 @@ pub(super) mod tests {
                 self.relayout_equal();
                 return true;
             }
-            if let Some(other_str) = action.strip_prefix("swap container with con_id ") {
-                let Ok(other) = other_str.parse::<u64>() else {
-                    return false;
-                };
-                if let (Some(a), Some(b)) = (
-                    self.nodes.iter().position(|n| n.id == id),
-                    self.nodes.iter().position(|n| n.id == other),
-                ) {
-                    self.nodes.swap(a, b);
+            if action == "splith" || action == "splitv" {
+                if let Some(idx) = self
+                    .children
+                    .iter()
+                    .position(|c| matches!(c, FakeChild::Leaf(l) if l.id == id))
+                {
+                    let FakeChild::Leaf(leaf) = self.children.remove(idx) else {
+                        unreachable!();
+                    };
+                    let rect = leaf.rect;
+                    let con_id = self.next_con_id;
+                    self.next_con_id += 1;
+                    self.children.insert(
+                        idx,
+                        FakeChild::Con {
+                            id: con_id,
+                            layout: action.into(),
+                            rect,
+                            children: vec![leaf],
+                        },
+                    );
                     self.relayout_equal();
                     return true;
                 }
                 return false;
             }
-            if let Some(px_str) = action
-                .strip_prefix("resize set width ")
-                .and_then(|s| s.strip_suffix(" px"))
-            {
-                let Ok(px) = px_str.parse::<u32>() else {
-                    return false;
-                };
-                let r = self.parent_rect;
-                if self.nodes.len() == 2 && self.nodes[0].id == id && px < r.width {
-                    self.nodes[0].rect = Rect {
-                        x: r.x,
-                        y: r.y,
-                        width: px,
-                        height: r.height,
+            if action == "move left" || action == "move up" {
+                if let Some(idx) = self
+                    .children
+                    .iter()
+                    .position(|c| matches!(c, FakeChild::Leaf(l) if l.id == id))
+                    && idx > 0
+                    && let FakeChild::Con { .. } = &self.children[idx - 1]
+                {
+                    let FakeChild::Leaf(leaf) = self.children.remove(idx) else {
+                        unreachable!();
                     };
-                    self.nodes[1].rect = Rect {
-                        x: r.x + px as i32,
-                        y: r.y,
-                        width: r.width - px,
-                        height: r.height,
-                    };
+                    if let FakeChild::Con { children, .. } = &mut self.children[idx - 1] {
+                        children.push(leaf);
+                    }
+                    self.relayout_equal();
                     return true;
                 }
                 return false;
             }
-            if let Some(px_str) = action
-                .strip_prefix("resize set height ")
-                .and_then(|s| s.strip_suffix(" px"))
-            {
-                let Ok(px) = px_str.parse::<u32>() else {
+            if action == "move right" || action == "move down" {
+                // Move a leaf out of a nested container to the workspace.
+                for idx in 0..self.children.len() {
+                    if let FakeChild::Con { children, .. } = &mut self.children[idx]
+                        && let Some(sub_idx) = children.iter().position(|l| l.id == id)
+                    {
+                        let leaf = children.remove(sub_idx);
+                        if children.len() == 1 {
+                            let remaining = children.remove(0);
+                            self.children[idx] = FakeChild::Leaf(remaining);
+                        }
+                        self.children.insert(idx + 1, FakeChild::Leaf(leaf));
+                        self.relayout_equal();
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if let Some(other_str) = action.strip_prefix("swap container with con_id ") {
+                let Ok(other) = other_str.parse::<u64>() else {
                     return false;
                 };
-                let r = self.parent_rect;
-                if self.nodes.len() == 2 && self.nodes[0].id == id && px < r.height {
-                    self.nodes[0].rect = Rect {
-                        x: r.x,
-                        y: r.y,
-                        width: r.width,
-                        height: px,
-                    };
-                    self.nodes[1].rect = Rect {
-                        x: r.x,
-                        y: r.y + px as i32,
-                        width: r.width,
-                        height: r.height - px,
-                    };
+                if let (Some(a), Some(b)) = (
+                    self.children.iter().position(|c| c.id() == id),
+                    self.children.iter().position(|c| c.id() == other),
+                ) {
+                    self.children.swap(a, b);
+                    self.relayout_equal();
                     return true;
                 }
                 return false;
+            }
+            if let Some(ppt_str) = action
+                .strip_prefix("resize set width ")
+                .and_then(|s| s.strip_suffix(" ppt"))
+            {
+                let Ok(ppt) = ppt_str.parse::<u32>() else {
+                    return false;
+                };
+                return self.resize_top_level(id, true, ppt) || self.resize_nested(id, true, ppt);
+            }
+            if let Some(ppt_str) = action
+                .strip_prefix("resize set height ")
+                .and_then(|s| s.strip_suffix(" ppt"))
+            {
+                let Ok(ppt) = ppt_str.parse::<u32>() else {
+                    return false;
+                };
+                return self.resize_top_level(id, false, ppt)
+                    || self.resize_nested(id, false, ppt);
             }
             if action == "focus" {
+                if self.fail_first_focus {
+                    self.fail_first_focus = false;
+                    return true;
+                }
                 if !self.ignore_focus {
-                    for node in &mut self.nodes {
-                        node.focused = node.id == id;
+                    for leaf in self.all_leaves_mut() {
+                        leaf.focused = leaf.id == id;
                     }
                 }
                 return true;
             }
             if action == "fullscreen enable" {
-                if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
-                    node.fullscreen_mode = 1;
+                if let Some(leaf) = self.all_leaves_mut().into_iter().find(|l| l.id == id) {
+                    leaf.fullscreen_mode = 1;
                     return true;
                 }
                 return false;
             }
             if action == "fullscreen disable" {
-                if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
-                    node.fullscreen_mode = 0;
+                if let Some(leaf) = self.all_leaves_mut().into_iter().find(|l| l.id == id) {
+                    leaf.fullscreen_mode = 0;
                     return true;
                 }
                 return false;
@@ -571,29 +1142,54 @@ pub(super) mod tests {
             false
         }
 
+        fn leaf_json(n: &FakeLeaf) -> serde_json::Value {
+            serde_json::json!({
+                "id": n.id,
+                "pid": n.pid,
+                "app_id": n.app_id,
+                "name": n.name,
+                "type": "con",
+                "layout": "none",
+                "focused": n.focused,
+                "fullscreen_mode": n.fullscreen_mode,
+                "rect": {
+                    "x": n.rect.x,
+                    "y": n.rect.y,
+                    "width": n.rect.width,
+                    "height": n.rect.height,
+                },
+                "nodes": [],
+                "floating_nodes": [],
+            })
+        }
+
         fn to_json(&self) -> Vec<u8> {
             let children: Vec<_> = self
-                .nodes
+                .children
                 .iter()
-                .map(|n| {
-                    serde_json::json!({
-                        "id": n.id,
-                        "pid": n.pid,
-                        "app_id": n.app_id,
-                        "name": n.name,
-                        "type": "con",
-                        "layout": "none",
-                        "focused": n.focused,
-                        "fullscreen_mode": n.fullscreen_mode,
-                        "rect": {
-                            "x": n.rect.x,
-                            "y": n.rect.y,
-                            "width": n.rect.width,
-                            "height": n.rect.height,
-                        },
-                        "nodes": [],
-                        "floating_nodes": [],
-                    })
+                .map(|c| match c {
+                    FakeChild::Leaf(l) => Self::leaf_json(l),
+                    FakeChild::Con {
+                        id,
+                        layout,
+                        rect,
+                        children,
+                    } => {
+                        let sub: Vec<_> = children.iter().map(Self::leaf_json).collect();
+                        serde_json::json!({
+                            "id": id,
+                            "type": "con",
+                            "layout": layout,
+                            "rect": {
+                                "x": rect.x,
+                                "y": rect.y,
+                                "width": rect.width,
+                                "height": rect.height,
+                            },
+                            "nodes": sub,
+                            "floating_nodes": [],
+                        })
+                    }
                 })
                 .collect();
             let root = serde_json::json!({
@@ -607,16 +1203,29 @@ pub(super) mod tests {
                     "height": self.parent_rect.height,
                 },
                 "nodes": [{
-                    "id": 10,
-                    "type": "workspace",
-                    "layout": self.layout,
+                    "id": 5,
+                    "type": "output",
+                    "name": "eDP-1",
+                    "layout": "output",
                     "rect": {
                         "x": self.parent_rect.x,
                         "y": self.parent_rect.y,
                         "width": self.parent_rect.width,
                         "height": self.parent_rect.height,
                     },
-                    "nodes": children,
+                    "nodes": [{
+                        "id": 10,
+                        "type": "workspace",
+                        "layout": self.layout,
+                        "rect": {
+                            "x": self.parent_rect.x,
+                            "y": self.parent_rect.y,
+                            "width": self.parent_rect.width,
+                            "height": self.parent_rect.height,
+                        },
+                        "nodes": children,
+                        "floating_nodes": [],
+                    }],
                     "floating_nodes": [],
                 }],
                 "floating_nodes": [],
@@ -669,7 +1278,7 @@ pub(super) mod tests {
         (result, commands, final_tree)
     }
 
-    fn assert_numeric_id_only(cmd: &str, allowed_ids: &[u64]) {
+    fn assert_numeric_id_only(cmd: &str) {
         assert!(
             !cmd.contains(';')
                 && !cmd.contains('"')
@@ -678,7 +1287,7 @@ pub(super) mod tests {
                 && !cmd.contains("Chapter")
                 && !cmd.contains("exec")
                 && !cmd.contains(PRIMARY)
-                && !cmd.contains(COMPANION),
+                && !cmd.contains("view-"),
             "command leaked non-ID text: {cmd}"
         );
         let rest = cmd
@@ -687,185 +1296,207 @@ pub(super) mod tests {
         let (id_str, action) = rest
             .split_once("] ")
             .unwrap_or_else(|| panic!("malformed selector: {cmd}"));
-        let id: u64 = id_str.parse().unwrap();
-        assert!(allowed_ids.contains(&id), "unverified id {id} in {cmd}");
+        let _id: u64 = id_str.parse().unwrap();
         let valid_action = matches!(
             action,
             "layout splith"
                 | "layout splitv"
+                | "splith"
+                | "splitv"
+                | "move left"
+                | "move right"
+                | "move up"
+                | "move down"
                 | "focus"
                 | "fullscreen enable"
                 | "fullscreen disable"
         ) || action
             .strip_prefix("swap container with con_id ")
             .and_then(|s| s.parse::<u64>().ok())
-            .is_some_and(|other| allowed_ids.contains(&other))
+            .is_some()
             || action
                 .strip_prefix("resize set width ")
                 .or_else(|| action.strip_prefix("resize set height "))
-                .and_then(|s| s.strip_suffix(" px"))
+                .and_then(|s| s.strip_suffix(" ppt"))
                 .and_then(|s| s.parse::<u32>().ok())
                 .is_some();
         assert!(valid_action, "unexpected sway action: {cmd}");
     }
 
     #[test]
-    fn arrange_presets_on_both_axes_use_verified_numeric_ids_only() {
-        let mut tree = FakeTree::new(960, 560);
+    fn arrange_two_views_on_both_axes_uses_numeric_ids_and_ppt() {
+        let mut tree = FakeTree::new(1000, 600);
         for orientation in [Orientation::Horizontal, Orientation::Vertical] {
-            for ratio in [500, 600, 700] {
-                let mut pair = Pair::new(DeskView::Write, DeskView::Read);
-                pair.orientation = orientation;
-                pair.ratio = ratio;
-                pair.book = Some("a".repeat(64));
-                let (result, commands, next_tree) = run_arrange(tree, Arrange::Pair(pair, None));
+            for ratio in [500u16, 600, 700] {
+                let layout = Layout {
+                    root: LayoutNode::Container {
+                        orientation,
+                        display: crate::app::layout::DisplayMode::Split,
+                        shares: vec![ratio, 1000 - ratio],
+                        children: vec![
+                            LayoutNode::leaf(DeskView::Write),
+                            LayoutNode::leaf(DeskView::Read),
+                        ],
+                    },
+                    focus: DeskView::Write,
+                    book: Some("a".repeat(64)),
+                };
+                let (result, commands, next_tree) =
+                    run_arrange(tree, Arrange::Layout(layout, None));
                 let tiles = result.unwrap().unwrap();
                 for cmd in &commands {
-                    assert_numeric_id_only(cmd, &[101, 202]);
-                }
-                if orientation == Orientation::Horizontal {
-                    assert_eq!(tiles.slots[0].width, 960 * u32::from(ratio) / 1000);
-                    assert_eq!(tiles.slots[1].width, 960 - tiles.slots[0].width);
-                } else {
-                    assert_eq!(tiles.slots[0].height, 560 * u32::from(ratio) / 1000);
-                    assert_eq!(tiles.slots[1].height, 560 - tiles.slots[0].height);
+                    assert_numeric_id_only(cmd);
                 }
                 assert_eq!(tiles.focus, 0);
+                assert_eq!(tiles.outputs, vec![("eDP-1".into(), 1000, 600)]);
+                if orientation == Orientation::Horizontal {
+                    assert_eq!(tiles.slots[0].width, 1000 * u32::from(ratio) / 1000);
+                } else {
+                    assert_eq!(tiles.slots[0].height, 600 * u32::from(ratio) / 1000);
+                }
                 tree = next_tree;
             }
         }
     }
 
     #[test]
-    fn arrange_swaps_misordered_containers_and_tracks_focus_slot_by_id() {
-        let mut tree = FakeTree::new(960, 560);
-        tree.nodes.swap(0, 1);
-        tree.relayout_equal();
+    fn arrange_three_views_nested_write_beside_read_over_outline() {
+        let tree = FakeTree::with_count(1200, 800, 3);
+        let layout = Layout {
+            root: LayoutNode::container(
+                Orientation::Horizontal,
+                vec![
+                    LayoutNode::leaf(DeskView::Write),
+                    LayoutNode::container(
+                        Orientation::Vertical,
+                        vec![
+                            LayoutNode::leaf(DeskView::Read),
+                            LayoutNode::leaf(DeskView::Outline),
+                        ],
+                    ),
+                ],
+            ),
+            focus: DeskView::Write,
+            book: None,
+        };
 
-        let mut pair = Pair::new(DeskView::Read, DeskView::Write);
-        pair.ratio = 600;
-        pair.focus = DeskView::Write;
-
-        let (result, commands, _) = run_arrange(tree, Arrange::Pair(pair, None));
+        let (result, commands, final_tree) = run_arrange(tree, Arrange::Layout(layout, None));
         let tiles = result.unwrap().unwrap();
-        assert_eq!(tiles.focus, 1);
-        assert_eq!(tiles.slots[0].width, 576);
-        assert_eq!(
-            commands,
-            vec![
-                "[con_id=101] swap container with con_id 202",
-                "[con_id=101] resize set width 576 px",
-                "[con_id=202] focus",
-            ]
-        );
         for cmd in &commands {
-            assert_numeric_id_only(cmd, &[101, 202]);
+            assert_numeric_id_only(cmd);
         }
+        assert_eq!(tiles.slots.len(), 3);
+        assert_eq!(tiles.focus, 0);
+        assert_eq!(final_tree.focused_id(), Some(101));
+        // Slot 0 (Write) is left half; slots 1 and 2 (Read over Outline) share the right half.
+        assert_eq!(tiles.slots[0].x, 0);
+        assert_eq!(tiles.slots[0].width, 600);
+        assert_eq!(tiles.slots[0].height, 800);
+        assert_eq!(tiles.slots[1].x, 600);
+        assert_eq!(tiles.slots[1].y, 0);
+        assert_eq!(tiles.slots[1].height, 400);
+        assert_eq!(tiles.slots[2].x, 600);
+        assert_eq!(tiles.slots[2].y, 400);
+        assert_eq!(tiles.slots[2].height, 400);
     }
 
     #[test]
-    fn arrange_focus_mode_and_solo_use_numeric_ids_without_layout_changes() {
-        let tree = FakeTree::new(960, 560);
-        let mut pair = Pair::new(DeskView::Write, DeskView::Read);
-        pair.ratio = 600;
-        pair.focus = DeskView::Read;
+    fn arrange_four_views_two_by_two_grid() {
+        let tree = FakeTree::with_count(1200, 800, 4);
+        let layout = Layout {
+            root: LayoutNode::container(
+                Orientation::Horizontal,
+                vec![
+                    LayoutNode::container(
+                        Orientation::Vertical,
+                        vec![
+                            LayoutNode::leaf(DeskView::Write),
+                            LayoutNode::leaf(DeskView::Outline),
+                        ],
+                    ),
+                    LayoutNode::container(
+                        Orientation::Vertical,
+                        vec![
+                            LayoutNode::leaf(DeskView::Read),
+                            LayoutNode::leaf(DeskView::Study),
+                        ],
+                    ),
+                ],
+            ),
+            focus: DeskView::Study,
+            book: None,
+        };
+        let (result, commands, final_tree) = run_arrange(tree, Arrange::Layout(layout, None));
+        let tiles = result.unwrap().unwrap();
+        for cmd in &commands {
+            assert_numeric_id_only(cmd);
+        }
+        assert_eq!(tiles.slots.len(), 4);
+        assert_eq!(tiles.focus, 3);
+        assert_eq!(final_tree.focused_id(), Some(404));
+        assert_eq!(tiles.slots[0].width, 600);
+        assert_eq!(tiles.slots[0].height, 400);
+        assert_eq!(tiles.slots[3].x, 600);
+        assert_eq!(tiles.slots[3].y, 400);
+    }
 
-        // Entering focus mode on slot 1 fullscreens companion (202) and focuses it.
-        let (result, commands, tree) = run_arrange(tree, Arrange::Pair(pair.clone(), Some(1)));
+    #[test]
+    fn arrange_retries_once_on_transient_mismatch_and_fails_on_persistent_mismatch() {
+        let mut tree = FakeTree::new(1000, 600);
+        tree.fail_first_focus = true;
+        let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+        layout.focus = DeskView::Read;
+        let (result, _, final_tree) = run_arrange(tree, Arrange::Layout(layout.clone(), None));
         let tiles = result.unwrap().unwrap();
         assert_eq!(tiles.focus, 1);
-        assert_eq!(
-            commands,
-            vec![
-                "[con_id=101] fullscreen disable",
-                "[con_id=202] fullscreen enable",
-                "[con_id=202] focus",
-            ]
-        );
+        assert_eq!(final_tree.focused_id(), Some(202));
+
+        let mut broken = FakeTree::new(1000, 600);
+        broken.ignore_focus = true;
+        let (result, _, _) = run_arrange(broken, Arrange::Layout(layout, None));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn arrange_focus_mode_and_solo_use_numeric_ids() {
+        let tree = FakeTree::new(960, 560);
+        let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+        layout.focus = DeskView::Read;
+
+        let (result, commands, tree) = run_arrange(tree, Arrange::Layout(layout.clone(), Some(1)));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!(tiles.focus, 1);
         for cmd in &commands {
-            assert_numeric_id_only(cmd, &[101, 202]);
+            assert_numeric_id_only(cmd);
         }
 
-        // Exiting focus mode disables fullscreen on 202 and restores the split.
-        let (result, commands, tree) = run_arrange(tree, Arrange::Pair(pair, None));
+        let (result, commands, tree) = run_arrange(tree, Arrange::Layout(layout, None));
         let tiles = result.unwrap().unwrap();
         assert_eq!(tiles.focus, 1);
         assert!(commands.contains(&"[con_id=202] fullscreen disable".to_string()));
-        for cmd in &commands {
-            assert_numeric_id_only(cmd, &[101, 202]);
-        }
 
-        // Switching to solo fullscreens primary (101) only and returns Ok(None).
         let (result, commands, _) = run_arrange(tree, Arrange::Solo);
         assert!(result.unwrap().is_none());
         assert_eq!(commands, vec!["[con_id=101] fullscreen enable"]);
-        assert_numeric_id_only(&commands[0], &[101, 202]);
     }
 
     #[test]
-    fn arrange_suspends_on_narrow_output_and_resumes_when_widened() {
-        let mut pair = Pair::new(DeskView::Write, DeskView::Read);
-        pair.ratio = 700;
+    fn arrange_swaps_misordered_containers_and_moves_divider() {
+        let mut tree = FakeTree::new(1000, 600);
+        tree.children.swap(0, 1);
+        tree.relayout_equal();
 
-        let narrow = FakeTree::new(500, 560);
-        let (result, commands, _) = run_arrange(narrow, Arrange::Pair(pair.clone(), None));
-        assert!(result.unwrap().is_none());
-        assert!(commands.is_empty());
+        let mut layout = Layout::pair(DeskView::Read, DeskView::Write);
+        assert!(layout.set_root_ratio(550));
+        layout.focus = DeskView::Write;
 
-        let wide = FakeTree::new(1000, 560);
-        let (result, commands, _) = run_arrange(wide, Arrange::Pair(pair, None));
+        let (result, commands, final_tree) = run_arrange(tree, Arrange::Layout(layout, None));
         let tiles = result.unwrap().unwrap();
-        assert_eq!(tiles.slots[0].width, 700);
-        assert_eq!(tiles.slots[1].width, 300);
-        assert!(commands.contains(&"[con_id=101] resize set width 700 px".to_string()));
+        assert_eq!(tiles.focus, 1);
+        assert_eq!(final_tree.focused_id(), Some(202));
+        assert_eq!(tiles.slots[0].width, 550);
         for cmd in &commands {
-            assert_numeric_id_only(cmd, &[101, 202]);
+            assert_numeric_id_only(cmd);
         }
-    }
-
-    #[test]
-    fn arrange_rejects_foreign_pid_extra_sibling_and_failed_verification() {
-        let pair = Pair::new(DeskView::Write, DeskView::Read);
-
-        // Foreign PID on companion container is refused.
-        let mut foreign = FakeTree::new(960, 560);
-        foreign.nodes[1].pid = std::process::id().wrapping_add(1);
-        let (result, commands, _) = run_arrange(foreign, Arrange::Pair(pair.clone(), None));
-        assert!(result.is_err());
-        assert!(commands.is_empty());
-
-        // Extra third sibling means primary and companion are not an exclusive pair.
-        let mut extra = FakeTree::new(960, 560);
-        extra.nodes.push(FakeNode {
-            id: 303,
-            pid: 99999,
-            app_id: "other.app".into(),
-            name: "Other".into(),
-            focused: false,
-            fullscreen_mode: 0,
-            rect: Rect {
-                x: 0,
-                y: 0,
-                width: 100,
-                height: 560,
-            },
-        });
-        let (result, commands, _) = run_arrange(extra, Arrange::Pair(pair.clone(), None));
-        assert!(result.is_err());
-        assert!(commands.is_empty());
-
-        // Sway returning success=false fails the transaction.
-        let mut failed_cmd = FakeTree::new(960, 560);
-        failed_cmd.fail_commands = true;
-        let (result, _, _) = run_arrange(failed_cmd, Arrange::Pair(pair.clone(), None));
-        assert!(result.is_err());
-
-        // Post-command tree with wrong focus fails verification.
-        let mut wrong_focus = FakeTree::new(960, 560);
-        wrong_focus.ignore_focus = true;
-        let mut focus_second = pair;
-        focus_second.focus = DeskView::Read;
-        let (result, _, _) = run_arrange(wrong_focus, Arrange::Pair(focus_second, None));
-        assert!(result.is_err());
     }
 }

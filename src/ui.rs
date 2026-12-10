@@ -72,6 +72,22 @@ pub fn draw_desk_tile(
             }
         }
     }
+    if compact
+        && !fullscreen
+        && (area.width < crate::app::layout::MIN_VIEW_COLS
+            || area.height < crate::app::layout::MIN_VIEW_ROWS)
+    {
+        let style = Style::default().fg(app.theme.text);
+        f.render_widget(Block::default().style(style), area);
+        let msg = Paragraph::new(crate::app::layout::TOO_NARROW)
+            .style(style)
+            .alignment(ratatui::layout::Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true });
+        let y = area.y + area.height / 2;
+        let msg_area = Rect::new(area.x, y, area.width, area.height.saturating_sub(area.height / 2).max(1));
+        f.render_widget(msg, msg_area);
+        return;
+    }
     draw_surface(f, app, None, pictures, area, compact, fullscreen);
 }
 

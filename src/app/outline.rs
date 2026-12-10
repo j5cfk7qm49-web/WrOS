@@ -870,7 +870,7 @@ impl App {
                 .pair
                 .saved
                 .as_ref()
-                .is_some_and(|pair| pair.views.contains(&view))
+                .is_some_and(|layout| layout.contains(view))
         {
             if self.pair.switch(self.desk_view, view) {
                 self.activate_paired_view(view);
@@ -954,37 +954,55 @@ impl App {
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
-        if let Command::PairWith(other) = command {
-            if !self.pair.available
-                && [self.desk_view, other].contains(&DeskView::Write)
-                && [self.desk_view, other].contains(&DeskView::Outline)
-            {
-                self.switch_desk_view(DeskView::Write);
-                if !self.commonplace.side_visible {
-                    self.toggle_outline_beside();
+        match command {
+            Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
+                if !self.pair.available
+                    && [self.desk_view, other].contains(&DeskView::Write)
+                    && [self.desk_view, other].contains(&DeskView::Outline)
+                {
+                    self.switch_desk_view(DeskView::Write);
+                    if !self.commonplace.side_visible {
+                        self.toggle_outline_beside();
+                    }
+                    if let Some(message) = self.pair.command(command, self.desk_view) {
+                        self.msg = message.into();
+                    }
+                    return;
                 }
-                if let Some(message) = self.pair.command(command, self.desk_view) {
-                    self.msg = message.into();
+                let prepared = if self.pair.available && self.desk_view == DeskView::Outline {
+                    self.prepare_paired_view(DeskView::Outline)
+                } else {
+                    Ok(())
+                };
+                if self.pair.available
+                    && let Err(error) = prepared.and_then(|()| self.prepare_paired_view(other))
+                {
+                    self.msg = format!("Could not open {} · {error}", other.label());
+                    return;
                 }
-                return;
             }
-            let prepared = if self.pair.available && self.desk_view == DeskView::Outline {
-                self.prepare_paired_view(DeskView::Outline)
-            } else {
-                Ok(())
-            };
-            if self.pair.available
-                && let Err(error) = prepared.and_then(|()| self.prepare_paired_view(other))
-            {
-                self.msg = format!("Could not open {} · {error}", other.label());
-                return;
+            Command::ReplaceWith(other) => {
+                if self.pair.available
+                    && let Err(error) = self.prepare_paired_view(other)
+                {
+                    self.msg = format!("Could not open {} · {error}", other.label());
+                    return;
+                }
             }
+            _ => {}
         }
         if let Some(message) = self.pair.command(command, self.desk_view) {
             self.msg = message.into();
         }
         if self.pair.mode != super::pair::Mode::Solo {
             self.focus_mode = false;
+            if let Some(layout) = &self.pair.saved {
+                self.activate_paired_view(layout.focus);
+            }
+        } else if let Some(layout) = &self.pair.saved
+            && layout.leaf_count() == 1
+        {
+            self.activate_paired_view(layout.focus);
         }
     }
 
@@ -1073,7 +1091,7 @@ impl App {
                     .pair
                     .saved
                     .as_ref()
-                    .is_some_and(|pair| pair.views.contains(&DeskView::Read)))
+                    .is_some_and(|layout| layout.contains(DeskView::Read)))
             && self.overlay == Overlay::None;
         if let Some(store) = &mut self.commonplace.store
             && let Some(result) = self.commonplace.read.poll(store, show_preview)

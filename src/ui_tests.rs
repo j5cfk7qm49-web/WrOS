@@ -1410,23 +1410,52 @@ fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     );
     desk.app.pair.available = true;
     desk.app.pair_command(Command::PairWith(DeskView::Outline));
-    let modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
-    desk.press(KeyEvent::new(KeyCode::Right, modifiers));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 550);
-    desk.press(KeyEvent::new(KeyCode::Down, modifiers));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 550);
-    desk.press(KeyEvent::new(KeyCode::Char('s'), modifiers));
+    let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let ctrl_alt_shift = ctrl_alt | KeyModifiers::SHIFT;
+    // Ctrl+Alt+Arrows move focus directionally.
+    desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Outline);
+    desk.press(KeyEvent::new(KeyCode::Left, ctrl_alt));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
+    // Ctrl+Alt+Shift+Arrows move the divider.
+    desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt_shift));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(550));
+    // Ctrl+Alt+E equalises.
+    desk.press(KeyEvent::new(KeyCode::Char('e'), ctrl_alt));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(500));
+    // Ctrl+Alt+S swaps views.
+    desk.press(KeyEvent::new(KeyCode::Char('s'), ctrl_alt));
     assert_eq!(
-        desk.app.pair.saved.as_ref().unwrap().views,
-        [DeskView::Outline, DeskView::Write]
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        vec![DeskView::Outline, DeskView::Write]
     );
     desk.app.pair_command(Command::Split(Orientation::Vertical));
-    desk.press(KeyEvent::new(KeyCode::Up, modifiers));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().ratio, 500);
+    desk.press(KeyEvent::new(KeyCode::Down, ctrl_alt_shift));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(550));
     desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(desk.app.pair.mode, Mode::Focus);
     desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(desk.app.pair.mode, Mode::Pair);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn narrow_desk_tile_draws_too_narrow_notice_instead_of_breaking() {
+    let mut desk = Desk::open(book("narrow-tile", true), 80, 24);
+    let mut term = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    term.draw(|frame| ui::draw_desk_tile(frame, &mut desk.app, None, None, true, false))
+        .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(
+        text.contains("Too narrow"),
+        "expected narrow notice, got: {text}"
+    );
 }
 
 #[cfg(target_os = "linux")]
