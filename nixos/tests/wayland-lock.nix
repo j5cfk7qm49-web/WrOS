@@ -312,10 +312,18 @@ pkgs.testers.runNixOSTest {
             pixels = bytearray(ppm.read())
         assert len(pixels) == width * height * 3
         stride = width * 3
+        # The top-left pixel is outside the cursor mask. Sway uses solid red
+        # while the lock is active but no lock client is connected.
+        sway_red = b"\xff\x00\x00"
+        fallback = sway_red if pixels[:3] == sway_red else bytes(3)
         # click_through_lock parks the cursor at (100, 8). Mask its small bounding box.
-        for y in range(40):
-            start = y * stride + 96 * 3
-            pixels[start:start + 48 * 3] = bytes(48 * 3)
+        cursor_left, cursor_right = min(width, 96), min(width, 144)
+        cursor_fill = fallback * (cursor_right - cursor_left)
+        for y in range(min(height, 40)):
+            start = y * stride + cursor_left * 3
+            pixels[start:start + len(cursor_fill)] = cursor_fill
+        if fallback == sway_red:
+            return pixels == sway_red * (width * height)
         if not any(pixels):
             return True
 
@@ -372,10 +380,10 @@ pkgs.testers.runNixOSTest {
                 check_cover(machine, head, scanout(machine, Path(tmp) / "cover.ppm", head), scale)
             return
         if not covered_frame(frame, scale):
-            subprocess.run([
-                "magick", str(frame), str(machine.out_dir / f"wayland-lock-fail-cover-{head or 0}.png"),
-            ], check=False)
-            raise AssertionError(f"scanout {head or 0} is neither fully blank nor covered by the lock form")
+            artifact = machine.out_dir / f"wayland-lock-fail-cover-{head or 0}.png"
+            # Like the VM driver's screenshot method, use its PNG-capable converter.
+            artifact.write_bytes(subprocess.check_output(["pnmtopng", str(frame)]))
+            raise AssertionError(f"scanout {head or 0} shows neither a solid fallback cover nor the lock form")
 
     def probe_logind_cycle(machine, pid, fail, submit_during_sleep=True):
         # Keep the real ExecStartPre and substitute only the sleep payload. This
