@@ -93,6 +93,45 @@ pub fn blit_pixels_xrgb8888(pixels: &Pixels, dst_size: PixelSize, dst: &mut [u8]
     true
 }
 
+/// Repeat each Unifont pixel by the output's integer scale, preserving hard glyph edges.
+#[cfg(target_os = "linux")]
+pub(crate) fn blit_pixels_scaled(
+    pixels: &Pixels,
+    size: PixelSize,
+    scale: u32,
+    dst: &mut [u8],
+) -> bool {
+    if scale == 1 {
+        return blit_pixels_xrgb8888(pixels, size, dst);
+    }
+    let Some(stride) = stride_bytes(size.width) else {
+        return false;
+    };
+    if scale == 0 || stride == 0 || buffer_bytes(size).is_none_or(|bytes| bytes != dst.len()) {
+        return false;
+    }
+    let raster = &pixels.rgb_pixmap;
+    let scale = scale as usize;
+    for (y, row) in dst.chunks_exact_mut(stride).enumerate() {
+        for (x, pixel) in row
+            .as_chunks_mut::<BYTES_PER_PIXEL>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let (x, y) = (x / scale, y / scale);
+            let rgb = if x < raster.width() && y < raster.height() {
+                let index = 3 * (y * raster.width() + x);
+                &raster.data()[index..index + 3]
+            } else {
+                &[0, 0, 0]
+            };
+            pixel.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
+        }
+    }
+    true
+}
+
 /// Availability of one slot in a 2-buffer `wl_shm` ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotState {

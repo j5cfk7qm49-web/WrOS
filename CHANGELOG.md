@@ -19,6 +19,8 @@
 - Pair Write, read, Outline or Study on the graphical desk. Swap the views,
   change orientation, or drag the divider. Each project remembers its pair,
   and Ctrl-D expands the active view and brings the pair back.
+- Keep the keyboard in the current view when opening a pair, and restore the
+  project's last focused view when returning to its pair.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).
@@ -43,6 +45,24 @@
 - The graphical start screen shows four bars beneath W r O S. A short block
   moves in the step under way. All four bars are full when WrOS opens sign-in
   (#194).
+- **Power › Lock** restores the WrOS logo, clock and password box in your
+  theme. The status line shows the active keyboard layout and Caps Lock.
+  WrOS covers newly connected displays while locked. If the form fails three
+  times, WrOS returns to sign-in to reopen your saved work (#200).
+- You can lock again in the same writing session and keep typing your password
+  in your chosen layout. Hold Backspace or Delete to erase, or press Esc or
+  Ctrl+U to clear the box. If a large external display stays blank while
+  locked, you can still unlock from the laptop screen.
+- WrOS keeps your writing session open if you ask to lock just as an idle lock
+  finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
+  before requesting sleep.
+- Unlocking returns the keyboard to the writing desk, even after a display
+  change. Grimoire drops stray keys typed while the lock screen opens and
+  keeps typing across paired views once the desk is back.
+- You can unlock and return to the same page after WrOS restores a failed
+  lock form.
+- WrOS fixes a display problem that could leave a monitor dark when it was
+  turned back on.
 
 **Please check on your laptop**
 
@@ -53,6 +73,13 @@
   for the moving block and four full bars at **Opening sign-in**.
 - On another start, press Esc at the disk prompt and unlock in plain text.
   Also try **WrOS (text start)** from the boot menu.
+- Lock in Colemak with Caps Lock on. Try a wrong password, then the right
+  one. Check that the page stays covered until unlock and the desk takes the
+  next key.
+- With Night light on, plug in HDMI while locked, then close and open the lid.
+  Check both displays and wake from guarded sleep.
+- Record lock and unlock timings and memory against the HP Stream budgets.
+  Try **Go back** to rc35 and check manual lock, idle lock and guarded sleep.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 

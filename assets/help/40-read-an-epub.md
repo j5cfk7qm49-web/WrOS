@@ -12,8 +12,10 @@ Books use your WrOS type and colours. Headings, lists, emphasis, verse and
 simple tables keep their structure. A table too complex to draw shows the notice
 **Table shown as text** and gives its text in reading order, not the original
 grid. The graphical desk shows JPEG, PNG, WebP and the first frame of a GIF as you scroll. A fixed page made of one picture
-fits the reading pane. Captions are live text. On the text console, and
-when a picture cannot be shown, look for the caption or description.
+fits the reading pane. Captions are live text. Very large GIF and WebP
+pictures, and any picture over the safety limits, show their text
+description instead. On the text console, and when a picture cannot be
+shown, look for the caption or description.
 If neither is available, the reader shows **[Image]**. Drawings supplied
 as SVG use their text alternative.
 
@@ -71,6 +73,6 @@ WrOS accepts DRM-free EPUBs up to 128 MiB. If you have a DRM download ticket, ge
 
 Commonplace files the EPUB under `Books/<Author>/<Title>.epub`, for example `Books/Rao_Mira/Along_the_Estuary.epub`. Your edition keeps the full title, credits and original filename.
 
-On an edition, press **e** to correct its details. Review the proposed file path and press Enter to save the edition and move the file. Esc cancels. If several editions share the EPUB, its first filing edition controls its name.
+On an edition, press **e** to correct its details. If the correction changes where the EPUB is filed, review the proposed file path and press Enter to save the edition and move the file, or press Esc to cancel. If several editions share the EPUB, its first filing edition controls its name. Correcting one of the other editions leaves the shared file where it is. If that edition files no EPUB of its own, no path is shown and Enter saves its details. If it also files a different EPUB, the proposed path is for that one.
 
 If a stored copy has changed, **Find the EPUB again…** lets you use the Commonplace backup link or locate the original EPUB. A different file can be added as a separate attachment.

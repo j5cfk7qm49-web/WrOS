@@ -11,6 +11,8 @@ use super::{Block, BlockKind, ChapterStream, LogicalPosition};
 
 pub const MAX_QUERY_GRAPHEMES: usize = 128;
 pub const MAX_HITS: usize = 200;
+pub const UNRESOLVED_PLACE_NOTICE: &str =
+    "Could not find that place. Open Contents or move to the passage again.";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Place {
@@ -109,6 +111,28 @@ impl Place {
             }
         }
         found
+    }
+
+    pub fn resolve_or_section_start(
+        &self,
+        chapter: &ChapterStream,
+    ) -> (LogicalPosition, Option<&'static str>) {
+        if let Some(found) = self.resolve(chapter) {
+            return (found, None);
+        }
+        let start = chapter.blocks.first().map_or_else(
+            || LogicalPosition {
+                block_index: 0,
+                anchor: super::NodeAnchor {
+                    element_path: vec![1],
+                    id: None,
+                    text_step: None,
+                },
+                byte_offset: 0,
+            },
+            |block| position(block, 0, 0),
+        );
+        (start, Some(UNRESOLVED_PLACE_NOTICE))
     }
 
     pub fn excerpt(&self) -> &str {
@@ -487,5 +511,175 @@ mod tests {
         assert_eq!(hits.len(), MAX_HITS);
         assert!(more);
         assert_eq!(hits.last().unwrap().range, 995..999);
+    }
+
+    #[test]
+    fn moved_place_recovers_only_with_unique_context_and_unresolved_falls_back_to_section_start() {
+        let chapter = |body: &str| {
+            parse_xhtml_chapter(
+                "chapter.xhtml",
+                &format!("<html><body>{body}</body></html>"),
+                false,
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let original = chapter("<p>North pier. The tide turned at dusk. Lanterns lit.</p>");
+        let start_byte = "North pier. ".len();
+        let saved =
+            Place::capture(&original, &position(&original.blocks[0], 0, start_byte)).unwrap();
+
+        // Excerpt appears twice, but surrounding context makes the second occurrence unique.
+        let mut unique_context = chapter(
+            "<p>South pier. The tide turned at dusk. Fog rolled in.</p>\
+             <p>North pier. The tide turned at dusk. Lanterns lit.</p>",
+        );
+        unique_context.version += 1;
+        let (recovered, notice) = saved.resolve_or_section_start(&unique_context);
+        assert_eq!(notice, None);
+        assert_eq!(recovered.block_index, 1);
+        assert_eq!(recovered.byte_offset, start_byte);
+
+        // Both occurrences share the same before/excerpt/after context -> ambiguous, refused.
+        let mut ambiguous = chapter(
+            "<p>Prelude.</p>\
+             <p>North pier. The tide turned at dusk. Lanterns lit.</p>\
+             <p>North pier. The tide turned at dusk. Lanterns lit.</p>",
+        );
+        ambiguous.version += 1;
+        assert!(saved.resolve(&ambiguous).is_none());
+        let (fallback, notice) = saved.resolve_or_section_start(&ambiguous);
+        assert_eq!(fallback.block_index, 0);
+        assert_eq!(fallback.byte_offset, 0);
+        assert_eq!(
+            notice,
+            Some("Could not find that place. Open Contents or move to the passage again.")
+        );
+        let layout = crate::epub::ChapterLayout::layout_chapter(
+            &ambiguous,
+            crate::epub::LayoutOptions::for_width(80),
+        )
+        .unwrap();
+        assert_eq!(layout.line_for_position(&fallback), Some(0));
+
+        // Unresolvable place on an empty chapter also falls back cleanly with the same notice.
+        let empty = chapter("");
+        let (empty_fallback, empty_notice) = saved.resolve_or_section_start(&empty);
+        assert_eq!(empty_fallback.block_index, 0);
+        assert_eq!(empty_fallback.byte_offset, 0);
+        assert_eq!(empty_notice, Some(UNRESOLVED_PLACE_NOTICE));
+    }
+
+    #[test]
+    fn place_inside_a_figure_anchors_on_the_figure_element_not_text() {
+        let fixture = r#"<html><head/><body><p>Opening paragraph.</p><figure><img src="map.png" alt="Harbor map"/></figure><figure><img src="pier.png" alt="Pier"/><figcaption>North pier at dusk</figcaption></figure></body></html>"#;
+        let mut chapter =
+            parse_xhtml_chapter("chapter.xhtml", fixture, false, &Default::default()).unwrap();
+        chapter.package_steps = Some((8, 4));
+        assert!(matches!(chapter.blocks[1].kind, BlockKind::Figure(_)));
+        assert!(matches!(chapter.blocks[2].kind, BlockKind::Figure(_)));
+
+        // Captionless figure: anchored to the figure element, no text step, resolves directly.
+        let fig_pos = position(&chapter.blocks[1], 1, 0);
+        let fig_place = Place::capture(&chapter, &fig_pos).unwrap();
+        assert_eq!(fig_place.element, chapter.blocks[1].anchor.element_path);
+        let fig_cfi = fig_place.cfi.as_deref().expect("figure CFI");
+        assert!(fig_cfi.starts_with("epubcfi(/8/4!"));
+        assert!(
+            !fig_cfi.contains(':'),
+            "figure CFI must not use a text offset: {fig_cfi}"
+        );
+        assert_eq!(fig_place.resolve(&chapter), Some(fig_pos));
+
+        // Captioned figure: even at a non-zero byte offset inside the caption, CFI anchors on the figure element.
+        let cap_pos = position(&chapter.blocks[2], 2, "North ".len());
+        let cap_place = Place::capture(&chapter, &cap_pos).unwrap();
+        assert_eq!(cap_place.element, chapter.blocks[2].anchor.element_path);
+        let cap_cfi = cap_place.cfi.as_deref().expect("captioned figure CFI");
+        assert!(cap_cfi.starts_with("epubcfi(/8/4!"));
+        assert!(
+            !cap_cfi.contains(':'),
+            "figure CFI must anchor on figure element, not text: {cap_cfi}"
+        );
+        assert_eq!(cap_place.resolve(&chapter), Some(cap_pos));
+    }
+
+    #[test]
+    fn search_query_128_grapheme_boundary_and_whole_grapheme_hit_ranges() {
+        let flag = "\u{1F1FA}\u{1F1F8}"; // 🇺🇸 (2 code points, 8 bytes)
+        let zwj = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"; // 👩‍👩‍👧‍👦 (7 code points, 25 bytes)
+        let marks = "x\u{0327}\u{0301}"; // x + cedilla + acute (3 code points even in NFC, 5 bytes)
+
+        // Build exactly 128 multi-code-point graphemes (within the 1024-byte guard).
+        let mut q128 = String::new();
+        for _ in 0..10 {
+            q128.push_str(flag);
+        }
+        for _ in 0..10 {
+            q128.push_str(zwj);
+        }
+        for _ in 0..108 {
+            q128.push_str(marks);
+        }
+        assert_eq!(q128.graphemes(true).count(), MAX_QUERY_GRAPHEMES);
+        assert!(valid_label(&q128, MAX_QUERY_GRAPHEMES));
+
+        let mut q129 = q128.clone();
+        q129.push_str(flag);
+        assert_eq!(q129.graphemes(true).count(), MAX_QUERY_GRAPHEMES + 1);
+        assert!(!valid_label(&q129, MAX_QUERY_GRAPHEMES));
+
+        // Hit range covers whole multi-code-point graphemes and refuses partial grapheme hits.
+        let body = format!("<p>A {marks} {flag} {zwj} Z</p><p>B {q128} Y</p>");
+        let chapter = parse_xhtml_chapter(
+            "chapter.xhtml",
+            &format!("<html><body>{body}</body></html>"),
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+
+        // Full multi-code-point match (uppercase + reversed combining marks against NFC text).
+        let (hits, more) = scan(
+            &chapter,
+            &query(&format!("X\u{0301}\u{0327} {flag} {zwj}")),
+            MAX_HITS,
+            || true,
+        );
+        assert!(!more);
+        assert_eq!(hits.len(), 1);
+        let text0 = block_text(&chapter.blocks[0]);
+        let hit_range = hits[0].range.clone();
+        let boundaries: Vec<usize> = text0
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(text0.len()))
+            .collect();
+        assert!(boundaries.contains(&hit_range.start));
+        assert!(boundaries.contains(&hit_range.end));
+        assert_eq!(&text0[hit_range], format!("{marks} {flag} {zwj}"));
+
+        // Partial grapheme queries must not match inside any multi-code-point cluster.
+        for partial in [
+            "x",
+            "x\u{0327}",
+            "\u{0301}",
+            "\u{1F1FA}",
+            "\u{1F469}",
+            "\u{1F467}",
+        ] {
+            let (partial_hits, _) = scan(&chapter, &query(partial), MAX_HITS, || true);
+            assert!(
+                partial_hits.is_empty(),
+                "partial grapheme {partial:?} should not match"
+            );
+        }
+
+        // The 128-grapheme multi-code-point query itself matches block 1 on whole grapheme bounds.
+        let (long_hits, _) = scan(&chapter, &query(&q128), MAX_HITS, || true);
+        assert_eq!(long_hits.len(), 1);
+        assert_eq!(long_hits[0].block, 1);
+        let text1 = block_text(&chapter.blocks[1]);
+        assert_eq!(&text1[long_hits[0].range.clone()], q128);
     }
 }

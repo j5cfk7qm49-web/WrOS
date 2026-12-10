@@ -29,7 +29,8 @@ the W r O S tiles show progress from disk unlock through opening sign-in.
 Press `Esc` at the graphical disk prompt for the text password
 prompt. The boot menu offers **WrOS (text start)** and **WrOS recovery**.
 Sign-in, writing and the live installer use Wayland under sway. **Power › Lock**
-opens a lock screen in your theme. Choose **Console session** at sign-in for
+opens the WrOS lock screen with a clock and your keyboard layout in your theme.
+Choose **Console session** at sign-in for
 the text desk, which also opens if the graphical desk cannot start. On an
 installed system, `Ctrl+Alt+F2` opens an authenticated maintenance console.
 [Graphical screens](docs/GRAPHICAL_SESSION.md) · [Recovery guide](docs/RC_RESCUE.md)
