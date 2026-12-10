@@ -23,7 +23,8 @@
   block quote style, and suggested printed page or chapter locator, then insert
   the quote and citation into Write as one Undo step. Selections stay in place
   when the reader is resized, including in long sections. The preview waits for
-  selection moves and preserves preformatted spacing. If the draft changes on
+  selection moves and preserves spaces between words in preformatted passages,
+  but leaves out indentation. If the draft changes on
   disk while the source is saved, WrOS keeps the selection so you can retry.
   Move the Write cursor outside private notes before quoting. Close any
   unmatched `%%` if a chapter locator is refused.
