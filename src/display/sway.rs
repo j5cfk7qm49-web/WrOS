@@ -192,7 +192,15 @@ fn find_workspace<'a>(node: &'a Node, ids: &[u64]) -> Option<&'a Node> {
         let mut leaves = Vec::new();
         collect_leaf_ids(node, &mut leaves);
         if leaves.len() == ids.len() && ids.iter().all(|id| leaves.contains(id)) {
-            return Some(node);
+            // `layout splith|splitv` on a window directly under the workspace makes sway 1.12
+            // wrap the windows in one new container. That container is the layout's root.
+            let mut root = node;
+            while let [only] = root.nodes.as_slice()
+                && !ids.contains(&only.id)
+            {
+                root = only;
+            }
+            return Some(root);
         }
     }
     for child in &node.nodes {
@@ -579,6 +587,34 @@ pub(super) mod tests {
     use super::*;
     use crate::app::outline::DeskView;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn the_layout_root_is_the_container_sway_wraps_the_windows_in() {
+        // What sway 1.12 builds after `[con_id=…] layout splitv` on a window that sat directly
+        // under a splith workspace: one splitv container holding both windows.
+        let tree: Node = serde_json::from_str(
+            r#"{"id":1,"type":"root","layout":"splith","nodes":[{"id":2,"type":"output","layout":"output","nodes":[
+                {"id":3,"type":"workspace","layout":"splith","rect":{"x":0,"y":0,"width":1280,"height":800},"nodes":[
+                    {"id":9,"type":"con","layout":"splitv","rect":{"x":0,"y":0,"width":1280,"height":800},"nodes":[
+                        {"id":4,"type":"con","layout":"none","app_id":"wros.grimoire","rect":{"x":0,"y":0,"width":1280,"height":400}},
+                        {"id":5,"type":"con","layout":"none","app_id":"wros.grimoire.view-1","rect":{"x":0,"y":400,"width":1280,"height":400}}]}]}]}]}"#,
+        )
+        .unwrap();
+        let ids = [4, 5];
+        let root = find_workspace(&tree, &ids).unwrap();
+        assert_eq!(root.id, 9);
+        let layout = LayoutNode::Container {
+            orientation: Orientation::Vertical,
+            display: crate::app::layout::DisplayMode::Split,
+            shares: vec![500, 500],
+            children: vec![
+                LayoutNode::leaf(DeskView::Write),
+                LayoutNode::leaf(DeskView::Outline),
+            ],
+        };
+        assert!(matches_topology(root, &layout, &ids));
+        assert!(shares_within_tolerance(root, &layout));
+    }
 
     #[test]
     fn an_oversized_reply_is_refused_before_reading_a_body() {
