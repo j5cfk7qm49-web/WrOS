@@ -351,6 +351,11 @@ pkgs.testers.runNixOSTest {
         grimoire_proc = "pgrep -f '^[^ ]*/grimoire( |$)'"
         reader.succeed("pkill -TERM -u writer -f '^[^ ]*/grimoire( |$)'")
         reader.wait_until_fails(grimoire_proc, timeout=30)
+        # The writer's sway session ends with Grimoire. Let greetd bring its login
+        # screen back before openvt takes the console, so the greeter's VT switch
+        # can't pull the keyboard away from tty 3 later on.
+        reader.wait_until_fails("pgrep -u writer -x sway", timeout=30)
+        reader.wait_until_succeeds("pgrep -f '^[^ ]*/wros-greeter( |$)'", timeout=60)
         reader.succeed("openvt -c 3 -s -f -- runuser -u writer -- env TERM=linux WROS_SESSION=console grimoire")
         reader.wait_until_tty_matches("3", "File  Edit  View", timeout=30)
         find_action("read")
