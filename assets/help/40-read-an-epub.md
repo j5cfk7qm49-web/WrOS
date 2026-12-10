@@ -75,8 +75,8 @@ long passage.
 
 Press **Enter** to save the source record to project sources and insert the
 quote and citation into your draft as one Undo step. In a side-by-side pair with
-Write, focus moves to your draft for the edit, even if you expanded read
-with Ctrl-D. Your draft then fills the screen. WrOS adds a space if an
+Write, focus moves to your draft for the edit. If you expanded read with
+Ctrl-D, your draft is expanded instead. WrOS adds a space if an
 inline quote touches a word. Undo removes the quote and
 citation while keeping the source record in your project.
 If the draft changes on disk while the source is saving, read keeps your
