@@ -343,7 +343,7 @@ pkgs.testers.runNixOSTest {
         wait_ocr(r"saved search title")
         click_inside(write_window)
         desk.send_chars("waterwheel")
-        wait_ocr(r"waterwheel")
+        wait_ocr(r"[wu]ater[wu]heel")  # OCR sometimes reads Unifont's w as u.
         desk.send_key("esc")
         wait_pair("splitv", 0.60, 1)
         desk.send_key("ctrl-alt-tab")
