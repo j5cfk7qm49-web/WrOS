@@ -22,8 +22,8 @@ Hold an editing key to repeat it.
 | `Tab` | the next pane; `Shift-Tab` the one before |
 | `Ctrl-S` | save now (autosave already does) |
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
-| `Ctrl-Z` | undo: typing in the page; a delete, rename, move or new item in the outline |
-| `Ctrl-Y` | redo |
+| `Ctrl-Z` | undo typing in the page or an EPUB search or bookmark box, or undo an outline change |
+| `Ctrl-Y` | redo in the same places |
 | `Ctrl-F` | find in the scene; again for the whole project |
 | `Ctrl-D` | focus mode |
 | `Ctrl-V` | paste, from the computer's clipboard |
@@ -76,7 +76,8 @@ to look up an ISBN. A lookup waits for you to review and add the result.
 From a work, B adds an edition, E edits its details, and M attaches a file
 to the selected edition. Enter the full file path.
 
-Press A to open **Add an EPUB…**. Enter on an edition opens its EPUB, asks
+Press lowercase `a` in the works or editions list to open **Add an EPUB…**.
+Enter on an edition opens its EPUB, asks
 which one to open, or opens the import picker. In the picker, use the arrows
 to choose a source or folder and Enter to continue. Esc cancels the copy
 or goes back. During new edition review, E edits a field and Enter applies
@@ -87,6 +88,7 @@ or move through a list. End goes to the last screen of the section.
 [ and ] turn sections. `t` opens Contents. Tab
 and Shift-Tab choose a link, Enter follows it, and Backspace goes back.
 Ctrl-F opens Find in book. Enter searches or jumps to the selected match.
+Ctrl-Z and Ctrl-Y undo and redo in Find in book and in bookmark name boxes.
 `n` and Shift-N step through matches. `b` opens Bookmarks and Shift-B
 adds one. In Bookmarks, Enter jumps, `e` renames and Delete asks to remove
 the selected bookmark. Press `v` to place the reading caret. Arrows move

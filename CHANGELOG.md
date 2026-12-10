@@ -12,9 +12,16 @@
   files a checked copy under `Books` by author and title. Corrections update the
   filename and duplicate imports can share a copy. Go back to rc35 can still
   list and back up the attachments.
+- Recover interrupted EPUB filing without disturbing files that took a proposed
+  name. Repair uses the saved filename when it is free. Adding the same EPUB
+  to its own edition opens it. Blank reflowable files are refused, and blank
+  fixed-layout pages still open.
 - Read EPUBs offline in read. Jump from Contents, search the book, follow
   footnotes, and save named bookmarks. Last place and bookmarks stay on the
   laptop. The text console shows captions and image descriptions.
+- Keep Contents open during resize and keep the EPUB open if closing fails to
+  save a bookmark. Find handles full Unicode case folding, including Greek
+  final sigma.
 - See EPUB pictures on the graphical desk as you scroll. A fixed page made
   of one picture fits the pane. Other fixed pages show their text in reading
   order with a notice about the layout.
@@ -28,14 +35,20 @@
   disk while the source is saved, WrOS keeps the selection so you can retry.
   Move the Write cursor outside private notes before quoting. Close any
   unmatched `%%` if a chapter locator is refused.
+  The highlight includes both ends of the quote. Confirming from expanded read
+  takes you to expanded Write.
 - MLA 9 Word and PDF exports can use a chapter or a literal printed page
   label from a citation's private note. Rc35 still reads the ordinary
-  citation and Works Cited.
+  citation and Works Cited. Export checks the public text for citations after
+  removing private notes in one pass.
 - Pair Write, read, Outline or Study on the graphical desk. Swap the views,
   change orientation, or drag the divider. Each project remembers its pair,
   and Ctrl-D expands the active view and brings the pair back.
 - Keep the keyboard in the current view when opening a pair, and restore the
   project's last focused view when returning to its pair.
+- Keep the current pair if another view can't open. Closing a catalogue
+  search gives the other view its controls back. Typewriter scrolling works
+  when Write fills the screen from a pair.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).

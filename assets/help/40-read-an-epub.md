@@ -112,8 +112,9 @@ If WrOS can't save a reading place, it shows a message and tries again.
 If Esc can't save it, the book stays open so you can try again.
 
 Last place and bookmarks stay on this laptop. They follow the EPUB's bytes
-when you correct its Commonplace filename. Use Super+1 to write and Super+2
-to return to your book, including on the text console.
+when you correct its Commonplace filename. On the graphical desk, use
+Super+1 for Write and Super+2 to return to your book. On the text console,
+use the view tiles or Ctrl-K.
 
 ## Add a book
 
