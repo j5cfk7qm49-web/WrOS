@@ -279,9 +279,7 @@ fn shares_within_tolerance(sway: &Node, layout: &LayoutNode) -> bool {
         return false;
     }
     let tol = (total / 25).max(4);
-    for ((sway_child, layout_child), &share) in
-        sway.nodes.iter().zip(children).zip(shares)
-    {
+    for ((sway_child, layout_child), &share) in sway.nodes.iter().zip(children).zip(shares) {
         let expected = total * u32::from(share) / 1000;
         let actual = axis(sway_child.rect, *orientation);
         if actual.abs_diff(expected) > tol {
@@ -952,48 +950,53 @@ pub(super) mod tests {
                 } = child
                     && let Some(idx) = children.iter().position(|l| l.id == id)
                 {
-                        if (layout == "splith") != is_width {
-                            return false;
-                        }
-                        let total = if is_width { rect.width } else { rect.height };
-                        let target_px = (total * ppt / 100).clamp(1, total.saturating_sub(1));
-                        let mut sizes: Vec<u32> = children
-                            .iter()
-                            .map(|l| if is_width { l.rect.width } else { l.rect.height })
-                            .collect();
-                        let old = sizes[idx];
-                        sizes[idx] = target_px;
-                        let adj = if idx + 1 < sizes.len() {
-                            idx + 1
-                        } else {
-                            idx - 1
-                        };
-                        sizes[adj] =
-                            (sizes[adj] as i64 + old as i64 - target_px as i64).max(1) as u32;
-                        let prefix_sum: u32 = sizes[..sizes.len() - 1].iter().sum();
-                        if prefix_sum < total {
-                            *sizes.last_mut().unwrap() = total - prefix_sum;
-                        }
-                        let mut pos = if is_width { rect.x } else { rect.y };
-                        for (leaf, sz) in children.iter_mut().zip(sizes) {
-                            leaf.rect = if is_width {
-                                Rect {
-                                    x: pos,
-                                    y: rect.y,
-                                    width: sz,
-                                    height: rect.height,
-                                }
+                    if (layout == "splith") != is_width {
+                        return false;
+                    }
+                    let total = if is_width { rect.width } else { rect.height };
+                    let target_px = (total * ppt / 100).clamp(1, total.saturating_sub(1));
+                    let mut sizes: Vec<u32> = children
+                        .iter()
+                        .map(|l| {
+                            if is_width {
+                                l.rect.width
                             } else {
-                                Rect {
-                                    x: rect.x,
-                                    y: pos,
-                                    width: rect.width,
-                                    height: sz,
-                                }
-                            };
-                            pos += sz as i32;
-                        }
-                        return true;
+                                l.rect.height
+                            }
+                        })
+                        .collect();
+                    let old = sizes[idx];
+                    sizes[idx] = target_px;
+                    let adj = if idx + 1 < sizes.len() {
+                        idx + 1
+                    } else {
+                        idx - 1
+                    };
+                    sizes[adj] = (sizes[adj] as i64 + old as i64 - target_px as i64).max(1) as u32;
+                    let prefix_sum: u32 = sizes[..sizes.len() - 1].iter().sum();
+                    if prefix_sum < total {
+                        *sizes.last_mut().unwrap() = total - prefix_sum;
+                    }
+                    let mut pos = if is_width { rect.x } else { rect.y };
+                    for (leaf, sz) in children.iter_mut().zip(sizes) {
+                        leaf.rect = if is_width {
+                            Rect {
+                                x: pos,
+                                y: rect.y,
+                                width: sz,
+                                height: rect.height,
+                            }
+                        } else {
+                            Rect {
+                                x: rect.x,
+                                y: pos,
+                                width: rect.width,
+                                height: sz,
+                            }
+                        };
+                        pos += sz as i32;
+                    }
+                    return true;
                 }
             }
             false
@@ -1110,8 +1113,7 @@ pub(super) mod tests {
                 let Ok(ppt) = ppt_str.parse::<u32>() else {
                     return false;
                 };
-                return self.resize_top_level(id, false, ppt)
-                    || self.resize_nested(id, false, ppt);
+                return self.resize_top_level(id, false, ppt) || self.resize_nested(id, false, ppt);
             }
             if action == "focus" {
                 if self.fail_first_focus {

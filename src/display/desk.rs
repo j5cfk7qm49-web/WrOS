@@ -112,7 +112,11 @@ impl Desk {
         Ok(())
     }
 
-    fn sync_window_count(&mut self, primary: &WaylandState, target_leaves: usize) -> io::Result<()> {
+    fn sync_window_count(
+        &mut self,
+        primary: &WaylandState,
+        target_leaves: usize,
+    ) -> io::Result<()> {
         let wanted = target_leaves.saturating_sub(1);
         while self.companions.len() > wanted {
             if let Some(terminal) = self.companions.pop()
@@ -362,10 +366,7 @@ impl Desk {
             layout.book = Some(hash);
             app.pair.pending = true;
         }
-        app.pair
-            .saved
-            .clone()
-            .filter(Layout::is_multi)
+        app.pair.saved.clone().filter(Layout::is_multi)
     }
 
     pub fn draw(&mut self, primary: &mut Terminal, app: &mut App) -> Option<io::Result<()>> {
@@ -522,8 +523,7 @@ impl Desk {
                         .map(|slot| slot.scale)
                 })
                 .unwrap_or(1);
-            if pixels.width / scale != tile_rect.width
-                || pixels.height / scale != tile_rect.height
+            if pixels.width / scale != tile_rect.width || pixels.height / scale != tile_rect.height
             {
                 self.drag = None;
                 app.pair.pending = true;
@@ -773,8 +773,10 @@ mod tests {
 
     #[test]
     fn late_companion_focus_notification_leaves_the_requested_view_focused() {
-        for (orientation, ratio) in [(Orientation::Horizontal, 500u16), (Orientation::Vertical, 600)]
-        {
+        for (orientation, ratio) in [
+            (Orientation::Horizontal, 500u16),
+            (Orientation::Vertical, 600),
+        ] {
             let (_dir, mut app) = paired_app();
             let layout = app.pair.saved.as_mut().unwrap();
             layout.root = Node::Container {

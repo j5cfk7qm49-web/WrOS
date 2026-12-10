@@ -257,7 +257,10 @@ impl Node {
                         return true;
                     }
                 }
-                if children.iter().any(|c| matches!(c, Self::Leaf { view } if *view == target)) {
+                if children
+                    .iter()
+                    .any(|c| matches!(c, Self::Leaf { view } if *view == target))
+                {
                     *orientation = new_orientation;
                     return true;
                 }
@@ -434,9 +437,7 @@ pub fn equal_shares(n: usize) -> Vec<u16> {
     }
     let base = (1000 / n) as u16;
     let rem = 1000 % n;
-    (0..n)
-        .map(|i| base + u16::from(i < rem))
-        .collect()
+    (0..n).map(|i| base + u16::from(i < rem)).collect()
 }
 
 fn insert_share(existing: &[u16], after_idx: usize) -> Vec<u16> {
@@ -587,9 +588,7 @@ impl Layout {
                 orientation,
                 children,
                 ..
-            } if children.len() == 2
-                && children.iter().all(|c| matches!(c, Node::Leaf { .. })) =>
-            {
+            } if children.len() == 2 && children.iter().all(|c| matches!(c, Node::Leaf { .. })) => {
                 Some(*orientation)
             }
             _ => None,
@@ -957,7 +956,9 @@ impl State {
                     && let Node::Container { children, .. } = &mut layout.root
                     && children.len() == 2
                     && children.iter().all(|c| matches!(c, Node::Leaf { .. }))
-                    && let Some(slot) = children.iter().position(|c| matches!(c, Node::Leaf { view } if *view == current))
+                    && let Some(slot) = children
+                        .iter()
+                        .position(|c| matches!(c, Node::Leaf { view } if *view == current))
                 {
                     children[1 - slot] = Node::leaf(other);
                     layout.focus = current;
@@ -1033,7 +1034,9 @@ impl State {
                 layout.root.equalise();
             }
             Command::Split(orientation) => {
-                changed = layout.root.set_focused_orientation(layout.focus, orientation);
+                changed = layout
+                    .root
+                    .set_focused_orientation(layout.focus, orientation);
             }
             Command::Preset(ratio) => {
                 changed = layout.root.set_focused_preset(layout.focus, ratio);
@@ -1574,18 +1577,42 @@ mod tests {
         assert!(!solo_choices.contains(&Command::Equalise));
 
         // Legacy PairWith opens beside on solo, replaces companion on pair.
-        assert_eq!(state.command(Command::PairWith(DeskView::Read), DeskView::Write), None);
-        assert_eq!(state.saved.as_ref().unwrap().views(), vec![DeskView::Write, DeskView::Read]);
-        assert_eq!(state.command(Command::PairWith(DeskView::Outline), DeskView::Write), None);
-        assert_eq!(state.saved.as_ref().unwrap().views(), vec![DeskView::Write, DeskView::Outline]);
+        assert_eq!(
+            state.command(Command::PairWith(DeskView::Read), DeskView::Write),
+            None
+        );
+        assert_eq!(
+            state.saved.as_ref().unwrap().views(),
+            vec![DeskView::Write, DeskView::Read]
+        );
+        assert_eq!(
+            state.command(Command::PairWith(DeskView::Outline), DeskView::Write),
+            None
+        );
+        assert_eq!(
+            state.saved.as_ref().unwrap().views(),
+            vec![DeskView::Write, DeskView::Outline]
+        );
 
         // ReplaceWith replaces focused leaf in place.
-        assert_eq!(state.command(Command::ReplaceWith(DeskView::Study), DeskView::Outline), None);
-        assert_eq!(state.saved.as_ref().unwrap().views(), vec![DeskView::Write, DeskView::Study]);
+        assert_eq!(
+            state.command(Command::ReplaceWith(DeskView::Study), DeskView::Outline),
+            None
+        );
+        assert_eq!(
+            state.saved.as_ref().unwrap().views(),
+            vec![DeskView::Write, DeskView::Study]
+        );
 
         // Split & Preset adjust focused container.
-        assert_eq!(state.command(Command::Split(Orientation::Vertical), DeskView::Write), None);
-        assert_eq!(state.saved.as_ref().unwrap().pair_orientation(), Some(Orientation::Vertical));
+        assert_eq!(
+            state.command(Command::Split(Orientation::Vertical), DeskView::Write),
+            None
+        );
+        assert_eq!(
+            state.saved.as_ref().unwrap().pair_orientation(),
+            Some(Orientation::Vertical)
+        );
         assert_eq!(state.command(Command::Preset(700), DeskView::Write), None);
         assert_eq!(state.saved.as_ref().unwrap().pair_ratio(), Some(700));
 

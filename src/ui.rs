@@ -84,7 +84,12 @@ pub fn draw_desk_tile(
             .alignment(ratatui::layout::Alignment::Center)
             .wrap(ratatui::widgets::Wrap { trim: true });
         let y = area.y + area.height / 2;
-        let msg_area = Rect::new(area.x, y, area.width, area.height.saturating_sub(area.height / 2).max(1));
+        let msg_area = Rect::new(
+            area.x,
+            y,
+            area.width,
+            area.height.saturating_sub(area.height / 2).max(1),
+        );
         f.render_widget(msg, msg_area);
         return;
     }

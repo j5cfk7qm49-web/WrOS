@@ -1414,15 +1414,24 @@ fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     let ctrl_alt_shift = ctrl_alt | KeyModifiers::SHIFT;
     // Ctrl+Alt+Arrows move focus directionally.
     desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Outline);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().focus,
+        DeskView::Outline
+    );
     desk.press(KeyEvent::new(KeyCode::Left, ctrl_alt));
     assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
     // Ctrl+Alt+Shift+Arrows move the divider.
     desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt_shift));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(550));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(550)
+    );
     // Ctrl+Alt+E equalises.
     desk.press(KeyEvent::new(KeyCode::Char('e'), ctrl_alt));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(500));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(500)
+    );
     // Ctrl+Alt+S swaps views.
     desk.press(KeyEvent::new(KeyCode::Char('s'), ctrl_alt));
     assert_eq!(
@@ -1431,7 +1440,10 @@ fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     );
     desk.app.pair_command(Command::Split(Orientation::Vertical));
     desk.press(KeyEvent::new(KeyCode::Down, ctrl_alt_shift));
-    assert_eq!(desk.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(550));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(550)
+    );
     desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(desk.app.pair.mode, Mode::Focus);
     desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));

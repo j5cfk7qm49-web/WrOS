@@ -35,21 +35,6 @@ const REVIEWED: &[ReviewedSite] = &[
         count: 1,
         fn_hash: Some(0xb4c7_3378_3975_2dc5),
     },
-    // `pair::tests::with_isolated_data_dir`: explanatory comment inside the child-process helper.
-    ReviewedSite {
-        path: "src/app/pair.rs",
-        line: "// paths::set_data_dir is process-wide. Give each persistence test its",
-        count: 1,
-        fn_hash: None,
-    },
-    // `pair::tests::with_isolated_data_dir`: runs only inside the `GRIMOIRE_PAIR_TEST_DIR`
-    // child process with its own temporary data folder.
-    ReviewedSite {
-        path: "src/app/pair.rs",
-        line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
-        count: 1,
-        fn_hash: Some(0x9578_f5f7_a773_3e75),
-    },
     // `timeline::tests::with_book`: explanatory comment inside the child-process helper.
     ReviewedSite {
         path: "src/app/timeline.rs",
