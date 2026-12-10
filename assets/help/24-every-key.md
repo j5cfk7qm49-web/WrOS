@@ -44,6 +44,8 @@ Hold an editing key to repeat it.
 | `F10` | open the menu bar. Left from File reaches the view tiles. Right from Power reaches the bottom-bar keycaps |
 | `F11` | show or hide an independent editable document |
 
+On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) or the menu bar (Esc or F10, then Left from File to the W r O S tiles) to switch views instead.
+
 ## Outline
 
 | Key | Does |
