@@ -243,6 +243,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
         .commonplace
         .set_epub_data_dir(data.path().join("profile"));
     desk.menu(&["Tools", "Notes", "read"]);
+    assert_eq!(desk.app.help_context(), "read-an-epub");
     desk.key(KeyCode::Char('a'));
     assert!(desk.shows("ADD AN EPUB"));
     assert_eq!(desk.app.help_context(), "read-an-epub");
@@ -251,23 +252,39 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.key(KeyCode::Enter);
     desk.typed("eauthor = Rao, Mira");
     desk.key(KeyCode::Enter);
-    desk.key(KeyCode::Char('m'));
-    desk.typed(epub.to_str().unwrap());
-    desk.key(KeyCode::Enter);
-    for _ in 0..200 {
-        desk.app.tick_deck();
-        desk.app.tick_import();
-        desk.draw();
-        if desk.shows("Attach to the selected edition") {
-            break;
+    for attempt in 0..2 {
+        desk.key(KeyCode::Char('m'));
+        desk.typed(epub.to_str().unwrap());
+        desk.key(KeyCode::Enter);
+        for _ in 0..200 {
+            desk.app.tick_deck();
+            desk.app.tick_import();
+            desk.draw();
+            if desk.shows("Attach to the selected edition") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(desk.shows("Attach to the selected edition"));
+        if attempt == 0 {
+            let files = library.join("files");
+            let aside = library.join("files-before-error");
+            if files.is_dir() {
+                fs::rename(&files, &aside).unwrap();
+            }
+            fs::write(&files, b"file in place of a directory").unwrap();
+            desk.key(KeyCode::Enter);
+            assert!(desk.shows("Attach to the selected edition"));
+            assert!(!desk.app.msg.is_empty());
+            fs::remove_file(&files).unwrap();
+            if aside.is_dir() {
+                fs::rename(aside, files).unwrap();
+            }
+        }
+        desk.key(KeyCode::Enter);
     }
-    assert!(desk.shows("Attach to the selected edition"));
-    desk.key(KeyCode::Enter);
     let filed = library.join("Books/Rao_Mira/Along_the_Estuary.epub");
     assert!(filed.is_file());
-    desk.key(KeyCode::Enter);
     wait_for_epub_text(&mut desk, "Title Page");
     assert_eq!(desk.app.help_context(), "read-an-epub");
     desk.key(KeyCode::Char('t'));
@@ -303,6 +320,13 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
     desk.key(KeyCode::Enter);
     assert!(desk.shows("Books/Rao_Mira/Tidal_Notes.epub"));
     assert!(filed.is_file());
+    let proposed = library.join("Books/Rao_Mira/Tidal_Notes.epub");
+    fs::write(&proposed, b"another file").unwrap();
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("path changed"));
+    assert!(desk.shows("Books/Rao_Mira/Tidal_Notes.epub"));
+    assert!(filed.is_file());
+    fs::remove_file(&proposed).unwrap();
     desk.key(KeyCode::Enter);
     assert!(!filed.exists());
     assert!(library.join("Books/Rao_Mira/Tidal_Notes.epub").is_file());
@@ -1354,14 +1378,18 @@ fn every_ordered_desk_pair_renders_both_compact_tiles_in_both_orientations() {
                         ui::draw_desk_tile(frame, &mut desk.app, None, grip, true, false)
                     })
                     .unwrap();
-                    let cells = &term.backend().buffer().content;
+                    let buffer = term.backend().buffer();
+                    let cells = &buffer.content;
                     assert!(cells.iter().any(|cell| cell.symbol() != " "));
-                    let expected = match grip {
-                        Some(Orientation::Horizontal) => "│",
-                        Some(Orientation::Vertical) => "─",
-                        None => continue,
-                    };
-                    assert!(cells.iter().any(|cell| cell.symbol() == expected));
+                    match grip {
+                        Some(Orientation::Horizontal) => {
+                            assert!((0..10).all(|y| buffer[(33, y)].symbol() == "│"));
+                        }
+                        Some(Orientation::Vertical) => {
+                            assert!((0..34).all(|x| buffer[(x, 9)].symbol() == "─"));
+                        }
+                        None => {}
+                    }
                 }
             }
         }
@@ -1399,6 +1427,88 @@ fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     assert_eq!(desk.app.pair.mode, Mode::Focus);
     desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(desk.app.pair.mode, Mode::Pair);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn adding_an_epub_waits_for_an_open_outline_edit_in_a_pair() {
+    use crate::app::{outline::DeskView, pair::Command};
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("paired-outline-import", true), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.app.switch_desk_view(DeskView::Outline);
+    desk.typed("nAn unfinished note");
+    assert!(desk.app.pair_modal());
+    desk.app.run_action(crate::palette::Action::AddEpub);
+    assert_eq!(desk.app.desk_view, DeskView::Outline);
+    assert_eq!(desk.app.overlay, Overlay::None);
+    assert!(desk.app.msg.contains("Finish the open edit"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_study_open_keeps_the_current_pair() {
+    use crate::app::{
+        outline::DeskView,
+        pair::{Command, Mode},
+    };
+    let data = tempfile::tempdir().unwrap();
+    let blocked = data.path().join("blocked");
+    fs::write(&blocked, "file in place of a directory").unwrap();
+    let mut desk = Desk::open(book("paired-study-failure", true), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(blocked, data.path().join("cache"));
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(Command::PairWith(DeskView::Read), DeskView::Write);
+    desk.app.switch_desk_view(DeskView::Study);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+    assert_eq!(desk.app.pair.mode, Mode::Pair);
+    assert!(desk.app.msg.contains("Could not open Study"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn expanding_paired_write_completes_focus_practice_and_centres_the_cursor() {
+    use crate::app::{
+        outline::DeskView,
+        pair::{Command, Mode},
+    };
+    use grimoire_core::editor::VisRow;
+    let data = tempfile::tempdir().unwrap();
+    let demo = data.path().join("Tutorial");
+    grimoire_core::tutorial::create_demo(&demo).unwrap();
+    let mut desk = Desk::open(demo, 120, 35);
+    desk.key(KeyCode::Tab);
+    desk.app.deck.progress.start(8).unwrap();
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(Command::PairWith(DeskView::Read), DeskView::Write);
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+    assert!(desk.app.deck.progress.completed.contains(&8));
+
+    let prose = vec!["A line"; 40].join("\n");
+    desk.app.editor = grimoire_core::editor::Editor::from_text(&prose);
+    desk.app.editor.cy = 25;
+    desk.app.edit_height = 10;
+    desk.app.typewriter = true;
+    let rows: Vec<_> = (0..40)
+        .map(|line| VisRow {
+            line,
+            start: 0,
+            end: 6,
+        })
+        .collect();
+    desk.app.follow_caret(&rows);
+    assert_eq!(desk.app.editor.scroll, 20);
 }
 
 impl Desk {
@@ -6185,12 +6295,11 @@ fn a_usb_mount_that_finishes_behind_help_still_opens_the_epub_browser() {
     d.key(KeyCode::F(1));
     assert!(matches!(d.app.overlay, Overlay::Help { .. }));
     send.send(()).unwrap();
-    wait_usb(&mut d, |d| !d.app.deck.busy);
-    for _ in 0..50 {
-        d.app.tick_import();
-        d.app.tick_deck();
-        std::thread::yield_now();
-    }
+    wait_usb(&mut d, |d| {
+        matches!(&d.app.overlay, Overlay::Help { back: Some(back), .. }
+            if matches!(back.as_ref(), Overlay::Import(picker)
+                if matches!(picker.stage, crate::app::overlays::import::ImportStage::Browse { .. })))
+    });
     d.key(KeyCode::Esc);
     wait_usb(&mut d, |d| d.shows("Tide.epub"));
 }
@@ -14075,6 +14184,47 @@ fn select_words(desk: &mut Desk, steps: usize) {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-save-on-close", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    let profile = data.path().join("profile");
+    fs::write(&profile, "file in place of a directory").unwrap();
+    desk.app.commonplace.set_epub_data_dir(profile.clone());
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        None,
+        "Follow the tide.",
+    );
+    desk.keys(&[KeyCode::Char('B'), KeyCode::Enter]);
+    assert!(desk.app.msg.contains("Could not save reading places"));
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.epub_book_open());
+    assert!(desk.app.msg.contains("Could not save reading places"));
+    fs::remove_file(profile).unwrap();
+    desk.key(KeyCode::Esc);
+    assert!(!desk.app.epub_book_open());
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Follow the tide.");
+    desk.key(KeyCode::Char('b'));
+    assert!(desk.shows("Follow the tide."));
+}
+
+#[cfg(target_os = "linux")]
 fn wait_for_epub_layout(desk: &mut Desk, measure: usize) {
     for _ in 0..200 {
         desk.app.tick_deck();
@@ -14486,9 +14636,20 @@ fn epub_quote_covers_locators_preview_edits_undo_and_mla_export() {
     for _ in 0..5 {
         desk.key(KeyCode::Backspace);
     }
+    desk.app.paste(&"1".repeat(63));
+    desk.key(KeyCode::Char('é'));
+    assert!(desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.app.paste("2");
+    desk.draw();
+    assert!(!desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.app.paste("3");
+    desk.draw();
+    assert!(desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.key(KeyCode::Delete);
     desk.typed("42");
     // Toggle Author named in my sentence on and back off.
     desk.key(KeyCode::Tab); // field 3: Author named in my sentence
+    assert!(desk.shows("Space tick or untick"));
     desk.key(KeyCode::Char(' '));
     assert!(desk.shows("[x] Author named in my sentence"));
     desk.key(KeyCode::Char(' '));
@@ -14890,6 +15051,16 @@ fn epub_quote_in_paired_mode_takes_focus_to_write_on_confirm() {
         "confirming a quote in paired mode must focus Write"
     );
     assert!(desk.app.editor.text().contains("The tide"));
+
+    desk.app.switch_desk_view(DeskView::Read);
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
 }
 
 #[cfg(target_os = "linux")]

@@ -170,7 +170,7 @@ impl ReadDesk {
         {
             return true;
         }
-        self.prompt.is_some() || self.import.is_some() || self.catalogue.is_some()
+        self.prompt.is_some() || self.import.is_some()
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -1315,6 +1315,7 @@ mod tests {
         };
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         library.open_catalogue('d');
+        assert!(library.has_panel());
         library.paste("10.1000/fixture");
         library
             .key(&mut store, enter, &handle, fixture.path(), true)
@@ -1331,6 +1332,8 @@ mod tests {
         );
 
         library.close_catalogue();
+        assert!(library.catalogue.is_some());
+        assert!(!library.has_panel());
         library.prompt(Input::New, "An unfinished title");
         assert!(library.poll(&mut store, true).is_none());
 

@@ -1,6 +1,9 @@
 # Read an EPUB
 
-Open **read** with the r tile or Super+2. Choose a work and press Enter to see its editions. Press Enter on an edition to choose its EPUB. If it has none, Enter opens the import picker.
+Open **read** with the r tile or Ctrl-K. On the graphical desk, Super+2
+opens it too. Press F1 for this topic from the works or editions list.
+Choose a work and press Enter to see its editions. Press Enter on an
+edition to choose its EPUB. If it has none, Enter opens the import picker.
 
 ## Read a book
 
@@ -9,7 +12,8 @@ Press End to go to the last screen of the section. If you resize read during
 the jump, End uses the new pane size. Long sections open and scroll the same
 way as short ones.
 Press [ or ] for the previous or next section. Press **t** for **Contents**.
-Choose an entry with the arrows and press Enter to jump.
+Choose an entry with the arrows and press Enter to jump. If the view is
+still resizing, Contents stays open so you can try again.
 
 Books use your WrOS type and colours. Headings, lists, emphasis, verse and
 simple tables keep their structure. A table too complex to draw shows the notice
@@ -26,6 +30,8 @@ Other fixed pages show the text in reading order with the notice **This
 page's original layout is not kept.** If a page has no readable text,
 the reader tells you. If a section cannot be read, try the next section
 or choose another in Contents.
+Long list numbers can wrap onto their own lines. Text above and below a
+picture in a preformatted passage keeps its spacing.
 
 Ctrl-Z and Ctrl-Y undo and redo typing in the search and bookmark boxes.
 
@@ -36,6 +42,8 @@ from a note or goes back to the edition.
 
 Press **v** to put a caret at the first visible text. Use the arrows to move it.
 Hold Shift with an arrow to select. Esc clears the caret and selection.
+At the end of a section, Shift with an arrow can select the last character
+on its own. The highlight shows which characters will go into the quote.
 Resizing read keeps your selection. If you scroll while the text reflows, read
 applies the keys in order when the new lines are ready. If you open **Find in
 book…** first, the scroll waits until you close Find. Jumping to a result uses
@@ -48,6 +56,7 @@ of text within one section of the book, then press **q** (or choose **Quote into
 draft…** in **View**). Without a valid Write cursor, WrOS asks you to put the
 cursor in Write first and keeps your selection. If read is still extending
 the selection, the preview opens when those arrow presses have been applied.
+Chapter suggestions keep the chapter number as you read its subsections.
 
 The **Quote into draft…** preview shows the exact passage in logical order, the
 edition's source record, and the target project and document. Block quotes keep
@@ -60,11 +69,15 @@ switch between an inline quotation and a block quote or to choose **Printed
 page**, **Chapter** or **No locator**, and press **Space** to tick or untick
 **Author named in my sentence**. Type in the **Value** field to edit the
 locator, press **Backspace** to remove the last character, or press **Delete**
-to clear the whole value. Use Up and Down to scroll a long passage.
+to clear the whole value. You can paste up to 64 bytes into this field.
+WrOS tells you if the whole value won't fit. Use Up and Down to scroll a
+long passage.
 
 Press **Enter** to save the source record to project sources and insert the
 quote and citation into your draft as one Undo step. In a side-by-side pair with
-Write, focus moves to your draft for the edit. Undo removes the quote and
+Write, focus moves to your draft for the edit. If you expanded read with
+Ctrl-D, your draft is expanded instead. WrOS adds a space if an
+inline quote touches a word. Undo removes the quote and
 citation while keeping the source record in your project.
 If the draft changes on disk while the source is saving, read keeps your
 selection and tells you the source was saved. Reopen the draft before quoting.
@@ -83,6 +96,8 @@ reading to go to the next or previous match. Press Ctrl-F again to keep reading
 while the search continues. Esc cancels a search in progress.
 If the list reaches 200 matches, try a narrower phrase. Partial results mean
 the search could only cover part of the book.
+Find matches whole characters, even when a letter folds to more than one
+character. For example, Greek final sigma matches uppercase sigma.
 
 ## Keep a place
 
@@ -93,22 +108,33 @@ one with the arrows or page keys and press Enter to go there. Press **e** to
 **Rename bookmark…**. Delete opens **Remove bookmark?**. Enter confirms and Esc
 cancels. If a bookmark's passage cannot be found, you can still keep the
 bookmark and return to the chapter from Contents.
+If WrOS can't save a reading place, it shows a message and tries again.
+If Esc can't save it, the book stays open so you can try again.
 
 Last place and bookmarks stay on this laptop. They follow the EPUB's bytes
-when you correct its Commonplace filename. Use Super+1 to write and Super+2
-to return to your book, including on the text console.
+when you correct its Commonplace filename. On the graphical desk, use
+Super+1 for Write and Super+2 to return to your book. On the text console,
+use the view tiles or Ctrl-K.
 
 ## Add a book
 
-Choose **Add an EPUB…** in **File** while in read, or search for that action in **Find anything**. In the works or editions list, **a** opens the same picker. On an edition, **m** accepts a full file path.
+Choose **File › Add an EPUB…** while in read, or search for **Add an EPUB…**
+in **Find anything**. In the works or editions list, lowercase **a** opens
+the same picker. On an edition, **m** accepts a full file path. Finish any
+open Outline or Study edit before opening the picker from a pair.
 
 Choose **This laptop**, a **USB stick**, or **Google Drive**. Use the arrows and Enter to browse. On Drive, put the book in the **WrOS** folder or a folder inside it. A Drive import brings down one book for offline use. If Drive is unavailable, go back and try the laptop or USB. Press Esc while copying to cancel and remove the unfinished copy.
 
 From the works list, choose an existing edition or **New work and edition**. Type to filter the existing editions. Review the title, authors and publication details before adding a new edition. Press **e** and enter a correction such as `title = Along the Estuary`, then press Enter to apply it. Press Enter again to file the EPUB.
+If the save fails, the review stays open so you can correct the details
+or try again.
 
 If Commonplace already has the same bytes, open the existing edition or **Attach a reference to the same file**. A renamed download of the same book still counts as the same EPUB.
+Adding it again to its own edition opens the EPUB.
 
 WrOS accepts DRM-free EPUBs up to 128 MiB. If you have a DRM download ticket, get the actual EPUB first. Damaged books and books over a safety limit get separate messages.
+An EPUB needs a section WrOS can show. A fixed-layout book can still have
+blank pages.
 
 ## Find the copy on disk
 
@@ -117,3 +143,6 @@ Commonplace files the EPUB under `Books/<Author>/<Title>.epub`, for example `Boo
 On an edition, press **e** to correct its details. If the correction changes where the EPUB is filed, review the proposed file path and press Enter to save the edition and move the file, or press Esc to cancel. If several editions share the EPUB, its first filing edition controls its name. Correcting one of the other editions leaves the shared file where it is. If that edition files no EPUB of its own, no path is shown and Enter saves its details. If it also files a different EPUB, the proposed path is for that one.
 
 If a stored copy has changed, **Find the EPUB again…** lets you use the Commonplace backup link or locate the original EPUB. A different file can be added as a separate attachment.
+When the old name is free, WrOS restores the EPUB to that name. If the
+readable EPUB and its backup have become separate copies, move the
+readable copy aside and try the repair again.

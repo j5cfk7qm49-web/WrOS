@@ -19,7 +19,8 @@ Long lines are hard to read, so the prose wraps at **72 columns** and sits centr
 
 On a typewriter the line you're typing stays in one place and the paper moves up. With typewriter scrolling on, **in focus mode** the line you're writing stays in the middle of the screen: when you type past the middle, the text scrolls up instead of the cursor moving down. Your eyes stay at one height, and there's always room below the line you're on.
 
-- It only applies in focus mode. In the normal layout WrOS simply keeps a few blank rows below the cursor, so you're never writing on the bottom edge; the text scrolls only when you get near it.
+- It applies in focus mode and when you expand Write from a pair. In the
+  regular writing view, WrOS keeps a few blank rows below the cursor.
 - It moves the view only when the cursor moves, so scrolling back with the mouse to reread something doesn't snap you back.
 - It's on to begin with. Turn it off in *Settings › Writing › Editor › Turn typewriter scrolling off*, or from `Ctrl-K`, and focus mode scrolls like the normal layout.
 

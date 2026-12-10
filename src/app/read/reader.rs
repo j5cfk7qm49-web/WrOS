@@ -50,6 +50,7 @@ pub(super) struct Reader {
     record: Record,
     path: PathBuf,
     dirty: Option<Instant>,
+    save_notice: Option<String>,
     /// Where Shift-B was pressed, kept while the name box is open.
     draft: Option<Place>,
     open_reference: Option<String>,
@@ -171,6 +172,7 @@ impl Reader {
             record,
             path,
             dirty: None,
+            save_notice: None,
             draft: None,
             open_reference: None,
             pictures: pictures::Pictures::default(),
@@ -367,8 +369,10 @@ impl Reader {
         };
         self.save_place();
         self.capture_place();
-        if matches!(pending, Pending::Chapter(_)) {
-            self.flush_if_dirty();
+        if matches!(pending, Pending::Chapter(_))
+            && let Some(notice) = self.flush_if_dirty()
+        {
+            self.save_notice = Some(notice);
         }
         self.loading = Some(pending);
         self.pin_end = pin_end;
@@ -471,7 +475,7 @@ impl Reader {
         if self.dirty.is_some_and(|when| when.elapsed() >= SAVE_DELAY) {
             notice = self.flush_if_dirty().or(notice);
         }
-        notice
+        self.save_notice.take().or(notice)
     }
 
     fn place(&self) -> Option<Place> {
@@ -484,7 +488,8 @@ impl Reader {
 
     fn save_place(&mut self) {
         if self.chapter.as_ref().is_some_and(|chapter| !chapter.note) {
-            self.dirty = Some(Instant::now());
+            let now = Instant::now();
+            self.dirty = Some(self.dirty.map_or(now, |pending| pending.max(now)));
         }
     }
 
@@ -549,18 +554,20 @@ impl Reader {
         }
     }
 
-    fn jump(&mut self, target: Target) {
+    fn jump(&mut self, target: Target) -> bool {
         let place = self.place();
         let origin = Target {
             index: self.index,
             fragment: self.open_reference.clone(),
         };
-        if self.load(target, Landing::Link) {
-            if self.history.len() == HISTORY {
-                self.history.remove(0);
-            }
-            self.history.push((origin, place));
+        if !self.load(target, Landing::Link) {
+            return false;
         }
+        if self.history.len() == HISTORY {
+            self.history.remove(0);
+        }
+        self.history.push((origin, place));
+        true
     }
 
     fn back(&mut self) -> bool {
@@ -873,8 +880,9 @@ impl Reader {
         if let Some(Panel::Contents(selected)) = self.panel {
             let items = self.contents();
             if key == KeyCode::Enter {
-                if let Some(row) = items.get(selected) {
-                    self.jump(row.target.clone());
+                if let Some(row) = items.get(selected)
+                    && self.jump(row.target.clone())
+                {
                     self.panel = None;
                 }
             } else {
@@ -1127,10 +1135,12 @@ impl Reader {
             } else {
                 chapter.has_more().then_some(layout.row_range.end)
             };
-            if let Some(row) = next
-                && self.move_window(Navigation::Row(row))
-            {
-                self.selection_move = Some((key, Some(column)));
+            if let Some(row) = next {
+                if self.move_window(Navigation::Row(row)) {
+                    self.selection_move = Some((key, Some(column)));
+                }
+            } else if key.modifiers.contains(KeyModifiers::SHIFT) {
+                self.selection.get_or_insert_with(|| caret.clone());
             }
         }
     }
@@ -1252,7 +1262,7 @@ impl Reader {
             .zip(self.caret.as_ref())
             .map(|(a, b)| {
                 let (a, b) = (position_order(a), position_order(b));
-                a.min(b)..a.max(b)
+                a.min(b)..=a.max(b)
             });
         let buf = frame.buffer_mut();
         for (row, line) in chapter
@@ -1518,6 +1528,93 @@ mod tests {
         let mut msg = String::new();
         reader.key(KeyEvent::new(code, modifiers), &mut msg);
         msg
+    }
+
+    #[test]
+    fn a_failed_section_save_reports_the_error_and_scroll_keeps_the_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.flush_if_dirty();
+        let blocked = temp.path().join("blocked");
+        std::fs::write(&blocked, "file in place of a directory").unwrap();
+        reader.path = blocked.join("places.json");
+        reader.step_chapter(false);
+        assert!(reader.is_loading());
+        let notice = reader.tick().unwrap();
+        assert!(notice.contains("Could not save reading places"));
+        let retry = reader.dirty.unwrap();
+        settle(&mut reader);
+        reader.scroll(true, false);
+        assert_eq!(reader.dirty, Some(retry));
+    }
+
+    #[test]
+    fn contents_stay_open_until_the_jump_starts() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.width = 38;
+        reader.fit_window();
+        assert!(reader.is_loading());
+        press(&mut reader, KeyCode::Char('t'), KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(reader.panel, Some(Panel::Contents(_))));
+        settle(&mut reader);
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(reader.panel.is_none());
+    }
+
+    #[test]
+    fn highlights_both_quote_endpoints_and_selects_a_single_grapheme() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(temp.path(), "abc");
+        let chapter = reader.chapter.as_ref().unwrap();
+        let (row, line) = chapter
+            .layout
+            .lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.plain_text() == "abc")
+            .unwrap();
+        reader.top = row;
+        reader.caret = line.cells.last().map(|cell| line.logical_position(cell));
+        press(&mut reader, KeyCode::Left, KeyModifiers::SHIFT);
+        let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+        let theme = crate::theme::default_theme();
+        terminal
+            .draw(|frame| {
+                reader.draw_text(
+                    frame,
+                    frame.area(),
+                    &theme,
+                    reader.chapter.as_ref().unwrap(),
+                )
+            })
+            .unwrap();
+        for symbol in ["b", "c"] {
+            assert!(
+                terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .any(|cell| cell.symbol() == symbol && cell.bg == theme.sel)
+            );
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut single = open_text(temp.path(), "A");
+        let chapter = single.chapter.as_ref().unwrap();
+        single.top = chapter
+            .layout
+            .lines
+            .iter()
+            .position(|line| line.plain_text() == "A")
+            .unwrap();
+        press(&mut single, KeyCode::Char('v'), KeyModifiers::NONE);
+        press(&mut single, KeyCode::Right, KeyModifiers::SHIFT);
+        let (_, _, _, from, to) = single.selection_context().unwrap();
+        assert_eq!(from, to);
     }
 
     #[test]

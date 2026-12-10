@@ -469,13 +469,13 @@ fn run_full_book_search(
             Err(error) => panic!("search section {idx}: {error}"),
         };
         let remaining = MAX_HITS.saturating_sub(all_hits.len());
-        let (hits, more) = reading::scan(&chapter, &needle, remaining, || check().is_ok());
+        let (hits, end) = reading::scan(&chapter, &needle, remaining, || check().is_ok());
         for h in hits {
             all_hits.push((idx, h));
         }
         drop(chapter);
-        partial |= check().is_err();
-        if more {
+        partial |= end == reading::ScanEnd::Interrupted;
+        if end == reading::ScanEnd::MoreMatches {
             break;
         }
     }
@@ -589,18 +589,23 @@ fn open_chapter(reader: &mut EpubReader<File>, index: usize, open_retained: usiz
 
     // The worker releases the current window before a width change.
     drop(last);
+    let (narrow, reindex) =
+        measure(|| ChapterRows::new(&chapter, 38, &|| Ok(())).expect("narrow index"));
+    reindex.print(&format!("ch{index} overlapping indexes (8 MiB cap)"));
+    reindex.within_budget(resident);
+    assert!(index_sample.retained + reindex.peak <= TRANSIENT_BUDGET);
     drop(rows);
     let (_, resized) = measure(|| {
-        let rows = ChapterRows::new(&chapter, 38, &|| Ok(())).expect("narrow index");
         render(
-            &rows,
+            &narrow,
             &chapter,
-            rows.len().saturating_sub(SCREEN_ROWS),
+            narrow.len().saturating_sub(SCREEN_ROWS),
             &|| Ok(()),
         )
     });
     resized.print(&format!("ch{index} narrow index + end window (8 MiB cap)"));
-    resized.within_budget(open_retained + parsed.retained);
+    resized.within_budget(open_retained + parsed.retained + reindex.retained);
+    assert!(reindex.retained + resized.peak <= TRANSIENT_BUDGET);
 }
 
 fn walk(reader: &mut EpubReader<File>) -> Measurement {

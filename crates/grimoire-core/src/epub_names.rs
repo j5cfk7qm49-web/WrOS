@@ -18,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod unicode;
+pub(crate) use unicode::fold as fold_scalar;
 
 /// Maximum characters per filed name (author folder, or title stem plus collision
 /// suffix before `.epub`).

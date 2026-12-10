@@ -63,14 +63,65 @@ impl<R: Read + Seek> EpubReader<R> {
         &self.package
     }
 
+    /// Find a spine item the reader can show. Fixed pages have their own
+    /// notice even when there is no text or picture to display.
+    pub fn probe_readable_spine(
+        &mut self,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<(), EpubError> {
+        let visible_text = |runs: &[Run]| runs.iter().any(|run| !run.text.trim().is_empty());
+        let mut last = EpubError::Damaged("EPUB has no readable spine".into());
+        for index in 0..self.package.spine.len() {
+            check()?;
+            match self.read_spine_item_checked(index, check) {
+                Ok(chapter)
+                    if chapter.layout != FixedLayoutKind::Reflowable
+                        || chapter.blocks.iter().any(|block| match &block.kind {
+                            BlockKind::Heading { runs, .. }
+                            | BlockKind::Paragraph { runs }
+                            | BlockKind::ListItem { runs, .. }
+                            | BlockKind::BlockQuote { runs, .. } => visible_text(runs),
+                            BlockKind::Preformatted { lines } => {
+                                lines.iter().any(|line| visible_text(&line.runs))
+                            }
+                            BlockKind::Table(table) => {
+                                table.caption.is_some()
+                                    || table.rows.iter().flat_map(|row| &row.fields).any(|field| {
+                                        !field.value.is_empty() || field.header.is_some()
+                                    })
+                            }
+                            BlockKind::Figure(_) => true,
+                        }) =>
+                {
+                    return check();
+                }
+                Ok(_) => {}
+                Err(
+                    error @ (EpubError::Cancelled
+                    | EpubError::LimitExceeded(LimitKind::BookScanBytes)),
+                ) => {
+                    return Err(error);
+                }
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+
     /// Cumulative inflated bytes decoded from this archive so far.
     pub fn decoded_bytes(&self) -> u64 {
         self.archive.decoded_bytes()
     }
 
-    /// Start a new scan, or reset between independent foreground requests.
+    /// Reset the byte budget without discarding a paused scan's checkpoint.
     pub fn reset_scan(&mut self) {
         self.resume_scan(0);
+    }
+
+    /// Start a new scan without reusing a previous scan's verified bytes.
+    pub fn start_scan(&mut self) {
+        self.reset_scan();
+        self.clear_spine_checkpoint();
     }
 
     /// Restore the bytes charged to a scan after an independent foreground read.
@@ -330,6 +381,159 @@ mod tests {
     }
 
     #[test]
+    fn empty_table_page_breaks_and_both_sides_of_a_preformatted_picture_survive() {
+        let chapter = parse_xhtml_chapter(
+            "ch.xhtml",
+            concat!(
+                "<html><body><table><tr><td><span id=\"p42\"/>Tide</td></tr></table>",
+                "<pre>Before<img src=\"a.png\"/>After</pre></body></html>"
+            ),
+            false,
+            &["a.png".into()].into(),
+        )
+        .unwrap();
+        assert!(chapter.ids.contains_key("p42"));
+        let [_, before, figure, after] = chapter.blocks.as_slice() else {
+            panic!("expected table, preformatted text, picture and preformatted text");
+        };
+        assert!(matches!(&figure.kind, BlockKind::Figure(_)));
+        for (block, want) in [(before, "Before"), (after, "After")] {
+            assert!(
+                matches!(&block.kind, BlockKind::Preformatted { lines } if lines[0].runs[0].text == want)
+            );
+        }
+    }
+
+    #[test]
+    fn container_uses_unqualified_rootfile_attributes_and_rejects_fragments() {
+        let container = r#"<container xmlns:ex="urn:example"><rootfiles>
+            <rootfile ex:media-type="wrong" ex:full-path="missing.opf"
+                media-type="application/oebps-package+xml" full-path="OEBPS/content.opf"/>
+            </rootfiles></container>"#;
+        let bytes = |container: &str| {
+            review_book(
+                container.as_bytes(),
+                MINIMAL_OPF_V3,
+                b"<html/>",
+                CompressionMethod::Stored,
+                &[],
+            )
+        };
+        assert!(EpubReader::open(Cursor::new(bytes(container))).is_ok());
+        let fragment = container.replace("content.opf", "content.opf#part");
+        assert!(
+            matches!(EpubReader::open(Cursor::new(bytes(&fragment))), Err(EpubError::Damaged(message)) if message.contains("has a fragment"))
+        );
+    }
+
+    #[test]
+    fn navigation_cdata_keeps_literal_contents_and_page_labels() {
+        let nav = std::str::from_utf8(MINIMAL_NAV_V3)
+            .unwrap()
+            .replace("1. Mud and tide", "<![CDATA[Low & Tide]]>")
+            .replace(">42</a>", "><![CDATA[42]]></a>");
+        let bytes = review_book(
+            CONTAINER_XML,
+            MINIMAL_OPF_V3,
+            b"<html/>",
+            CompressionMethod::Stored,
+            &[("OEBPS/nav.xhtml", nav.as_bytes(), CompressionMethod::Stored)],
+        );
+        let book = EpubReader::open(Cursor::new(bytes)).unwrap();
+        assert_eq!(book.package().toc[0].label, "Low & Tide");
+        assert_eq!(book.package().page_list[0].label, "42");
+    }
+
+    #[test]
+    fn import_probe_skips_blank_reflowable_chapters_and_keeps_blank_fixed_pages() {
+        let blank = b"<html><body><pre>  \n  </pre></body></html>";
+        let opf = std::str::from_utf8(MINIMAL_OPF_V3).unwrap();
+        let probe = |opf: &str, chapter: &[u8], extra: &[(&str, &[u8], CompressionMethod)]| {
+            let bytes = review_book(
+                CONTAINER_XML,
+                opf.as_bytes(),
+                chapter,
+                CompressionMethod::Stored,
+                extra,
+            );
+            EpubReader::open(Cursor::new(bytes))
+                .unwrap()
+                .probe_readable_spine(&|| Ok(()))
+        };
+        for chapter in [
+            b"<html><body/></html>".as_slice(),
+            blank,
+            b"<html><body><p><br/></p></body></html>",
+        ] {
+            assert!(probe(opf, chapter, &[]).is_err());
+        }
+        let fixed = opf.replace(
+            "    <dc:language>",
+            "    <meta property=\"rendition:layout\">pre-paginated</meta>\n    <dc:language>",
+        );
+        assert!(probe(&fixed, blank, &[]).is_ok());
+        let two = opf.replace("</manifest>", r#"<item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/></manifest>"#)
+            .replace("</spine>", r#"<itemref idref="ch2"/></spine>"#);
+        assert!(
+            probe(
+                &two,
+                blank,
+                &[(
+                    "OEBPS/text/ch2.xhtml",
+                    b"<html><body><p>Tide</p></body></html>",
+                    CompressionMethod::Stored
+                )]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn import_probe_stops_on_cancellation_inside_a_readable_chapter() {
+        let bytes = review_book(
+            CONTAINER_XML,
+            MINIMAL_OPF_V3,
+            b"<html><body><p>Tide</p></body></html>",
+            CompressionMethod::Stored,
+            &[],
+        );
+        let mut book = EpubReader::open(Cursor::new(bytes)).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let result = book.probe_readable_spine(&|| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                Err(EpubError::Cancelled)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err(EpubError::Cancelled));
+        assert_eq!(checks.get(), 3);
+    }
+
+    #[test]
+    fn fresh_scan_reinflates_a_checkpointed_item() {
+        let bytes = review_book(
+            CONTAINER_XML,
+            MINIMAL_OPF_V3,
+            b"<html><body><p>Tide</p></body></html>",
+            CompressionMethod::Deflated,
+            &[],
+        );
+        let mut book = EpubReader::open(Cursor::new(bytes)).unwrap();
+        book.start_scan();
+        book.resume_spine_item(0, &|| Ok(())).unwrap();
+        let decoded = book.decoded_bytes();
+        assert!(decoded > 0);
+        book.reset_scan();
+        book.resume_spine_item(0, &|| Ok(())).unwrap();
+        assert_eq!(book.decoded_bytes(), 0);
+        book.start_scan();
+        book.resume_spine_item(0, &|| Ok(())).unwrap();
+        assert_eq!(book.decoded_bytes(), decoded);
+    }
+
+    #[test]
     fn interrupted_scan_counts_each_chunk_once_and_can_lend_the_archive() {
         use std::cell::Cell;
         let xhtml = format!(
@@ -428,7 +632,8 @@ mod tests {
     fn damaged_optional_navigation_falls_back_to_ncx() {
         let opf = std::str::from_utf8(MINIMAL_OPF_V3).unwrap().replace("</manifest>",
             "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/></manifest>");
-        let ncx = br#"<ncx><navMap><navPoint><navLabel><text>Tidal Notes</text></navLabel>
+        let ncx =
+            br#"<ncx><navMap><navPoint><navLabel><text><![CDATA[Tidal Notes]]></text></navLabel>
             <content src="text/ch1.xhtml"/></navPoint></navMap></ncx>"#;
         let nav = b"<html><body>Original EPUB navigation text</body></html>";
         let mut bytes = review_book(

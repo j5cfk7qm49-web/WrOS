@@ -11,6 +11,8 @@ tiles and Super+1 through Super+4 also open or focus their views. Opening
 a third view gives it the screen. Ask for one of the paired views to
 bring the pair back. **Close side-by-side** keeps the active view open
 and clears the arrangement for this project.
+Close a catalogue search to use the other view again. If a new view
+can't open, your current pair stays where it is.
 
 ## Arrange the pair
 
@@ -34,7 +36,7 @@ Ctrl-D or **Toggle focus mode** gives the active view the whole screen.
 Press Ctrl-D again to restore the pair. Tab still belongs to the controls
 inside each view. F11 still opens Write's independent editor.
 
-On the text console and other terminal sessions, switch between views
-using their tiles or Super shortcuts. Your book and draft keep their places.
+On the text console, switch views with the tiles or Ctrl-K. Your book
+and draft keep their places.
 **Outline beside Write** can show your project notes inside Write if there
 is room, and Ctrl-D still toggles Write's focus mode.

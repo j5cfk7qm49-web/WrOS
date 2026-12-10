@@ -205,7 +205,7 @@ pub(super) fn is_punctuation(ch: char) -> bool {
     )
 }
 
-pub(super) fn fold(ch: char, out: &mut String) {
+pub(crate) fn fold(ch: char, out: &mut String) {
     match ch {
         '\u{13a0}'..='\u{13f5}' | '\u{13f8}'..='\u{13fd}' | '\u{ab70}'..='\u{abbf}' => {
             out.extend(ch.to_uppercase());

@@ -865,8 +865,18 @@ impl App {
         if self.pair.mode != super::pair::Mode::Solo && self.pair_modal() {
             return;
         }
-        if self.pair.switch(self.desk_view, view) {
-            self.activate_paired_view(view);
+        if self.pair.available
+            && self
+                .pair
+                .saved
+                .as_ref()
+                .is_some_and(|pair| pair.views.contains(&view))
+        {
+            if self.pair.switch(self.desk_view, view) {
+                self.activate_paired_view(view);
+            } else {
+                self.commonplace.select_side(false);
+            }
             return;
         }
         self.commonplace.select_side(false);
@@ -893,6 +903,7 @@ impl App {
                 return;
             }
         }
+        self.pair.switch(self.desk_view, view);
         #[cfg(target_os = "linux")]
         let reader_notice = if self.desk_view == DeskView::Read {
             self.commonplace.read.suspend_epub()

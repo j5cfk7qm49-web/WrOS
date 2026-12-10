@@ -1,5 +1,6 @@
 //! Width-independent positions and text search for the EPUB reading desk.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -150,16 +151,30 @@ impl Place {
 }
 
 fn context(text: &str, byte: usize) -> Option<(String, String, String)> {
-    let before = text.get(..byte)?.graphemes(true).rev().take(12);
-    let mut after = text.get(byte..)?.graphemes(true);
-    let excerpt = after.by_ref().take(24).collect::<String>();
-    let after = after.take(12).collect::<String>();
-    let before: Vec<&str> = before.collect();
-    let before = before.into_iter().rev().collect::<String>();
-    // Extremely large combining clusters are legal. Avoid writing them into a local record.
-    if before.len() + excerpt.len() + after.len() > 1024 {
-        return None;
+    fn within<'a>(
+        clusters: impl Iterator<Item = &'a str>,
+        count: usize,
+        mut bytes: usize,
+    ) -> impl Iterator<Item = &'a str> {
+        clusters.take(count).take_while(move |cluster| {
+            if let Some(left) = bytes.checked_sub(cluster.len()) {
+                bytes = left;
+                true
+            } else {
+                false
+            }
+        })
     }
+    let before: Vec<_> = within(text.get(..byte)?.graphemes(true).rev(), 12, 256).collect();
+    let before = before.into_iter().rev().collect::<String>();
+    let tail = text.get(byte..)?;
+    let excerpt: String = within(tail.graphemes(true), 24, 512).collect();
+    let after = within(
+        tail[excerpt.len()..].graphemes(true),
+        12,
+        768 - excerpt.len(),
+    )
+    .collect();
     Some((before, excerpt, after))
 }
 
@@ -290,56 +305,64 @@ pub struct Hit {
     pub excerpt: String,
 }
 
-/// Scan one block at a time. The second fold maps normalized hits back to source bytes
-/// without allocating a lookup entry for every character in the source.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScanEnd {
+    Complete,
+    Interrupted,
+    MoreMatches,
+}
+
+/// Scan one block at a time. The second fold keeps only the source offsets a
+/// match ending at the current grapheme could still reach.
 pub fn scan(
     chapter: &ChapterStream,
     needle: &str,
     remaining: usize,
     mut keep_going: impl FnMut() -> bool,
-) -> (Vec<Hit>, bool) {
+) -> (Vec<Hit>, ScanEnd) {
     let mut hits = Vec::new();
     if needle.is_empty() {
-        return (hits, false);
+        return (hits, ScanEnd::Complete);
     }
     for (index, block) in chapter.blocks.iter().enumerate() {
         if !keep_going() {
-            break;
+            return (hits, ScanEnd::Interrupted);
         }
         let text = block_text(block);
         let haystack = query(&text);
-        let mut ranges = haystack
-            .match_indices(needle)
-            .map(|(start, _)| start..start + needle.len())
-            .peekable();
-        if ranges.peek().is_none() {
+        let find = |from| {
+            let start = from + haystack.get(from..)?.find(needle)?;
+            Some(start..start + needle.len())
+        };
+        let mut candidate = find(0);
+        if candidate.is_none() {
             continue;
         }
         let mut folded_byte = 0;
-        let mut source_start = 0;
+        let mut starts = VecDeque::new();
         let mut more = false;
         let trimmed = text.trim();
         let lead = text.len() - text.trim_start().len();
         fold(trimmed, |source, value| {
             let end = folded_byte + value.len();
-            while let Some(range) = ranges.peek()
-                && range.start < end
+            starts.push_back((folded_byte, lead + source.start));
+            let oldest = end.saturating_sub(needle.len());
+            while starts.front().is_some_and(|&(at, _)| at < oldest) {
+                starts.pop_front();
+            }
+            while let Some(range) = candidate.clone()
+                && range.end <= end
             {
-                if range.start >= folded_byte {
-                    if range.start != folded_byte {
-                        // Starts inside a letter's folded form (`i` in `İ`).
-                        ranges.next();
-                        continue;
-                    }
-                    source_start = lead + source.start;
-                }
-                if range.end > end {
-                    break;
-                }
-                if range.end != end {
-                    ranges.next();
+                let Some(&(_, source_start)) = starts
+                    .front()
+                    .filter(|&&(at, _)| range.end == end && at == range.start)
+                else {
+                    candidate = haystack[range.start..]
+                        .char_indices()
+                        .nth(1)
+                        .and_then(|(next, _)| find(range.start + next));
                     continue;
-                }
+                };
                 if hits.len() == remaining {
                     more = true;
                     break;
@@ -350,20 +373,21 @@ pub fn scan(
                     range: source_start..source_end,
                     excerpt: short_label(&text[source_start..], 80),
                 });
-                ranges.next();
+                candidate = find(range.end);
             }
             folded_byte = end;
         });
         if more {
-            return (hits, true);
+            return (hits, ScanEnd::MoreMatches);
         }
     }
-    (hits, false)
+    (hits, ScanEnd::Complete)
 }
 
 fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
     let mut space = None;
     let mut folded = String::new();
+    let mut normalized = String::new();
     for (start, cluster) in text.grapheme_indices(true) {
         if cluster.chars().all(char::is_whitespace) {
             space = Some(space.unwrap_or(start));
@@ -372,9 +396,21 @@ fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
         if let Some(first) = space.take() {
             emit(first..start, " ");
         }
-        folded.clear();
-        folded.extend(cluster.nfc().flat_map(char::to_lowercase));
-        emit(start..start + cluster.len(), &folded);
+        normalized.clear();
+        if cluster.is_ascii() {
+            normalized.extend(
+                cluster
+                    .bytes()
+                    .map(|byte| char::from(byte.to_ascii_lowercase())),
+            );
+        } else {
+            folded.clear();
+            for ch in cluster.nfc() {
+                crate::epub_names::fold_scalar(ch, &mut folded);
+            }
+            normalized.extend(folded.nfc());
+        }
+        emit(start..start + cluster.len(), &normalized);
     }
 }
 
@@ -382,6 +418,47 @@ fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
 mod tests {
     use super::*;
     use crate::epub::parse_xhtml_chapter;
+
+    #[test]
+    fn search_does_not_skip_whole_overlapping_matches_and_folds_sigma() {
+        let chapter = parse_xhtml_chapter(
+            "chapter.xhtml",
+            "<html><body><p>İİi ΟΣ</p><p>İİİi</p></body></html>",
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        for (needle, expected, count) in [
+            ("i\u{307}i", "İi", 2),
+            ("i\u{307}i\u{307}i", "İİi", 2),
+            ("ος", "ΟΣ", 1),
+        ] {
+            let (hits, end) = scan(&chapter, &query(needle), 200, || true);
+            assert_eq!(end, ScanEnd::Complete);
+            assert_eq!(hits.len(), count);
+            for hit in hits {
+                let text = block_text(&chapter.blocks[hit.block]);
+                assert_eq!(&text[hit.range], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn place_caps_context_without_losing_a_grapheme_heavy_position() {
+        let emoji = "👨‍👩‍👧‍👦";
+        let body = format!("<html><body><p>{}</p></body></html>", emoji.repeat(60));
+        let chapter =
+            parse_xhtml_chapter("chapter.xhtml", &body, false, &Default::default()).unwrap();
+        let pos = position(&chapter.blocks[0], 0, 12 * emoji.len());
+        let place = Place::capture(&chapter, &pos).unwrap();
+        assert!(place.before.len() + place.excerpt.len() + place.after.len() <= 1024);
+        assert!(
+            [&place.before, &place.excerpt, &place.after]
+                .iter()
+                .all(|s| s.len().is_multiple_of(emoji.len()))
+        );
+        assert_eq!(place.resolve(&chapter), Some(pos));
+    }
 
     #[test]
     fn search_folds_styled_text_and_breaks_with_exact_source_bytes() {
@@ -392,8 +469,8 @@ mod tests {
             &Default::default(),
         )
         .unwrap();
-        let (hits, more) = scan(&chapter, &query("cafe\u{301}  tide"), 200, || true);
-        assert!(!more);
+        let (hits, end) = scan(&chapter, &query("cafe\u{301}  tide"), 200, || true);
+        assert_eq!(end, ScanEnd::Complete);
         let text = block_text(&chapter.blocks[0]);
         assert_eq!(&text[hits[0].range.clone()], "CAFÉ\ntide");
         assert!(
@@ -401,11 +478,9 @@ mod tests {
                 .0
                 .is_empty()
         );
-        assert!(
-            scan(&chapter, &query("café tide"), 200, || false)
-                .0
-                .is_empty()
-        );
+        let (hits, end) = scan(&chapter, &query("café tide"), 200, || false);
+        assert!(hits.is_empty());
+        assert_eq!(end, ScanEnd::Interrupted);
     }
 
     #[test]
@@ -507,9 +582,9 @@ mod tests {
         );
         let chapter =
             parse_xhtml_chapter("chapter.xhtml", &fixture, false, &Default::default()).unwrap();
-        let (hits, more) = scan(&chapter, &query("Tide"), MAX_HITS, || true);
+        let (hits, end) = scan(&chapter, &query("Tide"), MAX_HITS, || true);
         assert_eq!(hits.len(), MAX_HITS);
-        assert!(more);
+        assert_eq!(end, ScanEnd::MoreMatches);
         assert_eq!(hits.last().unwrap().range, 995..999);
     }
 
@@ -640,13 +715,13 @@ mod tests {
         .unwrap();
 
         // Full multi-code-point match (uppercase + reversed combining marks against NFC text).
-        let (hits, more) = scan(
+        let (hits, end) = scan(
             &chapter,
             &query(&format!("X\u{0301}\u{0327} {flag} {zwj}")),
             MAX_HITS,
             || true,
         );
-        assert!(!more);
+        assert_eq!(end, ScanEnd::Complete);
         assert_eq!(hits.len(), 1);
         let text0 = block_text(&chapter.blocks[0]);
         let hit_range = hits[0].range.clone();

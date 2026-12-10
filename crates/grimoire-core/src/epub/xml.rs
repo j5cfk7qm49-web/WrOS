@@ -209,10 +209,26 @@ pub(crate) fn local_name(raw: &[u8]) -> &[u8] {
 /// Read an attribute by its local name (matching with or without namespace prefix)
 /// and unescape predefined/numeric XML references.
 pub(crate) fn attr_local(e: &BytesStart<'_>, target: &[u8]) -> Result<Option<String>, EpubError> {
+    attr_matching(e, |name| {
+        !name.starts_with(b"xmlns:") && local_name(name) == target
+    })
+}
+
+pub(crate) fn attr_unqualified(
+    e: &BytesStart<'_>,
+    target: &[u8],
+) -> Result<Option<String>, EpubError> {
+    attr_matching(e, |name| name == target)
+}
+
+fn attr_matching(
+    e: &BytesStart<'_>,
+    matches: impl Fn(&[u8]) -> bool,
+) -> Result<Option<String>, EpubError> {
     for attr in e.attributes() {
         let attr =
             attr.map_err(|err| EpubError::Damaged(format!("malformed XML attribute: {err}")))?;
-        if !attr.key.as_ref().starts_with(b"xmlns:") && local_name(attr.key.as_ref()) == target {
+        if matches(attr.key.as_ref()) {
             let val = attr
                 .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(|err| {

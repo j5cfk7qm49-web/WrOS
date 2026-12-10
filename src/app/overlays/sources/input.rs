@@ -593,13 +593,7 @@ impl SourceDialog {
             Page::Quote(quote)
                 if quote.field == 2 && quote.locator_kind != super::quote::LocatorKind::None =>
             {
-                for c in input.chars().filter(|c| !c.is_control()) {
-                    if quote.locator_value.len() + c.len_utf8() <= citations::MAX_LOCATOR_BYTES {
-                        quote.locator_value.push(c);
-                    } else {
-                        break;
-                    }
-                }
+                super::quote::append_locator(quote, input.chars(), &mut self.notice);
                 return;
             }
             Page::Import {

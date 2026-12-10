@@ -14,8 +14,8 @@ use super::limits::{
     EpubError, LimitKind, MAX_LINKS_AND_IDS, MAX_PACKAGE_FILE_BYTES, MAX_SPINE_ITEMS,
 };
 use super::xml::{
-    BoundedXml, attr_local, decode_xml_bytes, local_name, resolve_general_ref, sanitize_label,
-    unescape_text,
+    BoundedXml, attr_local, attr_unqualified, decode_xml_bytes, local_name, resolve_general_ref,
+    sanitize_label, unescape_text,
 };
 
 const CONTAINER_PATH: &str = "META-INF/container.xml";
@@ -230,9 +230,14 @@ fn parse_container(xml: &str) -> Result<String, EpubError> {
                     && local_name(e.name().as_ref()) == b"rootfile"
                     && first_rootfile.is_none() =>
             {
-                if attr_local(&e, b"media-type")?.as_deref() == Some(OPF_MEDIA_TYPE)
-                    && let Some(full_path) = attr_local(&e, b"full-path")?
+                if attr_unqualified(&e, b"media-type")?.as_deref() == Some(OPF_MEDIA_TYPE)
+                    && let Some(full_path) = attr_unqualified(&e, b"full-path")?
                 {
+                    if full_path.contains('#') {
+                        return Err(EpubError::Damaged(
+                            "OPF rootfile path has a fragment".into(),
+                        ));
+                    }
                     first_rootfile = Some(normalize_archive_path(&percent_decode_once(
                         full_path.trim(),
                     )?)?);
@@ -876,6 +881,14 @@ fn parse_epub3_nav(
                     label.push_str(&resolve_general_ref(&r)?);
                 }
             }
+            Event::CData(data) => {
+                if let Some((_, ref mut label)) = active_link {
+                    label.push_str(
+                        std::str::from_utf8(data.as_ref())
+                            .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?,
+                    );
+                }
+            }
             Event::End(e) => {
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
@@ -1029,6 +1042,12 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
             }
             Event::GeneralRef(r) if in_text => {
                 text_buf.push_str(&resolve_general_ref(&r)?);
+            }
+            Event::CData(data) if in_text => {
+                text_buf.push_str(
+                    std::str::from_utf8(data.as_ref())
+                        .map_err(|_| EpubError::Damaged("non-UTF-8 NCX text".into()))?,
+                );
             }
             Event::End(e) => match local_name(e.name().as_ref()) {
                 b"navMap" => in_nav_map = false,
