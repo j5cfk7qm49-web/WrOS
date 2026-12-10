@@ -916,14 +916,47 @@ impl<'a> LayoutBuilder<'a> {
                     "• ".to_owned()
                 };
                 let marker_w: usize = marker.graphemes(true).map(grapheme_cell_width).sum();
-                let cont_indent = (base_indent + marker_w).min(self.measure.saturating_sub(2));
+                let first_width = runs
+                    .iter()
+                    .find_map(|run| run.text.graphemes(true).next())
+                    .map_or(1, grapheme_cell_width);
+                let prefix = if base_indent + marker_w + first_width > self.measure {
+                    let run = Run {
+                        anchor: block.anchor.clone(),
+                        text: marker,
+                        style: Default::default(),
+                        link: None,
+                        is_note_ref: false,
+                    };
+                    self.wrap_runs(
+                        block_index,
+                        &block.anchor,
+                        &[run],
+                        base_indent,
+                        base_indent,
+                        None,
+                        None,
+                        SpanStyle::default(),
+                        0,
+                        false,
+                        false,
+                    )?;
+                    None
+                } else {
+                    Some((marker, SpanStyle::default()))
+                };
+                let cont_indent = if prefix.is_some() {
+                    (base_indent + marker_w).min(self.measure.saturating_sub(2))
+                } else {
+                    base_indent
+                };
                 self.emit_wrapped_runs(
                     block_index,
                     &block.anchor,
                     runs,
                     base_indent,
                     cont_indent,
-                    Some((marker, SpanStyle::default())),
+                    prefix,
                     SpanStyle::default(),
                     0,
                 )
@@ -1928,6 +1961,35 @@ mod tests {
                 full.line_for_position(&expected),
             );
         }
+    }
+
+    #[test]
+    fn an_overlong_list_marker_wraps_without_clipping_item_text() {
+        let chapter = stream_of(vec![Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::ListItem {
+                ordered: true,
+                number: Some(10_000_000_000_000_000_000),
+                depth: 0,
+                runs: vec![plain_run(&[1, 2, 1], "Tide")],
+            },
+        }]);
+        let view = ChapterLayout::layout_chapter(&chapter, LayoutOptions::for_width(20)).unwrap();
+        let text: String = view
+            .lines
+            .iter()
+            .map(|line| line.plain_text().trim().to_owned())
+            .collect();
+        assert_eq!(text, "10000000000000000000.Tide");
+        assert!(view.lines.iter().flat_map(|line| &line.spans).all(|span| {
+            span.start_cell
+                + span
+                    .text
+                    .graphemes(true)
+                    .map(grapheme_cell_width)
+                    .sum::<usize>()
+                <= 20
+        }));
     }
 
     #[test]

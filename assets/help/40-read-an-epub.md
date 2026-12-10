@@ -26,6 +26,8 @@ Other fixed pages show the text in reading order with the notice **This
 page's original layout is not kept.** If a page has no readable text,
 the reader tells you. If a section cannot be read, try the next section
 or choose another in Contents.
+Long list numbers can wrap onto their own lines. Text above and below a
+picture in a preformatted passage keeps its spacing.
 
 Ctrl-Z and Ctrl-Y undo and redo typing in the search and bookmark boxes.
 
@@ -48,6 +50,7 @@ of text within one section of the book, then press **q** (or choose **Quote into
 draft…** in **View**). Without a valid Write cursor, WrOS asks you to put the
 cursor in Write first and keeps your selection. If read is still extending
 the selection, the preview opens when those arrow presses have been applied.
+Chapter suggestions keep the chapter number as you read its subsections.
 
 The **Quote into draft…** preview shows the exact passage in logical order, the
 edition's source record, and the target project and document. Block quotes keep
@@ -109,6 +112,8 @@ From the works list, choose an existing edition or **New work and edition**. Typ
 If Commonplace already has the same bytes, open the existing edition or **Attach a reference to the same file**. A renamed download of the same book still counts as the same EPUB.
 
 WrOS accepts DRM-free EPUBs up to 128 MiB. If you have a DRM download ticket, get the actual EPUB first. Damaged books and books over a safety limit get separate messages.
+An EPUB needs a section WrOS can show. A fixed-layout book can still have
+blank pages.
 
 ## Find the copy on disk
 

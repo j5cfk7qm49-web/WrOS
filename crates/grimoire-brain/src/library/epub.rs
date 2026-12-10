@@ -154,30 +154,19 @@ fn stage_stream(
     }
     stage.rewind()?;
     let mut reader = EpubReader::open(&stage)?;
-    let package = reader.package().clone();
-    let mut found = false;
-    let mut chapter_error = None;
-    for (index, _) in package.spine.iter().enumerate() {
+    let check = || {
         if cancel.load(Ordering::Relaxed) {
-            return Err("EPUB import cancelled".into());
+            Err(EpubError::Cancelled)
+        } else {
+            Ok(())
         }
-        match reader.read_spine_item(index) {
-            Ok(_) => {
-                found = true;
-                break;
-            }
-            Err(err @ EpubError::LimitExceeded(LimitKind::BookScanBytes)) => return Err(err.into()),
-            Err(err) => chapter_error = Some(err),
-        }
-    }
-    if !found {
-        return Err(chapter_error
-            .unwrap_or_else(|| EpubError::Damaged("EPUB has no readable spine".into()))
-            .into());
-    }
+    };
+    reader.probe_readable_spine(&check)?;
+    let package = reader.package().clone();
     stage.set_permissions(fs::Permissions::from_mode(0o444))?;
     stage.sync_all()?;
     let file = File::open(Path::new("/proc/self/fd").join(stage.as_raw_fd().to_string()))?;
+    check()?;
     Ok(StagedEpub {
         media,
         package,

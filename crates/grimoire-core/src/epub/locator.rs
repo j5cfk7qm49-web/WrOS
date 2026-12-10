@@ -175,16 +175,18 @@ fn suggest_chapter_number(
         }
     }
 
+    let mut chapter_heading_level = 2;
     for block in &chapter.blocks {
         if let BlockKind::Heading { level, runs } = &block.kind {
             let text: String = runs.iter().map(|r| r.text.as_str()).collect();
             let number = extract_chapter_number(&text);
-            if *level <= 2 || number.is_some() {
-                let path = element_order(&block.anchor.element_path);
+            let path = element_order(&block.anchor.element_path);
+            if *level <= chapter_heading_level || number.is_some() || markers.contains_key(&path) {
                 let marker = markers.entry(path).or_insert(None);
                 if marker.is_none() {
                     *marker = number;
                 }
+                chapter_heading_level = *level;
             }
         }
     }
@@ -473,7 +475,7 @@ mod tests {
         let ch = parse_ch(
             "chapter.xhtml",
             r#"<html><body>
-            <h1 id="opening">Chapter IV: Low tide</h1><p id="first">The tide fell.</p>
+            <h1 id="opening">Chapter IV: Low tide</h1><h2>Equipment</h2><p id="first">The tide fell.</p>
             <h1>The next tide</h1><p id="next">The tide rose.</p></body></html>"#,
         );
         let pkg = make_pkg(

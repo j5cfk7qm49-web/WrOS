@@ -443,14 +443,7 @@ fn parse_in_archive_measured(
                             blocks: &mut Vec<Block>| {
         if let Some(mut pre) = active_pre.take() {
             if !pre.current_runs.is_empty() || pre.current_indent.is_some() {
-                pre.lines.push(VerseLine {
-                    indent: pre
-                        .current_indent
-                        .unwrap_or(0)
-                        .saturating_add(pre.extra_indent)
-                        .min(MAX_VERSE_INDENT),
-                    runs: pre.current_runs,
-                });
+                pre.finish_line();
             }
             if !pre.lines.is_empty() {
                 push_block(
@@ -807,6 +800,22 @@ fn parse_in_archive_measured(
                 if xml_depth == 0 {
                     check_chapter_root(name)?;
                 }
+                if is_ignored_element(name) {
+                    continue;
+                }
+                let elem_id = attr_local(&e, b"id")?.filter(|s| !s.trim().is_empty());
+                let anchor = NodeAnchor {
+                    element_path: empty_path,
+                    id: elem_id.clone(),
+                    text_step: None,
+                };
+                if let Some(ref id_val) = elem_id {
+                    budget.charge_link_or_id()?;
+                    budget.charge_text(
+                        2 * id_val.len() + 96 + anchor.element_path.len() * size_of::<u32>(),
+                    )?;
+                    record_id(&mut ids, &mut ambiguous_ids, id_val, &anchor);
+                }
                 if let Some(table) = active_table.as_mut() {
                     if matches!(name, b"th" | b"td") {
                         table.count_cell()?;
@@ -827,24 +836,6 @@ fn parse_in_archive_measured(
                     }
                     continue;
                 }
-                if is_ignored_element(name) {
-                    continue;
-                }
-
-                let elem_id = attr_local(&e, b"id")?.filter(|s| !s.trim().is_empty());
-                let anchor = NodeAnchor {
-                    element_path: empty_path,
-                    id: elem_id.clone(),
-                    text_step: None,
-                };
-                if let Some(ref id_val) = elem_id {
-                    budget.charge_link_or_id()?;
-                    budget.charge_text(
-                        2 * id_val.len() + 96 + anchor.element_path.len() * size_of::<u32>(),
-                    )?;
-                    record_id(&mut ids, &mut ambiguous_ids, id_val, &anchor);
-                }
-
                 if name == b"img" || name == b"svg" {
                     let image = if name == b"svg" {
                         (None, attr_local(&e, b"aria-label")?)
@@ -1284,12 +1275,18 @@ fn handle_image_element(
             }
         }
     }
-    if let Some(pre) = active_pre.take()
-        && !pre.lines.is_empty()
+    if let Some(pre) = active_pre.as_mut()
+        && (!pre.lines.is_empty() || !pre.current_runs.is_empty() || pre.current_indent.is_some())
     {
+        if !pre.current_runs.is_empty() || pre.current_indent.is_some() {
+            budget.charge_text(size_of::<VerseLine>())?;
+            pre.finish_line();
+        }
         let b = Block {
-            anchor: pre.anchor,
-            kind: BlockKind::Preformatted { lines: pre.lines },
+            anchor: pre.anchor.clone(),
+            kind: BlockKind::Preformatted {
+                lines: std::mem::take(&mut pre.lines),
+            },
         };
         if let Some(note) = active_note.as_mut() {
             note.blocks.push(b);
@@ -1597,18 +1594,24 @@ fn push_pre_text(
         }
         if parts.peek().is_some() {
             budget.charge_text(size_of::<VerseLine>())?;
-            pre.lines.push(VerseLine {
-                indent: pre
-                    .current_indent
-                    .take()
-                    .unwrap_or(0)
-                    .saturating_add(pre.extra_indent)
-                    .min(MAX_VERSE_INDENT),
-                runs: std::mem::take(&mut pre.current_runs),
-            });
+            pre.finish_line();
         }
     }
     Ok(())
+}
+
+impl ActivePre {
+    fn finish_line(&mut self) {
+        self.lines.push(VerseLine {
+            indent: self
+                .current_indent
+                .take()
+                .unwrap_or(0)
+                .saturating_add(self.extra_indent)
+                .min(MAX_VERSE_INDENT),
+            runs: std::mem::take(&mut self.current_runs),
+        });
+    }
 }
 
 fn push_run(
