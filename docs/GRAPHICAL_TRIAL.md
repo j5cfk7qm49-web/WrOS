@@ -8,7 +8,7 @@ The other writing renderers are packaged for diagnostics.
 | Wayland under sway | `wayland` or leave the file absent |
 | Console | `console` |
 | Native DRM and libinput | `drm-native` |
-| Terminal through Foot under sway | `foot` |
+| Single terminal through Foot under sway | `foot` |
 | OpenGL window under sway | `wgpu` |
 
 The old stock value `drm` now selects Wayland. The choice takes effect at the

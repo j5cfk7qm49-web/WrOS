@@ -224,6 +224,10 @@ impl State {
     }
 
     pub fn choices(&self, current: DeskView) -> Vec<Command> {
+        // Foot owns the only surface. The terminal app cannot tile another one.
+        if std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "foot") {
+            return Vec::new();
+        }
         let mut rows: Vec<_> = DeskView::ALL
             .iter()
             .copied()

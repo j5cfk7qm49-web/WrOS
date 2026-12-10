@@ -443,6 +443,14 @@ impl Desk {
         }
         if view != app.desk_view {
             if app.pair_modal() {
+                // Sway can focus the clicked tile before the app sees the click.
+                // Return focus to the box and accept keys while IPC catches up.
+                if matches!(event, WindowEvent::FocusGained { .. }) {
+                    app.pair.pending = true;
+                }
+                if matches!(event, WindowEvent::Key { .. }) {
+                    return wros_wayland::to_crossterm_event(&event);
+                }
                 return None;
             }
             match event {

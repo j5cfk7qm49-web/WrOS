@@ -110,6 +110,8 @@ In a side-by-side pair, Ctrl-Alt-Tab focuses the other view and Ctrl-Alt-S
 swaps the views. Ctrl-Alt-Left and Ctrl-Alt-Right move the vertical divider.
 Ctrl-Alt-Up and Ctrl-Alt-Down move the horizontal divider. Ctrl-D gives
 the active view the screen and brings the pair back on the next press.
+In Foot, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves the
+current view open, and Ctrl-D toggles Write's focus mode.
 
 Type @ at the start of a word in Outline to link a Commonplace edition, or in
 Write to cite it. Type @@ for a plain @. When you see “Details changed.

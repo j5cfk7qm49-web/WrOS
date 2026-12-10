@@ -1,0 +1,454 @@
+{ pkgs, lib, version, wrosPackages, installedModule, liveModule }:
+let
+  encryptedDisk = import ./encrypted-disk.nix {
+    inherit pkgs lib version wrosPackages installedModule liveModule;
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "wros-pair-session";
+  enableOCR = true;
+
+  nodes = {
+    installer = { nodes, ... }: {
+      imports = [ (encryptedDisk.mkInstallerNode nodes.desk.system.build.toplevel) ];
+      virtualisation.restrictNetwork = true;
+    };
+    desk = encryptedDisk.mkInstalledNode {
+      wros.boot.plymouth.enable = true;
+      wros.wayland.enable = true;
+      virtualisation.restrictNetwork = true;
+    };
+  };
+
+  testScript = ''
+    ${encryptedDisk.pythonPreamble}
+    import tempfile
+
+    PASSWORD = "writer-secret-password"
+    DISK_PASSWORD = "pair-disk-passphrase"
+    GREETER = "pgrep -u _greetd -x wros-greeter"
+    GRIMOIRE = "pgrep -u writer -x grimoire"
+    SWAY = "pgrep -u writer -x sway"
+    READY = "test -f /run/user/1000/wros-session-ready"
+    LOCKER = "pgrep -u writer -f '^[^ ]*/wros-wayland-locker( |$)'"
+    PROJECT = "/home/writer/Documents/Grimoire"
+    MANUSCRIPT = f"{PROJECT}/manuscript"
+    RECOVERY = f"{PROJECT}/.grimoire/recovery"
+    PRIMARY = "wros.grimoire"
+    COMPANION = "wros.grimoire.companion"
+
+    def sway(arguments):
+        # Derive the socket from the live writer sway PID. SIGKILL can leave a stale socket.
+        path = f"/run/user/1000/sway-ipc.1000.{desk.succeed(SWAY).strip()}.sock"
+        command = f"swaymsg -s {path} {arguments}"
+        return desk.succeed("su -s /bin/sh writer -c " + shlex.quote(command))
+
+    def sway_tree():
+        return json.loads(sway("-t get_tree"))
+
+    def nodes_in(node):
+        yield node
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            yield from nodes_in(child)
+
+    def siblings(tree):
+        for parent in nodes_in(tree):
+            children = parent.get("nodes", [])
+            if [child.get("app_id") for child in children] == [PRIMARY, COMPANION]:
+                first, second = children
+                assert first["pid"] == second["pid"]
+                return parent, first, second
+        return None
+
+    def wait_pair(layout, ratio, focus):
+        deadline = time.monotonic() + 25
+        tree = sway_tree()
+        while time.monotonic() < deadline:
+            pair = siblings(tree)
+            if pair is not None:
+                parent, first, second = pair
+                a, b = first["rect"], second["rect"]
+                pos, size = ("x", "width") if layout == "splith" else ("y", "height")
+                if (parent["layout"] == layout and pair[focus + 1]["focused"]
+                        and first["fullscreen_mode"] == second["fullscreen_mode"] == 0
+                        and min(a[size], b[size]) > 0
+                        and a[pos] + a[size] == b[pos]
+                        and abs(a[size] / (a[size] + b[size]) - ratio) < 0.015):
+                    return first, second
+            time.sleep(0.2)
+            tree = sway_tree()
+        raise AssertionError(f"no {layout} pair at {ratio} with slot {focus} focused: {tree}")
+
+    def only_window():
+        tree = sway_tree()
+        windows = [n for n in nodes_in(tree) if n.get("app_id") in (PRIMARY, COMPANION)]
+        assert len(windows) == 1 and windows[0]["app_id"] == PRIMARY, tree
+        assert windows[0]["fullscreen_mode"] and windows[0]["focused"], windows
+        return windows[0]
+
+    def wait_solo():
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            try:
+                return only_window()
+            except AssertionError:
+                time.sleep(0.2)
+        return only_window()
+
+    def wait_ocr(pattern, timeout=45):
+        deadline = time.monotonic() + timeout
+        readings = []
+        while time.monotonic() < deadline:
+            readings = desk.get_screen_text_variants()
+            if any(re.search(pattern, reading, re.I) for reading in readings):
+                return
+            time.sleep(0.3)
+        desk.screenshot("pair-session-ocr-failure")
+        raise AssertionError(f"screen did not show {pattern!r}: {readings}")
+
+    def find_action(text):
+        desk.send_key("ctrl-k")
+        time.sleep(0.25)
+        desk.send_chars(text)
+        time.sleep(0.25)
+        desk.send_key("ret")
+
+    def sign_in():
+        wait_for_greeter(desk, settle=8)
+        desk.send_chars("writer\n")
+        time.sleep(1)
+        desk.send_chars(PASSWORD + "\n")
+        try:
+            desk.wait_until_succeeds(READY, timeout=45)
+        except Exception:
+            desk.screenshot("pair-session-sign-in-retry")
+            if desk.execute(READY)[0] != 0 and desk.execute(GREETER)[0] == 0:
+                desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_succeeds(READY, timeout=90)
+        desk.wait_until_succeeds(GRIMOIRE, timeout=30)
+        desk.wait_until_succeeds(SWAY, timeout=30)
+
+    def signed_out(old_sway, old_app):
+        desk.wait_until_fails(SWAY, timeout=30)
+        desk.wait_until_fails(GRIMOIRE, timeout=30)
+        desk.wait_until_succeeds(GREETER, timeout=60)
+        desk.fail(f"test -d /proc/{old_sway} -o -d /proc/{old_app}")
+
+    def writer_pids():
+        return desk.succeed(SWAY).strip(), desk.succeed(GRIMOIRE).strip()
+
+    def marker_in(marker, directory=MANUSCRIPT):
+        return f"grep -rFq -- {shlex.quote(marker)} {shlex.quote(directory)}"
+
+    def saved(marker):
+        desk.wait_until_succeeds(marker_in(marker), timeout=25)
+
+    def type_draft(marker):
+        desk.send_key("ctrl-end")
+        desk.send_key("ret")
+        desk.send_chars(marker)
+
+    def signal_dirty(signal, pid, marker):
+        # Give the last key time to reach the editor, then test the unsaved precondition
+        # and signal the selected process in one guest shell, before autosave can win.
+        time.sleep(0.25)
+        check = marker_in(marker)
+        desk.succeed(f"{check}; test $? -eq 1 && kill -{signal} {pid}")
+
+    def power_row(index):
+        desk.send_key("f10")
+        desk.send_key("w")  # Power's underlined mnemonic
+        desk.send_key("home")
+        for _ in range(index):
+            desk.send_key("down")
+        desk.send_key("ret")
+        wait_ocr(r"Yes,? proceed")
+        desk.send_key("right")
+
+    def pick_up_recovery(marker):
+        desk.succeed(marker_in(marker, RECOVERY))
+        wait_ocr(r"were never saved|words kept")
+        desk.send_key("ret")  # Keep the recovered words (default).
+        saved(marker)
+
+    def click_inside(window):
+        rect = window["rect"]
+        x, y = rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2
+        sway(shlex.quote(f"seat seat0 cursor set {x} {y}; seat seat0 cursor press button1; seat seat0 cursor release button1"))
+
+    def cpu_times(label):
+        pids = writer_pids()
+        hz = int(desk.succeed("getconf CLK_TCK"))
+
+        def ticks():
+            times = []
+            for line in desk.succeed("cat " + " ".join(f"/proc/{pid}/stat" for pid in pids)).splitlines():
+                fields = line.rsplit(")", 1)[1].split()
+                times.append((int(fields[11]) + int(fields[12]), int(fields[19])))
+            sway_time, app_time = times
+            return sway_time, app_time
+
+        before = ticks()
+        desk.succeed("sleep 60", timeout=75)
+        after = ticks()
+        assert writer_pids() == pids and [t[1] for t in before] == [t[1] for t in after]
+        sway_ticks = after[0][0] - before[0][0]
+        app_ticks = after[1][0] - before[1][0]
+        result = f"idle CPU {label}, 60 s: Grimoire {app_ticks / hz:.3f} s, sway {sway_ticks / hz:.3f} s (CLK_TCK={hz})"
+        print(result)
+        with (desk.out_dir / "pair-idle-cpu.txt").open("a") as report:
+            print(result, file=report)
+        return app_ticks
+
+    def wait_for_lock_form(pid):
+        desk.wait_until_succeeds(
+            f"journalctl -b _PID={pid} --grep 'first form committed' && "
+            f"journalctl -b _PID={pid} --grep 'compositor locked'", timeout=15,
+        )
+
+    def check_lock_scanout():
+        # Same lock-form palette as wayland-lock.nix. Read every pixel, so neither
+        # pane can remain visible outside the lock form. Park sway's cursor first.
+        with tempfile.TemporaryDirectory() as tmp:
+            frame = Path(tmp) / "pair-sleep.ppm"
+            desk.send_monitor_command(f"screendump {frame}")
+            with frame.open("rb") as ppm:
+                assert ppm.readline() == b"P6\n"
+                width, height = map(int, ppm.readline().split())
+                assert ppm.readline() == b"255\n"
+                pixels = bytearray(ppm.read())
+            assert len(pixels) == width * height * 3 and any(pixels)
+            for y in range(min(height, 40)):
+                start = (y * width + 96) * 3
+                pixels[start:start + 48 * 3] = bytes(48 * 3)
+            ink = {(0, 0, 0), (255, 255, 255), (108, 108, 122), (222, 220, 212),
+                   (70, 70, 84), (214, 173, 96), (75, 63, 44)}
+            colours = set(zip(pixels[::3], pixels[1::3], pixels[2::3]))
+            assert len(colours) > 1 and colours <= ink, f"unexpected lock scanout colours: {colours}"
+
+    with subtest("Sign out and restore Write above Outline at 60:40 with Outline focused"):
+        disk = build_encrypted_disk(
+            installer, keyboard_layout="qwerty", luks_passphrase=DISK_PASSWORD,
+            username="writer", user_password=PASSWORD, hostname="wros-pair-session",
+        )
+        prepare_installed_disk(desk, disk)
+        drain_console(desk)
+        desk.start(allow_reboot=True)
+        wait_for_plymouth_prompt(desk)
+        desk.send_chars(DISK_PASSWORD + "\n")
+        sign_in()
+        wait_solo()
+        find_action("Scene One")
+        wait_ocr(r"Scene\s*One")
+        find_action("Pair with Outline")
+        wait_pair("splith", 0.50, 0)
+        find_action("Split top-bottom")
+        wait_pair("splitv", 0.50, 0)
+        find_action("Set split to 60:40")
+        wait_pair("splitv", 0.60, 0)
+        type_draft("Signout draft")
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 1)
+        old_sway, old_app = writer_pids()
+        sway("exit")
+        signed_out(old_sway, old_app)
+        sign_in()
+        wait_pair("splitv", 0.60, 1)
+        saved("Signout draft")
+        wait_ocr(r"New (?:page|note)|Save search")
+
+    with subtest("Restart WrOS and restore the same project, pair and focused view"):
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 0)
+        find_action("Scene One")
+        type_draft("Restart draft")
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 1)
+        power_row(2)  # Power > Restart, then confirm.
+        old_boot = desk.succeed("cat /proc/sys/kernel/random/boot_id").strip()
+        drain_console(desk)
+        desk.send_key("ret")
+        desk.connected = False
+        wait_for_plymouth_prompt(desk, timeout=180)
+        desk.send_chars(DISK_PASSWORD + "\n")
+        sign_in()
+        assert desk.succeed("cat /proc/sys/kernel/random/boot_id").strip() != old_boot
+        wait_pair("splitv", 0.60, 1)
+        saved("Signout draft")
+        saved("Restart draft")
+        wait_ocr(r"New (?:page|note)|Save search")
+
+    with subtest("SIGKILL of Grimoire keeps the autosaved draft and leaves no orphan window"):
+        # Autosave runs two seconds after typing stops. A kill inside that window loses
+        # those seconds in every mode; the pair must not make it worse.
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 0)
+        find_action("Scene One")
+        old_sway, old_app = writer_pids()
+        type_draft("Killed draft")
+        saved("Killed draft")
+        desk.succeed(f"kill -KILL {old_app}")
+        signed_out(old_sway, old_app)
+        sign_in()
+        desk.succeed(marker_in("Killed draft"))
+        first, second = wait_pair("splitv", 0.60, 0)
+        assert str(first["pid"]) == str(second["pid"]) == desk.succeed(GRIMOIRE).strip()
+
+    with subtest("SIGTERM of Grimoire saves the unsaved draft and signs out cleanly"):
+        find_action("Scene One")
+        old_sway, old_app = writer_pids()
+        type_draft("Terminated draft")
+        signal_dirty("TERM", old_app, "Terminated draft")
+        signed_out(old_sway, old_app)
+        saved("Terminated draft")
+        desk.fail(marker_in("Terminated draft", RECOVERY))
+
+    with subtest("SIGKILL of sway returns to sign-in with the draft saved or recoverable"):
+        sign_in()
+        wait_pair("splitv", 0.60, 0)
+        find_action("Scene One")
+        old_sway, old_app = writer_pids()
+        type_draft("Compositor draft")
+        signal_dirty("KILL", old_sway, "Compositor draft")
+        signed_out(old_sway, old_app)
+        saved_by_exit = desk.execute(marker_in("Compositor draft"))[0] == 0
+        print(f"Compositor failure saved directly: {saved_by_exit}")
+        sign_in()
+        if not saved_by_exit:
+            pick_up_recovery("Compositor draft")
+        saved("Compositor draft")
+        wait_pair("splitv", 0.60, 0)
+
+    with subtest("Write and Study keep keyboard focus in their boxes after a click on the other tile"):
+        find_action("Pair with Study")
+        _, study_window = wait_pair("splitv", 0.60, 0)
+        desk.send_key("ctrl-k")
+        wait_ocr(r"type to search")
+        click_inside(study_window)
+        desk.send_chars("ziggurat")
+        wait_ocr(r"ziggurat")
+        wait_ocr(r"nothing by that name")
+        desk.send_key("esc")
+        wait_pair("splitv", 0.60, 0)
+        desk.send_key("ctrl-alt-tab")  # This must work after Esc dismisses Write's box.
+        write_window, _ = wait_pair("splitv", 0.60, 1)
+        desk.send_key("f")
+        wait_ocr(r"saved search title")
+        click_inside(write_window)
+        desk.send_chars("waterwheel")
+        wait_ocr(r"waterwheel")
+        desk.send_key("esc")
+        wait_pair("splitv", 0.60, 1)
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 0)
+        desk.send_key("ctrl-s")
+        desk.fail(marker_in("waterwheel"))
+        desk.fail(marker_in("ziggurat"))
+
+    with subtest("Idle Write and paired Write use comparable CPU over one minute each"):
+        find_action("Close side-by-side")
+        wait_solo()
+        time.sleep(3)
+        solo = cpu_times("Write alone")
+        find_action("Pair with Outline")
+        wait_pair("splith", 0.50, 0)
+        time.sleep(3)
+        paired = cpu_times("Write with Outline")
+        wait_pair("splith", 0.50, 0)
+        assert paired <= 2 * solo, f"paired Grimoire CPU {paired} ticks exceeds twice single-view {solo} ticks"
+
+    with subtest("Power Sleep covers both views before suspend and restores the focused tile after resume"):
+        find_action("Scene One")
+        type_draft("Before sleep draft")
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splith", 0.50, 1)
+        # Keep the real assert-suspend guard and sleep payload. A VM-only pre-start
+        # step gives the host time to inspect coverage after the guard has passed,
+        # then arranges an RTC wake immediately before the VM goes to sleep.
+        desk.succeed("grep -w mem /sys/power/state && test -w /sys/class/rtc/rtc0/wakealarm")
+        override_dir = "/run/systemd/system/systemd-suspend.service.d"
+        override = f"{override_dir}/zz-pair-sleep-probe.conf"
+        reached, release = "/run/pair-sleep-guarded", "/run/pair-sleep-release"
+        payload = (f"touch {reached}; until test -f {release}; do sleep 0.1; done; "
+                   "exec rtcwake -m no -s 8")
+        # Use a separate test script to avoid nested shell quoting in the unit.
+        probe = "/run/pair-sleep-probe.sh"
+        config = f"[Service]\nExecStartPre=/bin/sh -c 'timeout 35 /bin/sh {probe}'\n"
+        desk.succeed(f"mkdir -p {override_dir}; printf %s {shlex.quote(payload)} > {probe}; "
+                     f"printf %s {shlex.quote(config)} > {override}; systemctl daemon-reload")
+        try:
+            unit = desk.succeed("systemctl cat systemd-suspend.service")
+            assert unit.index("assert-suspend") < unit.index(f"timeout 35 /bin/sh {probe}"), unit
+            sway(shlex.quote("seat seat0 cursor set 100 8"))
+            power_row(1)  # Power > Sleep, then confirm.
+            cursor = desk.succeed("journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+            assert cursor
+            desk.send_key("ret")
+            desk.wait_until_succeeds(f"test -f {reached}", timeout=30)
+            pid = desk.succeed(LOCKER + " -o").strip()
+            wait_for_lock_form(pid)
+            journal = desk.succeed(f"journalctl --sync && journalctl -b -o cat --after-cursor={shlex.quote(cursor)}")
+            # The suspend handoff logs the successful locker exit just before it
+            # asks logind to sleep. The compositor must have confirmed coverage first.
+            assert journal.index("compositor locked") < journal.index("locker exited with exit status: 0"), journal
+            desk.screenshot("pair-before-suspend")
+            check_lock_scanout()
+            desk.succeed(f"touch {release}")
+            desk.wait_until_succeeds(
+                f"journalctl -b -k --after-cursor={shlex.quote(cursor)} --grep 'PM: suspend exit'", timeout=35,
+            )
+            assert desk.succeed(LOCKER + " -o").strip() == pid
+            check_lock_scanout()
+            desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_fails(LOCKER, timeout=30)
+            wait_pair("splith", 0.50, 1)
+            saved("Before sleep draft")
+            desk.send_key("ctrl-alt-tab")
+            wait_pair("splith", 0.50, 0)
+            find_action("Scene One")
+            type_draft("Resumed draft")
+            saved("Resumed draft")
+        finally:
+            desk.succeed(f"touch {release}; rm -f {override}; systemctl daemon-reload")
+
+    with subtest("Foot keeps a single terminal with working view switching and Write focus mode"):
+        # Leave a saved graphical pair on disk to exercise Foot opening that project.
+        old_sway, old_app = writer_pids()
+        sway("exit")
+        signed_out(old_sway, old_app)
+        settings = '{"version":1,"session":"graphical","backend":"foot"}'
+        desk.succeed("runuser -u writer -- sh -c " + shlex.quote(
+            f"mkdir -p ~/.config/wros && printf %s {shlex.quote(settings)} > ~/.config/wros/session.json"
+        ))
+        sign_in()
+        desk.succeed("pgrep -u writer -x foot")
+        foot = wait_solo()
+        app = desk.succeed(GRIMOIRE).strip()
+        desk.succeed(f"tr '\\0' '\\n' < /proc/{app}/environ | grep -Fx WROS_SESSION=foot")
+        find_action("Scene One")
+        wait_ocr(r"Scene\s*One")
+        desk.send_key("f10")
+        desk.send_key("v")
+        wait_ocr(r"Outline beside Write")
+        menu = desk.get_screen_text_variants()
+        assert not any(re.search(r"Pair with|Close side.by.side|Focus other view", view, re.I) for view in menu), menu
+        desk.screenshot("pair-foot-view-menu")
+        desk.send_key("esc")
+        desk.send_key("ctrl-alt-tab")
+        assert only_window()["id"] == foot["id"]
+        desk.send_key("ctrl-d")
+        desk.send_key("f10")
+        desk.send_key("v")
+        wait_ocr(r"Leave focus mode")
+        desk.send_key("esc")
+        desk.send_key("ctrl-d")
+        find_action("Outline")
+        wait_ocr(r"New (?:page|note)|Save search")
+        find_action("Write")
+        wait_ocr(r"Scene\s*One")
+        assert only_window()["id"] == foot["id"] and desk.succeed(GRIMOIRE).strip() == app
+        find_action("Scene One")
+        type_draft("Foot draft")
+        saved("Foot draft")
+  '';
+}

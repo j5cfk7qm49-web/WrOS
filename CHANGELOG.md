@@ -47,6 +47,8 @@
   and Ctrl-D expands the active view and brings the pair back.
 - Keep the keyboard in the current view when opening a pair, and restore the
   project's last focused view when returning to its pair.
+- Keep the keyboard with an open box when you click the other view. Foot
+  shows one view and leaves out the pair commands.
 - Keep the current pair if another view can't open. Closing a catalogue
   search gives the other view its controls back. Typewriter scrolling works
   when Write fills the screen from a pair.
