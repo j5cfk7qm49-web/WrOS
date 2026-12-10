@@ -3882,17 +3882,39 @@ fn a_custom_theme_mixes_one_presets_world_with_anothers_visualizer() {
 
 #[test]
 fn a_synced_book_with_history_inside_offers_to_move_it_out() {
-    if std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: no git");
+    const TEST_DIR: &str = "GRIMOIRE_UI_SYNCED_TEST_DIR";
+    // paths::set_data_dir is process-wide. Run this test in its own child
+    // process with its own temporary data folder so parallel tests cannot see
+    // a redirected or deleted data directory.
+    let Some(base) = std::env::var_os(TEST_DIR) else {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: no git");
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::a_synced_book_with_history_inside_offers_to_move_it_out"),
+                "--nocapture",
+            ])
+            .env(TEST_DIR, base.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         return;
-    }
-    let pid = std::process::id();
-    let base = std::env::temp_dir().join(format!("grimoire-ui-synced-{pid}"));
-    let _ = fs::remove_dir_all(&base);
+    };
+    let base = PathBuf::from(base);
     grimoire_core::paths::set_data_dir(base.join("data"));
     let root = base.join("Dropbox/Salt");
     fs::create_dir_all(&root).unwrap();
@@ -3936,7 +3958,6 @@ fn a_synced_book_with_history_inside_offers_to_move_it_out() {
     d.menu(&["File"]);
     assert!(!d.shows("Move writing history out…"), "no longer offered");
     drop(d);
-    let _ = fs::remove_dir_all(&base);
 }
 
 // ---- conflict copies: shown, named, settled, undone ----------------------
