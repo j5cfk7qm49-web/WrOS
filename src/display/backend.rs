@@ -163,6 +163,9 @@ impl WaylandState {
         &mut self,
         wait: Duration,
     ) -> Result<io::Result<super::InputEvent>, RecvTimeoutError> {
+        if self.events.input_held() {
+            return Err(RecvTimeoutError::Timeout);
+        }
         wait_for_wayland_input(wait, |remaining| self.receive_once(remaining))
     }
 
@@ -225,23 +228,15 @@ struct WaylandEvents {
 
 #[cfg(target_os = "linux")]
 impl WaylandEvents {
-    fn queue(&mut self, id: wros_wayland::WindowId, events: Vec<WindowEvent>) -> bool {
-        self.queue_batch(id, events, None)
+    fn input_held(&self) -> bool {
+        self.lock_input
+            .as_ref()
+            .is_some_and(|lock| !lock.unlock_confirmed)
     }
 
-    fn queue_batch(
-        &mut self,
-        id: wros_wayland::WindowId,
-        events: Vec<WindowEvent>,
-        restored_focus_index: Option<usize>,
-    ) -> bool {
+    fn queue(&mut self, id: wros_wayland::WindowId, events: Vec<WindowEvent>) -> bool {
         let mut frame_done = false;
-        for (index, event) in events.into_iter().enumerate() {
-            if restored_focus_index == Some(index)
-                && let Some(lock) = &mut self.lock_input
-            {
-                lock.unlock_confirmed = true;
-            }
+        for event in events {
             match event {
                 WindowEvent::FrameDone { .. } => frame_done = true,
                 WindowEvent::CloseRequested { window } if window == id => {
@@ -253,7 +248,7 @@ impl WaylandEvents {
                     if self
                         .lock_input
                         .as_mut()
-                        .is_none_or(|lock| lock.accepts(&event, &mut self.queued))
+                        .is_none_or(|lock| lock.accepts(&event))
                     {
                         self.queued.push_back(event);
                     }
@@ -268,31 +263,54 @@ impl WaylandEvents {
         id: wros_wayland::WindowId,
         poll_pending: impl FnOnce() -> io::Result<Vec<WindowEvent>>,
     ) -> io::Result<bool> {
-        if self.lock_input.is_none() {
+        if !self.input_held() {
             return Ok(false);
         }
-        // The helper can exit before the wait loop reads both lock and unlock.
-        let pending = poll_pending()?;
+        // Include focus changes from every poll since arming, even if nothing is pending now.
+        let frame_done = self.queue(id, poll_pending()?);
         let mut lost_window = None;
-        let mut restored_focus_index = None;
-        for (index, event) in pending.iter().enumerate() {
+        let mut keep_from = self.queued.len();
+        for (index, event) in self.queued.iter().enumerate() {
             match *event {
                 WindowEvent::FocusLost { window } => lost_window = Some(window),
                 WindowEvent::FocusGained { window } => {
-                    // A paired switch moves focus to the other window. A return
-                    // to the same window lets us keep typing after the earlier loss.
+                    // Returning to the same window marks the boundary. A later
+                    // paired switch moves focus to a different window.
                     if lost_window.take() == Some(window) {
-                        restored_focus_index = Some(index);
+                        keep_from = index;
                     }
                 }
                 _ => {}
             }
         }
-        let frame_done = self.queue_batch(id, pending, restored_focus_index);
+        self.discard_input_before(keep_from);
         if let Some(lock) = &mut self.lock_input {
             lock.unlock_confirmed = true;
         }
         Ok(frame_done)
+    }
+
+    fn finish_resume(&mut self) {
+        // Sleep only confirms coverage. Discard input through the last focus loss,
+        // just as if each loss had cleared the queue while polling.
+        if self.input_held()
+            && let Some(last_loss) = self
+                .queued
+                .iter()
+                .rposition(|event| matches!(event, WindowEvent::FocusLost { .. }))
+        {
+            self.discard_input_before(last_loss + 1);
+        }
+        self.lock_input = None;
+    }
+
+    fn discard_input_before(&mut self, keep_from: usize) {
+        let mut index = 0;
+        self.queued.retain(|event| {
+            let keep = index >= keep_from || is_lifecycle_event(event);
+            index += 1;
+            keep
+        });
     }
 }
 
@@ -321,7 +339,7 @@ impl LockInput {
         Self::default()
     }
 
-    fn accepts(&mut self, event: &WindowEvent, queued: &mut VecDeque<WindowEvent>) -> bool {
+    fn accepts(&mut self, event: &WindowEvent) -> bool {
         if is_lifecycle_event(event) {
             return true;
         }
@@ -330,11 +348,8 @@ impl LockInput {
             WindowEvent::FocusGained { .. } => self.refocused = true,
             WindowEvent::FocusLost { .. } => {
                 let was_refocused = std::mem::take(&mut self.refocused);
-                if self.unlock_confirmed {
-                    // A switch between desk windows can follow valid typing during resume.
-                    return was_refocused;
-                }
-                queued.retain(is_lifecycle_event);
+                // Before confirmation, retain even the first loss as part of the history.
+                return !self.unlock_confirmed || was_refocused;
             }
             _ => {}
         }
@@ -493,7 +508,7 @@ impl Backend {
                     .borrow_mut()
                     .poll_events_allow_empty_read(Duration::ZERO)?;
                 wl.queue_events(events);
-                wl.events.lock_input = None;
+                wl.events.finish_resume();
                 Ok(())
             }
             #[cfg(target_os = "linux")]
@@ -660,8 +675,10 @@ mod tests {
         table.handle_keyboard_enter(window);
         table.drain_events(); // The initial focus was already handled before the lock request.
 
-        let mut handoff = LockInput::default();
-        let mut queued = VecDeque::new();
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
         table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
         table.handle_keyboard_leave(window);
         table.handle_key('y'.into(), Some("y".into()), Modifiers::default(), true);
@@ -672,13 +689,11 @@ mod tests {
         table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
 
         // One poll while waiting for the child can see both the lock and the unlock.
-        for event in table.drain_events() {
-            if handoff.accepts(&event, &mut queued) {
-                queued.push_back(event);
-            }
-        }
+        events.queue(window, table.drain_events());
+        events.confirm_unlock(window, || Ok(Vec::new())).unwrap();
         assert_eq!(
-            queued
+            events
+                .queued
                 .iter()
                 .filter_map(wros_wayland::to_crossterm_event)
                 .collect::<Vec<_>>(),
@@ -712,8 +727,10 @@ mod tests {
         for (initial, restored) in [(primary, companion), (companion, primary)] {
             table.handle_keyboard_enter(initial);
             table.drain_events();
-            let mut handoff = LockInput::default();
-            let mut queued = VecDeque::new();
+            let mut events = WaylandEvents {
+                lock_input: Some(LockInput::default()),
+                ..WaylandEvents::default()
+            };
 
             table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
             // A focus change before the locker takes focus must not leave queued input.
@@ -724,13 +741,10 @@ mod tests {
             table.handle_keyboard_enter(restored);
             table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
 
-            for event in table.drain_events() {
-                if handoff.accepts(&event, &mut queued) {
-                    queued.push_back(event);
-                }
-            }
+            events.queue(initial, table.drain_events());
+            events.confirm_unlock(initial, || Ok(Vec::new())).unwrap();
             assert_eq!(
-                queued,
+                events.queued,
                 [
                     WindowEvent::FocusGained { window: restored },
                     WindowEvent::Key {
@@ -789,6 +803,7 @@ mod tests {
         table.handle_keyboard_enter(companion);
         table.handle_key('c'.into(), Some("c".into()), Modifiers::default(), true);
         events.queue(primary, table.drain_events());
+        events.finish_resume();
 
         let key = |window, ch: char| WindowEvent::Key {
             window,
@@ -816,6 +831,24 @@ mod tests {
 
     #[test]
     fn wayland_unlock_keeps_paired_typing_still_unread_at_confirmation() -> io::Result<()> {
+        check_paired_typing_before_confirmation(false, false)
+    }
+
+    #[test]
+    fn wayland_unlock_keeps_paired_typing_after_a_focus_loss_polled_earlier() -> io::Result<()> {
+        check_paired_typing_before_confirmation(true, false)
+    }
+
+    #[test]
+    fn wayland_unlock_keeps_paired_typing_when_confirmation_has_no_pending_events() -> io::Result<()>
+    {
+        check_paired_typing_before_confirmation(true, true)
+    }
+
+    fn check_paired_typing_before_confirmation(
+        poll_loss: bool,
+        poll_switch: bool,
+    ) -> io::Result<()> {
         use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
 
         let mut table = SurfaceTable::new();
@@ -836,12 +869,23 @@ mod tests {
         };
 
         table.handle_keyboard_leave(primary);
+        if poll_loss {
+            events.queue(primary, table.drain_events());
+        }
         table.handle_keyboard_enter(primary);
         table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
         table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
+        if poll_loss {
+            events.queue(primary, table.drain_events());
+        }
         table.handle_keyboard_enter(companion);
         table.handle_key('c'.into(), Some("c".into()), Modifiers::default(), true);
+        if poll_switch {
+            events.queue(primary, table.drain_events());
+        }
+        assert!(events.input_held());
         events.confirm_unlock(primary, || Ok(table.drain_events()))?;
+        assert!(!events.input_held());
 
         let typing = events
             .queued
@@ -857,6 +901,51 @@ mod tests {
                 (primary, Some("a")),
                 (primary, Some("b")),
                 (companion, Some("c"))
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wayland_unlock_uses_the_last_same_window_focus_return() -> io::Result<()> {
+        use wros_wayland::{Modifiers, PixelSize, WindowConfig, surface::SurfaceTable};
+
+        let mut table = SurfaceTable::new();
+        let window = table.open_window(
+            WindowConfig::new("wros.grimoire", "Grimoire"),
+            PixelSize {
+                width: 640,
+                height: 400,
+            },
+        )?;
+        table.handle_keyboard_enter(window);
+        table.drain_events();
+        let mut events = WaylandEvents {
+            lock_input: Some(LockInput::default()),
+            ..WaylandEvents::default()
+        };
+
+        table.handle_keyboard_leave(window);
+        table.handle_keyboard_enter(window);
+        table.handle_key('x'.into(), Some("x".into()), Modifiers::default(), true);
+        events.queue(window, table.drain_events());
+        table.handle_keyboard_leave(window);
+        events.queue(window, table.drain_events());
+        table.handle_keyboard_enter(window);
+        table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
+        events.confirm_unlock(window, || Ok(table.drain_events()))?;
+
+        assert_eq!(
+            events.queued,
+            [
+                WindowEvent::FocusGained { window },
+                WindowEvent::Key {
+                    window,
+                    keysym: 'a'.into(),
+                    text: Some("a".into()),
+                    modifiers: Modifiers::default(),
+                    pressed: true,
+                },
             ]
         );
         Ok(())
@@ -943,11 +1032,16 @@ mod tests {
             ));
         }
 
-        // The wait loop sees the helper exit before polling the locker's focus loss.
+        // The wait loop sees the helper exit before polling a return to a different window.
         table.handle_keyboard_leave(companion);
+        table.handle_close_request(companion);
         table.handle_keyboard_enter(primary);
         table.handle_key('a'.into(), Some("a".into()), Modifiers::default(), true);
         events.confirm_unlock(primary, || Ok(table.drain_events()))?;
+        assert_eq!(
+            events.queued,
+            [WindowEvent::CloseRequested { window: companion }]
+        );
 
         table.handle_keyboard_enter(companion);
         table.handle_key('b'.into(), Some("b".into()), Modifiers::default(), true);
@@ -963,8 +1057,7 @@ mod tests {
         assert_eq!(
             events.queued,
             [
-                WindowEvent::FocusGained { window: primary },
-                key(primary, 'a'),
+                WindowEvent::CloseRequested { window: companion },
                 WindowEvent::FocusLost { window: primary },
                 WindowEvent::FocusGained { window: companion },
                 key(companion, 'b'),
@@ -1019,13 +1112,14 @@ mod tests {
             ]
         );
         for event in pending {
-            if handoff.accepts(&event, &mut queued) {
+            if handoff.accepts(&event) {
                 queued.push_back(event);
             }
         }
         table.handle_keyboard_leave(companion);
         for event in table.drain_events() {
-            assert!(!handoff.accepts(&event, &mut queued));
+            assert!(matches!(event, WindowEvent::FocusLost { .. }));
+            assert!(handoff.accepts(&event));
         }
         assert!(queued.contains(&WindowEvent::CloseRequested { window: companion }));
     }
