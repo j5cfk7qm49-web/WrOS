@@ -1,5 +1,6 @@
 //! The EPUB reading view. Its worker owns the open archive and never touches the UI.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,15 +22,21 @@ mod state;
 mod worker;
 
 const HISTORY: usize = 16;
+const MAX_PENDING_GESTURES: usize = 64;
 const SAVE_DELAY: Duration = Duration::from_millis(450);
 const SAVE_RETRY: Duration = Duration::from_secs(10);
 
 pub(super) struct Reader {
+    edition: EditionKey,
     worker: Worker,
     info: Option<Info>,
     chapter: Option<Chapter>,
     index: usize,
-    loading: Option<(Target, Landing)>,
+    loading: Option<Pending>,
+    selection_move: Option<(KeyEvent, Option<usize>)>,
+    gestures: VecDeque<Gesture>,
+    quote_requested: bool,
+    pin_end: bool,
     error: Option<String>,
     top: usize,
     width: usize,
@@ -50,10 +57,11 @@ pub(super) struct Reader {
 }
 
 struct Chapter {
-    model: ChapterStream,
+    model: Arc<ChapterStream>,
     layout: ChapterLayout,
     heading: Option<String>,
     note: bool,
+    total_rows: usize,
 }
 
 #[derive(Clone)]
@@ -76,6 +84,41 @@ enum Landing {
     Link,
 }
 
+enum Navigation {
+    Chapter(Target, Landing),
+    Row(usize),
+    End,
+    Reflow(Option<LogicalPosition>),
+}
+
+enum Pending {
+    Chapter(Target),
+    Window(Arc<ChapterStream>),
+}
+
+enum Gesture {
+    Scroll { down: bool, step: usize },
+    Select(KeyEvent),
+}
+
+impl Chapter {
+    // Picture placeholders are added to display rows on the UI. The worker
+    // uses the underlying text-row coordinate system, independent of probes.
+    fn base_row(&self, local: usize) -> usize {
+        let extra: usize = self
+            .layout
+            .figures
+            .iter()
+            .map(|figure| local.saturating_sub(figure.start_line).min(figure.height))
+            .sum();
+        self.layout.row_range.start.saturating_add(local - extra)
+    }
+
+    fn has_more(&self) -> bool {
+        self.layout.row_range.end < self.total_rows
+    }
+}
+
 enum Panel {
     Contents(usize),
     Search(Editor, usize),
@@ -96,6 +139,7 @@ struct SearchState {
 
 impl Reader {
     pub(super) fn open(
+        edition: EditionKey,
         file: File,
         hash: String,
         title: String,
@@ -104,11 +148,16 @@ impl Reader {
         let path = state::path(data, &hash).context("Invalid stored EPUB identity")?;
         let record = Record::load(&path, hash);
         Ok(Self {
+            edition,
             worker: Worker::spawn(file, title)?,
             info: None,
             chapter: None,
             index: 0,
             loading: None,
+            selection_move: None,
+            gestures: VecDeque::new(),
+            quote_requested: false,
+            pin_end: false,
             error: None,
             top: 0,
             width: 76,
@@ -134,16 +183,97 @@ impl Reader {
             .map_or("Opening EPUB…", |book| &book.title)
     }
 
+    pub(crate) fn edition(&self) -> EditionKey {
+        self.edition
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selection.is_some() && self.caret.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_measure(&self) -> Option<usize> {
+        self.chapter.as_ref().map(|ch| ch.layout.measure)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub(crate) fn has_panel(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.caret = None;
+        self.selection = None;
+        self.selection_move = None;
+        self.gestures
+            .retain(|gesture| !matches!(gesture, Gesture::Select(_)));
+        self.quote_requested = false;
+    }
+
+    fn selection_pending(&self) -> bool {
+        self.selection_move.is_some()
+            || self
+                .gestures
+                .iter()
+                .any(|gesture| matches!(gesture, Gesture::Select(_)))
+    }
+
+    pub(super) fn defer_quote(&mut self) -> bool {
+        if self.selection_pending() {
+            self.quote_requested = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn can_request_quote(&self) -> bool {
+        self.has_selection() || self.selection_pending()
+    }
+
+    pub(super) fn take_ready_quote(&mut self) -> bool {
+        self.panel.is_none()
+            && !self.selection_pending()
+            && std::mem::take(&mut self.quote_requested)
+    }
+
+    pub(crate) fn selection_context(
+        &self,
+    ) -> Option<(
+        &grimoire_core::epub::Package,
+        &ChapterStream,
+        usize,
+        LogicalPosition,
+        LogicalPosition,
+    )> {
+        let info = self.info.as_ref()?;
+        // A window change drops the old layout before building its replacement.
+        // The selection and its source still refer to the same chapter text.
+        let model = match (&self.chapter, &self.loading) {
+            (Some(chapter), _) => &chapter.model,
+            (_, Some(Pending::Window(model))) => model,
+            _ => return None,
+        };
+        let a = self.selection.as_ref()?;
+        let b = self.caret.as_ref()?;
+        let (start, end) = if position_order(a) <= position_order(b) {
+            (a.clone(), b.clone())
+        } else {
+            (b.clone(), a.clone())
+        };
+        Some((&info.package, model, self.index, start, end))
+    }
+
     pub(super) fn picture_pending(&self) -> bool {
         self.pictures.busy()
     }
 
-    pub(super) fn media_hash(&self) -> &str {
+    pub(crate) fn media_hash(&self) -> &str {
         &self.record.hash
-    }
-
-    pub(super) fn has_panel(&self) -> bool {
-        self.panel.is_some()
     }
 
     pub(super) fn retire_pictures(&mut self) {
@@ -207,19 +337,46 @@ impl Reader {
     }
 
     fn load(&mut self, target: Target, landing: Landing) -> bool {
-        self.pictures.cancel();
-        if self.loading.is_some() || !self.worker.load(target.clone(), self.width) {
+        if self.request(
+            Navigation::Chapter(target.clone(), landing),
+            Pending::Chapter(target),
+        ) {
+            self.clear_selection();
+            self.gestures.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn move_window(&mut self, navigation: Navigation) -> bool {
+        let Some(chapter) = &self.chapter else {
+            return false;
+        };
+        self.request(navigation, Pending::Window(Arc::clone(&chapter.model)))
+    }
+
+    fn request(&mut self, navigation: Navigation, pending: Pending) -> bool {
+        if self.loading.is_some() {
             return false;
         }
+        self.pictures.cancel();
+        let pin_end = matches!(navigation, Navigation::End);
+        let Some(start) = self.worker.load(navigation, self.width, self.rows) else {
+            return false;
+        };
         self.save_place();
-        self.flush_if_dirty();
-        self.loading = Some((target, landing));
+        self.capture_place();
+        if matches!(pending, Pending::Chapter(_)) {
+            self.flush_if_dirty();
+        }
+        self.loading = Some(pending);
+        self.pin_end = pin_end;
         self.chapter = None;
         self.link = None;
-        self.caret = None;
-        self.selection = None;
         self.top = 0;
         self.error = None;
+        let _ = start.send(());
         true
     }
 
@@ -255,17 +412,30 @@ impl Reader {
         while let Ok(event) = self.worker.results.try_recv() {
             match event {
                 Event::Opened(Ok(info)) => {
-                    self.info = Some(info);
+                    self.info = Some(*info);
                     self.initial_chapter();
                 }
                 Event::Opened(Err(error)) => self.error = Some(error.to_string()),
                 Event::Chapter(result) => {
-                    if let Some((target, landing)) = self.loading.take() {
-                        self.index = target.index;
-                        self.open_reference = target.fragment.clone();
+                    if let Some(pending) = self.loading.take() {
+                        if let Pending::Chapter(target) = pending {
+                            self.index = target.index;
+                            self.open_reference = target.fragment;
+                        }
                         match result {
-                            Ok(chapter) => notice = self.show_chapter(*chapter, target, landing),
-                            Err(error) => self.error = Some(error.to_string()),
+                            Ok(rendered) => {
+                                self.chapter = Some(rendered.chapter);
+                                self.pictures.new_chapter();
+                                self.top = rendered.top;
+                                self.fit_window();
+                                self.save_place();
+                                notice = rendered.notice.or(notice);
+                            }
+                            Err(error) => {
+                                self.clear_selection();
+                                self.gestures.clear();
+                                self.error = Some(error.to_string());
+                            }
                         }
                     }
                 }
@@ -297,65 +467,10 @@ impl Reader {
                 Event::Picture(job, result) => self.pictures.complete(job, result),
             }
         }
+        self.replay_gestures();
         if self.dirty.is_some_and(|when| when.elapsed() >= SAVE_DELAY) {
             notice = self.flush_if_dirty().or(notice);
         }
-        notice
-    }
-
-    fn show_chapter(
-        &mut self,
-        chapter: Chapter,
-        target: Target,
-        landing: Landing,
-    ) -> Option<String> {
-        let (line, notice) = match landing {
-            Landing::Start => (0, None),
-            Landing::Last(place) | Landing::Bookmark(place) => {
-                let line = place
-                    .resolve(&chapter.model)
-                    .and_then(|pos| chapter.layout.line_for_position(&pos));
-                (
-                    line.unwrap_or(0),
-                    line.is_none().then(|| {
-                        "Could not find that place. Open Contents or move to the passage again."
-                            .to_owned()
-                    }),
-                )
-            }
-            Landing::Back(place) => {
-                let line = place
-                    .and_then(|place| place.resolve(&chapter.model))
-                    .and_then(|pos| chapter.layout.line_for_position(&pos))
-                    .unwrap_or(0);
-                (line, None)
-            }
-            Landing::Link => {
-                let line = target
-                    .fragment
-                    .as_deref()
-                    .map_or(Some(0), |id| jump_line(&chapter, id));
-                (
-                    line.unwrap_or(0),
-                    line.is_none()
-                        .then(|| "That link target is missing or ambiguous.".to_owned()),
-                )
-            }
-            Landing::Hit(hit) => {
-                let line = chapter.model.blocks.get(hit.block).and_then(|block| {
-                    chapter.layout.line_for_position(&LogicalPosition {
-                        block_index: hit.block,
-                        anchor: block.anchor.clone(),
-                        byte_offset: hit.range.start,
-                    })
-                });
-                (line.unwrap_or(0), None)
-            }
-        };
-        self.chapter = Some(chapter);
-        self.pictures.new_chapter();
-        self.top = line;
-        self.save_place();
         notice
     }
 
@@ -373,13 +488,17 @@ impl Reader {
         }
     }
 
-    fn flush_if_dirty(&mut self) -> Option<String> {
-        self.dirty?;
+    fn capture_place(&mut self) {
         if self.chapter.as_ref().is_some_and(|chapter| !chapter.note)
             && let Some(place) = self.place()
         {
             self.record.last = Some(place);
         }
+    }
+
+    fn flush_if_dirty(&mut self) -> Option<String> {
+        self.dirty?;
+        self.capture_place();
         match self.record.save(&self.path) {
             Ok(()) => {
                 self.dirty = None;
@@ -395,6 +514,7 @@ impl Reader {
     }
 
     pub(super) fn suspend(&mut self) -> Option<String> {
+        self.quote_requested = false;
         self.pictures.cancel();
         self.cancel_search();
         self.save_place();
@@ -453,7 +573,7 @@ impl Reader {
         true
     }
 
-    fn visible_links(&self) -> Vec<LinkTarget> {
+    fn visible_links(&self) -> Vec<Arc<LinkTarget>> {
         let Some(chapter) = &self.chapter else {
             return Vec::new();
         };
@@ -492,20 +612,75 @@ impl Reader {
         if self.panel.is_some() {
             return;
         }
-        if let Some(chapter) = &self.chapter {
-            let step = if page {
-                self.rows.saturating_sub(1).max(1)
-            } else {
-                1
-            };
-            self.top = if down {
-                (self.top + step).min(chapter.layout.lines.len().saturating_sub(1))
-            } else {
-                self.top.saturating_sub(step)
-            };
-            self.link = None;
-            self.save_place();
+        let step = if page {
+            self.rows.saturating_sub(1).max(1)
+        } else {
+            1
+        };
+        self.gesture(Gesture::Scroll { down, step });
+    }
+
+    fn gesture(&mut self, gesture: Gesture) {
+        if self.quote_requested {
+            return;
         }
+        if self.loading.is_some() || self.selection_move.is_some() || !self.gestures.is_empty() {
+            if !matches!(self.loading, Some(Pending::Chapter(_)))
+                && self.gestures.len() < MAX_PENDING_GESTURES
+            {
+                self.gestures.push_back(gesture);
+            }
+        } else {
+            self.apply_gesture(gesture);
+        }
+    }
+
+    fn apply_gesture(&mut self, gesture: Gesture) {
+        self.pin_end = false;
+        match gesture {
+            Gesture::Scroll { down, step } => self.scroll_rows(down, step),
+            Gesture::Select(key) => self.move_selection(key),
+        }
+    }
+
+    fn replay_gestures(&mut self) {
+        while self.loading.is_none() && self.panel.is_none() {
+            if let Some((key, col)) = self.selection_move.take() {
+                let col = col.or_else(|| self.caret_column()).unwrap_or(0);
+                self.continue_selection(key, col);
+            } else if let Some(gesture) = self.gestures.pop_front() {
+                self.apply_gesture(gesture);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn scroll_rows(&mut self, down: bool, step: usize) {
+        let Some(chapter) = &self.chapter else { return };
+        if !down && step > self.top && chapter.layout.row_range.start > 0 {
+            self.move_window(Navigation::Row(
+                chapter
+                    .layout
+                    .row_range
+                    .start
+                    .saturating_sub(step - self.top),
+            ));
+            return;
+        }
+        let top = if down {
+            let next = self.top.saturating_add(step);
+            if chapter.has_more() && next.saturating_add(self.rows) > chapter.layout.lines.len() {
+                self.move_window(Navigation::Row(chapter.base_row(next)));
+                return;
+            }
+            next.min(chapter.layout.lines.len().saturating_sub(1))
+        } else {
+            self.top.saturating_sub(step)
+        };
+        self.top = top;
+        self.link = None;
+        self.save_place();
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -635,6 +810,12 @@ impl Reader {
             KeyCode::Down => self.scroll(true, false),
             KeyCode::PageUp => self.scroll(false, true),
             KeyCode::PageDown => self.scroll(true, true),
+            KeyCode::End => {
+                if self.move_window(Navigation::End) {
+                    self.clear_selection();
+                    self.gestures.clear();
+                }
+            }
             KeyCode::Char('[') => self.step_chapter(false),
             KeyCode::Char(']') => self.step_chapter(true),
             KeyCode::Char('t') => self.panel = Some(Panel::Contents(0)),
@@ -663,7 +844,7 @@ impl Reader {
                     if let Some(index) = self.find_href(&link.path) {
                         self.jump(Target {
                             index,
-                            fragment: link.fragment,
+                            fragment: link.fragment.clone(),
                         });
                     } else {
                         *msg = "That link does not lead to a chapter in this book.".into();
@@ -809,8 +990,7 @@ impl Reader {
 
     fn selection_key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Esc {
-            self.caret = None;
-            self.selection = None;
+            self.clear_selection();
             return true;
         }
         if !matches!(
@@ -819,39 +999,113 @@ impl Reader {
         ) {
             return false;
         }
+        self.gesture(Gesture::Select(key));
+        true
+    }
+
+    fn move_selection(&mut self, key: KeyEvent) {
+        if let Some(column) = self.caret_column() {
+            self.continue_selection(key, column);
+        } else if let Some(caret) = self.caret.clone()
+            && self.move_window(Navigation::Reflow(Some(caret)))
+        {
+            self.selection_move = Some((key, None));
+        }
+    }
+
+    fn fit_window(&mut self) {
+        let Some(chapter) = &self.chapter else {
+            return;
+        };
+        if self.pin_end {
+            let first = chapter.total_rows.saturating_sub(self.rows);
+            if chapter.layout.measure != self.width
+                || chapter.has_more()
+                || first < chapter.layout.row_range.start
+            {
+                self.move_window(Navigation::End);
+            } else {
+                let top = chapter.layout.lines.len().saturating_sub(self.rows);
+                if self.top != top {
+                    self.top = top;
+                    self.save_place();
+                }
+            }
+        } else if chapter.layout.measure != self.width {
+            let pos = chapter.layout.first_visible_position(self.top);
+            self.move_window(Navigation::Reflow(pos));
+        } else if chapter.has_more() && self.top + self.rows > chapter.layout.lines.len() {
+            self.move_window(Navigation::Row(chapter.base_row(self.top)));
+        }
+    }
+
+    fn caret_column(&self) -> Option<usize> {
+        self.chapter
+            .as_ref()?
+            .layout
+            .cell_for_position(self.caret.as_ref()?)
+            .map(|(_, column)| column)
+    }
+
+    fn continue_selection(&mut self, key: KeyEvent, column: usize) {
         let (Some(chapter), Some(caret)) = (&self.chapter, &self.caret) else {
-            return false;
+            return;
         };
         let layout = &chapter.layout;
-        let Some((line, col)) = layout.cell_for_position(caret) else {
-            return true;
-        };
         let order = position_order(caret);
+        let row = layout.cell_for_position(caret).map(|(line, _)| line);
+        let backward = matches!(key.code, KeyCode::Up | KeyCode::Left);
         let next = match key.code {
-            KeyCode::Up => layout.lines[..line]
-                .iter()
-                .rev()
-                .find(|row| !row.cells.is_empty())
-                .and_then(|row| row.cells.iter().min_by_key(|c| c.start_cell.abs_diff(col))),
-            KeyCode::Down => layout.lines[line + 1..]
-                .iter()
-                .find(|row| !row.cells.is_empty())
-                .and_then(|row| row.cells.iter().min_by_key(|c| c.start_cell.abs_diff(col))),
-            KeyCode::Left => layout
-                .lines
-                .iter()
-                .take(line + 1)
-                .rev()
-                .flat_map(|row| &row.cells)
-                .filter(|cell| position_order(&cell.logical) < order)
-                .max_by_key(|cell| position_order(&cell.logical)),
-            _ => layout
-                .lines
-                .iter()
-                .skip(line)
-                .flat_map(|row| &row.cells)
-                .filter(|cell| position_order(&cell.logical) > order)
-                .min_by_key(|cell| position_order(&cell.logical)),
+            KeyCode::Up | KeyCode::Down => {
+                let range = if backward {
+                    0..row.unwrap_or(layout.lines.len())
+                } else {
+                    row.map_or(0, |line| line + 1)..layout.lines.len()
+                };
+                let find = |line: &grimoire_core::epub::DisplayLine| {
+                    line.cells.iter().any(|cell| {
+                        row.is_some()
+                            || ((line.block_index, cell.byte_offset()) < order) == backward
+                                && (line.block_index, cell.byte_offset()) != order
+                    })
+                };
+                let lines = &layout.lines[range];
+                let line = if backward {
+                    lines.iter().rfind(|line| find(line))
+                } else {
+                    lines.iter().find(|line| find(line))
+                };
+                line.and_then(|line| {
+                    line.cells
+                        .iter()
+                        .min_by_key(|c| c.start_cell().abs_diff(column))
+                        .map(|cell| line.logical_position(cell))
+                })
+            }
+            _ => {
+                let range = if backward {
+                    0..row.map_or(layout.lines.len(), |line| line + 1)
+                } else {
+                    row.unwrap_or(0)..layout.lines.len()
+                };
+                let cells = layout.lines[range]
+                    .iter()
+                    .flat_map(|line| line.cells.iter().map(move |cell| (line, cell)));
+                let cell_order = |(line, cell): &(
+                    &grimoire_core::epub::DisplayLine,
+                    &grimoire_core::epub::CellMapping,
+                )| { (line.block_index, cell.byte_offset()) };
+                let candidate = if backward {
+                    cells
+                        .filter(|cell| cell_order(cell) < order)
+                        .max_by_key(cell_order)
+                } else {
+                    cells
+                        .filter(|cell| cell_order(cell) > order)
+                        .min_by_key(cell_order)
+                };
+                candidate.map(|(line, cell)| line.logical_position(cell))
+            }
         };
         if let Some(next) = next {
             if key.modifiers.contains(KeyModifiers::SHIFT) {
@@ -859,18 +1113,26 @@ impl Reader {
             } else {
                 self.selection = None;
             }
-            self.caret = Some(next.logical.clone());
-            if let Some(line) = layout.line_for_position(&next.logical) {
-                if line < self.top {
-                    self.top = line;
-                }
-                if line >= self.top + self.rows {
-                    self.top = line + 1 - self.rows;
-                }
+            if let Some(line) = layout.line_for_position(&next) {
+                self.top = self
+                    .top
+                    .clamp(line.saturating_add(1).saturating_sub(self.rows), line);
             }
+            self.caret = Some(next);
             self.save_place();
+        } else {
+            let next = if backward {
+                (layout.row_range.start > 0)
+                    .then(|| layout.row_range.start.saturating_sub(self.rows))
+            } else {
+                chapter.has_more().then_some(layout.row_range.end)
+            };
+            if let Some(row) = next
+                && self.move_window(Navigation::Row(row))
+            {
+                self.selection_move = Some((key, Some(column)));
+            }
         }
-        true
     }
 
     pub(super) fn draw(
@@ -884,21 +1146,6 @@ impl Reader {
         if area.is_empty() {
             return;
         }
-        self.width = reading_measure(usize::from(area.width.saturating_sub(2)));
-        if self
-            .chapter
-            .as_ref()
-            .is_some_and(|ch| ch.layout.measure != self.width)
-        {
-            let place = self.place();
-            self.load(
-                Target {
-                    index: self.index,
-                    fragment: self.open_reference.clone(),
-                },
-                Landing::Back(place),
-            );
-        }
         let [head, author, body, status, foot] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -908,11 +1155,14 @@ impl Reader {
         ])
         .areas(area);
         self.rows = usize::from(body.height.max(1));
+        self.width = reading_measure(usize::from(area.width.saturating_sub(2)));
+        self.fit_window();
         if let (Some(layer), Some(chapter)) = (pictures, &mut self.chapter) {
             self.pictures.frame(
                 chapter,
                 &mut self.top,
                 body,
+                self.pin_end,
                 layer,
                 (visible && self.panel.is_none()).then_some(&self.worker),
             );
@@ -978,6 +1228,8 @@ impl Reader {
         }
         let hint = if self.chapter.as_ref().is_some_and(|c| c.note) {
             "↑↓ Scroll · Backspace or Esc Return from note"
+        } else if self.selection.is_some() {
+            "Arrows Move caret · Shift+arrows Select · q Quote into draft · Esc Clear selection"
         } else if self.caret.is_some() {
             "Arrows Move caret · Shift+arrows Select · Esc Clear selection"
         } else {
@@ -1041,17 +1293,17 @@ impl Reader {
                 );
             }
             for cell in &line.cells {
-                let pos = position_order(&cell.logical);
+                let pos = (line.block_index, cell.byte_offset());
                 if self
                     .caret
                     .as_ref()
                     .is_some_and(|caret| position_order(caret) == pos)
                     || selection.as_ref().is_some_and(|range| range.contains(&pos))
                 {
-                    let x = start.saturating_add(to_u16(cell.start_cell));
+                    let x = start.saturating_add(to_u16(cell.start_cell()));
                     if x < body.right() {
                         buf.set_style(
-                            Rect::new(x, y, to_u16(cell.cell_width).min(body.right() - x), 1),
+                            Rect::new(x, y, to_u16(cell.cell_width()).min(body.right() - x), 1),
                             Style::default().bg(theme.sel),
                         );
                     }
@@ -1156,20 +1408,6 @@ impl Drop for Reader {
     }
 }
 
-fn jump_line(chapter: &Chapter, id: &str) -> Option<usize> {
-    if chapter.note {
-        return Some(0);
-    }
-    let anchor = chapter.model.ids.get(id)?;
-    chapter.layout.lines.iter().position(|line| {
-        line.anchor.element_path >= anchor.element_path
-            || line
-                .cells
-                .iter()
-                .any(|cell| cell.logical.anchor.element_path >= anchor.element_path)
-    })
-}
-
 fn position_order(position: &LogicalPosition) -> (usize, usize) {
     (position.block_index, position.byte_offset)
 }
@@ -1197,13 +1435,17 @@ mod tests {
     const HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
     fn open(temp: &Path) -> Reader {
+        let text: String = (1..=80)
+            .map(|n| format!("Paragraph number {n} of the tide.\n\n"))
+            .collect();
+        open_text(temp, &text)
+    }
+
+    fn open_text(temp: &Path, text: &str) -> Reader {
         let project = temp.join("draft");
         let chapter = project.join("manuscript/01-Part/01-Chapter");
         std::fs::create_dir_all(&chapter).unwrap();
         std::fs::write(project.join("novel.toml"), "title = \"Tide\"").unwrap();
-        let text: String = (1..=80)
-            .map(|n| format!("Paragraph number {n} of the tide.\n\n"))
-            .collect();
         std::fs::write(chapter.join("01-Scene.md"), text).unwrap();
         let report = export(
             &Project::load(&project).unwrap(),
@@ -1226,6 +1468,13 @@ mod tests {
             .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
             .unwrap();
         let mut reader = Reader::open(
+            EditionKey {
+                work: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+                edition: grimoire_brain::model::OpId {
+                    clock: 1,
+                    device: 1,
+                },
+            },
             File::open(epub).unwrap(),
             HASH.into(),
             "Tide".into(),
@@ -1233,9 +1482,24 @@ mod tests {
         )
         .unwrap();
         settle(&mut reader);
-        // Move to the chapter with the long text.
-        reader.step_chapter(true);
+        // The export has front matter and a part page before the manuscript.
+        let index = reader
+            .info
+            .as_ref()
+            .unwrap()
+            .paths
+            .iter()
+            .position(|path| path.ends_with("/chapter-01.xhtml"))
+            .unwrap();
+        assert!(reader.load(
+            Target {
+                index,
+                fragment: None
+            },
+            Landing::Start,
+        ));
         settle(&mut reader);
+        assert_eq!(reader.index, index);
         reader
     }
 
@@ -1257,6 +1521,246 @@ mod tests {
     }
 
     #[test]
+    fn closing_during_reflow_keeps_the_last_visible_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.flush_if_dirty();
+        let saved = reader.record.last.clone();
+        reader.scroll(true, false);
+        reader.scroll(true, false);
+        let visible = reader.place().unwrap();
+        assert_ne!(Some(&visible), saved.as_ref());
+        reader.width = 38;
+        reader.fit_window();
+        assert!(reader.is_loading());
+        assert!(reader.chapter.is_none());
+        assert!(reader.suspend().is_none());
+        assert_eq!(Record::load(&reader.path, HASH.into()).last, Some(visible));
+    }
+
+    #[test]
+    fn scroll_keys_keep_their_order_at_the_start_during_reflow() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.width = 38;
+        reader.fit_window();
+        assert!(reader.is_loading());
+        press(&mut reader, KeyCode::Up, KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Down, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert_eq!(reader.top, 1);
+    }
+
+    #[test]
+    fn find_holds_queued_scroll_until_closed_or_a_hit_is_opened() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        reader.width = 38;
+        reader.fit_window();
+        press(&mut reader, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        settle(&mut reader);
+        assert_eq!(reader.top, 0);
+        press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert_eq!(reader.top, 1);
+
+        reader.width = 39;
+        reader.fit_window();
+        press(&mut reader, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        settle(&mut reader);
+        reader.search.hits.push((
+            reader.index,
+            Hit {
+                block: 0,
+                range: 0..9,
+                excerpt: "Paragraph".into(),
+            },
+        ));
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert!(reader.panel.is_none());
+        assert_eq!(reader.top, 0);
+    }
+
+    #[test]
+    fn selection_keys_replay_across_a_window_and_escape_clears_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        let last_in_window = |reader: &Reader| {
+            let chapter = reader.chapter.as_ref().unwrap();
+            assert!(chapter.has_more());
+            chapter
+                .layout
+                .lines
+                .iter()
+                .rev()
+                .find_map(|line| line.cells.first().map(|cell| line.logical_position(cell)))
+                .unwrap()
+        };
+        let start = last_in_window(&reader);
+        reader.caret = Some(start.clone());
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        assert!(reader.is_loading());
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        settle(&mut reader);
+        assert_eq!(reader.selection.as_ref(), Some(&start));
+        assert_eq!(
+            reader.caret.as_ref().unwrap().block_index,
+            start.block_index + 2
+        );
+
+        reader.caret = Some(last_in_window(&reader));
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        assert!(reader.is_loading());
+        press(&mut reader, KeyCode::Down, KeyModifiers::SHIFT);
+        assert!(reader.defer_quote());
+        press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert!(reader.caret.is_none());
+        assert!(!reader.has_selection());
+        assert!(!reader.selection_pending());
+        assert!(!reader.take_ready_quote());
+    }
+
+    #[test]
+    fn end_lands_on_the_last_screen_after_console_resize() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let draw = |terminal: &mut Terminal<TestBackend>, reader: &mut Reader| {
+            terminal
+                .draw(|frame| {
+                    reader.draw(
+                        frame,
+                        frame.area(),
+                        &crate::theme::default_theme(),
+                        None,
+                        true,
+                    )
+                })
+                .unwrap();
+        };
+        for (width, height) in [(80, 15), (70, 15), (80, 110)] {
+            terminal.backend_mut().resize(80, 24);
+            draw(&mut terminal, &mut reader);
+            settle(&mut reader);
+            press(&mut reader, KeyCode::End, KeyModifiers::NONE);
+            assert!(reader.is_loading());
+            terminal.backend_mut().resize(width, height);
+            draw(&mut terminal, &mut reader);
+            settle(&mut reader);
+            let chapter = reader.chapter.as_ref().unwrap();
+            assert_eq!(chapter.layout.measure, reader.width);
+            assert_eq!(chapter.layout.row_range.end, chapter.total_rows);
+            assert_eq!(
+                chapter.base_row(reader.top),
+                chapter.total_rows - reader.rows
+            );
+        }
+    }
+
+    #[test]
+    fn a_megabyte_chapter_scrolls_selects_between_windows_and_finds_a_passage() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let temp = tempfile::tempdir().unwrap();
+        let phrase = "Water ran down the bank and into the lower harbor. ";
+        let half = phrase.repeat(512 * 1024 / phrase.len() + 1);
+        let text = format!("{half} Unmistakable compass {half}\n\nLast lantern in the book.");
+        assert!(text.len() > 1024 * 1024);
+        let mut reader = open_text(temp.path(), &text);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let draw = |terminal: &mut Terminal<TestBackend>, reader: &mut Reader| {
+            terminal
+                .draw(|frame| {
+                    reader.draw(
+                        frame,
+                        frame.area(),
+                        &crate::theme::default_theme(),
+                        None,
+                        true,
+                    );
+                })
+                .unwrap();
+        };
+        draw(&mut terminal, &mut reader);
+        press(&mut reader, KeyCode::End, KeyModifiers::NONE);
+        settle(&mut reader);
+        draw(&mut terminal, &mut reader);
+        assert!(
+            reader
+                .chapter
+                .as_ref()
+                .unwrap()
+                .layout
+                .lines
+                .iter()
+                .skip(reader.top)
+                .take(reader.rows)
+                .any(|line| line.plain_text().contains("Last lantern in the book."))
+        );
+
+        // A page up and down still advances one screen minus an overlap row.
+        let end = reader.chapter.as_ref().unwrap().base_row(reader.top);
+        press(&mut reader, KeyCode::PageUp, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert_eq!(
+            reader.chapter.as_ref().unwrap().base_row(reader.top),
+            end - reader.rows + 1
+        );
+        press(&mut reader, KeyCode::PageDown, KeyModifiers::NONE);
+        settle(&mut reader);
+        assert_eq!(reader.chapter.as_ref().unwrap().base_row(reader.top), end);
+
+        press(&mut reader, KeyCode::Char('v'), KeyModifiers::NONE);
+        let start = reader.caret.clone().unwrap();
+        let window = reader.chapter.as_ref().unwrap().layout.row_range.clone();
+        for _ in 0..80 {
+            let before = reader.caret.clone().unwrap();
+            press(&mut reader, KeyCode::Up, KeyModifiers::SHIFT);
+            settle(&mut reader);
+            assert!(position_order(reader.caret.as_ref().unwrap()) < position_order(&before));
+        }
+        let chapter = reader.chapter.as_ref().unwrap();
+        assert!(chapter.layout.row_range.start < window.start);
+        assert_eq!(reader.selection.as_ref(), Some(&start));
+        let caret = reader.caret.as_ref().unwrap();
+        assert_eq!(caret.block_index, start.block_index);
+        let source = reading::block_text(&chapter.model.blocks[caret.block_index]);
+        assert!(source[caret.byte_offset..start.byte_offset].contains(phrase));
+
+        press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        press(&mut reader, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        reader.edit_field(KeyCode::Null, Some("Unmistakable compass"));
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        for _ in 0..500 {
+            reader.tick();
+            if reader.search.running.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reader.search.running.is_none());
+        assert_eq!(reader.search.hits.len(), 1);
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        settle(&mut reader);
+        draw(&mut terminal, &mut reader);
+        let chapter = reader.chapter.as_ref().unwrap();
+        let (_, hit) = &reader.search.hits[0];
+        assert_eq!(chapter.layout.lines[reader.top].block_index, hit.block);
+        assert!(
+            chapter.layout.lines[reader.top]
+                .cells
+                .iter()
+                .any(|cell| cell.byte_offset() == hit.range.start)
+        );
+    }
+
+    #[test]
     fn a_section_step_that_cannot_start_keeps_the_way_back_from_a_note() {
         let temp = tempfile::tempdir().unwrap();
         let mut reader = open(temp.path());
@@ -1265,8 +1769,8 @@ mod tests {
             fragment: None,
         };
         reader.history.push((target.clone(), None));
-        reader.loading = Some((target, Landing::Start));
-        reader.step_chapter(true);
+        reader.loading = Some(Pending::Chapter(target));
+        reader.step_chapter(false);
         assert_eq!(reader.history.len(), 1);
     }
 

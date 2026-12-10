@@ -83,14 +83,24 @@ or goes back. During new edition review, E edits a field and Enter applies
 it. Enter confirms a reviewed import, reference or filename correction.
 
 In an open EPUB, Up and Down scroll. Page Up and Page Down move a screen
-or move through a list. [ and ] turn sections. `t` opens Contents. Tab
+or move through a list. End goes to the last screen of the section.
+[ and ] turn sections. `t` opens Contents. Tab
 and Shift-Tab choose a link, Enter follows it, and Backspace goes back.
 Ctrl-F opens Find in book. Enter searches or jumps to the selected match.
 `n` and Shift-N step through matches. `b` opens Bookmarks and Shift-B
 adds one. In Bookmarks, Enter jumps, `e` renames and Delete asks to remove
 the selected bookmark. Press `v` to place the reading caret. Arrows move
-it and Shift with an arrow selects. Esc closes a box, cancels a search,
-clears the selection, returns from a jump or leaves the book.
+it and Shift with an arrow selects. Press `q` to open **Quote into draft…** for
+the selection after any queued arrow presses. The quote goes in at your Write
+cursor, and *Read an EPUB* walks through the preview and its choices.
+Esc closes a box, cancels a
+search, clears the selection, returns
+from a jump or leaves the book.
+
+| Key | Does |
+|---|---|
+| `q` | quote the selected EPUB passage into your draft |
+
 The same scrolling keys move through pictures and fixed pages. The text
 console shows the caption or description in the reading flow.
 

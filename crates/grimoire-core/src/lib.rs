@@ -84,3 +84,6 @@ pub fn env_setting(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(format!("WROS_{name}"))
         .or_else(|| std::env::var_os(format!("WRITINGDECK_{name}")))
 }
+
+pub use unicode_segmentation;
+pub use unicode_width;

@@ -24,7 +24,7 @@ enum Purpose {
 #[derive(Default)]
 pub(super) struct ReadEpub {
     dialog: Option<Dialog>,
-    pub(super) book: Option<super::reader::Reader>,
+    pub(crate) book: Option<super::reader::Reader>,
     #[cfg(test)]
     pub(super) test_data: Option<PathBuf>,
     project: PathBuf,
@@ -317,6 +317,7 @@ impl ReadDesk {
                 #[cfg(test)]
                 let data = self.epub.test_data.clone().unwrap_or(data);
                 match super::reader::Reader::open(
+                    key,
                     source,
                     file.media.sha256.clone(),
                     file.media.name.clone(),
@@ -401,6 +402,91 @@ impl App {
             || matches!(self.commonplace.read.prompt, Some((Input::Attach(_), _)))
     }
 
+    pub(crate) fn epub_book_open(&self) -> bool {
+        self.commonplace.read.epub.book.is_some()
+    }
+
+    pub(crate) fn epub_has_selection(&self) -> bool {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .is_some_and(super::reader::Reader::has_selection)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn epub_layout_measure(&self) -> Option<usize> {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .and_then(super::reader::Reader::layout_measure)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn epub_is_loading(&self) -> bool {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .is_some_and(super::reader::Reader::is_loading)
+    }
+
+    pub(in crate::app) fn epub_quote_context(
+        &self,
+    ) -> Option<(
+        EditionKey,
+        String,
+        &grimoire_core::epub::Package,
+        &grimoire_core::epub::ChapterStream,
+        usize,
+        grimoire_core::epub::LogicalPosition,
+        grimoire_core::epub::LogicalPosition,
+    )> {
+        let book = self.commonplace.read.epub.book.as_ref()?;
+        let (package, chapter, spine_index, start, end) = book.selection_context()?;
+        Some((
+            book.edition(),
+            book.media_hash().to_owned(),
+            package,
+            chapter,
+            spine_index,
+            start,
+            end,
+        ))
+    }
+
+    pub(in crate::app) fn clear_epub_selection(&mut self) {
+        if let Some(book) = &mut self.commonplace.read.epub.book {
+            book.clear_selection();
+        }
+    }
+
+    pub(in crate::app) fn defer_epub_quote(&mut self) -> bool {
+        self.commonplace
+            .read
+            .epub
+            .book
+            .as_mut()
+            .is_some_and(super::reader::Reader::defer_quote)
+    }
+
+    pub(in crate::app) fn poll_epub_quote(&mut self) {
+        if self
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_mut()
+            .is_some_and(super::reader::Reader::take_ready_quote)
+        {
+            self.open_quote_into_draft();
+        }
+    }
+
     fn epub_target_for(&self, purpose: Purpose) -> Target {
         Target {
             project: self.project.root.clone(),
@@ -440,6 +526,15 @@ impl App {
     }
 
     pub(super) fn on_read_epub_key(&mut self, key: KeyEvent) -> bool {
+        if let Some(book) = &self.commonplace.read.epub.book
+            && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+            && key.code == KeyCode::Char('q')
+            && !book.has_panel()
+            && book.can_request_quote()
+        {
+            self.open_quote_into_draft();
+            return true;
+        }
         if let Some(book) = &mut self.commonplace.read.epub.book {
             self.msg.clear();
             if book.key(key, &mut self.msg) {

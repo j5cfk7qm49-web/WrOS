@@ -67,6 +67,8 @@ pub enum Action {
     ImportProjectSources,
     #[cfg(target_os = "linux")]
     AddEpub,
+    #[cfg(target_os = "linux")]
+    QuoteIntoDraft,
     /// Every conflict copy in the book, to settle.
     Conflicts,
     NextTk,
@@ -616,6 +618,14 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("License", "", Action::License),
         Entry::new("Quit", &format!("{m}Q"), Action::Quit),
     ]);
+    #[cfg(target_os = "linux")]
+    if app.desk_view == DeskView::Read && app.epub_book_open() {
+        let mut entry = Entry::new("Quote into draft…", "q", Action::QuoteIntoDraft);
+        if !app.epub_has_selection() {
+            entry.detail = "Select words in the book first (v, then Shift+arrows).".into();
+        }
+        v.push(entry);
+    }
     if app.deck.live_session {
         v.push(Entry::new(
             "Install WrOS to disk",

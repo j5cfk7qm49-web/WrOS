@@ -1069,6 +1069,10 @@ impl App {
         {
             self.msg = result.unwrap_or_else(|error| format!("read · {error}"));
         }
+        #[cfg(target_os = "linux")]
+        if self.desk_view == DeskView::Read && self.overlay == Overlay::None {
+            self.poll_epub_quote();
+        }
     }
 
     pub fn paste_desk(&mut self, text: &str) {

@@ -5,9 +5,12 @@
 //! for visible cells, `0` for zero-width control/format clusters) and resolves paragraph-level
 //! and per-line bidirectional visual order with `unicode-bidi`.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
-use unicode_bidi::{BidiInfo, Level};
+use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -38,6 +41,9 @@ pub fn reading_measure(pane_width: usize) -> usize {
 /// narrow graphemes (including base + combining marks) take 1 cell, and wide CJK / emoji
 /// graphemes take 2 cells.
 pub fn grapheme_cell_width(grapheme: &str) -> usize {
+    if matches!(grapheme.as_bytes(), [b' '..=b'~']) {
+        return 1;
+    }
     let w = UnicodeWidthStr::width(grapheme);
     if w == 0 { 0 } else { w.min(2) }
 }
@@ -96,18 +102,30 @@ pub struct DisplaySpan {
     pub text: String,
     pub style: SpanStyle,
     /// Navigable internal link target, if any.
-    pub link: Option<LinkTarget>,
+    pub link: Option<Arc<LinkTarget>>,
 }
 
 /// Reverse-map entry linking a visual cell span on a line back to its logical position.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellMapping {
-    /// 0-based starting visual cell column.
-    pub start_cell: usize,
-    /// Number of cells occupied (1 or 2).
-    pub cell_width: usize,
-    /// Source logical position in the chapter stream.
-    pub logical: LogicalPosition,
+    start_cell: u16,
+    cell_width: u8,
+    anchor: u8,
+    byte_offset: u32,
+}
+
+impl CellMapping {
+    pub fn start_cell(&self) -> usize {
+        usize::from(self.start_cell)
+    }
+
+    pub fn cell_width(&self) -> usize {
+        usize::from(self.cell_width)
+    }
+
+    pub fn byte_offset(&self) -> usize {
+        self.byte_offset as usize
+    }
 }
 
 /// Reserved rectangle for a figure or single-picture fixed page.
@@ -117,7 +135,7 @@ pub struct FigureBox {
     pub image_path: Option<String>,
     pub alt: Option<String>,
     pub block_index: usize,
-    pub anchor: NodeAnchor,
+    pub anchor: Arc<NodeAnchor>,
     /// First display line index occupied by this figure's reserved box.
     pub start_line: usize,
     /// Number of display lines reserved for the box.
@@ -142,7 +160,7 @@ pub enum DisplayLineKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayLine {
     pub block_index: usize,
-    pub anchor: NodeAnchor,
+    pub anchor: Arc<NodeAnchor>,
     pub kind: DisplayLineKind,
     /// Leading indent in cells.
     pub indent: usize,
@@ -152,11 +170,26 @@ pub struct DisplayLine {
     pub rtl: bool,
     pub spans: Vec<DisplaySpan>,
     pub cells: Vec<CellMapping>,
+    anchors: Vec<Arc<NodeAnchor>>,
     /// Earliest logical byte offset represented on this line.
     pub first_logical_offset: Option<usize>,
 }
 
 impl DisplayLine {
+    /// Resolve a cell's source anchor without allocating.
+    pub fn cell_anchor(&self, cell: &CellMapping) -> &NodeAnchor {
+        &self.anchors[usize::from(cell.anchor)]
+    }
+
+    /// Materialize a stable position when moving the caret or saving a place.
+    pub fn logical_position(&self, cell: &CellMapping) -> LogicalPosition {
+        LogicalPosition {
+            block_index: self.block_index,
+            anchor: self.cell_anchor(cell).clone(),
+            byte_offset: cell.byte_offset(),
+        }
+    }
+
     /// Concatenate visual span texts (for testing and plain-text inspection).
     pub fn plain_text(&self) -> String {
         let mut out = String::new();
@@ -181,6 +214,8 @@ impl DisplayLine {
 pub struct ChapterLayout {
     pub measure: usize,
     pub block_range: Range<usize>,
+    /// Logical row coordinates, before live picture boxes are inserted.
+    pub row_range: Range<usize>,
     pub lines: Vec<DisplayLine>,
     pub figures: Vec<FigureBox>,
     pub estimated_bytes: usize,
@@ -203,70 +238,11 @@ impl ChapterLayout {
         block_range: Range<usize>,
         options: LayoutOptions,
     ) -> Result<Self, EpubError> {
-        let measure = reading_measure(options.pane_width);
-        let clamped_start = block_range.start.min(chapter.blocks.len());
-        let clamped_end = block_range.end.min(chapter.blocks.len()).max(clamped_start);
-        let range = clamped_start..clamped_end;
-
-        let mut builder = LayoutBuilder::new(measure, options);
-
-        // Fixed-layout header or single-picture page when starting at block 0.
-        if range.start == 0 {
-            match &chapter.layout {
-                FixedLayoutKind::Reflowable => {}
-                FixedLayoutKind::SinglePicturePage { .. }
-                    if let Some(Block {
-                        kind: BlockKind::Figure(fig),
-                        anchor,
-                    }) = chapter.blocks.first() =>
-                {
-                    builder.emit_figure(0, anchor, fig)?;
-                    return Ok(builder.finish(range));
-                }
-                _ => {
-                    let root_anchor = NodeAnchor {
-                        element_path: vec![1],
-                        id: None,
-                        text_step: None,
-                    };
-                    builder.emit_notice(
-                        0,
-                        &root_anchor,
-                        "This page's original layout is not kept.",
-                        false,
-                    )?;
-                    if chapter.blocks.is_empty() {
-                        builder.emit_notice(
-                            0,
-                            &root_anchor,
-                            "This fixed-layout page contains no readable text.",
-                            true,
-                        )?;
-                    }
-                    builder.emit_blank(0, &root_anchor)?;
-                }
-            }
-        }
-
-        for (idx_in_range, block_index) in range.clone().enumerate() {
-            let block = &chapter.blocks[block_index];
-            builder.direction = (1..=block.anchor.element_path.len())
-                .rev()
-                .find_map(|length| chapter.directions.get(&block.anchor.element_path[..length]))
-                .and_then(|direction| match direction {
-                    Direction::Auto => None,
-                    Direction::LeftToRight => Some(Level::ltr()),
-                    Direction::RightToLeft => Some(Level::rtl()),
-                });
-            if idx_in_range > 0 {
-                let prev = &chapter.blocks[block_index - 1];
-                if needs_blank_line_between(prev, block) {
-                    builder.emit_blank(block_index, &block.anchor)?;
-                }
-            }
-            builder.emit_block(block_index, block)?;
-        }
-
+        let start = block_range.start.min(chapter.blocks.len());
+        let end = block_range.end.min(chapter.blocks.len()).max(start);
+        let range = start..end;
+        let mut builder = LayoutBuilder::new(options, 0..usize::MAX, &|| Ok(()));
+        builder.visit(chapter, range.clone(), false)?;
         Ok(builder.finish(range))
     }
 
@@ -283,11 +259,11 @@ impl ChapterLayout {
     }
 
     /// Reverse map: look up the [`LogicalPosition`] at display `(line_index, cell)`.
-    pub fn position_at(&self, line_index: usize, cell: usize) -> Option<&LogicalPosition> {
+    pub fn position_at(&self, line_index: usize, cell: usize) -> Option<LogicalPosition> {
         let line = self.lines.get(line_index)?;
         for mapping in &line.cells {
-            if cell >= mapping.start_cell && cell < mapping.start_cell + mapping.cell_width {
-                return Some(&mapping.logical);
+            if (mapping.start_cell()..mapping.start_cell() + mapping.cell_width()).contains(&cell) {
+                return Some(line.logical_position(mapping));
             }
         }
         None
@@ -296,12 +272,8 @@ impl ChapterLayout {
     /// Return the first visible [`LogicalPosition`] at or after `top_line` (for resize reflow).
     pub fn first_visible_position(&self, top_line: usize) -> Option<LogicalPosition> {
         for (index, line) in self.lines.iter().enumerate().skip(top_line) {
-            if let Some(min_cell) = line
-                .cells
-                .iter()
-                .min_by_key(|m| (m.logical.block_index, m.logical.byte_offset))
-            {
-                return Some(min_cell.logical.clone());
+            if let Some(min_cell) = line.cells.iter().min_by_key(|m| m.byte_offset()) {
+                return Some(line.logical_position(min_cell));
             }
             if matches!(line.kind, DisplayLineKind::FigurePlaceholder { .. })
                 || self
@@ -311,7 +283,7 @@ impl ChapterLayout {
             {
                 return Some(LogicalPosition {
                     block_index: line.block_index,
-                    anchor: line.anchor.clone(),
+                    anchor: (*line.anchor).clone(),
                     byte_offset: 0,
                 });
             }
@@ -322,10 +294,9 @@ impl ChapterLayout {
     /// Forward map: find the display line index containing `pos`.
     pub fn line_for_position(&self, pos: &LogicalPosition) -> Option<usize> {
         if pos.byte_offset == 0
-            && let Some(figure) = self
-                .figures
-                .iter()
-                .find(|figure| figure.block_index == pos.block_index && figure.anchor == pos.anchor)
+            && let Some(figure) = self.figures.iter().find(|figure| {
+                figure.block_index == pos.block_index && *figure.anchor == pos.anchor
+            })
         {
             return Some(figure.start_line);
         }
@@ -337,7 +308,7 @@ impl ChapterLayout {
             if line
                 .cells
                 .iter()
-                .any(|m| m.logical.byte_offset == pos.byte_offset)
+                .any(|m| m.byte_offset() == pos.byte_offset)
             {
                 return Some(line_idx);
             }
@@ -370,15 +341,19 @@ impl ChapterLayout {
             return;
         }
         let start = figure.start_line;
-        let row_bytes = std::mem::size_of::<DisplayLine>()
-            + figure.figure_id.len()
-            + figure.anchor.element_path.len() * std::mem::size_of::<u32>()
-            + figure.anchor.id.as_ref().map_or(0, String::len);
-        let cost = self.estimated_bytes.saturating_sub(old * row_bytes) + height * row_bytes;
-        if height > old && cost > budget {
-            return;
-        }
-        if height > old && self.lines.try_reserve(height - old).is_err() {
+        let old_capacity = self.lines.capacity();
+        let stored_ids: usize = self.lines[start..start + old]
+            .iter()
+            .map(|line| match &line.kind {
+                DisplayLineKind::FigurePlaceholder { figure_id, .. } => figure_id.capacity(),
+                _ => 0,
+            })
+            .sum();
+        let new_len = self.lines.len() - old + height;
+        let cost = self.estimated_bytes - stored_ids
+            + height * figure.figure_id.len()
+            + new_len.saturating_sub(old_capacity) * size_of::<DisplayLine>();
+        if height > old && (cost > budget || self.lines.try_reserve_exact(height - old).is_err()) {
             return;
         }
         self.lines.splice(
@@ -395,11 +370,13 @@ impl ChapterLayout {
                 rtl: false,
                 spans: Vec::new(),
                 cells: Vec::new(),
+                anchors: Vec::new(),
                 first_logical_offset: None,
             }),
         );
         figure.height = height;
-        self.estimated_bytes = cost;
+        self.estimated_bytes =
+            cost + (self.lines.capacity() - old_capacity.max(new_len)) * size_of::<DisplayLine>();
         for next in &mut self.figures[index + 1..] {
             next.start_line = next.start_line - old + height;
         }
@@ -421,9 +398,9 @@ impl ChapterLayout {
             if let Some(m) = line
                 .cells
                 .iter()
-                .find(|m| m.logical.byte_offset == pos.byte_offset)
+                .find(|m| m.byte_offset() == pos.byte_offset)
             {
-                return Some((line_idx, m.start_cell));
+                return Some((line_idx, m.start_cell()));
             }
         }
         None
@@ -450,82 +427,422 @@ fn needs_blank_line_between(prev: &Block, next: &Block) -> bool {
     )
 }
 
+/// A width-specific index of row counts, with sparse wrap checkpoints inside
+/// long paragraphs. No display rows or source text are retained here.
+pub struct ChapterRows {
+    options: LayoutOptions,
+    starts: Vec<u32>,
+    checkpoints: Vec<Checkpoint>,
+    len: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    row: u32,
+    group: u32,
+    byte: u32,
+}
+
+const CHECKPOINT_ROWS: usize = 64;
+pub const WINDOW_MARGIN_ROWS: usize = 64;
+pub const READER_LAYOUT_BYTES: usize = MAX_LAYOUT_MEMORY_BYTES / 2;
+
+impl ChapterRows {
+    pub fn new(
+        chapter: &ChapterStream,
+        width: usize,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Self, EpubError> {
+        let mut options = LayoutOptions::for_width(width);
+        options.default_figure_height = 0;
+        options.max_memory_bytes = READER_LAYOUT_BYTES;
+        let mut builder = LayoutBuilder::new(options, 0..0, check);
+        let mut starts = Vec::with_capacity(chapter.blocks.len() + 1);
+        let mut checkpoints = Vec::new();
+        builder.record = Some((&mut starts, &mut checkpoints));
+        builder.visit(chapter, 0..chapter.blocks.len(), true)?;
+        let len = builder.row;
+        starts.push(len as u32);
+        checkpoints.shrink_to_fit();
+        Ok(Self {
+            options,
+            starts,
+            checkpoints,
+            len,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn measure(&self) -> usize {
+        reading_measure(self.options.pane_width)
+    }
+
+    /// Paint a viewport and a margin in both directions. If unusually dense
+    /// styling or anchors fill the budget, give the viewport the whole budget.
+    pub fn window(
+        &self,
+        chapter: &ChapterStream,
+        top: usize,
+        rows: usize,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<ChapterLayout, EpubError> {
+        let top = top.min(self.len.saturating_sub(1));
+        let end = top.saturating_add(rows.max(1)).min(self.len);
+        let window =
+            top.saturating_sub(WINDOW_MARGIN_ROWS)..(end + WINDOW_MARGIN_ROWS).min(self.len);
+        match self.paint(chapter, window, check) {
+            Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes)) => {
+                self.paint(chapter, top..end, check)
+            }
+            result => result,
+        }
+    }
+
+    fn paint(
+        &self,
+        chapter: &ChapterStream,
+        rows: Range<usize>,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<ChapterLayout, EpubError> {
+        let start = self.starts[..chapter.blocks.len()]
+            .partition_point(|&row| (row as usize) <= rows.start)
+            .saturating_sub(1);
+        let mut builder = LayoutBuilder::new(self.options, rows, check);
+        if !chapter.blocks.is_empty() {
+            builder.row = self.starts[start] as usize;
+        }
+        builder.checkpoints = &self.checkpoints;
+        builder.visit(chapter, start..chapter.blocks.len(), true)?;
+        let end = self.starts[..chapter.blocks.len()]
+            .partition_point(|&row| (row as usize) < builder.row)
+            .max(start);
+        Ok(builder.finish(start..end))
+    }
+
+    pub fn row_for_position(
+        &self,
+        chapter: &ChapterStream,
+        pos: &LogicalPosition,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Option<usize>, EpubError> {
+        self.seek_position(chapter, pos, Seek::Offset(pos.byte_offset), check)
+    }
+
+    /// Restore a position captured from the viewport, including image descriptions.
+    pub fn row_for_reflow(
+        &self,
+        chapter: &ChapterStream,
+        pos: &LogicalPosition,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Option<usize>, EpubError> {
+        let seek = if chapter.blocks.get(pos.block_index).is_some_and(|block| {
+            matches!(block.kind, BlockKind::Figure(_)) && block.anchor == pos.anchor
+        }) {
+            Seek::FigureDescription(pos.byte_offset)
+        } else {
+            Seek::Offset(pos.byte_offset)
+        };
+        self.seek_position(chapter, pos, seek, check)
+    }
+
+    fn seek_position(
+        &self,
+        chapter: &ChapterStream,
+        pos: &LogicalPosition,
+        seek: Seek<'_>,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Option<usize>, EpubError> {
+        if pos.block_index >= chapter.blocks.len() {
+            return Ok(
+                (chapter.blocks.is_empty() && pos.block_index == 0 && self.len != 0).then_some(0),
+            );
+        }
+        let mut builder = LayoutBuilder::new(self.options, 0..0, check);
+        builder.row = self.starts[pos.block_index] as usize;
+        builder.seek = seek;
+        builder.visit(chapter, pos.block_index..pos.block_index + 1, true)?;
+        Ok(builder.landing)
+    }
+
+    pub fn row_for_anchor(
+        &self,
+        chapter: &ChapterStream,
+        anchor: &NodeAnchor,
+        check: &dyn Fn() -> Result<(), EpubError>,
+    ) -> Result<Option<usize>, EpubError> {
+        let mut builder = LayoutBuilder::new(self.options, 0..0, check);
+        builder.seek = Seek::Anchor(&anchor.element_path);
+        builder.visit(chapter, 0..chapter.blocks.len(), true)?;
+        Ok(builder.landing)
+    }
+}
+
+enum Seek<'a> {
+    None,
+    Offset(usize),
+    FigureDescription(usize),
+    Anchor(&'a [u32]),
+}
+
 struct GraphemeUnit<'a> {
     text: &'a str,
     byte_start: usize,
     cell_width: usize,
+    run: &'a Run,
     style: SpanStyle,
-    link: Option<&'a LinkTarget>,
-    anchor: &'a NodeAnchor,
-    is_space: bool,
-    is_newline: bool,
 }
 
-struct LayoutBuilder {
+struct LayoutBuilder<'a> {
     measure: usize,
     options: LayoutOptions,
     lines: Vec<DisplayLine>,
     figures: Vec<FigureBox>,
+    anchors: HashSet<Arc<NodeAnchor>>,
+    links: HashSet<Arc<LinkTarget>>,
     estimated_bytes: usize,
     direction: Option<Level>,
+    rows: Range<usize>,
+    row: usize,
+    record: Option<(&'a mut Vec<u32>, &'a mut Vec<Checkpoint>)>,
+    checkpoints: &'a [Checkpoint],
+    seek: Seek<'a>,
+    landing: Option<usize>,
+    stopped: bool,
+    check: &'a dyn Fn() -> Result<(), EpubError>,
 }
 
-impl LayoutBuilder {
-    fn new(measure: usize, options: LayoutOptions) -> Self {
+impl<'a> LayoutBuilder<'a> {
+    fn new(
+        options: LayoutOptions,
+        rows: Range<usize>,
+        check: &'a dyn Fn() -> Result<(), EpubError>,
+    ) -> Self {
         Self {
-            measure,
+            measure: reading_measure(options.pane_width),
             options,
             lines: Vec::new(),
             figures: Vec::new(),
+            anchors: HashSet::new(),
+            links: HashSet::new(),
             estimated_bytes: 0,
             direction: None,
+            rows,
+            row: 0,
+            record: None,
+            checkpoints: &[],
+            seek: Seek::None,
+            landing: None,
+            stopped: false,
+            check,
         }
+    }
+
+    fn painting(&self) -> bool {
+        self.rows.contains(&self.row)
+    }
+
+    fn done(&self) -> bool {
+        self.stopped || (!self.rows.is_empty() && self.row >= self.rows.end)
+    }
+
+    fn visit(
+        &mut self,
+        chapter: &ChapterStream,
+        range: Range<usize>,
+        leading_separator: bool,
+    ) -> Result<(), EpubError> {
+        // The first block owns the fixed-layout notice, if present.
+        if range.start == 0 {
+            if let Some((starts, _)) = &mut self.record
+                && !chapter.blocks.is_empty()
+            {
+                starts.push(0);
+            }
+            match &chapter.layout {
+                FixedLayoutKind::Reflowable => {}
+                FixedLayoutKind::SinglePicturePage { .. }
+                    if let Some(Block {
+                        kind: BlockKind::Figure(fig),
+                        anchor,
+                    }) = chapter.blocks.first() =>
+                {
+                    self.emit_figure(0, anchor, fig)?;
+                    if let Some((starts, _)) = &mut self.record {
+                        starts.resize(chapter.blocks.len(), self.row as u32);
+                    }
+                    return Ok(());
+                }
+                _ => {
+                    let root_anchor = NodeAnchor {
+                        element_path: vec![1],
+                        id: None,
+                        text_step: None,
+                    };
+                    self.emit_notice(
+                        0,
+                        &root_anchor,
+                        "This page's original layout is not kept.",
+                        false,
+                    )?;
+                    if chapter.blocks.is_empty() {
+                        self.emit_notice(
+                            0,
+                            &root_anchor,
+                            "This fixed-layout page contains no readable text.",
+                            true,
+                        )?;
+                    }
+                    self.emit_blank(0, &root_anchor)?;
+                }
+            }
+        }
+
+        for block_index in range.clone() {
+            if self.done() {
+                break;
+            }
+            (self.check)()?;
+            if block_index != 0
+                && let Some((starts, _)) = &mut self.record
+            {
+                starts.push(self.row as u32);
+            }
+            let block = &chapter.blocks[block_index];
+            self.direction = (1..=block.anchor.element_path.len())
+                .rev()
+                .find_map(|length| chapter.directions.get(&block.anchor.element_path[..length]))
+                .and_then(|direction| match direction {
+                    Direction::Auto => None,
+                    Direction::LeftToRight => Some(Level::ltr()),
+                    Direction::RightToLeft => Some(Level::rtl()),
+                });
+            // A window/index entry includes the separator before its first
+            // block. The independent block-range API keeps its old behavior.
+            if block_index > 0
+                && (leading_separator || block_index > range.start)
+                && needs_blank_line_between(&chapter.blocks[block_index - 1], block)
+            {
+                self.emit_blank(block_index, &block.anchor)?;
+            }
+            if !self.done() {
+                self.emit_block(block_index, block)?;
+            }
+        }
+        Ok(())
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), EpubError> {
         self.estimated_bytes = self
             .estimated_bytes
             .checked_add(bytes)
+            .filter(|&total| total <= self.options.max_memory_bytes)
             .ok_or(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes))?;
-        if self.estimated_bytes > self.options.max_memory_bytes {
-            return Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
-        }
         Ok(())
     }
 
+    fn anchor(&mut self, anchor: &NodeAnchor) -> Result<Arc<NodeAnchor>, EpubError> {
+        if let Some(shared) = self.anchors.get(anchor) {
+            return Ok(Arc::clone(shared));
+        }
+        let shared = Arc::new(anchor.clone());
+        self.charge(
+            arc_bytes::<NodeAnchor>()
+                + shared.element_path.capacity() * size_of::<u32>()
+                + shared.id.as_ref().map_or(0, String::capacity),
+        )?;
+        self.anchors.insert(Arc::clone(&shared));
+        Ok(shared)
+    }
+
+    fn link(&mut self, link: &LinkTarget) -> Result<Arc<LinkTarget>, EpubError> {
+        if let Some(shared) = self.links.get(link) {
+            return Ok(Arc::clone(shared));
+        }
+        let shared = Arc::new(link.clone());
+        self.charge(
+            arc_bytes::<LinkTarget>()
+                + shared.path.capacity()
+                + shared.fragment.as_ref().map_or(0, String::capacity),
+        )?;
+        self.links.insert(Arc::clone(&shared));
+        Ok(shared)
+    }
+
     fn push_line(&mut self, line: DisplayLine) -> Result<(), EpubError> {
-        let mut cost = std::mem::size_of::<DisplayLine>()
-            + line.anchor.element_path.len() * std::mem::size_of::<u32>()
-            + line.anchor.id.as_ref().map_or(0, String::len);
-        for span in &line.spans {
-            cost += std::mem::size_of::<DisplaySpan>() + span.text.len();
-            if let Some(link) = &span.link {
-                cost += link.path.len() + link.fragment.as_ref().map_or(0, String::len);
-            }
-        }
-        for cell in &line.cells {
-            cost += std::mem::size_of::<CellMapping>()
-                + cell.logical.anchor.element_path.len() * std::mem::size_of::<u32>()
-                + cell.logical.anchor.id.as_ref().map_or(0, String::len);
-        }
+        let mut cost = line.spans.capacity() * size_of::<DisplaySpan>()
+            + line.cells.capacity() * size_of::<CellMapping>()
+            + line.anchors.capacity() * size_of::<Arc<NodeAnchor>>();
+        cost += line
+            .spans
+            .iter()
+            .map(|span| span.text.capacity())
+            .sum::<usize>();
         if let DisplayLineKind::FigurePlaceholder { figure_id, .. } = &line.kind {
-            cost += figure_id.len();
+            cost += figure_id.capacity();
         }
         self.charge(cost)?;
+        if self.lines.len() == self.lines.capacity() {
+            let extra = if self.rows.is_empty() || self.rows.end == usize::MAX {
+                16
+            } else {
+                (self.rows.len() - self.lines.len()).min(16)
+            };
+            let old = self.lines.capacity();
+            self.charge(extra * size_of::<DisplayLine>())?;
+            self.lines
+                .try_reserve_exact(extra)
+                .map_err(|_| EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes))?;
+            self.charge((self.lines.capacity() - old - extra) * size_of::<DisplayLine>())?;
+        }
         self.lines.push(line);
         Ok(())
     }
 
+    fn seek_row(&mut self, anchor: &NodeAnchor, byte: Option<usize>) {
+        match self.seek {
+            Seek::Offset(offset) | Seek::FigureDescription(offset) => {
+                if byte.is_some_and(|start| start <= offset) {
+                    self.landing = Some(self.row);
+                } else if byte.is_some() {
+                    self.stopped = true;
+                }
+            }
+            Seek::Anchor(path) if anchor.element_path.as_slice() >= path => {
+                self.landing = Some(self.row);
+                self.stopped = true;
+            }
+            _ => {}
+        }
+    }
+
     fn emit_blank(&mut self, block_index: usize, anchor: &NodeAnchor) -> Result<(), EpubError> {
+        if self.done() {
+            return Ok(());
+        }
+        self.seek_row(anchor, None);
+        let draw = self.painting();
+        self.row += 1;
+        if !draw {
+            return Ok(());
+        }
+        let anchor = self.anchor(anchor)?;
         self.push_line(DisplayLine {
             block_index,
-            anchor: anchor.clone(),
+            anchor,
             kind: DisplayLineKind::Blank,
             indent: 0,
             is_continuation: false,
             rtl: false,
             spans: Vec::new(),
             cells: Vec::new(),
+            anchors: Vec::new(),
             first_logical_offset: None,
         })
     }
@@ -551,13 +868,19 @@ impl LayoutBuilder {
             is_notice: true,
             ..Default::default()
         };
-        let first = self.lines.len();
-        self.emit_wrapped_runs(block_index, anchor, &[run], 0, 0, None, style_override, 0)?;
-        if !mapped {
-            for line in &mut self.lines[first..] {
-                line.cells.clear();
-            }
-        }
+        self.wrap_runs(
+            block_index,
+            anchor,
+            &[run],
+            0,
+            0,
+            None,
+            None,
+            style_override,
+            0,
+            false,
+            mapped,
+        )?;
         Ok(())
     }
 
@@ -642,6 +965,9 @@ impl LayoutBuilder {
         let mut byte_cursor = 0usize;
         let max_indent = self.measure.saturating_sub(8).min(16);
         for vline in verse_lines {
+            if self.done() {
+                break;
+            }
             if vline.runs.is_empty() || vline.runs.iter().all(|r| r.text.trim().is_empty()) {
                 self.emit_blank(block_index, anchor)?;
                 // The row draws blank, but its source bytes still count.
@@ -701,10 +1027,16 @@ impl LayoutBuilder {
             byte_cursor += used + 1;
         }
         for (row_idx, row) in table.rows.iter().enumerate() {
+            if self.done() {
+                break;
+            }
             if row_idx > 0 {
                 self.emit_blank(block_index, anchor)?;
             }
             for field in &row.fields {
+                if self.done() {
+                    break;
+                }
                 let mut runs = Vec::new();
                 if let Some(header) = &field.header {
                     runs.push(Run {
@@ -749,50 +1081,82 @@ impl LayoutBuilder {
         fig: &FigureBlock,
     ) -> Result<(), EpubError> {
         let height = self.options.default_figure_height;
-        let start_line = self.lines.len();
-        let fig_box = FigureBox {
-            figure_id: fig.figure_id.clone(),
-            image_path: fig.image_path.clone(),
-            alt: fig.alt.clone(),
-            block_index,
-            anchor: anchor.clone(),
-            start_line,
-            height,
-            width: self.measure,
-        };
-        let box_cost = std::mem::size_of::<FigureBox>()
-            + fig_box.figure_id.len()
-            + fig_box.image_path.as_ref().map_or(0, String::len)
-            + fig_box.alt.as_ref().map_or(0, String::len);
-        self.charge(box_cost)?;
-        self.figures.push(fig_box);
-
-        for row in 0..height {
-            self.push_line(DisplayLine {
+        let has_caption = fig.caption.iter().any(|run| !run.text.is_empty());
+        self.seek_row(anchor, Some(0));
+        if matches!(self.seek, Seek::FigureDescription(0))
+            || (!has_caption && matches!(self.seek, Seek::Offset(0)))
+        {
+            self.stopped = true;
+            return Ok(());
+        }
+        if self.painting() {
+            let anchor = self.anchor(anchor)?;
+            let fig_box = FigureBox {
+                figure_id: fig.figure_id.clone(),
+                image_path: fig.image_path.clone(),
+                alt: fig.alt.clone(),
                 block_index,
-                anchor: anchor.clone(),
-                kind: DisplayLineKind::FigurePlaceholder {
-                    figure_id: fig.figure_id.clone(),
-                    row,
-                },
-                indent: 0,
-                is_continuation: false,
-                rtl: false,
-                spans: Vec::new(),
-                cells: Vec::new(),
-                first_logical_offset: None,
-            })?;
+                anchor: Arc::clone(&anchor),
+                start_line: self.lines.len(),
+                height,
+                width: self.measure,
+            };
+            self.charge(
+                fig_box.figure_id.capacity()
+                    + fig_box.image_path.as_ref().map_or(0, String::capacity)
+                    + fig_box.alt.as_ref().map_or(0, String::capacity),
+            )?;
+            if self.figures.len() == self.figures.capacity() {
+                let old = self.figures.capacity();
+                self.charge(4 * size_of::<FigureBox>())?;
+                self.figures
+                    .try_reserve_exact(4)
+                    .map_err(|_| EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes))?;
+                self.charge((self.figures.capacity() - old - 4) * size_of::<FigureBox>())?;
+            }
+            self.figures.push(fig_box);
+        }
+        for row in 0..height {
+            let draw = self.painting();
+            self.row += 1;
+            if draw {
+                let anchor = self.anchor(anchor)?;
+                self.push_line(DisplayLine {
+                    block_index,
+                    anchor,
+                    kind: DisplayLineKind::FigurePlaceholder {
+                        figure_id: fig.figure_id.clone(),
+                        row,
+                    },
+                    indent: 0,
+                    is_continuation: false,
+                    rtl: false,
+                    spans: Vec::new(),
+                    cells: Vec::new(),
+                    anchors: Vec::new(),
+                    first_logical_offset: None,
+                })?;
+            }
         }
 
-        let caption: String = fig.caption.iter().map(|run| run.text.as_str()).collect();
         if height == 0
-            && (fig.alt.as_deref().is_some_and(|alt| alt != caption) || caption.is_empty())
+            && (!has_caption
+                || fig.alt.as_deref().is_some_and(|alt| {
+                    !alt.bytes()
+                        .eq(fig.caption.iter().flat_map(|run| run.text.bytes()))
+                }))
         {
             let text = match fig.alt.as_deref() {
                 Some(alt) => format!("[Image: {alt}]"),
                 None => "[Image]".into(),
             };
-            self.emit_notice(block_index, anchor, &text, true)?;
+            // Source text offsets are in the caption. Reflow can also seek the
+            // description, whose displayed text has its own offsets.
+            let mapped = !has_caption || !matches!(self.seek, Seek::Offset(_));
+            self.emit_notice(block_index, anchor, &text, mapped)?;
+            if matches!(self.seek, Seek::FigureDescription(_)) {
+                return Ok(());
+            }
         }
         if !fig.caption.is_empty() {
             self.emit_wrapped_runs(
@@ -870,31 +1234,19 @@ impl LayoutBuilder {
         prefix_width: usize,
         base_style: SpanStyle,
     ) -> Result<(), EpubError> {
-        let start_idx = self.lines.len();
-        self.emit_wrapped_runs(
+        self.wrap_runs(
             block_index,
             anchor,
             runs,
             prefix_width,
             prefix_width,
             None,
+            Some((prefix, prefix_width)),
             base_style,
             0,
+            false,
+            true,
         )?;
-        for line in &mut self.lines[start_idx..] {
-            if line.kind == DisplayLineKind::Text {
-                line.spans.insert(
-                    0,
-                    DisplaySpan {
-                        start_cell: 0,
-                        cell_width: prefix_width,
-                        text: prefix.to_owned(),
-                        style: SpanStyle::default(),
-                        link: None,
-                    },
-                );
-            }
-        }
         Ok(())
     }
 
@@ -911,214 +1263,548 @@ impl LayoutBuilder {
         base_byte_offset: usize,
         mark_continuations: bool,
     ) -> Result<usize, EpubError> {
-        let mut logical_text = String::new();
-        let mut units = Vec::new();
-        let max_units = (4 * 1024 * 1024) / size_of::<GraphemeUnit<'_>>();
+        self.wrap_runs(
+            block_index,
+            block_anchor,
+            runs,
+            first_indent,
+            cont_indent,
+            first_prefix,
+            None,
+            base_style,
+            base_byte_offset,
+            mark_continuations,
+            true,
+        )
+    }
 
-        // Segment the combined text, so a style change inside a grapheme cannot
-        // make a wrap point there. A grapheme takes the style, link and anchor
-        // of the run it starts in.
-        let mut run_starts = Vec::with_capacity(runs.len());
-        for run in runs {
-            run_starts.push(logical_text.len());
-            logical_text.push_str(&run.text);
-        }
-        let mut run_index = 0;
-        for (byte_start, g) in logical_text.grapheme_indices(true) {
-            if units.len() >= max_units {
-                return Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
-            }
-            while run_index + 1 < runs.len() && run_starts[run_index + 1] <= byte_start {
-                run_index += 1;
-            }
-            let run = &runs[run_index];
-            let style = SpanStyle {
-                bold: base_style.bold || run.style.strong,
-                italic: base_style.italic || run.style.emphasis,
-                underline: base_style.underline || run.link.is_some(),
-                is_note_ref: base_style.is_note_ref || run.is_note_ref,
-                is_notice: base_style.is_notice,
-            };
-            let is_newline = g == "\n" || g == "\r\n";
-            let is_space = !is_newline && g.chars().all(char::is_whitespace);
-            let cell_width = if is_newline {
-                0
-            } else {
-                grapheme_cell_width(g)
-            };
-            units.push(GraphemeUnit {
-                text: g,
-                byte_start,
-                cell_width,
-                style,
-                link: run.link.as_ref(),
-                anchor: &run.anchor,
-                is_space,
-                is_newline,
-            });
-        }
-
-        if units.is_empty() {
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_runs(
+        &mut self,
+        block_index: usize,
+        block_anchor: &NodeAnchor,
+        runs: &[Run],
+        first_indent: usize,
+        cont_indent: usize,
+        mut first_prefix: Option<(String, SpanStyle)>,
+        every_prefix: Option<(&str, usize)>,
+        base_style: SpanStyle,
+        base: usize,
+        mark_continuations: bool,
+        mapped: bool,
+    ) -> Result<usize, EpubError> {
+        if self.done() || runs.is_empty() {
             return Ok(0);
         }
-
-        // Paragraph-level bidi analysis (UAX #9) on the full logical text of this block/line.
-        let bidi_info = (self.direction.is_some_and(|level| level.is_rtl())
-            || !logical_text.is_ascii())
-        .then(|| BidiInfo::new(&logical_text, self.direction))
-        .filter(BidiInfo::has_rtl);
-
-        // Split units by explicit hard newlines (`\n`), then wrap each segment.
-        let mut seg_start = 0usize;
-        let mut emitted_any = false;
-        let mut prefix_slot = first_prefix;
-
-        while seg_start <= units.len() {
-            let mut seg_end = seg_start;
-            while seg_end < units.len() && !units[seg_end].is_newline {
-                seg_end += 1;
+        let (text, starts): (Cow<'_, str>, Cow<'_, [usize]>) = if let [run] = runs {
+            (Cow::Borrowed(&run.text), Cow::Borrowed(&[0]))
+        } else {
+            let mut text = String::with_capacity(runs.iter().map(|r| r.text.len()).sum());
+            let mut starts = Vec::with_capacity(runs.len());
+            for run in runs {
+                starts.push(text.len());
+                text.push_str(&run.text);
             }
-            let segment = &units[seg_start..seg_end];
-            if segment.is_empty() {
-                if seg_end < units.len() {
-                    self.emit_blank(block_index, block_anchor)?;
-                    emitted_any = true;
-                }
-            } else {
-                let mut pos = 0usize;
-                while pos < segment.len() {
-                    let is_first_line = !emitted_any;
-                    let prefix_info = if is_first_line {
-                        prefix_slot.take()
-                    } else {
-                        None
-                    };
-                    let prefix_w = prefix_info
-                        .as_ref()
-                        .map_or(0, |(t, _)| t.graphemes(true).map(grapheme_cell_width).sum());
-                    let indent = if is_first_line {
-                        first_indent
-                    } else {
-                        cont_indent
-                    };
-                    let content_start_col = (indent + prefix_w).min(self.measure.saturating_sub(1));
-                    let avail = self.measure.saturating_sub(content_start_col).max(1);
-
-                    // Skip leading break spaces on wrapped continuation lines.
-                    if !is_first_line && !mark_continuations {
-                        while pos < segment.len() && segment[pos].is_space {
-                            pos += 1;
-                        }
-                        if pos >= segment.len() {
-                            break;
-                        }
-                    }
-
-                    let next_pos = find_wrap_end(segment, pos, avail);
-                    // Trim trailing spaces at the wrap break (keep them if it's the whole line).
-                    let mut vis_end = next_pos;
-                    if next_pos < segment.len() {
-                        while vis_end > pos + 1 && segment[vis_end - 1].is_space {
-                            vis_end -= 1;
-                        }
-                    }
-
-                    let line_slice = &segment[pos..vis_end];
-                    // Charge the cell mappings before building them: each one
-                    // clones its anchor, id included.
-                    let projected: usize = line_slice
-                        .iter()
-                        .filter(|unit| unit.cell_width > 0)
-                        .map(|unit| {
-                            std::mem::size_of::<CellMapping>()
-                                + unit.anchor.element_path.len() * std::mem::size_of::<u32>()
-                                + unit.anchor.id.as_ref().map_or(0, String::len)
-                        })
-                        .sum();
-                    if self.estimated_bytes.saturating_add(projected)
-                        > self.options.max_memory_bytes
-                    {
-                        return Err(EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
-                    }
-                    let display_line = build_display_line(
-                        block_index,
-                        block_anchor,
-                        line_slice,
-                        bidi_info.as_ref(),
-                        indent,
-                        prefix_info,
-                        base_byte_offset,
-                        mark_continuations && !is_first_line,
-                    );
-                    self.push_line(display_line)?;
-                    emitted_any = true;
-                    pos = next_pos;
-                }
-            }
-            if seg_end >= units.len() {
-                break;
-            }
-            seg_start = seg_end + 1;
+            (Cow::Owned(text), Cow::Owned(starts))
+        };
+        let group = self.row;
+        let mut offset = 0;
+        if group < self.rows.start
+            && let Some(point) = self
+                .checkpoints
+                .get(
+                    self.checkpoints
+                        .partition_point(|p| p.row as usize <= self.rows.start)
+                        .wrapping_sub(1),
+                )
+                .filter(|p| p.group as usize == group)
+        {
+            self.row = point.row as usize;
+            offset = point.byte as usize;
         }
-
-        Ok(logical_text.len())
+        let mut bidi = None;
+        let mut prefix_width = first_prefix.as_ref().map_or(0, |(prefix, _)| {
+            prefix.graphemes(true).map(grapheme_cell_width).sum()
+        });
+        while offset < text.len() && !self.done() {
+            if self.row.is_multiple_of(CHECKPOINT_ROWS) {
+                (self.check)()?;
+            }
+            if self.row != group
+                && (self.row - group).is_multiple_of(CHECKPOINT_ROWS)
+                && let Some((_, checkpoints)) = &mut self.record
+            {
+                checkpoints.push(Checkpoint {
+                    row: self.row as u32,
+                    group: group as u32,
+                    byte: offset as u32,
+                });
+            }
+            let first = self.row == group;
+            let indent = if first { first_indent } else { cont_indent };
+            let avail = self
+                .measure
+                .saturating_sub(indent + if first { prefix_width } else { 0 })
+                .max(1);
+            let Some(wrapped) = wrap_next(&text, offset, avail, !first && !mark_continuations)
+            else {
+                break;
+            };
+            offset = wrapped.next;
+            if wrapped.visible.is_empty() {
+                if wrapped.blank {
+                    self.emit_blank(block_index, block_anchor)?;
+                }
+                continue;
+            }
+            self.seek_row(block_anchor, mapped.then_some(base + wrapped.visible.start));
+            if let Seek::Anchor(path) = self.seek
+                && !self.stopped
+                && mapped
+            {
+                let first = starts.partition_point(|&at| at <= wrapped.visible.start) - 1;
+                let end = starts.partition_point(|&at| at < wrapped.visible.end);
+                if runs[first..end]
+                    .iter()
+                    .any(|r| r.anchor.element_path.as_slice() >= path)
+                {
+                    self.landing = Some(self.row);
+                    self.stopped = true;
+                }
+            }
+            if self.painting() {
+                let bidi = bidi
+                    .get_or_insert_with(|| BidiContext::new(&text, self.direction))
+                    .for_line(wrapped.visible.start);
+                let mut run = starts.partition_point(|&at| at <= wrapped.visible.start) - 1;
+                let units = text[wrapped.visible.clone()]
+                    .grapheme_indices(true)
+                    .map(|(at, g)| {
+                        let byte_start = wrapped.visible.start + at;
+                        while run + 1 < starts.len() && starts[run + 1] <= byte_start {
+                            run += 1;
+                        }
+                        let run = &runs[run];
+                        GraphemeUnit {
+                            text: g,
+                            byte_start,
+                            cell_width: grapheme_cell_width(g),
+                            run,
+                            style: SpanStyle {
+                                bold: base_style.bold || run.style.strong,
+                                italic: base_style.italic || run.style.emphasis,
+                                underline: base_style.underline || run.link.is_some(),
+                                is_note_ref: base_style.is_note_ref || run.is_note_ref,
+                                is_notice: base_style.is_notice,
+                            },
+                        }
+                    });
+                let prefix = if first { first_prefix.take() } else { None };
+                let line = self.build_line(
+                    block_index,
+                    block_anchor,
+                    units,
+                    bidi,
+                    indent,
+                    prefix,
+                    every_prefix,
+                    base,
+                    mark_continuations && !first,
+                    mapped,
+                    base + wrapped.visible.start,
+                )?;
+                self.push_line(line)?;
+            }
+            prefix_width = 0;
+            self.row += 1;
+        }
+        Ok(text.len())
     }
 
     fn finish(self, block_range: Range<usize>) -> ChapterLayout {
         ChapterLayout {
             measure: self.measure,
             block_range,
+            row_range: self.rows.start..self.rows.start + self.lines.len(),
             lines: self.lines,
             figures: self.figures,
             estimated_bytes: self.estimated_bytes,
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_line<'t>(
+        &mut self,
+        block_index: usize,
+        block_anchor: &NodeAnchor,
+        units: impl Iterator<Item = GraphemeUnit<'t>>,
+        bidi_info: Option<(Level, &[Level])>,
+        indent: usize,
+        prefix: Option<(String, SpanStyle)>,
+        every_prefix: Option<(&str, usize)>,
+        base: usize,
+        is_continuation: bool,
+        mapped: bool,
+        first_offset: usize,
+    ) -> Result<DisplayLine, EpubError> {
+        let mut line = DisplayLine {
+            block_index,
+            anchor: self.anchor(block_anchor)?,
+            kind: DisplayLineKind::Text,
+            indent,
+            is_continuation,
+            rtl: false,
+            spans: Vec::new(),
+            cells: Vec::with_capacity(if mapped { self.measure } else { 0 }),
+            anchors: Vec::new(),
+            first_logical_offset: mapped.then_some(first_offset),
+        };
+        let mut col = indent;
+        if let Some((text, width)) = every_prefix {
+            line.spans.push(DisplaySpan {
+                start_cell: 0,
+                cell_width: width,
+                text: text.to_owned(),
+                style: SpanStyle::default(),
+                link: None,
+            });
+        }
+        if let Some((text, style)) = prefix {
+            let width: usize = text.graphemes(true).map(grapheme_cell_width).sum();
+            if width > 0 {
+                line.spans.push(DisplaySpan {
+                    start_cell: col,
+                    cell_width: width,
+                    text,
+                    style,
+                    link: None,
+                });
+                col += width;
+            }
+        }
+
+        if let Some((level, resolved)) = bidi_info {
+            line.rtl = level.is_rtl();
+            let units: Vec<_> = units.filter(|u| u.cell_width > 0).collect();
+            let mut levels: Vec<_> = units
+                .iter()
+                .map(|u| {
+                    resolved
+                        .get(u.byte_start + base - first_offset)
+                        .copied()
+                        .unwrap_or(level)
+                })
+                .collect();
+            for (end, _) in levels
+                .iter_mut()
+                .zip(&units)
+                .rev()
+                .take_while(|(_, u)| is_space(u.text))
+            {
+                *end = level;
+            }
+            for index in BidiInfo::reorder_visual(&levels) {
+                self.paint_unit(
+                    &mut line,
+                    &mut col,
+                    &units[index],
+                    base,
+                    mapped,
+                    levels[index].is_rtl(),
+                )?;
+            }
+        } else {
+            for unit in units {
+                self.paint_unit(&mut line, &mut col, &unit, base, mapped, false)?;
+            }
+        }
+        line.cells.shrink_to_fit();
+        line.anchors.shrink_to_fit();
+        line.spans.shrink_to_fit();
+        for span in &mut line.spans {
+            span.text.shrink_to_fit();
+        }
+        Ok(line)
+    }
+
+    fn paint_unit(
+        &mut self,
+        line: &mut DisplayLine,
+        col: &mut usize,
+        unit: &GraphemeUnit<'_>,
+        base: usize,
+        mapped: bool,
+        rtl: bool,
+    ) -> Result<(), EpubError> {
+        let text = if rtl {
+            match unit.text {
+                "(" => ")",
+                ")" => "(",
+                "[" => "]",
+                "]" => "[",
+                "{" => "}",
+                "}" => "{",
+                "<" => ">",
+                ">" => "<",
+                _ => unit.text,
+            }
+        } else {
+            unit.text
+        };
+        let w = unit.cell_width;
+        if w == 0 {
+            return Ok(());
+        }
+        if mapped {
+            let anchor = if let Some(index) = line
+                .anchors
+                .iter()
+                .position(|anchor| **anchor == unit.run.anchor)
+            {
+                index
+            } else {
+                let index = line.anchors.len();
+                line.anchors.push(self.anchor(&unit.run.anchor)?);
+                index
+            };
+            // At most 76 visible graphemes plus a possible wide-cell overflow.
+            line.cells.push(CellMapping {
+                start_cell: *col as u16,
+                cell_width: w as u8,
+                anchor: anchor as u8,
+                byte_offset: (base + unit.byte_start) as u32,
+            });
+        }
+        if let Some(last) = line.spans.last_mut()
+            && last.start_cell + last.cell_width == *col
+            && last.style == unit.style
+            && last.link.as_deref() == unit.run.link.as_ref()
+        {
+            last.text.push_str(text);
+            last.cell_width += w;
+        } else {
+            line.spans.push(DisplaySpan {
+                start_cell: *col,
+                cell_width: w,
+                text: text.into(),
+                style: unit.style,
+                link: unit
+                    .run
+                    .link
+                    .as_ref()
+                    .map(|link| self.link(link))
+                    .transpose()?,
+            });
+        }
+        *col += w;
+        Ok(())
+    }
 }
 
-/// Find the exclusive end index in `units` starting at `start` that fits within `avail` cells.
-///
-/// Prefers word/space boundaries, hyphen breaks, and CJK grapheme boundaries that respect
-/// opening/closing punctuation. Falls back to breaking on a grapheme boundary for tokens
-/// wider than `avail`, always advancing by at least one grapheme.
-fn find_wrap_end(units: &[GraphemeUnit], start: usize, avail: usize) -> usize {
-    let mut width = 0usize;
-    let mut i = start;
-    let mut last_break: Option<usize> = None;
+fn arc_bytes<T>() -> usize {
+    size_of::<T>() + 2 * size_of::<usize>()
+}
 
-    while i < units.len() {
-        let w = units[i].cell_width;
+// The bidi library can allocate a run per character for alternating scripts.
+// Long paragraphs use bounded context around each line, with the paragraph
+// direction and the strong/number context at the edges of the slice.
+// Short paragraphs keep the full Unicode bidi resolution.
+const BIDI_CHUNK_BYTES: usize = 8 * 1024;
+
+struct BidiContext<'a> {
+    text: &'a str,
+    direction: Option<Level>,
+    ascii_ltr: bool,
+    paragraph: Range<usize>,
+    base: Level,
+    chunk: Option<usize>,
+    origin: usize,
+    chunk_levels: Vec<Level>,
+    info: Option<BidiInfo<'a>>,
+}
+
+impl<'a> BidiContext<'a> {
+    fn new(text: &'a str, direction: Option<Level>) -> Self {
+        let ascii_ltr = direction.is_none_or(|level| level.is_ltr()) && text.is_ascii();
+        let info = (!ascii_ltr && text.len() <= 4 * BIDI_CHUNK_BYTES)
+            .then(|| BidiInfo::new(text, direction))
+            .filter(BidiInfo::has_rtl);
+        Self {
+            text,
+            direction,
+            ascii_ltr,
+            paragraph: 0..0,
+            base: Level::ltr(),
+            chunk: None,
+            origin: 0,
+            chunk_levels: Vec::new(),
+            info,
+        }
+    }
+
+    fn for_line(&mut self, byte: usize) -> Option<(Level, &[Level])> {
+        let text = self.text;
+        if !self.ascii_ltr && text.len() > 4 * BIDI_CHUNK_BYTES {
+            if !self.paragraph.contains(&byte) {
+                let is_break = |c| bidi_class(c) == BidiClass::B;
+                let start = text[..byte]
+                    .rmatch_indices(is_break)
+                    .next()
+                    .map_or(0, |(byte, c)| byte + c.len());
+                let end = text[byte..]
+                    .match_indices(is_break)
+                    .next()
+                    .map_or(text.len(), |(at, c)| byte + at + c.len());
+                self.paragraph = start..end;
+                // The parser removes explicit embedding and isolate controls.
+                self.base = self.direction.unwrap_or_else(|| {
+                    text[start..end]
+                        .chars()
+                        .find_map(|c| match bidi_class(c) {
+                            BidiClass::L => Some(Level::ltr()),
+                            BidiClass::R | BidiClass::AL => Some(Level::rtl()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(Level::ltr)
+                });
+                self.chunk = None;
+            }
+            let chunk = (byte - self.paragraph.start) / BIDI_CHUNK_BYTES;
+            if self.chunk != Some(chunk) {
+                self.chunk = Some(chunk);
+                let start = self.paragraph.start + chunk.saturating_sub(1) * BIDI_CHUNK_BYTES;
+                self.origin = text.floor_char_boundary(start).max(self.paragraph.start);
+                let end = text.ceil_char_boundary(
+                    (self.paragraph.start + (chunk + 2) * BIDI_CHUNK_BYTES).min(self.paragraph.end),
+                );
+                // A neutral run can cross the whole overlap. Carry in the
+                // preceding strong character (AL also affects European numbers)
+                // and any more recent number without copying the omitted run.
+                let mut strong = None;
+                let mut number = None;
+                for ch in text[self.paragraph.start..self.origin].chars().rev() {
+                    match bidi_class(ch) {
+                        BidiClass::L | BidiClass::R | BidiClass::AL => {
+                            strong = Some(ch);
+                            break;
+                        }
+                        BidiClass::AN | BidiClass::EN if number.is_none() => number = Some(ch),
+                        _ => {}
+                    }
+                }
+                let next = text[end..self.paragraph.end].chars().find(|&ch| {
+                    matches!(
+                        bidi_class(ch),
+                        BidiClass::L | BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::EN
+                    )
+                });
+                let mut slice = String::with_capacity(end - self.origin + 12);
+                slice.extend(strong);
+                slice.extend(number);
+                let prefix = slice.len();
+                slice.push_str(&text[self.origin..end]);
+                let content_end = slice.len();
+                slice.extend(next);
+                self.chunk_levels.clear();
+                let resolved = BidiInfo::new(&slice, Some(self.base));
+                self.chunk_levels
+                    .extend_from_slice(&resolved.levels[prefix..content_end]);
+            }
+            return Some((self.base, &self.chunk_levels[byte - self.origin..]));
+        }
+        let info = self.info.as_ref()?;
+        let index = info.paragraphs.partition_point(|p| p.range.end <= byte);
+        let para = info.paragraphs.get(index)?;
+        Some((para.level, &info.levels[byte..]))
+    }
+}
+
+struct WrappedLine {
+    visible: Range<usize>,
+    next: usize,
+    blank: bool,
+}
+
+fn is_space(g: &str) -> bool {
+    g == " "
+        || (g.len() != 1 || g.as_bytes()[0].is_ascii_whitespace())
+            && g.chars().all(char::is_whitespace)
+}
+
+/// Wrap from a grapheme boundary, keeping only the current row's byte range.
+/// The offset used to resume includes wrap spaces, so a sparse checkpoint
+/// reproduces the same rows as a walk from the start of the paragraph.
+fn wrap_next(
+    text: &str,
+    mut start: usize,
+    avail: usize,
+    trim_leading: bool,
+) -> Option<WrappedLine> {
+    let origin = start;
+    let mut graphemes = text[origin..]
+        .grapheme_indices(true)
+        .map(|(i, g)| (origin + i, g))
+        .peekable();
+    let mut visible = start;
+    let mut width = 0;
+    let mut last_break = None;
+    while let Some((at, g)) = graphemes.next() {
+        let end = at + g.len();
+        if matches!(g, "\n" | "\r\n") {
+            if start == at && at != origin {
+                return Some(WrappedLine {
+                    visible: start..start,
+                    next: end,
+                    blank: false,
+                });
+            }
+            return Some(WrappedLine {
+                visible: start..at,
+                next: end,
+                blank: true,
+            });
+        }
+        if trim_leading && start == at && is_space(g) {
+            start = end;
+            visible = end;
+            continue;
+        }
+        let w = grapheme_cell_width(g);
         if width + w > avail {
-            // If a single grapheme overflows an empty line (e.g., 2-cell wide char in 1-cell pane),
-            // place it anyway to guarantee progress without splitting the grapheme.
-            if i == start {
-                return start + 1;
-            }
-            if let Some(brk) = last_break {
-                return brk;
-            }
-            return i;
+            let (end, next) = if at == start {
+                let next = graphemes
+                    .peek()
+                    .filter(|(_, g)| matches!(*g, "\n" | "\r\n"))
+                    .map_or(end, |(_, g)| end + g.len());
+                (end, next)
+            } else {
+                last_break.unwrap_or((visible, at))
+            };
+            return Some(WrappedLine {
+                visible: start..end,
+                next,
+                blank: false,
+            });
+        }
+        if !is_space(g) || at == start {
+            visible = end;
         }
         width += w;
-        i += 1;
-
-        if i < units.len() && can_break_between(&units[i - 1], &units[i]) {
-            last_break = Some(i);
+        if let Some(&(_, next)) = graphemes.peek()
+            && (is_space(g)
+                || (g == "-" && !is_space(next))
+                || ((is_cjk_grapheme(g) || is_cjk_grapheme(next))
+                    && !is_no_break_after(g)
+                    && !is_no_break_before(next)))
+        {
+            last_break = Some((visible, end));
         }
     }
-    units.len()
-}
-
-fn can_break_between(left: &GraphemeUnit, right: &GraphemeUnit) -> bool {
-    if left.is_space {
-        return true;
-    }
-    if left.text == "-" && !right.is_space {
-        return true;
-    }
-    if is_no_break_after(left.text) || is_no_break_before(right.text) {
-        return false;
-    }
-    is_cjk_grapheme(left.text) || is_cjk_grapheme(right.text)
+    (start < text.len()).then_some(WrappedLine {
+        visible: start..text.len(),
+        next: text.len(),
+        blank: false,
+    })
 }
 
 fn is_cjk_grapheme(g: &str) -> bool {
@@ -1171,138 +1857,6 @@ fn is_no_break_after(g: &str) -> bool {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_display_line(
-    block_index: usize,
-    block_anchor: &NodeAnchor,
-    line_units: &[GraphemeUnit],
-    bidi_info: Option<&BidiInfo<'_>>,
-    indent: usize,
-    prefix: Option<(String, SpanStyle)>,
-    base_byte_offset: usize,
-    is_continuation: bool,
-) -> DisplayLine {
-    let mut spans: Vec<DisplaySpan> = Vec::new();
-    let mut cells: Vec<CellMapping> = Vec::new();
-    let mut col = indent;
-
-    if let Some((prefix_text, prefix_style)) = prefix {
-        let w: usize = prefix_text.graphemes(true).map(grapheme_cell_width).sum();
-        if w > 0 {
-            spans.push(DisplaySpan {
-                start_cell: col,
-                cell_width: w,
-                text: prefix_text,
-                style: prefix_style,
-                link: None,
-            });
-            col += w;
-        }
-    }
-
-    if line_units.is_empty() {
-        return DisplayLine {
-            block_index,
-            anchor: block_anchor.clone(),
-            kind: DisplayLineKind::Text,
-            indent,
-            is_continuation,
-            rtl: false,
-            spans,
-            cells,
-            first_logical_offset: None,
-        };
-    }
-
-    let line_byte_start = line_units[0].byte_start;
-    let first_logical_offset = Some(base_byte_offset + line_byte_start);
-    let mut para_rtl = false;
-    let mut levels = Vec::new();
-    if let Some(bidi) = bidi_info {
-        let index = bidi
-            .paragraphs
-            .partition_point(|p| p.range.end <= line_byte_start);
-        if let Some(para) = bidi.paragraphs.get(index) {
-            para_rtl = para.level.is_rtl();
-            levels.extend(line_units.iter().map(|unit| bidi.levels[unit.byte_start]));
-            for (level, _) in levels
-                .iter_mut()
-                .zip(line_units)
-                .rev()
-                .take_while(|(_, u)| u.is_space)
-            {
-                *level = para.level;
-            }
-        }
-    }
-    let visual_order = if levels.is_empty() {
-        (0..line_units.len()).collect()
-    } else {
-        BidiInfo::reorder_visual(&levels)
-    };
-
-    for index in visual_order {
-        let unit = &line_units[index];
-        let text = if levels.get(index).is_some_and(|level| level.is_rtl()) {
-            match unit.text {
-                "(" => ")",
-                ")" => "(",
-                "[" => "]",
-                "]" => "[",
-                "{" => "}",
-                "}" => "{",
-                "<" => ">",
-                ">" => "<",
-                _ => unit.text,
-            }
-        } else {
-            unit.text
-        };
-        let w = unit.cell_width;
-        if w > 0 {
-            cells.push(CellMapping {
-                start_cell: col,
-                cell_width: w,
-                logical: LogicalPosition {
-                    block_index,
-                    anchor: unit.anchor.clone(),
-                    byte_offset: base_byte_offset + unit.byte_start,
-                },
-            });
-        }
-
-        if let Some(last) = spans.last_mut()
-            && last.start_cell + last.cell_width == col
-            && last.style == unit.style
-            && last.link.as_ref() == unit.link
-        {
-            last.text.push_str(text);
-            last.cell_width += w;
-        } else {
-            spans.push(DisplaySpan {
-                start_cell: col,
-                cell_width: w,
-                text: text.into(),
-                style: unit.style,
-                link: unit.link.cloned(),
-            });
-        }
-        col += w;
-    }
-
-    DisplayLine {
-        block_index,
-        anchor: block_anchor.clone(),
-        kind: DisplayLineKind::Text,
-        indent,
-        is_continuation,
-        rtl: para_rtl,
-        spans,
-        cells,
-        first_logical_offset,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1339,6 +1893,137 @@ mod tests {
             directions: HashMap::new(),
             package_steps: None,
             text_steps: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn window_rows_agree_with_full_layout_across_blocks_and_wrap_checkpoints() {
+        let text = "Harbor tide cafe\u{301} \u{05d0}\u{05d1} 漢字 ".repeat(120);
+        let chapter = stream_of(vec![
+            Block {
+                anchor: anchor(&[1, 2, 1]),
+                kind: BlockKind::Paragraph {
+                    runs: vec![plain_run(&[1, 2, 1], &text)],
+                },
+            },
+            Block {
+                anchor: anchor(&[1, 2, 2]),
+                kind: BlockKind::Paragraph {
+                    runs: vec![plain_run(&[1, 2, 2], "The end.")],
+                },
+            },
+        ]);
+        let options = LayoutOptions::for_width(12);
+        let full = ChapterLayout::layout_chapter(&chapter, options).unwrap();
+        let index = ChapterRows::new(&chapter, 12, &|| Ok(())).unwrap();
+        assert_eq!(index.len(), full.lines.len());
+        for top in [0, 70, 150, index.len() - 1] {
+            let window = index.window(&chapter, top, 19, &|| Ok(())).unwrap();
+            assert_eq!(window.lines, full.lines[window.row_range.clone()]);
+            let expected = full.first_visible_position(top).unwrap();
+            assert_eq!(
+                index
+                    .row_for_position(&chapter, &expected, &|| Ok(()))
+                    .unwrap(),
+                full.line_for_position(&expected),
+            );
+        }
+    }
+
+    #[test]
+    fn window_paints_the_notices_on_an_empty_fixed_page() {
+        let mut chapter = stream_of(Vec::new());
+        chapter.layout = FixedLayoutKind::FixedText;
+        let check = || Ok(());
+        let rows = ChapterRows::new(&chapter, 76, &check).unwrap();
+        let window = rows.window(&chapter, 0, 19, &check).unwrap();
+        assert_eq!(window.row_range, 0..rows.len());
+        assert_eq!(
+            window.lines[0].plain_text(),
+            "This page's original layout is not kept."
+        );
+        assert_eq!(
+            window.lines[1].plain_text(),
+            "This fixed-layout page contains no readable text."
+        );
+    }
+
+    #[test]
+    fn caption_offsets_skip_wrapped_alt_text() {
+        let alt = "a".repeat(70);
+        let xhtml = format!(
+            "<html><body><figure><img src='cover.png' alt='{alt}'/><figcaption>At bay beacon</figcaption></figure><figure><img src='plate.png' alt='{alt}'/></figure></body></html>"
+        );
+        let chapter =
+            super::super::parse_xhtml_chapter("captions.xhtml", &xhtml, false, &Default::default())
+                .unwrap();
+        let check = || Ok(());
+        let rows = ChapterRows::new(&chapter, 76, &check).unwrap();
+        for offset in [0, "At bay ".len()] {
+            let pos = LogicalPosition {
+                block_index: 0,
+                anchor: chapter.blocks[0].anchor.clone(),
+                byte_offset: offset,
+            };
+            let row = rows
+                .row_for_position(&chapter, &pos, &check)
+                .unwrap()
+                .unwrap();
+            let window = rows.window(&chapter, row, 1, &check).unwrap();
+            assert_eq!(
+                window.lines[row - window.row_range.start].plain_text(),
+                "At bay beacon"
+            );
+        }
+
+        let pos = LogicalPosition {
+            block_index: 1,
+            anchor: chapter.blocks[1].anchor.clone(),
+            byte_offset: 0,
+        };
+        let row = rows
+            .row_for_position(&chapter, &pos, &check)
+            .unwrap()
+            .unwrap();
+        let window = rows.window(&chapter, row, 1, &check).unwrap();
+        assert_eq!(
+            window.lines[row - window.row_range.start].plain_text(),
+            "[Image:"
+        );
+    }
+
+    #[test]
+    fn figure_reflow_keeps_the_visible_description_or_caption() {
+        let chapter = super::super::parse_xhtml_chapter(
+            "lighthouse.xhtml",
+            "<html><body><p>Before the figure.</p><figure><img src='plate.png' alt='Lighthouse at the mouth of the bay'/><figcaption>At bay beacon</figcaption></figure></body></html>",
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let check = || Ok(());
+        let old_rows = ChapterRows::new(&chapter, 20, &check).unwrap();
+        let old = old_rows
+            .window(&chapter, 0, old_rows.len(), &check)
+            .unwrap();
+        let new = ChapterRows::new(&chapter, 32, &check).unwrap();
+        for (before, after) in [
+            ("[Image: Lighthouse", "[Image: Lighthouse at the mouth"),
+            ("bay]", "of the bay]"),
+            ("At bay beacon", "At bay beacon"),
+        ] {
+            let top = old
+                .lines
+                .iter()
+                .position(|line| line.plain_text() == before)
+                .unwrap_or_else(|| panic!("missing line {before:?}"));
+            let pos = old.first_visible_position(top).unwrap();
+            let row = new.row_for_reflow(&chapter, &pos, &check).unwrap().unwrap();
+            let window = new.window(&chapter, row, 1, &check).unwrap();
+            assert_eq!(
+                window.lines[row - window.row_range.start].plain_text(),
+                after
+            );
         }
     }
 
@@ -1483,8 +2168,8 @@ mod tests {
             .lines
             .iter()
             .flat_map(|line| &line.cells)
-            .find(|cell| cell.logical.byte_offset > 2)
-            .map(|cell| cell.logical.byte_offset);
+            .find(|cell| cell.byte_offset() > 2)
+            .map(|cell| cell.byte_offset());
         // "A\n" is 2 bytes; two no-break spaces and their newline are 5 more.
         assert_eq!(offset, Some(7));
     }
@@ -1617,6 +2302,76 @@ mod tests {
             vis_ara.contains("456"),
             "Arabic line digits broken: {vis_ara}"
         );
+    }
+
+    #[test]
+    fn long_rtl_paragraph_resolves_neutrals_within_its_bidi_context() {
+        let width = 64;
+        let boundary = 2 * BIDI_CHUNK_BYTES;
+        let top = boundary / width;
+        let dots = ".".repeat(30);
+        let hebrew = "א".repeat(32);
+        // The Latin text that resolves the dots lies outside the chunk overlap.
+        let start = format!(
+            "{}{}BC{hebrew}",
+            "a".repeat(BIDI_CHUNK_BYTES),
+            ".".repeat(BIDI_CHUNK_BYTES + dots.len())
+        );
+        for bytes in [32 * 1024, 32 * 1024 + 2] {
+            let text = format!("{start}{}", "א".repeat((bytes - start.len()) / 2));
+            assert_eq!(text.len(), bytes);
+            let full = BidiInfo::new(&text, Some(Level::rtl()));
+            let expected = full.reorder_line(&full.paragraphs[0], boundary..start.len());
+            let path = &[1, 2, 1];
+            let mut chapter = stream_of(vec![Block {
+                anchor: anchor(path),
+                kind: BlockKind::Paragraph {
+                    runs: vec![plain_run(path, &text)],
+                },
+            }]);
+            chapter
+                .directions
+                .insert(path.to_vec(), Direction::RightToLeft);
+            let check = || Ok(());
+            let rows = ChapterRows::new(&chapter, width, &check).unwrap();
+            let window = rows.window(&chapter, top, 1, &check).unwrap();
+            let line = &window.lines[top - window.row_range.start];
+            assert_eq!(line.first_logical_offset, Some(boundary));
+            assert!(line.rtl);
+            assert_eq!(line.plain_text(), expected, "{bytes} paragraph bytes");
+        }
+    }
+
+    #[test]
+    fn long_rtl_paragraph_uses_strong_text_after_the_bidi_chunk() {
+        let width = 64;
+        let boundary = 2 * BIDI_CHUNK_BYTES;
+        let text = format!(
+            "{}{}BC{}DE",
+            "a".repeat(boundary),
+            "א".repeat(32),
+            ".".repeat(2 * BIDI_CHUNK_BYTES)
+        );
+        let path = &[1, 2, 1];
+        let mut chapter = stream_of(vec![Block {
+            anchor: anchor(path),
+            kind: BlockKind::Paragraph {
+                runs: vec![plain_run(path, &text)],
+            },
+        }]);
+        chapter
+            .directions
+            .insert(path.to_vec(), Direction::RightToLeft);
+        let full = BidiInfo::new(&text, Some(Level::rtl()));
+        let end = boundary + 2 * 32 + (width - 32);
+        let expected = full.reorder_line(&full.paragraphs[0], boundary..end);
+        let check = || Ok(());
+        let rows = ChapterRows::new(&chapter, width, &check).unwrap();
+        let top = boundary / width;
+        let window = rows.window(&chapter, top, 1, &check).unwrap();
+        let line = &window.lines[top - window.row_range.start];
+        assert_eq!(line.first_logical_offset, Some(boundary));
+        assert_eq!(line.plain_text(), expected);
     }
 
     #[test]
@@ -1754,10 +2509,10 @@ mod tests {
             .find(|s| s.text == "chapter two")
             .unwrap();
         assert!(link_span.style.underline);
-        assert_eq!(link_span.link.as_ref(), Some(&link_target));
+        assert_eq!(link_span.link.as_deref(), Some(&link_target));
         let note_span = p_line.spans.iter().find(|s| s.text == "[1]").unwrap();
         assert!(note_span.style.is_note_ref);
-        assert_eq!(note_span.link.as_ref(), Some(&note_target));
+        assert_eq!(note_span.link.as_deref(), Some(&note_target));
 
         // Nested lists preserve numbers and deeper indent.
         let outer = layout
@@ -1850,17 +2605,17 @@ mod tests {
         // Every cell mapping in layout80 round-trips: (line, cell) -> logical -> (line, start_cell).
         for (line_idx, line) in layout80.lines.iter().enumerate() {
             for mapping in &line.cells {
-                for offset in 0..mapping.cell_width {
-                    let col = mapping.start_cell + offset;
+                for offset in 0..mapping.cell_width() {
+                    let col = mapping.start_cell() + offset;
                     let resolved = layout80
                         .position_at(line_idx, col)
                         .expect("cell must resolve to logical position");
-                    assert_eq!(resolved, &mapping.logical);
+                    assert_eq!(resolved, line.logical_position(mapping));
                     let (fwd_line, fwd_col) = layout80
-                        .cell_for_position(resolved)
+                        .cell_for_position(&resolved)
                         .expect("logical position must map back to cell");
                     assert_eq!(fwd_line, line_idx);
-                    assert_eq!(fwd_col, mapping.start_cell);
+                    assert_eq!(fwd_col, mapping.start_cell());
                 }
             }
         }
@@ -1878,7 +2633,7 @@ mod tests {
             line_after
                 .cells
                 .iter()
-                .any(|m| m.logical.byte_offset == first_vis.byte_offset),
+                .any(|m| m.byte_offset() == first_vis.byte_offset),
             "reflowed top line must contain the anchored first visible logical position"
         );
     }
