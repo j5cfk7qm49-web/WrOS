@@ -191,6 +191,13 @@ pkgs.testers.runNixOSTest {
             time.sleep(.2)
         raise AssertionError("companion stayed mapped")
 
+    def stay_solo(seconds=2.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            tree = sway("-t get_tree")
+            assert "wros.grimoire.companion" not in tree, f"companion reopened while solo: {tree}"
+            time.sleep(.2)
+
     with subtest("Import a local illustrated EPUB from removable USB in sway"):
         disk = build_encrypted_disk(
             installer, keyboard_layout="qwerty", luks_passphrase="epub-disk-passphrase",
@@ -299,8 +306,11 @@ pkgs.testers.runNixOSTest {
         reader.send_key("ret")
         reader.wait_until_succeeds("test -f '/home/writer/Documents/Tidal Field Notes/.grimoire/novel.toml' || test -d '/home/writer/Documents/Tidal Field Notes/manuscript'")
         wait_solo()
+        stay_solo(2.0)
         find_action("Open the project Grimoire")
+        wait_ocr("Paired draft remains editable")
         wait_pair("splitv", .60, focus=0)
+        wait_ocr("the waterline")
         reader.send_key("meta_l-2")
         wait_pair("splitv", .60, focus=1)
         wait_ocr("the waterline")
