@@ -346,6 +346,11 @@ pkgs.testers.runNixOSTest {
         reader.succeed("command -v openvt && command -v runuser")
         picture_worker = "pgrep -f '^[^ ]*/wros-epub-picture( |$)'"
         reader.wait_until_fails(picture_worker, timeout=15)
+        # End the sway session's Grimoire cleanly (SIGTERM saves and exits) so the
+        # console instance can take the Brain write lock.
+        grimoire_proc = "pgrep -f '^[^ ]*/grimoire( |$)'"
+        reader.succeed("pkill -TERM -u writer -f '^[^ ]*/grimoire( |$)'")
+        reader.wait_until_fails(grimoire_proc, timeout=30)
         reader.succeed("openvt -c 3 -s -f -- runuser -u writer -- env TERM=linux WROS_SESSION=console grimoire")
         reader.wait_until_tty_matches("3", "File  Edit  View", timeout=30)
         find_action("read")
