@@ -370,7 +370,7 @@ pkgs.testers.runNixOSTest {
         override = f"{override_dir}/zz-pair-sleep-probe.conf"
         reached, release = "/run/pair-sleep-guarded", "/run/pair-sleep-release"
         payload = (f"touch {reached}; until test -f {release}; do sleep 0.1; done; "
-                   "exec rtcwake -m no -s 8")
+                   "exec ${pkgs.util-linux}/bin/rtcwake -m no -s 8")
         # Use a separate test script to avoid nested shell quoting in the unit.
         probe = "/run/pair-sleep-probe.sh"
         config = f"[Service]\nExecStartPre=/bin/sh -c 'timeout 35 /bin/sh {probe}'\n"
