@@ -198,9 +198,13 @@ impl PagedBrain {
         let backed = backup_path(hash);
         let backup = verify_backup(&root, hash, &attachment.media, replacement)?;
         let readable = verify_path(&root, &path, &attachment.media);
-        if let Ok(Some(_)) = readable {
+        if let Ok(Some(existing)) = readable {
             // The readable name survived: it can rebuild a missing backup link.
-            if backup.is_none() {
+            if let Some(backup) = &backup {
+                if Inode::of(&existing)? != Inode::of(backup)? {
+                    return Err("The readable EPUB and its backup are separate files. Move the readable copy aside, then try restoring again.".into());
+                }
+            } else {
                 let _guard = self.journal.lock_library_publication()?;
                 let existing =
                     verify_path(&root, &path, &attachment.media)?.ok_or("Missing EPUB")?;
@@ -213,14 +217,15 @@ impl PagedBrain {
             .as_ref()
             .or_else(|| replacement.map(|staged| &staged.file))
             .ok_or("Locate the original EPUB")?;
-        match readable {
-            Ok(None) if backup.is_some() => {
-                let _guard = self.journal.lock_library_publication()?;
-                let (folder, name) = parent(&root, &path, true)?.ok_or("Missing EPUB folder")?;
+        if matches!(readable, Ok(None)) {
+            let _guard = self.journal.lock_library_publication()?;
+            if backup.is_none() {
+                let (folder, name) = parent(&root, &backed, true)?.ok_or("Missing EPUB folder")?;
                 folder.link(file, name)?;
-                return Ok(());
             }
-            _ => {}
+            let (folder, name) = parent(&root, &path, true)?.ok_or("Missing EPUB folder")?;
+            folder.link(file, name)?;
+            return Ok(());
         }
         let before = Some(fingerprint(&edition)?);
         // A second app or a manual file can occupy the old path. Reserve it
@@ -680,6 +685,15 @@ impl PagedBrain {
     }
 
     fn reconcile_epub(&self, root: &Directory<'_>, intent: &Intent) -> Result<()> {
+        self.reconcile_epub_with_sync(root, intent, File::sync_all)
+    }
+
+    fn reconcile_epub_with_sync(
+        &self,
+        root: &Directory<'_>,
+        intent: &Intent,
+        sync: impl Fn(&File) -> io::Result<()>,
+    ) -> Result<()> {
         let snapshot = self.journal.project()?;
         let current = snapshot
             .library_editions()
@@ -721,10 +735,29 @@ impl PagedBrain {
                     let (folder, name) =
                         parent(root, &link.path, false)?.ok_or("Missing EPUB directory")?;
                     fs::remove_file(folder.fd_path().join(name))?;
-                    folder.file.sync_all()?;
+                    sync(&folder.file)?;
                 }
             }
         }
+        // A previous attempt may have changed the names before a sync failed.
+        // Sync even the paths that needed no further change on this attempt.
+        for path in intent
+            .moves
+            .iter()
+            .flat_map(|step| [&step.before, &step.after])
+            .chain(intent.links.iter().map(|link| &link.path))
+        {
+            let (folders, _) = path.rsplit_once('/').ok_or("Invalid stored EPUB path")?;
+            if let Some((folder, _)) = parent(root, path, false)? {
+                sync(&folder.file)?;
+            }
+            if folders.starts_with("Books/")
+                && let Some(books) = optional_dir(root, "Books")?
+            {
+                sync(&books.file)?;
+            }
+        }
+        sync(&root.file)?;
         clear_intent(root)
     }
 }
@@ -814,7 +847,7 @@ fn existing_readable(root: &Directory<'_>, file: &File) -> Result<Option<String>
             continue;
         }
         let name = entry.file_name();
-        let Some(author) = name.to_str() else {
+        let Some(author) = name.to_str().filter(|name| valid_component(name)) else {
             continue;
         };
         let folder = books.child(&name, false)?;
@@ -824,7 +857,7 @@ fn existing_readable(root: &Directory<'_>, file: &File) -> Result<Option<String>
                 continue;
             }
             let name = entry.file_name();
-            let Some(name_text) = name.to_str() else {
+            let Some(name_text) = name.to_str().filter(|name| valid_component(name)) else {
                 continue;
             };
             if !crate::library::epub::is_epub(Path::new(name_text)) {
@@ -842,6 +875,14 @@ fn existing_readable(root: &Directory<'_>, file: &File) -> Result<Option<String>
     Ok(found)
 }
 
+fn valid_component(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part.len() <= epub_names::MAX_COMPONENT_BYTES
+        && !part
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | '/'))
+}
+
 fn parent<'a, 'p>(
     root: &Directory<'a>,
     path: &'p str,
@@ -850,19 +891,12 @@ fn parent<'a, 'p>(
     let Some((folders, name)) = path.rsplit_once('/') else {
         return Err("Invalid stored EPUB path".into());
     };
-    let valid = |part: &str| {
-        !matches!(part, "" | "." | "..")
-            && part.len() <= epub_names::MAX_COMPONENT_BYTES
-            && !part
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\\' | '/'))
-    };
-    if !valid(name) {
+    if !valid_component(name) {
         return Err("Invalid stored EPUB name".into());
     }
     let parts: Vec<_> = folders.split('/').collect();
     if !matches!(parts.as_slice(), ["files"] | ["Books", _])
-        || !parts.iter().all(|part| valid(part))
+        || !parts.iter().all(|part| valid_component(part))
     {
         return Err("Invalid stored EPUB folder".into());
     }
@@ -919,6 +953,21 @@ fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
 
 /// Like `matches_inode`, but a different file at the path is "not ours", not an error.
 fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
+    let Some((folder, name)) = parent(root, path, false)? else {
+        return Ok(false);
+    };
+    match fs::symlink_metadata(folder.fd_path().join(name)) {
+        Ok(metadata)
+            if !metadata.is_file()
+                || metadata.dev() != inode.device
+                || metadata.ino() != inode.number =>
+        {
+            return Ok(false);
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
     match matches_inode(root, path, media, inode) {
         Err(error) if is_unrelated(error.as_ref()) => Ok(false),
         other => other,
@@ -1365,6 +1414,63 @@ mod tests {
     }
 
     #[test]
+    fn repair_refuses_separate_copies_then_restores_the_original_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let edition = brain.edition(key).unwrap().unwrap();
+        let path = library.join(filing(&edition, &media.sha256).unwrap());
+        let backup = library.join(backup_path(&media.sha256));
+        fs::remove_file(&path).unwrap();
+        fs::copy(&source, &path).unwrap();
+        let error = brain.restore_epub(key, &media.sha256, None).unwrap_err();
+        assert!(error.to_string().contains("separate files"));
+        assert!(path.is_file());
+        assert_ne!(
+            fs::metadata(&backup).unwrap().ino(),
+            fs::metadata(&path).unwrap().ino()
+        );
+
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&backup).unwrap();
+        let staged = stage(&library, &source);
+        brain
+            .restore_epub(key, &media.sha256, Some(&staged))
+            .unwrap();
+        assert_eq!(brain.edition(key).unwrap().unwrap(), edition);
+        assert_eq!(
+            fs::metadata(&backup).unwrap().ino(),
+            fs::metadata(&path).unwrap().ino()
+        );
+    }
+
+    #[test]
+    fn filing_recovery_ignores_unusable_path_components() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = Directory::open(temp.path()).unwrap();
+        let good = "Books/Rao/Tide.epub";
+        let (folder, name) = parent(&root, good, true).unwrap().unwrap();
+        fs::write(folder.fd_path().join(name), b"tide").unwrap();
+        let file = folder.open_file(OsStr::new(name)).unwrap();
+        let invalid = root
+            .child(OsStr::new("Books"), false)
+            .unwrap()
+            .child(OsStr::new(r"Bad\Folder"), true)
+            .unwrap();
+        invalid.link(&file, "Tide.epub").unwrap();
+        folder.link(&file, r"Bad\Name.epub").unwrap();
+        assert_eq!(
+            existing_readable(&root, &file).unwrap().as_deref(),
+            Some(good)
+        );
+        fs::remove_file(folder.fd_path().join(name)).unwrap();
+        assert_eq!(existing_readable(&root, &file).unwrap(), None);
+    }
+
+    #[test]
     fn a_lost_backup_link_is_rebuilt_from_the_readable_name_without_a_replacement() {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("Commonplace");
@@ -1516,6 +1622,71 @@ mod tests {
             fs::read(library.join("Books/Rao_Mira/Deux.epub")).unwrap(),
             b"someone else"
         );
+        assert!(!library.join(INTENT).exists());
+
+        // A symlink also counts as an unrelated occupant, even if it points
+        // to the EPUB still at its original name.
+        move_file(&root, &intent.moves[0], true).unwrap();
+        let occupied = library.join(&intent.moves[1].after);
+        fs::remove_file(&occupied).unwrap();
+        std::os::unix::fs::symlink("Two.epub", &occupied).unwrap();
+        write_intent(&root, &intent).unwrap();
+        brain.reconcile_epub(&root, &intent).unwrap();
+        assert!(library.join(&intent.moves[0].before).is_file());
+        assert!(!library.join(&intent.moves[0].after).exists());
+        assert_eq!(fs::read_link(occupied).unwrap(), Path::new("Two.epub"));
+        assert!(!library.join(INTENT).exists());
+    }
+
+    #[test]
+    fn rollback_retries_sync_for_already_restored_and_removed_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let staged = stage(&library, &fixture(temp.path()));
+        let root = Directory::open(&library).unwrap();
+        let before = "Books/Old/Tide.epub";
+        let after = "Books/New/Tide.epub";
+        let backup = backup_path(&staged.media.sha256);
+        for path in [before, after, &backup] {
+            parent(&root, path, true).unwrap().unwrap();
+        }
+        let (folder, name) = parent(&root, before, false).unwrap().unwrap();
+        folder.link(&staged.file, name).unwrap();
+        let intent = Intent {
+            key: pending_key(&mut brain),
+            before: None,
+            after: "unused".into(),
+            links: vec![Link {
+                media: staged.media.clone(),
+                path: backup,
+                inode: Inode::of(&staged.file).unwrap(),
+            }],
+            moves: vec![Move {
+                media: staged.media.clone(),
+                before: before.into(),
+                after: after.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            }],
+        };
+        write_intent(&root, &intent).unwrap();
+        // Simulate a retry after rename/unlink reached the directory entries
+        // and their sync failed. Fail each required directory sync in turn.
+        for path in ["Books/Old", "Books/New", "Books", "files", "."] {
+            let inode = fs::metadata(library.join(path)).unwrap().ino();
+            let result = brain.reconcile_epub_with_sync(&root, &intent, |directory| {
+                if directory.metadata()?.ino() == inode {
+                    return Err(io::Error::other("injected directory sync failure"));
+                }
+                directory.sync_all()
+            });
+            assert!(result.is_err(), "{path}");
+            assert!(library.join(INTENT).is_file(), "{path}");
+        }
+        brain.reconcile_epub(&root, &intent).unwrap();
+        assert!(library.join(before).is_file());
+        assert!(!library.join(after).exists());
         assert!(!library.join(INTENT).exists());
     }
 

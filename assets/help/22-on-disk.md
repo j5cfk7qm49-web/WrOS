@@ -59,6 +59,9 @@ Go back to rc35 can still use the attachment. Readable filenames can be
 restored from those verified bytes. If that second name holds damaged bytes,
 choosing the original EPUB again repairs it, and the damaged copy is kept in
 `.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
+If both names are missing, choosing the original restores them when they
+are free. If the two names point to separate copies, move the readable
+copy aside and try the repair again.
 
 Reading places and bookmarks live separately in `~/.local/share/grimoire/reader/`
 by default. They stay on this laptop through a filename correction. Restoring
