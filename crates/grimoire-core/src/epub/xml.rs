@@ -384,4 +384,22 @@ mod tests {
             Err(EpubError::Damaged(_))
         ));
     }
+
+    #[test]
+    fn chapter_attributes_keep_markup_characters_from_entities() {
+        let tag = BytesStart::from_content(r#"img alt="Tom &amp; Jerry &lt;b&gt;&nbsp;x""#, 3);
+        check_attribute_count(&tag, true).unwrap();
+        assert_eq!(
+            attr_local_chapter(&tag, b"alt").unwrap().as_deref(),
+            Some("Tom & Jerry <b>\u{00A0}x")
+        );
+        assert!(matches!(
+            check_attribute_count(&tag, false),
+            Err(EpubError::Damaged(_))
+        ));
+        assert!(matches!(
+            attr_local(&tag, b"alt"),
+            Err(EpubError::Damaged(_))
+        ));
+    }
 }
