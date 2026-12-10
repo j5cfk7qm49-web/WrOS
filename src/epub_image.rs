@@ -522,7 +522,9 @@ mod tests {
                 "-c",
                 "cat >/dev/null; printf '\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\004\\000\\000\\000\\021\\042\\063\\377'",
             ],
-            JOB_TIME,
+            // This step checks that the decoder lock is free again, not decode speed.
+            // A shell stand-in can miss the real 500 ms budget on a busy test runner.
+            Duration::from_secs(10),
             vec![1, 2, 3, 4],
             "image/png",
             (10, 10),
