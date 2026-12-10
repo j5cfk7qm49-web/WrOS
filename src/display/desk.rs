@@ -152,99 +152,8 @@ impl Desk {
         let Some(primary) = wayland(terminal).filter(|_| self.socket.is_some()) else {
             return;
         };
-        // A project switch constructs a fresh App. Its Wayland connection is
-        // still the one owned by this desk.
-        app.pair.available = true;
-        if app.pair.use_project(&app.project.root) {
-            let was_paired = self.close();
-            self.small = false;
-            let saved = app.pair.saved.clone();
-            if let Some(pair) = saved.as_ref() {
-                for view in pair.views {
-                    if let Err(error) = app.prepare_paired_view(view) {
-                        app.pair.failed();
-                        app.msg = format!("{} {error}", pair::UNAVAILABLE);
-                        break;
-                    }
-                }
-                if let Some(hash) = &pair.book {
-                    app.restore_paired_epub(hash);
-                }
-            }
-            if was_paired && app.pair.mode == Mode::Solo {
-                app.pair.pending = true;
-            }
-        }
-
-        if let Some(flight) = &self.flight {
-            let result = match flight.result.try_recv() {
-                Ok(value) => value,
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Err(io::Error::other("sway worker stopped")),
-            };
-            let Some(flight) = self.flight.take() else {
-                return;
-            };
-            if flight.project == app.project.root
-                && (flight.pair.is_none() || self.companion.is_some())
-            {
-                match result {
-                    Err(_) => {
-                        self.fail(app);
-                        return;
-                    }
-                    Ok(None) if flight.pair.is_some() => {
-                        self.close();
-                        let _ = self.submit(app, None, false);
-                        self.small = true;
-                        app.pair.mode = Mode::Solo;
-                        app.pair.pending = false;
-                        app.msg =
-                            "There is only room for one view. Switch views to keep working.".into();
-                        return;
-                    }
-                    Ok(tiles) => {
-                        self.tiles = tiles;
-                        self.full = if flight.mode == Mode::Focus {
-                            tiles.map(|tiles| tiles.focus)
-                        } else {
-                            None
-                        };
-                        let matching =
-                            app.pair.mode == flight.mode && app.pair.saved == flight.pair;
-                        if let Some(pair) = &flight.pair {
-                            if matching {
-                                app.activate_paired_view(pair.focus);
-                            }
-                            if !pair.views.contains(&DeskView::Read)
-                                || self.full.is_some() && pair.focus != DeskView::Read
-                            {
-                                app.retire_paired_reader_pictures();
-                            }
-                            self.confirmed = Some(pair.clone());
-                            if flight.preview
-                                && let Some(drag) = &mut self.drag
-                            {
-                                drag.verified = pair.ratio;
-                            }
-                        }
-                        let solo =
-                            flight.pair.is_none() && app.pair.mode == Mode::Solo && !self.small;
-                        if !flight.preview
-                            && (matching || solo)
-                            && let Err(error) = app.pair.confirmation()
-                        {
-                            app.msg = format!("Could not remember this arrangement · {error}");
-                        }
-                    }
-                }
-            }
-        }
-
-        if self.small
-            && let Some(pair) = &app.pair.saved
-            && pair.views.contains(&app.desk_view)
-            && primary
+        let Some(pair) = self.tick_state(app, |pair| {
+            primary
                 .presenter
                 .borrow()
                 .window(primary.id)
@@ -254,36 +163,7 @@ impl Desk {
                         slot.pixels_size.height / slot.scale,
                     )
                 })
-        {
-            self.small = false;
-            app.pair.mode = Mode::Pair;
-            app.pair.pending = true;
-        }
-        if self.small && app.pair.mode != Mode::Solo {
-            // Requests still switch the visible view while the output is small.
-            // Wait for space before mapping the companion again.
-            app.pair.mode = Mode::Solo;
-            app.pair.pending = false;
-            return;
-        }
-        if app.pair.mode == Mode::Solo {
-            if app.desk_view != DeskView::Read {
-                app.retire_paired_reader_pictures();
-            }
-            if self.close() || app.pair.pending {
-                let _ = self.submit(app, None, false);
-            }
-            return;
-        }
-        if let Some(hash) = app.paired_epub_hash()
-            && let Some(pair) = &mut app.pair.saved
-            && pair.views.contains(&DeskView::Read)
-            && pair.book.as_deref() != Some(hash.as_str())
-        {
-            pair.book = Some(hash);
-            app.pair.pending = true;
-        }
-        let Some(pair) = app.pair.saved.clone() else {
+        }) else {
             return;
         };
         if self.companion.is_none() && self.open(primary).is_err() {
@@ -332,6 +212,134 @@ impl Desk {
                 self.fail(app);
             }
         }
+    }
+
+    fn tick_state(
+        &mut self,
+        app: &mut App,
+        primary_fits: impl FnOnce(&Pair) -> bool,
+    ) -> Option<Pair> {
+        // A project switch constructs a fresh App. Its Wayland connection is
+        // still the one owned by this desk.
+        app.pair.available = true;
+        if app.pair.use_project(&app.project.root) {
+            let was_paired = self.close();
+            self.small = false;
+            let saved = app.pair.saved.clone();
+            if let Some(pair) = saved.as_ref() {
+                for view in pair.views {
+                    if let Err(error) = app.prepare_paired_view(view) {
+                        app.pair.failed();
+                        app.msg = format!("{} {error}", pair::UNAVAILABLE);
+                        break;
+                    }
+                }
+                if let Some(hash) = &pair.book {
+                    app.restore_paired_epub(hash);
+                }
+            }
+            if was_paired && app.pair.mode == Mode::Solo {
+                app.pair.pending = true;
+            }
+        }
+
+        if let Some(flight) = &self.flight {
+            let result = match flight.result.try_recv() {
+                Ok(value) => value,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Err(io::Error::other("sway worker stopped")),
+            };
+            let flight = self.flight.take()?;
+            if flight.project == app.project.root
+                && (flight.pair.is_none() || self.companion.is_some())
+            {
+                match result {
+                    Err(_) => {
+                        self.fail(app);
+                        return None;
+                    }
+                    Ok(None) if flight.pair.is_some() => {
+                        self.close();
+                        let _ = self.submit(app, None, false);
+                        self.small = true;
+                        app.pair.mode = Mode::Solo;
+                        app.pair.pending = false;
+                        app.msg =
+                            "There is only room for one view. Switch views to keep working.".into();
+                        return None;
+                    }
+                    Ok(tiles) => {
+                        self.tiles = tiles;
+                        self.full = if flight.mode == Mode::Focus {
+                            tiles.map(|tiles| tiles.focus)
+                        } else {
+                            None
+                        };
+                        let matching =
+                            app.pair.mode == flight.mode && app.pair.saved == flight.pair;
+                        if let Some(pair) = &flight.pair {
+                            if matching {
+                                app.activate_paired_view(pair.focus);
+                            }
+                            if !pair.views.contains(&DeskView::Read)
+                                || self.full.is_some() && pair.focus != DeskView::Read
+                            {
+                                app.retire_paired_reader_pictures();
+                            }
+                            self.confirmed = Some(pair.clone());
+                            if flight.preview
+                                && let Some(drag) = &mut self.drag
+                            {
+                                drag.verified = pair.ratio;
+                            }
+                        }
+                        let solo =
+                            flight.pair.is_none() && app.pair.mode == Mode::Solo && !self.small;
+                        if !flight.preview
+                            && (matching || solo)
+                            && let Err(error) = app.pair.confirmation()
+                        {
+                            app.msg = format!("Could not remember this arrangement · {error}");
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.small
+            && let Some(pair) = &app.pair.saved
+            && pair.views.contains(&app.desk_view)
+            && primary_fits(pair)
+        {
+            self.small = false;
+            app.pair.mode = Mode::Pair;
+            app.pair.pending = true;
+        }
+        if self.small && app.pair.mode != Mode::Solo {
+            // Requests still switch the visible view while the output is small.
+            // Wait for space before mapping the companion again.
+            app.pair.mode = Mode::Solo;
+            app.pair.pending = false;
+            return None;
+        }
+        if app.pair.mode == Mode::Solo {
+            if app.desk_view != DeskView::Read {
+                app.retire_paired_reader_pictures();
+            }
+            if self.close() || app.pair.pending {
+                let _ = self.submit(app, None, false);
+            }
+            return None;
+        }
+        if let Some(hash) = app.paired_epub_hash()
+            && let Some(pair) = &mut app.pair.saved
+            && pair.views.contains(&DeskView::Read)
+            && pair.book.as_deref() != Some(hash.as_str())
+        {
+            pair.book = Some(hash);
+            app.pair.pending = true;
+        }
+        app.pair.saved.clone()
     }
 
     pub fn draw(&mut self, primary: &mut Terminal, app: &mut App) -> Option<io::Result<()>> {
@@ -614,8 +622,11 @@ mod tests {
     use super::*;
     use crate::app::Setup;
     use crate::display::sway::tests::{FakeTree, run_arrange};
-    use grimoire_core::project::Project;
     use wros_wayland::{CellPos, WindowId, surface::SurfaceTable};
+    use grimoire_core::project::{self, Project};
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
 
     fn paired_app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
@@ -703,5 +714,143 @@ mod tests {
         assert_eq!(app.pair.saved.as_ref().unwrap().focus, DeskView::Read);
         assert_eq!(app.desk_view, DeskView::Read);
         assert!(!app.pair.pending);
+    }
+
+    const MAGIC: &[u8; 6] = b"i3-ipc";
+    const RUN_COMMAND: u32 = 0;
+    const GET_TREE: u32 = 4;
+
+    fn read_ipc(stream: &mut impl Read) -> io::Result<(u32, String)> {
+        let mut header = [0u8; 14];
+        stream.read_exact(&mut header)?;
+        assert_eq!(&header[..6], MAGIC);
+        let len = u32::from_le_bytes(header[6..10].try_into().unwrap()) as usize;
+        let kind = u32::from_le_bytes(header[10..14].try_into().unwrap());
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body)?;
+        Ok((kind, String::from_utf8(body).unwrap()))
+    }
+
+    fn write_ipc(stream: &mut impl Write, kind: u32, payload: &str) -> io::Result<()> {
+        let mut header = [0u8; 14];
+        header[..6].copy_from_slice(MAGIC);
+        header[6..10].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        header[10..14].copy_from_slice(&kind.to_le_bytes());
+        stream.write_all(&header)?;
+        stream.write_all(payload.as_bytes())
+    }
+
+    fn spawn_solo_sway(
+        socket: &std::path::Path,
+        commands: Arc<Mutex<Vec<String>>>,
+    ) -> std::thread::JoinHandle<()> {
+        let listener = UnixListener::bind(socket).unwrap();
+        let pid = std::process::id();
+        let tree = format!(
+            r#"{{"id":1,"layout":"splith","rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[{{"id":10,"pid":{pid},"app_id":"wros.grimoire","focused":true,"fullscreen_mode":0,"rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[]}}]}}"#
+        );
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while let Ok((kind, payload)) = read_ipc(&mut stream) {
+                match kind {
+                    GET_TREE => write_ipc(&mut stream, GET_TREE, &tree).unwrap(),
+                    RUN_COMMAND => {
+                        commands.lock().unwrap().push(payload);
+                        write_ipc(&mut stream, RUN_COMMAND, r#"[{"success":true}]"#).unwrap();
+                    }
+                    other => panic!("unexpected sway IPC message type {other}"),
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn switching_from_paired_project_to_solo_project_never_reopens_pair() {
+        let base = tempfile::tempdir().unwrap();
+        let sock = base.path().join("sway.sock");
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = spawn_solo_sway(&sock, commands.clone());
+
+        let old_project = base.path().join("Grimoire");
+        let tidal_root = base.path().join("Tidal Field Notes");
+        std::fs::create_dir(&tidal_root).unwrap();
+        project::scaffold(&tidal_root).unwrap();
+
+        let mut app = App::with(
+            Project::load(&tidal_root).unwrap(),
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+
+        let previous_pair = Pair {
+            views: [DeskView::Write, DeskView::Read],
+            focus: DeskView::Write,
+            orientation: Orientation::Vertical,
+            ratio: 600,
+            book: Some("deadbeef".into()),
+        };
+        let (stale_tx, stale_rx) = mpsc::sync_channel(1);
+        stale_tx.send(Ok(None)).unwrap();
+
+        // Simulate a desk that was paired on the previous project with an
+        // in-flight pair arrangement still completing as the new project loads.
+        let mut desk = Desk {
+            socket: Some(sock),
+            companion: None,
+            opening: None,
+            flight: Some(Flight {
+                pair: Some(previous_pair),
+                mode: Mode::Pair,
+                preview: false,
+                project: old_project,
+                result: stale_rx,
+            }),
+            confirmed: None,
+            tiles: None,
+            full: None,
+            small: false,
+            drag: None,
+        };
+
+        // First tick switches the desk to Tidal Field Notes, drops the stale
+        // flight from the previous project, and stays solo without opening a pair.
+        assert!(desk.tick_state(&mut app, |_| true).is_none());
+        assert_eq!(app.pair.mode, Mode::Solo);
+        assert!(app.pair.saved.is_none());
+        assert!(desk.confirmed.is_none());
+        assert!(desk.flight.is_none());
+
+        // Emulate `was_paired && app.pair.mode == Mode::Solo` requesting a
+        // fullscreen solo arrangement on sway, then tick until it completes.
+        app.pair.pending = true;
+        assert!(desk.tick_state(&mut app, |_| true).is_none());
+        assert!(desk.flight.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while desk.flight.is_some() {
+            assert!(Instant::now() < deadline, "solo sway flight timed out");
+            assert!(desk.tick_state(&mut app, |_| true).is_none());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Subsequent ticks must stay solo and never request a companion or pair.
+        for _ in 0..5 {
+            assert!(desk.tick_state(&mut app, |_| true).is_none());
+            assert_eq!(app.pair.mode, Mode::Solo);
+            assert!(app.pair.saved.is_none());
+            assert!(!app.pair.pending);
+            assert!(desk.companion.is_none());
+            assert!(desk.confirmed.is_none());
+            assert!(desk.flight.is_none());
+        }
+
+        server.join().unwrap();
+        let sent = commands.lock().unwrap();
+        assert_eq!(*sent, vec!["[con_id=10] fullscreen enable"]);
     }
 }
