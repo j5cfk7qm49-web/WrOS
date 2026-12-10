@@ -1,5 +1,6 @@
 //! Source-level fail-closed guard ensuring every `set_data_dir` occurrence in
-//! the workspace has been reviewed for test isolation.
+//! the workspace has been reviewed for test isolation, and that each reviewed
+//! call stays bound to the fingerprint of its enclosing function.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,10 @@ struct ReviewedSite {
     path: &'static str,
     line: &'static str,
     count: usize,
+    /// 64-bit FNV-1a fingerprint of the enclosing function for code lines
+    /// (lines whose trimmed text does not start with `//`). `None` for
+    /// comment-only entries.
+    fn_hash: Option<u64>,
 }
 
 /// Every whole-word `set_data_dir` line in the workspace (including comments
@@ -19,6 +24,7 @@ const REVIEWED: &[ReviewedSite] = &[
         path: "crates/grimoire-core/src/paths.rs",
         line: "/// [`set_data_dir`], and so do tests.",
         count: 1,
+        fn_hash: None,
     },
     // `sessions::tests::temp_dir`: compiled only under `#[cfg(test)]` in
     // `grimoire-core`, always sets the same per-PID temp folder
@@ -27,12 +33,14 @@ const REVIEWED: &[ReviewedSite] = &[
         path: "crates/grimoire-core/src/sessions.rs",
         line: "crate::paths::set_data_dir(",
         count: 1,
+        fn_hash: Some(0xb4c7_3378_3975_2dc5),
     },
     // `pair::tests::with_isolated_data_dir`: explanatory comment inside the child-process helper.
     ReviewedSite {
         path: "src/app/pair.rs",
         line: "// paths::set_data_dir is process-wide. Give each persistence test its",
         count: 1,
+        fn_hash: None,
     },
     // `pair::tests::with_isolated_data_dir`: runs only inside the `GRIMOIRE_PAIR_TEST_DIR`
     // child process with its own temporary data folder.
@@ -40,12 +48,14 @@ const REVIEWED: &[ReviewedSite] = &[
         path: "src/app/pair.rs",
         line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
         count: 1,
+        fn_hash: Some(0x9578_f5f7_a773_3e75),
     },
     // `timeline::tests::with_book`: explanatory comment inside the child-process helper.
     ReviewedSite {
         path: "src/app/timeline.rs",
         line: "// paths::set_data_dir is process-wide. Give each worker test its own",
         count: 1,
+        fn_hash: None,
     },
     // `timeline::tests::with_book`: runs only inside the `GRIMOIRE_TIMELINE_TEST_DIR`
     // child process with its own temporary data folder.
@@ -53,6 +63,7 @@ const REVIEWED: &[ReviewedSite] = &[
         path: "src/app/timeline.rs",
         line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
         count: 1,
+        fn_hash: Some(0xd4e8_030f_00bb_75a6),
     },
     // `ui_tests::a_synced_book_with_history_inside_offers_to_move_it_out`:
     // explanatory comment inside the child-process test.
@@ -60,6 +71,7 @@ const REVIEWED: &[ReviewedSite] = &[
         path: "src/ui_tests.rs",
         line: "// paths::set_data_dir is process-wide. Run this test in its own child",
         count: 1,
+        fn_hash: None,
     },
     // `ui_tests::a_synced_book_with_history_inside_offers_to_move_it_out`:
     // runs only inside the `GRIMOIRE_UI_SYNCED_TEST_DIR` child process with
@@ -68,6 +80,7 @@ const REVIEWED: &[ReviewedSite] = &[
         path: "src/ui_tests.rs",
         line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
         count: 1,
+        fn_hash: Some(0x03af_606d_b05c_ff4a),
     },
 ];
 
@@ -114,12 +127,75 @@ fn contains_whole_word(line: &str, word: &str) -> bool {
     false
 }
 
+fn is_fn_header(trimmed: &str) -> bool {
+    trimmed.starts_with("fn ")
+        || trimmed.starts_with("pub fn ")
+        || trimmed.starts_with("pub(crate) fn ")
+}
+
+fn fnv1a_64_lines(lines: &[&str]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+
+    let mut hash = OFFSET_BASIS;
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            hash ^= u64::from(b'\n');
+            hash = hash.wrapping_mul(PRIME);
+        }
+        for &b in line.trim_end_matches(' ').as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    hash
+}
+
+/// Locates the enclosing function around `idx` without parsing Rust:
+/// - start: nearest line above (or at) `idx` whose trimmed text starts with
+///   `fn `, `pub fn `, or `pub(crate) fn `;
+/// - end: first line after `start` that is exactly `start`'s indentation
+///   followed by `}` (ignoring trailing spaces);
+/// - requires `start <= idx <= end`.
+///
+/// Returns `(start_line_trimmed, fnv1a_64_hash)` on success.
+fn enclosing_fn_fingerprint<'a>(
+    lines: &[&'a str],
+    idx: usize,
+) -> Result<(&'a str, u64), &'static str> {
+    let start = (0..=idx)
+        .rev()
+        .find(|&i| is_fn_header(lines[i].trim()))
+        .ok_or("no enclosing `fn` header found above this line")?;
+
+    let start_line = lines[start];
+    let indent_len = start_line.len() - start_line.trim_start().len();
+    let indent = &start_line[..indent_len];
+
+    let end = (start + 1..lines.len())
+        .find(|&j| {
+            let trimmed_end = lines[j].trim_end_matches(' ');
+            trimmed_end.len() == indent.len() + 1
+                && trimmed_end.starts_with(indent)
+                && trimmed_end.ends_with('}')
+        })
+        .ok_or("no matching closing `}` at the function's indentation")?;
+
+    if idx > end {
+        return Err("occurrence lies outside the nearest enclosing function body");
+    }
+
+    let hash = fnv1a_64_lines(&lines[start..=end]);
+    Ok((start_line.trim(), hash))
+}
+
 fn check_sources(files: &[(&str, &str)], reviewed: &[ReviewedSite]) -> Vec<String> {
     let mut matched_counts = vec![0usize; reviewed.len()];
     let mut errors = Vec::new();
 
     for &(rel, source) in files {
-        for (idx, raw_line) in source.lines().enumerate() {
+        let lines: Vec<&str> = source.lines().collect();
+        for (idx, &raw_line) in lines.iter().enumerate() {
             if !contains_whole_word(raw_line, "set_data_dir") {
                 continue;
             }
@@ -128,25 +204,54 @@ fn check_sources(files: &[(&str, &str)], reviewed: &[ReviewedSite]) -> Vec<Strin
                 continue;
             }
             let line_no = idx + 1;
-            if let Some(pos) = reviewed
+            let Some(pos) = reviewed
                 .iter()
                 .position(|site| site.path == rel && site.line == trimmed)
-            {
-                matched_counts[pos] += 1;
-                if matched_counts[pos] > reviewed[pos].count {
-                    errors.push(format!(
-                        "{rel}:{line_no}: unexpected extra occurrence of reviewed line \
-                         (expected {}, saw {}): `{trimmed}` — review the new call and \
-                         update REVIEWED in tests/test_isolation.rs",
-                        reviewed[pos].count, matched_counts[pos]
-                    ));
-                }
-            } else {
+            else {
                 errors.push(format!(
                     "{rel}:{line_no}: unreviewed `set_data_dir` occurrence: `{trimmed}` — \
                      review the new call for test isolation and add it to REVIEWED in \
                      tests/test_isolation.rs"
                 ));
+                continue;
+            };
+
+            let site = &reviewed[pos];
+            matched_counts[pos] += 1;
+            if matched_counts[pos] > site.count {
+                errors.push(format!(
+                    "{rel}:{line_no}: unexpected extra occurrence of reviewed line \
+                     (expected {}, saw {}): `{trimmed}` — review the new call and \
+                     update REVIEWED in tests/test_isolation.rs",
+                    site.count, matched_counts[pos]
+                ));
+            }
+
+            if !trimmed.starts_with("//") {
+                let Some(expected) = site.fn_hash else {
+                    errors.push(format!(
+                        "{rel}:{line_no}: reviewed code line `{trimmed}` is missing `fn_hash` \
+                         in REVIEWED"
+                    ));
+                    continue;
+                };
+                match enclosing_fn_fingerprint(&lines, idx) {
+                    Ok((fn_header, actual)) if actual != expected => {
+                        errors.push(format!(
+                            "{rel}:{line_no}: `{fn_header}` has fingerprint 0x{actual:016x} \
+                             (expected 0x{expected:016x}): the code around this reviewed call \
+                             changed; review its isolation again, then update the fingerprint \
+                             in REVIEWED"
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(reason) => {
+                        errors.push(format!(
+                            "{rel}:{line_no}: could not fingerprint enclosing function for \
+                             `{trimmed}`: {reason}"
+                        ));
+                    }
+                }
             }
         }
     }
@@ -207,22 +312,87 @@ fn set_data_dir_occurrences_are_all_reviewed() {
 
 #[test]
 fn reviewed_list_accepts_listed_call_and_skips_definition() {
+    let src = "\
+#[test]
+fn isolated() {
+    if let Some(base) = std::env::var_os(\"TEST_DIR\") {
+        grimoire_core::paths::set_data_dir(base.join(\"data\"));
+    } else {
+        spawn_child();
+    }
+}
+";
+    let lines: Vec<&str> = src.lines().collect();
+    let (_, hash) = enclosing_fn_fingerprint(&lines, 3).unwrap();
     let files = [
         (
             DEFINITION_PATH,
             "pub fn set_data_dir(dir: PathBuf) {\n    let _ = dir;\n}\n",
         ),
-        (
-            "src/example.rs",
-            "#[test]\nfn isolated() {\n    grimoire_core::paths::set_data_dir(base.join(\"data\"));\n}\n",
-        ),
+        ("src/example.rs", src),
     ];
     let reviewed = [ReviewedSite {
         path: "src/example.rs",
         line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
         count: 1,
+        fn_hash: Some(hash),
     }];
     assert!(check_sources(&files, &reviewed).is_empty());
+}
+
+#[test]
+fn reviewed_list_rejects_changed_enclosing_function() {
+    let original = "\
+fn with_isolated_data_dir() {
+    if let Some(base) = std::env::var_os(\"TEST_DIR\") {
+        grimoire_core::paths::set_data_dir(base.join(\"data\"));
+    } else {
+        spawn_child();
+    }
+}
+";
+    let orig_lines: Vec<&str> = original.lines().collect();
+    let (_, orig_hash) = enclosing_fn_fingerprint(&orig_lines, 2).unwrap();
+
+    // Remove the child-process spawn while leaving the setter line untouched.
+    let weakened = "\
+fn with_isolated_data_dir() {
+    let base = tempfile::tempdir().unwrap();
+    grimoire_core::paths::set_data_dir(base.join(\"data\"));
+}
+";
+    let reviewed = [ReviewedSite {
+        path: "src/example.rs",
+        line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
+        count: 1,
+        fn_hash: Some(orig_hash),
+    }];
+
+    let errors = check_sources(&[("src/example.rs", weakened)], &reviewed);
+    assert_eq!(errors.len(), 1, "expected 1 error, got {errors:?}");
+    assert!(errors[0].contains("src/example.rs:3:"));
+    assert!(errors[0].contains("fn with_isolated_data_dir() {"));
+    assert!(errors[0].contains(
+        "the code around this reviewed call changed; review its isolation again, then update the fingerprint in REVIEWED"
+    ));
+}
+
+#[test]
+fn reviewed_list_fails_closed_when_function_end_is_missing() {
+    let unclosed = "\
+fn unclosed_helper() {
+    grimoire_core::paths::set_data_dir(base.join(\"data\"));
+";
+    let reviewed = [ReviewedSite {
+        path: "src/unclosed.rs",
+        line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
+        count: 1,
+        fn_hash: Some(0x1234_5678_9abc_def0),
+    }];
+    let errors = check_sources(&[("src/unclosed.rs", unclosed)], &reviewed);
+    assert_eq!(errors.len(), 1, "expected 1 error, got {errors:?}");
+    assert!(errors[0].contains("src/unclosed.rs:2:"));
+    assert!(errors[0].contains("could not fingerprint enclosing function"));
 }
 
 #[test]
@@ -252,16 +422,26 @@ fn reviewed_list_rejects_comment_mention_unless_listed() {
         path: "src/note.rs",
         line: "// Remember: set_data_dir is process-wide.",
         count: 1,
+        fn_hash: None,
     }];
     assert!(check_sources(&[("src/note.rs", src)], &reviewed).is_empty());
 }
 
 #[test]
 fn reviewed_list_reports_stale_and_extra_entries() {
+    let dup_src = "\
+fn dup() {
+    grimoire_core::paths::set_data_dir(base.join(\"data\"));
+    grimoire_core::paths::set_data_dir(base.join(\"data\"));
+}
+";
+    let dup_lines: Vec<&str> = dup_src.lines().collect();
+    let (_, dup_hash) = enclosing_fn_fingerprint(&dup_lines, 1).unwrap();
     let reviewed = [ReviewedSite {
         path: "src/example.rs",
         line: "grimoire_core::paths::set_data_dir(base.join(\"data\"));",
         count: 1,
+        fn_hash: Some(dup_hash),
     }];
 
     // Missing occurrence -> stale entry reported.
@@ -271,12 +451,8 @@ fn reviewed_list_reports_stale_and_extra_entries() {
     assert!(stale[0].contains("src/example.rs"));
 
     // Duplicate occurrence beyond reviewed count -> extra occurrence reported with line number.
-    let dup_src = "\
-grimoire_core::paths::set_data_dir(base.join(\"data\"));
-grimoire_core::paths::set_data_dir(base.join(\"data\"));
-";
     let extra = check_sources(&[("src/example.rs", dup_src)], &reviewed);
     assert_eq!(extra.len(), 1, "expected 1 extra error, got {extra:?}");
-    assert!(extra[0].contains("src/example.rs:2:"));
+    assert!(extra[0].contains("src/example.rs:3:"));
     assert!(extra[0].contains("unexpected extra occurrence"));
 }
