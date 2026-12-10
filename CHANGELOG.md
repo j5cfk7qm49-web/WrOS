@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0~rc36 · In development
+## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
 - Open and read long EPUB sections on the HP Stream. End goes to the last
   screen of the current section even if the pane resizes during the jump.
@@ -111,8 +111,19 @@
   next key.
 - With Night light on, plug in HDMI while locked, then close and open the lid.
   Check both displays and wake from guarded sleep.
+- Add an EPUB from the laptop or a USB stick, and one from the WrOS folder
+  in Google Drive. Check that Commonplace files each under `Books` by author
+  and title. Open one in read, jump from Contents, search it, and save a
+  bookmark.
+- If you have an older EPUB that wouldn't open before, try it again.
+- Select a passage and press `q`. Check the preview, insert the quote, and
+  check that the quote and citation land in Write and Undo removes them.
+- On the graphical desk, pair Write with read. Switch with Super+1 and
+  Super+2, drag the divider, and press Ctrl-D to expand a view and bring the
+  pair back.
 - Record lock and unlock timings and memory against the HP Stream budgets.
-  Try **Go back** to rc35 and check manual lock, idle lock and guarded sleep.
+  Try **Go back** to rc35 and check manual lock, idle lock and guarded sleep,
+  and that your EPUB attachments still list.
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
 
