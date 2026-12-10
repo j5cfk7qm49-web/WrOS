@@ -97,6 +97,8 @@ pkgs.testers.runNixOSTest {
             if re.search(pattern, text, re.I):
                 return
             time.sleep(0.3)
+        reader.screenshot("epub-ocr-fail")
+        print(f"sway tree at OCR failure: {sway('-t get_tree')}")
         raise AssertionError(f"screen did not show {pattern!r}:\n{text}")
 
     def sway(arguments):
