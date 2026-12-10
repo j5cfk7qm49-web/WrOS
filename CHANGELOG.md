@@ -141,7 +141,7 @@
 - Restart the laptop and watch the sign-in screen: it should show its normal
   colours from the first moment, and again after you sign out. If it is still
   blue at first, send `journalctl -b -u wros-display` and
-  `journalctl -b | grep wros-reset-gamma`.
+  `journalctl -b -t wros-reset-gamma`.
 
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial

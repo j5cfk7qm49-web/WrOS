@@ -286,6 +286,23 @@ class WaylandDisplayTests(unittest.TestCase):
         self.display.automatic(enabled=True, webcam=True)
         self.assertEqual((folder / 'eDP-1-proxy.yaml').read_text(), learned)
 
+    def test_a_failed_first_write_leaves_no_partial_data_and_the_camera_still_starts(self):
+        folder = self.root / 'data'
+        real_link = os.link
+        def fail(*args):
+            raise OSError(28, 'No space left on device')
+        os.link = fail
+        try:
+            self.display.tick(outputs=(('eDP-1', True),))
+            self.display.automatic(enabled=True, webcam=True)
+        finally:
+            os.link = real_link
+        self.assertEqual(list(folder.iterdir()), [])  # nothing counts as learned data
+        self.assertIn('wluma', self.active)  # the camera still runs
+        self.display.automatic(enabled=False, webcam=False)
+        self.display.automatic(enabled=True, webcam=True)
+        self.assertTrue((folder / 'eDP-1-proxy.yaml').exists())  # the next camera start tries again
+
     def test_small_rgb_sample_reads_only_pixel_luminance(self):
         self.assertEqual(self.night.frame_luma(b'P6\n1 1\n255\n\xff\xff\xff'), 1.0)
         self.assertEqual(self.night.frame_luma(b'P6\n1 1\n255\n\0\0\0'), 0.0)

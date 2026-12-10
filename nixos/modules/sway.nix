@@ -16,7 +16,7 @@ let
   swayGreeterConf = ''
     include /etc/wros/sway-base.conf
     for_window [app_id="wros.greeter"] fullscreen enable
-    exec "${wrosPkgs.grimoire}/bin/grimoire --wros-reset-gamma || true; ${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
+    exec "${pkgs.systemd}/bin/systemd-cat -t wros-reset-gamma ${wrosPkgs.grimoire}/bin/grimoire --wros-reset-gamma || true; ${wrosPkgs.wros-greeter}/bin/wros-greeter; ${pkgs.sway}/bin/swaymsg exit"
   '';
   swayInstallerConf = ''
     include /etc/wros/sway-base.conf

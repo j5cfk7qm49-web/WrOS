@@ -54,6 +54,12 @@ pkgs.testers.runNixOSTest {
         wayland.wait_for_unit("greetd.service", timeout=180)
         wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
         kms_gamma("at sign-in")
+        # The greeter resets the colours before it draws, and says so in the journal.
+        wayland.wait_until_succeeds(
+            "journalctl -b -t wros-reset-gamma -o cat | grep -E 'standard colours sent to [1-9]'",
+            timeout=30)
+        # The console's Warm screen table is not applied at boot under sway.
+        wayland.succeed("! systemctl is-active --quiet wros-display.service")
         enable_night_light_trace(wayland, fake_backlight=True, constant_warmth=2200)
         time.sleep(2)
 

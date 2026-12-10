@@ -219,11 +219,20 @@ def seed_wluma(folder, output, maximum, offset):
     if path.exists():
         return
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Written in full beside it, then linked into place: a failed write leaves nothing that
+    # would count as existing data, and the link never replaces a file wluma made meanwhile.
+    temporary = folder / f'.{path.name}.{os.getpid()}.tmp'
     try:
-        with path.open('x', encoding='utf-8') as data:
+        with temporary.open('w', encoding='utf-8') as data:
             data.write(wluma_start_data(output, maximum, offset))
-    except FileExistsError:
-        pass
+            data.flush()
+            os.fsync(data.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            pass
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def webcam_index():
@@ -435,7 +444,13 @@ class Display:
                     self.process('wluma', None)
                     current.publish()
                     if self.wluma_data is not None:
-                        seed_wluma(self.wluma_data, output, current.maximum, current.offset)
+                        try:
+                            seed_wluma(self.wluma_data, output, current.maximum, current.offset)
+                        except OSError as error:
+                            # wluma still runs and learns from adjustments; the next camera
+                            # start tries the starting levels again.
+                            print(f'wros-night-light: could not give wluma its starting levels: {error}',
+                                  file=sys.stderr)
                     self.process('wluma', config)
                 if 'wluma' not in self.failed:
                     if not manual:
