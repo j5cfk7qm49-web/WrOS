@@ -1,6 +1,6 @@
 # WrOS, Neon round 72: read HTML named entities in EPUB chapters
 
-New branch `neon/epub-entities` from `rc36/epub` (fetch it first; tip includes #218 and #230).
+New branch `neon/epub-entities` from `development` (fetch it first; its tip, d93849d4, includes the merged EPUB reader, #214).
 
 ## The problem
 
@@ -60,6 +60,6 @@ with `-D warnings`.
 
 ## Return
 
-`git format-patch` from the `rc36/epub` commit you branched from, and `WrOS-Neon-result-r72.zip`
+`git format-patch` from the `development` commit you branched from, and `WrOS-Neon-result-r72.zip`
 with the patch, `NEON_REPORT.md` (table source and count, the chapter-only path, the tests) and the
 check logs. Offer it as a download here and paste `NEON_REPORT.md` in the chat.
