@@ -465,14 +465,24 @@ mod tests {
 
     #[test]
     fn timed_out_and_cancelled_jobs_are_killed_and_next_job_still_works() {
-        let Some(sh) = find_bin("sh") else {
+        let (Some(sh), Some(sleep), Some(cat)) =
+            (find_bin("sh"), find_bin("sleep"), find_bin("cat"))
+        else {
             return;
         };
+        // The worker runs with an empty environment, so the shell has no PATH.
+        // In a build sandbox its fallback path has no `sleep` or `cat`: the
+        // shell would exit at once and the request write could hit a closed pipe.
+        let sleep_five = format!("{} 5", sleep.display());
+        let reply = format!(
+            "{} >/dev/null; printf '\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\004\\000\\000\\000\\021\\042\\063\\377'",
+            cat.display()
+        );
         // 1. Timed-out child (sleeps 5s) must be killed and reaped promptly.
         let started = Instant::now();
         let timed_out = decode_with_worker(
             &sh,
-            &["-c", "sleep 5"],
+            &["-c", &sleep_five],
             Duration::from_millis(60),
             vec![1, 2, 3, 4],
             "image/png",
@@ -492,7 +502,7 @@ mod tests {
         let started = Instant::now();
         let cancelled = decode_with_worker(
             &sh,
-            &["-c", "sleep 5"],
+            &["-c", &sleep_five],
             Duration::from_secs(5),
             vec![1, 2, 3, 4],
             "image/png",
@@ -518,13 +528,8 @@ mod tests {
         let mut probed = None;
         let next = decode_with_worker(
             &sh,
-            &[
-                "-c",
-                "cat >/dev/null; printf '\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\004\\000\\000\\000\\021\\042\\063\\377'",
-            ],
-            // This step checks that the decoder lock is free again, not decode speed.
-            // A shell stand-in can miss the real 500 ms budget on a busy test runner.
-            Duration::from_secs(10),
+            &["-c", &reply],
+            JOB_TIME,
             vec![1, 2, 3, 4],
             "image/png",
             (10, 10),
