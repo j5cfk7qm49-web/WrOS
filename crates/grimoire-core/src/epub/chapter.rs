@@ -14,7 +14,9 @@ use super::archive::resolve_relative_href;
 use super::limits::{
     EpubError, LimitKind, MAX_LINKS_AND_IDS, MAX_NORMALIZED_ITEM_BYTES, MAX_TABLE_CELLS,
 };
-use super::xml::{BoundedXml, attr_local, local_name, resolve_general_ref, unescape_text};
+use super::xml::{
+    BoundedXml, attr_local_chapter, local_name, resolve_chapter_general_ref, unescape_chapter_text,
+};
 
 /// Schema version stamped on every [`ChapterStream`] so anchors survive upgrades.
 pub const CHAPTER_STREAM_VERSION: u32 = 1;
@@ -356,7 +358,7 @@ fn parse_in_archive_measured(
     archive_contains: &dyn Fn(&str) -> bool,
     check: &dyn Fn() -> Result<(), EpubError>,
 ) -> Result<(ChapterStream, usize), EpubError> {
-    let mut parser = BoundedXml::new(xhtml);
+    let mut parser = BoundedXml::new_chapter(xhtml);
     let mut budget = Budget::new();
 
     // Structural path tracker: child_counts[d] = number of child elements seen at depth d.
@@ -484,7 +486,7 @@ fn parse_in_archive_measured(
                     continue;
                 }
 
-                let direction = match attr_local(&e, b"dir")?.as_deref() {
+                let direction = match attr_local_chapter(&e, b"dir")?.as_deref() {
                     Some("ltr") => Some(Direction::LeftToRight),
                     Some("rtl") => Some(Direction::RightToLeft),
                     Some("auto") => Some(Direction::Auto),
@@ -503,7 +505,7 @@ fn parse_in_archive_measured(
                     continue;
                 }
 
-                let elem_id = attr_local(&e, b"id")?.filter(|s| !s.trim().is_empty());
+                let elem_id = attr_local_chapter(&e, b"id")?.filter(|s| !s.trim().is_empty());
                 let anchor = NodeAnchor {
                     element_path: elem_path.clone(),
                     id: elem_id.clone(),
@@ -530,8 +532,8 @@ fn parse_in_archive_measured(
                 }
 
                 // Detect EPUB semantics or DPUB-ARIA note containers (including WrOS exported notes).
-                let epub_type = attr_local(&e, b"type")?.unwrap_or_default();
-                let role = attr_local(&e, b"role")?.unwrap_or_default();
+                let epub_type = attr_local_chapter(&e, b"type")?.unwrap_or_default();
+                let role = attr_local_chapter(&e, b"role")?.unwrap_or_default();
                 if active_note.is_none() && is_note_container(&epub_type, &role) {
                     flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                     flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
@@ -577,17 +579,17 @@ fn parse_in_archive_measured(
                         }
                         b"th" | b"td" => {
                             table.count_cell()?;
-                            let colspan = attr_local(&e, b"colspan")?
+                            let colspan = attr_local_chapter(&e, b"colspan")?
                                 .and_then(|v| v.trim().parse::<usize>().ok())
                                 .filter(|&n| n >= 1)
                                 .unwrap_or(1)
                                 .min(64);
-                            let rowspan = attr_local(&e, b"rowspan")?
+                            let rowspan = attr_local_chapter(&e, b"rowspan")?
                                 .and_then(|v| v.trim().parse::<usize>().ok())
                                 .filter(|&n| n >= 1)
                                 .unwrap_or(1)
                                 .min(64);
-                            let headers_attr = attr_local(&e, b"headers")?
+                            let headers_attr = attr_local_chapter(&e, b"headers")?
                                 .filter(|value| value.len() <= 4096)
                                 .map(|h| h.split_whitespace().take(64).map(str::to_owned).collect())
                                 .unwrap_or_default();
@@ -727,7 +729,7 @@ fn parse_in_archive_measured(
                     }
                     b"ol" => {
                         flush_active_block(&mut active_block, &mut active_note, &mut blocks);
-                        let start = attr_local(&e, b"start")?
+                        let start = attr_local_chapter(&e, b"start")?
                             .and_then(|v| v.trim().parse::<u64>().ok())
                             .unwrap_or(1);
                         list_stack.push(ListState {
@@ -747,7 +749,7 @@ fn parse_in_archive_measured(
                         let depth = list_stack.len().saturating_sub(1);
                         let (ordered, number) = if let Some(top) = list_stack.last_mut() {
                             if top.ordered {
-                                let explicit = attr_local(&e, b"value")?
+                                let explicit = attr_local_chapter(&e, b"value")?
                                     .and_then(|v| v.trim().parse::<u64>().ok());
                                 let num = explicit.unwrap_or(top.next_number);
                                 top.next_number = num.saturating_add(1);
@@ -771,7 +773,7 @@ fn parse_in_archive_measured(
                     b"strong" | b"b" => strong_depth += 1,
                     b"em" | b"i" | b"cite" => emphasis_depth += 1,
                     b"a" => {
-                        let href = attr_local(&e, b"href")?;
+                        let href = attr_local_chapter(&e, b"href")?;
                         let is_note_ref = is_noteref_anchor(&epub_type, &role);
                         let resolved =
                             resolve_internal_link(chapter_path, href.as_deref(), archive_contains);
@@ -803,7 +805,7 @@ fn parse_in_archive_measured(
                 if is_ignored_element(name) {
                     continue;
                 }
-                let elem_id = attr_local(&e, b"id")?.filter(|s| !s.trim().is_empty());
+                let elem_id = attr_local_chapter(&e, b"id")?.filter(|s| !s.trim().is_empty());
                 let anchor = NodeAnchor {
                     element_path: empty_path,
                     id: elem_id.clone(),
@@ -838,7 +840,7 @@ fn parse_in_archive_measured(
                 }
                 if name == b"img" || name == b"svg" {
                     let image = if name == b"svg" {
-                        (None, attr_local(&e, b"aria-label")?)
+                        (None, attr_local_chapter(&e, b"aria-label")?)
                     } else {
                         image_attributes(&e)?
                     };
@@ -892,9 +894,9 @@ fn parse_in_archive_measured(
                     Event::Text(t) => {
                         let raw = std::str::from_utf8(t.as_ref())
                             .map_err(|_| EpubError::Damaged("non-UTF-8 XHTML text".into()))?;
-                        unescape_text(raw)?.into_owned()
+                        unescape_chapter_text(raw)?.into_owned()
                     }
-                    Event::GeneralRef(r) => resolve_general_ref(&r)?,
+                    Event::GeneralRef(r) => resolve_chapter_general_ref(&r)?,
                     Event::CData(data) => std::str::from_utf8(data.as_ref())
                         .map_err(|_| EpubError::Damaged("non-UTF-8 XHTML CDATA".into()))?
                         .to_owned(),
@@ -1321,8 +1323,8 @@ fn image_attributes(
     e: &quick_xml::events::BytesStart<'_>,
 ) -> Result<(Option<String>, Option<String>), EpubError> {
     Ok((
-        attr_local(e, b"src")?.or(attr_local(e, b"href")?),
-        attr_local(e, b"alt")?,
+        attr_local_chapter(e, b"src")?.or(attr_local_chapter(e, b"href")?),
+        attr_local_chapter(e, b"alt")?,
     ))
 }
 
@@ -1334,7 +1336,7 @@ fn read_svg_wrapper(
     check: &dyn Fn() -> Result<(), EpubError>,
 ) -> Result<(Option<String>, Option<String>), EpubError> {
     let mut src = None;
-    let mut alt = attr_local(root, b"aria-label")?;
+    let mut alt = attr_local_chapter(root, b"aria-label")?;
     let mut simple = true;
     let mut pictures = 0;
     let mut depth = 0;
@@ -1376,10 +1378,10 @@ fn read_svg_wrapper(
             Event::Text(t) if text_depth == Some(depth) => {
                 let raw = std::str::from_utf8(t.as_ref())
                     .map_err(|_| EpubError::Damaged("non-UTF-8 SVG title".into()))?;
-                text.push_str(&unescape_text(raw)?);
+                text.push_str(&unescape_chapter_text(raw)?);
             }
             Event::GeneralRef(r) if text_depth == Some(depth) => {
-                text.push_str(&resolve_general_ref(&r)?);
+                text.push_str(&resolve_chapter_general_ref(&r)?);
             }
             Event::CData(data) if text_depth == Some(depth) => {
                 text.push_str(

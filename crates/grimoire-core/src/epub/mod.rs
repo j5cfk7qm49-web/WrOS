@@ -13,6 +13,7 @@ pub mod limits;
 pub mod locator;
 pub mod package;
 pub mod reading;
+mod xhtml_entities;
 mod xml;
 
 #[cfg(test)]

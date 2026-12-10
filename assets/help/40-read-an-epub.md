@@ -135,6 +135,9 @@ Adding it again to its own edition opens the EPUB.
 WrOS accepts DRM-free EPUBs up to 128 MiB. If you have a DRM download ticket, get the actual EPUB first. Damaged books and books over a safety limit get separate messages.
 An EPUB needs a section WrOS can show. A fixed-layout book can still have
 blank pages.
+Older books that spell out characters by name, such as a no-break space or
+an accented e, open too. A chapter with a name WrOS doesn't know counts as
+damaged.
 
 ## Find the copy on disk
 

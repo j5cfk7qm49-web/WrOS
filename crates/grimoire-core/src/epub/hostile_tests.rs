@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::chapter::parse_xhtml_chapter;
+use super::chapter::{BlockKind, parse_xhtml_chapter};
 use super::layout::{ChapterLayout, LayoutOptions};
 use super::limits::{self, EpubError, LimitKind};
 use super::{EpubReader, open_package};
@@ -1948,4 +1948,154 @@ fn mutation_pass_2000_cases_never_panics() {
             buf.len()
         );
     }
+}
+
+#[test]
+fn xhtml_chapter_reads_xhtml1_named_entities_and_keeps_security_rules() {
+    // 1. Inert XHTML 1.0 DOCTYPE + named entities in text, pre, alt, title, and href.
+    let xhtml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <p title="Caf&eacute; &copy;">Caf&eacute;&nbsp;&mdash;&nbsp;wait&hellip; &amp;nbsp;</p>
+  <p><a href="ch2.xhtml#caf&eacute;" title="Note &mdash; 1">Link</a></p>
+  <pre>a&nbsp;b</pre>
+  <p><img src="pic.png" alt="Caf&eacute;&nbsp;&mdash;&nbsp;&copy; &amp;nbsp;"/></p>
+</body>
+</html>"#;
+    let archive_paths: HashSet<String> = ["OEBPS/ch2.xhtml".to_owned(), "OEBPS/pic.png".to_owned()]
+        .into_iter()
+        .collect();
+    let parsed = parse_xhtml_chapter("OEBPS/ch1.xhtml", xhtml, false, &archive_paths).unwrap();
+
+    // Paragraph text: normalize_inline_text collapses U+00A0 (&nbsp;) to ASCII space,
+    // matching literal U+00A0 / &#160;, and does not double-expand &amp;nbsp;.
+    let BlockKind::Paragraph { runs } = &parsed.blocks[0].kind else {
+        panic!("expected paragraph block, got {:?}", parsed.blocks[0].kind);
+    };
+    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(text, "Caf\u{00E9} \u{2014} wait\u{2026} &nbsp;");
+
+    // Compare against numeric &#160; to confirm identical normalization behavior.
+    let numeric_nbsp = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Caf&#233;&#160;&#8212;&#160;wait&#8230; &amp;nbsp;</p></body></html>"#;
+    let parsed_numeric =
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", numeric_nbsp, false, &HashSet::new()).unwrap();
+    let BlockKind::Paragraph { runs: num_runs } = &parsed_numeric.blocks[0].kind else {
+        panic!("expected paragraph block");
+    };
+    let num_text: String = num_runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(text, num_text);
+
+    // Link href with &eacute; resolves cleanly.
+    let BlockKind::Paragraph { runs: link_runs } = &parsed.blocks[1].kind else {
+        panic!("expected link paragraph");
+    };
+    let target = link_runs[0].link.as_ref().expect("expected link target");
+    assert_eq!(target.path, "OEBPS/ch2.xhtml");
+    assert_eq!(target.fragment.as_deref(), Some("caf\u{00E9}"));
+
+    // Preformatted block preserves U+00A0 from &nbsp;.
+    let BlockKind::Preformatted { lines } = &parsed.blocks[2].kind else {
+        panic!(
+            "expected preformatted block, got {:?}",
+            parsed.blocks[2].kind
+        );
+    };
+    let pre_text: String = lines[0].runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(pre_text, "a\u{00A0}b");
+
+    // Image alt attribute resolves &eacute;, &nbsp;, &mdash;, &copy;, and keeps &amp;nbsp; literal.
+    let BlockKind::Figure(fig) = &parsed.blocks[3].kind else {
+        panic!("expected figure block, got {:?}", parsed.blocks[3].kind);
+    };
+    assert_eq!(
+        fig.alt.as_deref(),
+        Some("Caf\u{00E9} \u{2014} \u{00A9} &nbsp;")
+    );
+}
+
+#[test]
+fn xhtml_chapter_rejects_unknown_entities_and_normalizes_unsafe_bidi() {
+    // Unknown named entity in text fails.
+    let unknown_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello &notarealname; world</p></body></html>"#;
+    assert!(matches!(
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", unknown_text, false, &HashSet::new()),
+        Err(EpubError::Damaged(_))
+    ));
+
+    // Unknown named entity in attribute fails.
+    let unknown_attr = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p><img src="a.png" alt="&notarealname;"/></p></body></html>"#;
+    assert!(matches!(
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", unknown_attr, false, &HashSet::new()),
+        Err(EpubError::Damaged(_))
+    ));
+
+    // &rlo; is not in XHTML 1.0, so it is rejected as unknown; numeric RLO (&#x202e;)
+    // and control characters (&#x1b;) are dropped by normalize_inline_text.
+    let rlo_named = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>safe&rlo;text</p></body></html>"#;
+    assert!(matches!(
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", rlo_named, false, &HashSet::new()),
+        Err(EpubError::Damaged(_))
+    ));
+
+    let unsafe_numeric = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>safe&#x202e;&#x1b;text</p></body></html>"#;
+    let parsed =
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", unsafe_numeric, false, &HashSet::new()).unwrap();
+    let BlockKind::Paragraph { runs } = &parsed.blocks[0].kind else {
+        panic!("expected paragraph block");
+    };
+    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(text, "safetext");
+
+    // Internal-subset DOCTYPE in a chapter still fails.
+    let internal_subset = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html [
+  <!ENTITY custom "boom">
+]>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>&custom;</p></body></html>"#;
+    assert!(matches!(
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", internal_subset, false, &HashSet::new()),
+        Err(EpubError::Damaged(_))
+    ));
+}
+
+#[test]
+fn opf_package_stays_strict_and_rejects_html_named_entities() {
+    let opf_with_nbsp = br#"<?xml version="1.0" encoding="UTF-8"?>
+<package version="2.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:strict-opf</dc:identifier>
+    <dc:title>Strict&nbsp;Title</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>"#;
+    let z = build_zip(&[
+        (
+            "mimetype",
+            b"application/epub+zip",
+            CompressionMethod::Stored,
+        ),
+        (
+            "META-INF/container.xml",
+            CONTAINER_XML,
+            CompressionMethod::Deflated,
+        ),
+        (
+            "OEBPS/content.opf",
+            opf_with_nbsp,
+            CompressionMethod::Deflated,
+        ),
+        ("OEBPS/ch1.xhtml", MINIMAL_CH1, CompressionMethod::Deflated),
+    ]);
+    assert!(matches!(
+        open_package(Cursor::new(z)),
+        Err(EpubError::Damaged(_))
+    ));
 }
