@@ -1,0 +1,649 @@
+From 3b7cbcfe8816b68fbe49616dc259eadf42e6e454 Mon Sep 17 00:00:00 2001
+From: Neon <neon@wros.local>
+Date: Fri, 11 Dec 2026 12:24:10 +0000
+Subject: [PATCH] Drop Foot writing session (desk slice 7)
+
+---
+ CHANGELOG.md                         |  4 ++++
+ assets/help/24-every-key.md          |  4 ++--
+ assets/help/41-the-graphical-desk.md |  2 +-
+ crates/wros-sys/src/paths.rs         |  5 -----
+ docs/GRAPHICAL_SESSION.md            |  2 +-
+ docs/GRAPHICAL_TRIAL.md              |  3 +--
+ docs/keyboard-reference.html         |  6 +++---
+ nixos/PARITY.json                    | 21 ++++++-------------
+ nixos/modules/base.nix               |  1 -
+ nixos/modules/sway.nix               |  5 +----
+ nixos/pkgs/helpers.nix               |  3 ---
+ nixos/pkgs/paths.nix                 |  2 --
+ os/config/foot.ini                   | 21 -------------------
+ os/scripts/wros-session              | 10 ++++-----
+ os/tests/test_graphical_trial.py     |  8 +++----
+ os/tests/test_session_headless.py    | 31 ++++++++++++++++++----------
+ os/tests/test_session_launcher.py    | 26 ++++++++++++++++++-----
+ src/app/layout.rs                    |  4 ----
+ src/session.rs                       | 31 ++++++++++++++++++++++++----
+ tools/graphical_trial.py             | 14 ++++++-------
+ 20 files changed, 100 insertions(+), 103 deletions(-)
+ delete mode 100644 os/config/foot.ini
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9ba84654..27828682 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,10 @@
+ 
+ ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
+ 
++- The Foot writing session is dropped; writers whose saved session was `foot`
++  start on the graphical desk at the next sign-in, while the text console
++  stays available as a fallback.
++
+ - Open and read long EPUB sections on the HP Stream. End goes to the last
+   screen of the current section even if the pane resizes during the jump.
+   Scroll and selection keys apply in order as text loads, and closing during a
+diff --git a/assets/help/24-every-key.md b/assets/help/24-every-key.md
+index adee56ff..bcf1d96b 100644
+--- a/assets/help/24-every-key.md
++++ b/assets/help/24-every-key.md
+@@ -111,8 +111,8 @@ Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus in that direction,
+ and Ctrl-Alt-Tab moves to the next view. Ctrl-Alt-Shift with an arrow moves
+ the divider of the focused split. Ctrl-Alt-S swaps the focused view with its
+ neighbour, and Ctrl-Alt-E equalises all splits. Ctrl-D gives the active view
+-the screen and brings your views back on the next press. In Foot and on the
+-text console, use the tiles or Ctrl-K to switch views; Ctrl-Alt-Tab leaves
++the screen and brings your views back on the next press. On the text console,
++use the tiles or Ctrl-K to switch views; Ctrl-Alt-Tab leaves
+ the current view open, and Ctrl-D toggles Write's focus mode.
+ 
+ Type @ at the start of a word in Outline to link a Commonplace edition, or in
+diff --git a/assets/help/41-the-graphical-desk.md b/assets/help/41-the-graphical-desk.md
+index e9c91e49..172d72e1 100644
+--- a/assets/help/41-the-graphical-desk.md
++++ b/assets/help/41-the-graphical-desk.md
+@@ -45,7 +45,7 @@ Ctrl-D or **Toggle focus mode** gives the active view the whole screen. Press
+ Ctrl-D again to restore your views. Tab still belongs to the controls inside
+ each view. F11 still opens Write's independent second pane.
+ 
+-In Foot and on the text console, the View menu leaves out the graphical desk
++On the text console, the View menu leaves out the graphical desk
+ commands and Ctrl-Alt-Tab leaves the view where it is. Switch views with the
+ W r O S tiles or Ctrl-K; your book and draft keep their places, and your saved
+ graphical layout is untouched. **Outline beside Write** can show your project
+diff --git a/crates/wros-sys/src/paths.rs b/crates/wros-sys/src/paths.rs
+index b4a48a2f..7597d39d 100644
+--- a/crates/wros-sys/src/paths.rs
++++ b/crates/wros-sys/src/paths.rs
+@@ -109,11 +109,6 @@ pub const VLOCK_MAIN: &str = match option_env!("WROS_PATH_VLOCK_MAIN") {
+     None => "/usr/sbin/vlock-main",
+ };
+ 
+-pub const FOOT: &str = match option_env!("WROS_PATH_FOOT") {
+-    Some(v) => v,
+-    None => "/usr/bin/foot",
+-};
+-
+ pub const GRIMOIRE: &str = match option_env!("WROS_PATH_GRIMOIRE") {
+     Some(v) => v,
+     None => "/usr/bin/grimoire",
+diff --git a/docs/GRAPHICAL_SESSION.md b/docs/GRAPHICAL_SESSION.md
+index f2b6bac8..df4c895c 100644
+--- a/docs/GRAPHICAL_SESSION.md
++++ b/docs/GRAPHICAL_SESSION.md
+@@ -31,7 +31,7 @@ Unifont's own one-cell symbols. Letters of scripts drawn two cells wide keep
+ their height and are squeezed. Details and sources:
+ `assets/fonts/UNIFONT-SOURCE.md`. Previews: `docs/evidence/rc13-font/`
+ (1:1 and 2x screens, and `one-cell-sheet.png`: each one-cell drawing beside
+-Unifont's own and the earlier squeezed drawing). The Foot session keeps DejaVu Sans Mono for now.
++Unifont's own and the earlier squeezed drawing).
+ 
+ ## Native DRM diagnostic
+ 
+diff --git a/docs/GRAPHICAL_TRIAL.md b/docs/GRAPHICAL_TRIAL.md
+index aaddbbc1..c72b2f81 100644
+--- a/docs/GRAPHICAL_TRIAL.md
++++ b/docs/GRAPHICAL_TRIAL.md
+@@ -8,10 +8,9 @@ The other writing renderers are packaged for diagnostics.
+ | Wayland under sway | `wayland` or leave the file absent |
+ | Console | `console` |
+ | Native DRM and libinput | `drm-native` |
+-| Single terminal through Foot under sway | `foot` |
+ | OpenGL window under sway | `wgpu` |
+ 
+-The old stock value `drm` now selects Wayland. The choice takes effect at the
++The old values `drm` and `foot` now select Wayland. The choice takes effect at the
+ next sign-in. **Console session** at sign-in applies for one login. The launcher
+ keeps a first-frame marker and failure state for each compositor-backed
+ selection. If startup fails twice, turn **Graphical session** on in Display
+diff --git a/docs/keyboard-reference.html b/docs/keyboard-reference.html
+index 4c88d5ba..f54c29ea 100644
+--- a/docs/keyboard-reference.html
++++ b/docs/keyboard-reference.html
+@@ -1,6 +1,6 @@
+ <!doctype html><html lang="en"><meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+-<meta name="source-sha256" content="e83d8dd536806f8a1acfe454b18c8b6e68bd25f059a4a4619a198bba7f341a4a">
++<meta name="source-sha256" content="8b59b5d9929318abec2d4c35ca2b77124868507d607bbfa186d0fb6f6e963b04">
+ <title>WrOS — printable keyboard reference</title>
+ <style>
+ *{box-sizing:border-box}body{margin:0;background:#edece7;color:#242923;font:14px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:28px auto;padding:32px 40px;background:#fff;border-top:8px solid #365b47}h1{font-size:32px;margin:0}header p{color:#586258;margin:6px 0 18px}.badge{font:700 11px system-ui;letter-spacing:.12em;color:#365b47}aside{padding:12px 15px;background:#edf3ee;border:1px solid #cfdbd1;margin:20px 0}.keys{columns:2;column-gap:32px}h2{font-size:16px;margin:18px 0 5px;break-after:avoid}p{margin:7px 0}table{border-collapse:collapse;width:100%;font-size:12px}tr{break-inside:avoid}td{border-bottom:1px solid #ddd;padding:4px 3px;vertical-align:top}td:first-child{width:34%}tr:first-child{font-weight:bold}kbd{font:inherit;font-weight:600}footer{border-top:1px solid #ddd;padding-top:12px;margin-top:20px;font-size:11px;color:#555}@media(max-width:680px){main{margin:0;padding:20px}.keys{columns:1}}@media print{@page{margin:12mm}body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none;border:0}h1{font-size:24pt}.keys{columns:2;column-gap:7mm}aside{background:white;margin:10px 0}table{font-size:8pt}h2{font-size:11pt}td{padding:2px}footer{font-size:8pt}header p{margin-bottom:8px}}
+@@ -107,8 +107,8 @@
+ <p>and Ctrl-Alt-Tab moves to the next view. Ctrl-Alt-Shift with an arrow moves</p>
+ <p>the divider of the focused split. Ctrl-Alt-S swaps the focused view with its</p>
+ <p>neighbour, and Ctrl-Alt-E equalises all splits. Ctrl-D gives the active view</p>
+-<p>the screen and brings your views back on the next press. In Foot and on the</p>
+-<p>text console, use the tiles or Ctrl-K to switch views; Ctrl-Alt-Tab leaves</p>
++<p>the screen and brings your views back on the next press. On the text console,</p>
++<p>use the tiles or Ctrl-K to switch views; Ctrl-Alt-Tab leaves</p>
+ <p>the current view open, and Ctrl-D toggles Write&#x27;s focus mode.</p>
+ <p>Type @ at the start of a word in Outline to link a Commonplace edition, or in</p>
+ <p>Write to cite it. Type @@ for a plain @. When you see “Details changed.</p>
+diff --git a/nixos/PARITY.json b/nixos/PARITY.json
+index 38f7035b..dab51f2d 100644
+--- a/nixos/PARITY.json
++++ b/nixos/PARITY.json
+@@ -1059,11 +1059,8 @@
+       ]
+     },
+     "file:/usr/share/wros/foot.ini": {
+-      "disposition": "ported",
+-      "evidence": "os/config/foot.ini",
+-      "where": [
+-        "nixos/pkgs/helpers.nix"
+-      ]
++      "disposition": "retired",
++      "note": "Foot writing session dropped in rc36; the graphical desk runs directly on Wayland under sway."
+     },
+     "file:/usr/share/wros/initramfs/askpass": {
+       "disposition": "retired",
+@@ -1180,11 +1177,8 @@
+       ]
+     },
+     "package:foot": {
+-      "disposition": "native",
+-      "evidence": "pkgs.foot",
+-      "where": [
+-        "nixos/modules/base.nix"
+-      ]
++      "disposition": "retired",
++      "note": "Foot writing session dropped in rc36; pkgs.foot is removed from installed systemPackages and kept only in nixos/pkgs/app-tests.nix for the headless sway test."
+     },
+     "package:git": {
+       "disposition": "native",
+@@ -1734,11 +1728,8 @@
+       ]
+     },
+     "path:/usr/bin/foot": {
+-      "disposition": "ported",
+-      "evidence": "\"/usr/bin/foot\"",
+-      "where": [
+-        "crates/wros-sys/src/paths.rs"
+-      ]
++      "disposition": "retired",
++      "note": "Foot writing session dropped in rc36; WROS_PATH_FOOT and wros_sys::paths::FOOT removed."
+     },
+     "path:/usr/bin/grimoire": {
+       "disposition": "ported",
+diff --git a/nixos/modules/base.nix b/nixos/modules/base.nix
+index 4a2b9242..8ba66a6f 100644
+--- a/nixos/modules/base.nix
++++ b/nixos/modules/base.nix
+@@ -127,7 +127,6 @@ in
+     wrosPkgs.wros-prose-runtime
+     wrosPkgs.wros-helpers
+     wrosPkgs.wros-licenses
+-    pkgs.foot
+     pkgs.kbd
+     pkgs.vlock
+     pkgs.brightnessctl
+diff --git a/nixos/modules/sway.nix b/nixos/modules/sway.nix
+index 229eb3f0..1923d0c5 100644
+--- a/nixos/modules/sway.nix
++++ b/nixos/modules/sway.nix
+@@ -55,10 +55,7 @@ let
+     ''}after-resume '${wrosOutputsOn}/libexec/wros-outputs-on'
+   '';
+   writingClient = pkgs.writeShellScript "wros-writing-client" ''
+-    case "$WROS_SESSION" in
+-      foot) ${lib.getExe pkgs.foot} --app-id=wros.grimoire --config=${wrosPkgs.wros-helpers}/share/wros/foot.ini -- /run/current-system/sw/bin/grimoire ;;
+-      *) /run/current-system/sw/bin/grimoire ;;
+-    esac
++    /run/current-system/sw/bin/grimoire
+     # Give the display service time to restore gamma, then exit even if the client stalls.
+     if ! ${pkgs.coreutils}/bin/timeout --signal=KILL 3s ${wrosPkgs.paths.helperPaths.nightLight} --finish; then
+       echo 'wros-writing-client: night-light cleanup failed or timed out. Signing out.' >&2
+diff --git a/nixos/pkgs/helpers.nix b/nixos/pkgs/helpers.nix
+index d8711921..f4aefcc3 100644
+--- a/nixos/pkgs/helpers.nix
++++ b/nixos/pkgs/helpers.nix
+@@ -39,7 +39,6 @@ let
+   helperSrc = lib.fileset.toSource {
+     root = src;
+     fileset = lib.fileset.unions [
+-      (src + "/os/config/foot.ini")
+       (src + "/os/config/wros-keys-triggers.conf")
+       (src + "/os/scripts")
+       (src + "/nixos/scripts")
+@@ -55,7 +54,6 @@ pkgs.stdenv.mkDerivation {
+     runHook preBuild
+     mkdir -p "$out/libexec" "$out/bin" "$out/lib/wros-backup" "$out/lib/wros-update" "$out/share/wros"
+ 
+-    install -m 644 os/config/foot.ini "$out/share/wros/foot.ini"
+     install -m 644 os/config/wros-keys-triggers.conf "$out/share/wros/wros-keys.conf"
+     substituteInPlace "$out/share/wros/wros-keys.conf" \
+       --replace-fail "/usr/libexec/wros-media-key" "$out/libexec/wros-media-key"
+@@ -135,7 +133,6 @@ pkgs.stdenv.mkDerivation {
+ 
+     substituteInPlace "$out/libexec/wros-session" \
+       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \
+-      --replace-fail "/usr/bin/foot" "${pkgs.foot}/bin/foot" \
+       --replace-fail "/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1" "${pkgs.wayland}/lib/libwayland-egl.so.1" \
+       --replace-fail "/usr/bin/logger" "${pkgs.util-linux}/bin/logger" \
+       --replace-fail "/usr/bin/pkexec" "${wrapperDir}/pkexec" \
+diff --git a/nixos/pkgs/paths.nix b/nixos/pkgs/paths.nix
+index c5132994..867443d7 100644
+--- a/nixos/pkgs/paths.nix
++++ b/nixos/pkgs/paths.nix
+@@ -102,7 +102,6 @@ let
+     chvt = "${pkgs.kbd}/bin/chvt";
+     loadkeys = "${pkgs.kbd}/bin/loadkeys";
+     vlockMain = "${pkgs.vlock}/sbin/vlock-main";
+-    foot = "${pkgs.foot}/bin/foot";
+     grimoire = "/run/current-system/sw/bin/grimoire";
+     wrosGreeter = "/run/current-system/sw/bin/wros-greeter";
+     wrosInstaller = "/run/current-system/sw/bin/wros-installer";
+@@ -174,7 +173,6 @@ let
+     WROS_PATH_CHVT = toolPaths.chvt;
+     WROS_PATH_UNSHARE = toolPaths.unshare;
+     WROS_PATH_VLOCK_MAIN = toolPaths.vlockMain;
+-    WROS_PATH_FOOT = toolPaths.foot;
+     WROS_PATH_GRIMOIRE = toolPaths.grimoire;
+     WROS_PATH_WROS_INSTALLER = toolPaths.wrosInstaller;
+     WROS_PATH_LIBEXEC_DIR = helperPaths.libexecDir;
+diff --git a/os/config/foot.ini b/os/config/foot.ini
+deleted file mode 100644
+index 6f0d69b3..00000000
+--- a/os/config/foot.ini
++++ /dev/null
+@@ -1,21 +0,0 @@
+-# WrOS: foot as the writing app's full-screen terminal in the graphical session
+-# (sway runs foot runs grimoire; see os/scripts/wros-session).
+-[main]
+-font=DejaVu Sans Mono:size=11
+-pad=0x0
+-
+-[cursor]
+-style=block
+-blink=no
+-
+-[mouse]
+-hide-when-typing=yes
+-
+-[colors]
+-foreground=ffffff
+-background=000000
+-
+-[key-bindings]
+-# No new terminal windows: under sway one would cover the writing app with a shell.
+-spawn-terminal=none
+-show-urls-launch=none
+diff --git a/os/scripts/wros-session b/os/scripts/wros-session
+index f32c2138..c366793e 100755
+--- a/os/scripts/wros-session
++++ b/os/scripts/wros-session
+@@ -18,7 +18,6 @@ import time
+ GRIMOIRE = '/usr/bin/grimoire'
+ SWAY = '/run/current-system/sw/bin/sway'
+ SWAY_WRITING_CONFIG = '/etc/wros/sway-writing.conf'
+-FOOT = '/usr/bin/foot'
+ # The windowed (wgpu) renderer loads this at start; rc12 images lacked it.
+ WAYLAND_EGL = '/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1'
+ LOGGER = '/usr/bin/logger'
+@@ -174,7 +173,7 @@ class Launcher:
+         if self.settings_path.exists() and settings is None:
+             return 'console', None
+         settings = settings or {}
+-        if settings.get('session', 'graphical') != 'graphical' or self.login_console:
++        if settings.get('session', 'graphical') not in ('graphical', 'foot') or self.login_console:
+             return 'console', None
+         if self.console_asked():
+             return 'console', RECOVERY_CHOSE
+@@ -185,9 +184,8 @@ class Launcher:
+             return 'drm-native', WINDOW_UNAVAILABLE
+         if not (self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG) and self.runtime_dir):
+             return 'console', None
+-        if backend == 'foot' and not self.exists(FOOT):
+-            return 'console', None
+-        kind = backend if backend in ('foot', 'wgpu') else 'wayland'
++        # Saved 'foot' (dropped in rc36) starts the graphical desk ('wayland').
++        kind = 'wgpu' if backend == 'wgpu' else 'wayland'
+         if self.failures(kind) >= MAX_FAILURES:
+             return 'console', FAILED_TWICE
+         return kind, None
+@@ -317,7 +315,7 @@ class Launcher:
+                 env['WROS_SESSION_NOTICE'] = notice
+             self.execve(GRIMOIRE, [GRIMOIRE], env)
+             return 1
+-        if kind in ('foot', 'wgpu', 'wayland'):
++        if kind in ('wgpu', 'wayland'):
+             if self.graphical(kind) or self.entered_graphical:
+                 self.set_failures(0, kind)
+                 return 0
+diff --git a/os/tests/test_graphical_trial.py b/os/tests/test_graphical_trial.py
+index 31e27f9d..f935ab33 100644
+--- a/os/tests/test_graphical_trial.py
++++ b/os/tests/test_graphical_trial.py
+@@ -35,10 +35,10 @@ class Trial(unittest.TestCase):
+         self.assertEqual(measured['frame_pixels'], [16, 48])
+ 
+     def test_only_the_headless_compositor_fixture_can_skip_the_native_colour_handoff(self):
+-        for headless, backend in ((True, 'wgpu'), (True, 'foot'), (False, 'wgpu'), (False, 'drm')):
++        for headless, backend in ((True, 'wgpu'), (False, 'wgpu'), (False, 'drm')):
+             with self.subTest(headless=headless, backend=backend), tempfile.TemporaryDirectory() as temp:
+                 env = trial.environment(Path(temp), headless, backend)
+-                if headless and backend in ('wgpu', 'foot'):
++                if headless and backend == 'wgpu':
+                     self.assertEqual(env.get('WROS_COMPOSITOR_WARMTH'), 'ready')
+                 else:
+                     self.assertNotIn('WROS_COMPOSITOR_WARMTH', env)
+@@ -63,8 +63,6 @@ class Trial(unittest.TestCase):
+                              ['sway', '--unsupported-gpu', '--config', str(config)])
+             self.assertIn("exec '/trial app/grimoire' '/trial book'", config.read_text())
+             self.assertEqual(trial.command('drm', binary, book, directory), [str(binary), str(book)])
+-            trial.command('foot', binary, book, directory)
+-            self.assertIn('--config=' + str(ROOT / 'os/config/foot.ini'), config.read_text())
+ 
+     def test_memory_excludes_another_writing_sessions_process_group(self):
+         with tempfile.TemporaryDirectory() as temp:
+@@ -78,7 +76,7 @@ class Trial(unittest.TestCase):
+                 (path / 'stat').write_text(f'{pid} (app with spaces) ' + ' '.join(fields))
+                 (path / 'smaps_rollup').write_text('Pss: 10 kB\n')
+             result = trial.process_memory(100, proc)
+-            # foot's editor owns a new PTY group; its colour child counts too.
++            # A child process in a new group and its own child count too.
+             self.assertEqual(len(result['processes']), 4)
+             self.assertEqual(result['pss_kib'], 40)
+             self.assertEqual(result['rss_kib'], 26 * trial.os.sysconf('SC_PAGE_SIZE') // 1024)
+diff --git a/os/tests/test_session_headless.py b/os/tests/test_session_headless.py
+index 2ed2ebec..9095a29c 100644
+--- a/os/tests/test_session_headless.py
++++ b/os/tests/test_session_headless.py
+@@ -1,7 +1,8 @@
+-"""The session launcher with real sway and foot, on wlroots' headless backend.
++"""The session launcher with real sway on wlroots' headless backend.
+ 
+-Skipped unless sway and foot are installed. With WROS_HEADLESS_GRIMOIRE set to a built grimoire,
+-the real app runs in foot too and must report its first screen. Needs a writable /dev/shm.
++Skipped unless sway and foot (used as a headless Wayland stand-in client) are installed.
++With WROS_HEADLESS_GRIMOIRE set to a built grimoire, the real app runs in the stand-in client
++and must report its first screen. Needs a writable /dev/shm.
+ """
+ import importlib.machinery
+ import json
+@@ -29,16 +30,17 @@ class HeadlessSession(unittest.TestCase):
+         self.home, self.run = self.temp / 'home', self.temp / 'run'
+         self.run.mkdir(mode=0o700)
+         (self.home / '.config/wros').mkdir(parents=True)
+-        (self.home / '.config/wros/session.json').write_text('{"session": "graphical", "backend": "foot"}')
++        (self.home / '.config/wros/session.json').write_text('{"session": "graphical"}')
+         self.keyboard = self.temp / 'keyboard.json'
+         self.keyboard.write_text('{"version": 1, "layout": "colemak", "generation": "test"}')
+-        self.saved = (session.SWAY, session.SWAY_WRITING_CONFIG, session.FOOT)
++        self.saved = (session.SWAY, session.SWAY_WRITING_CONFIG)
+         self.addCleanup(self.restore)
+-        session.SWAY, session.FOOT = shutil.which('sway'), shutil.which('foot')
++        session.SWAY = shutil.which('sway')
++        self.foot = shutil.which('foot')
+         session.SWAY_WRITING_CONFIG = str(self.temp / 'sway.conf')
+ 
+     def restore(self):
+-        session.SWAY, session.SWAY_WRITING_CONFIG, session.FOOT = self.saved
++        session.SWAY, session.SWAY_WRITING_CONFIG = self.saved
+ 
+     def script(self, name, body):
+         path = self.temp / name
+@@ -47,9 +49,8 @@ class HeadlessSession(unittest.TestCase):
+         return str(path)
+ 
+     def start(self, app):
+-        foot_config = ROOT / 'os/config/foot.ini'
+         Path(session.SWAY_WRITING_CONFIG).write_text(
+-            f'xwayland disable\nexec "{session.FOOT} --config={foot_config} -- {app}; swaymsg exit"\n')
++            f'xwayland disable\nexec "{self.foot} -- {app}; swaymsg exit"\n')
+         # The caller's PATH after Debian's, and its font configuration: on NixOS (the Nix check)
+         # the tools and fonts live in the store.
+         env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin:' + os.environ.get('PATH', ''),
+@@ -71,11 +72,19 @@ class HeadlessSession(unittest.TestCase):
+     def failures(self):
+         return json.loads((self.home / '.local/state/wros/session.json').read_text())['failures']
+ 
+-    def test_an_app_that_draws_runs_in_foot_with_the_writers_layout(self):
++    def test_an_app_that_draws_starts_wayland_with_the_writers_layout(self):
+         seen = self.temp / 'seen'
+         app = self.script('app', f'touch "$WROS_READY_FILE"\necho "$TERM $XKB_DEFAULT_VARIANT $WROS_SESSION" > {seen}\n')
+         self.assertEqual(self.start(app), 0)
+-        self.assertEqual(seen.read_text().split(), ['foot', 'colemak', 'foot'])
++        self.assertEqual(seen.read_text().split(), ['foot', 'colemak', 'wayland'])
++        self.assertEqual(self.failures(), 0)
++
++    def test_a_saved_foot_session_starts_the_graphical_desk(self):
++        (self.home / '.config/wros/session.json').write_text('{"session": "graphical", "backend": "foot"}')
++        seen = self.temp / 'seen'
++        app = self.script('app', f'touch "$WROS_READY_FILE"\necho "$WROS_SESSION" > {seen}\n')
++        self.assertEqual(self.start(app), 0)
++        self.assertEqual(seen.read_text().strip(), 'wayland')
+         self.assertEqual(self.failures(), 0)
+ 
+     def test_an_app_that_never_draws_falls_back_to_the_console(self):
+diff --git a/os/tests/test_session_launcher.py b/os/tests/test_session_launcher.py
+index 4f036f66..d19a63a1 100644
+--- a/os/tests/test_session_launcher.py
++++ b/os/tests/test_session_launcher.py
+@@ -1,6 +1,6 @@
+ """The login session launcher (os/scripts/wros-session): console or graphical, and the fallback.
+ 
+-Nothing here starts sway, Foot or Grimoire: running and exec'ing go through recording fakes.
++Nothing here starts sway or Grimoire: running and exec'ing go through recording fakes.
+ """
+ import importlib.machinery
+ import json
+@@ -40,7 +40,7 @@ class Machine:
+         path.write_text(json.dumps(value) if not isinstance(value, str) else value)
+ 
+     def exists(self, path):
+-        if path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.FOOT, session.WAYLAND_EGL):
++        if path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.WAYLAND_EGL):
+             return self.installed
+         return Path(path).exists()
+ 
+@@ -79,7 +79,7 @@ class Launcher(unittest.TestCase):
+         # rc12 shipped without libwayland-egl1: the window panicked before its first screen.
+         m = self.machine()
+         m.write(m.home / '.config/wros/session.json', {'session': 'graphical', 'backend': 'wgpu'})
+-        m.exists = lambda path: path == session.SWAY or (path not in (session.FOOT, session.WAYLAND_EGL) and Path(path).exists())
++        m.exists = lambda path: path == session.SWAY or (path != session.WAYLAND_EGL and Path(path).exists())
+         self.assertEqual(m.start(), 'exec')
+         path, _, env = m.execs[-1]
+         self.assertEqual(path, session.GRIMOIRE)
+@@ -114,7 +114,7 @@ class Launcher(unittest.TestCase):
+                 self.assertIsNone(m.notice())
+ 
+     def test_fresh_and_upgraded_writers_start_wayland(self):
+-        for backend in (None, 'drm'):
++        for backend in (None, 'drm', 'foot'):
+             for live in (False, True):
+                 with self.subTest(backend=backend, live=live):
+                     m = self.machine(choice=None)
+@@ -128,9 +128,25 @@ class Launcher(unittest.TestCase):
+                     self.assertEqual(m.runs[-1][0][0], session.SWAY)
+                     self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wayland')
+ 
++    def test_saved_foot_session_starts_the_graphical_desk(self):
++        for saved in (
++            {'version': 1, 'session': 'graphical', 'backend': 'foot'},
++            {'version': 1, 'backend': 'foot'},
++            {'version': 1, 'session': 'foot'},
++        ):
++            with self.subTest(saved=saved):
++                m = self.machine(choice=None)
++                original_exists = m.exists
++                m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or original_exists(path)
++                m.write(m.home / '.config/wros/session.json', saved)
++                self.assertEqual(m.start(), 0)
++                self.assertEqual(m.execs, [])
++                self.assertEqual(m.runs[-1][0][0], session.SWAY)
++                self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wayland')
++
+     def test_explicit_backends_keep_their_renderer(self):
+         for backend, expected in (('console', 'console'), ('drm-native', 'drm'),
+-                                  ('foot', 'foot'), ('wgpu', 'wgpu')):
++                                  ('wgpu', 'wgpu')):
+             with self.subTest(backend=backend):
+                 m = self.machine(choice=None)
+                 original_exists = m.exists
+diff --git a/src/app/layout.rs b/src/app/layout.rs
+index 3f506263..a2c050eb 100644
+--- a/src/app/layout.rs
++++ b/src/app/layout.rs
+@@ -876,10 +876,6 @@ impl State {
+     }
+ 
+     pub fn choices(&self, current: DeskView) -> Vec<Command> {
+-        // Foot owns the only surface. The terminal app cannot tile another one.
+-        if std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "foot") {
+-            return Vec::new();
+-        }
+         if !self.available {
+             return Vec::new();
+         }
+diff --git a/src/session.rs b/src/session.rs
+index e5e4ef2e..e8778d49 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -12,7 +12,7 @@ pub fn graphical() -> bool {
+     std::env::var_os("WROS_SESSION").is_some_and(|kind| {
+         matches!(
+             kind.to_str(),
+-            Some("foot" | "drm" | "drm-native" | "wgpu" | "wayland")
++            Some("drm" | "drm-native" | "wgpu" | "wayland")
+         )
+     })
+ }
+@@ -25,14 +25,14 @@ pub fn native() -> bool {
+ pub fn wayland() -> bool {
+     std::env::var_os("WROS_SESSION").is_some_and(|kind| {
+         kind == "wayland"
+-            || (matches!(kind.to_str(), Some("foot" | "wgpu"))
++            || (kind == "wgpu"
+                 && std::env::var_os("WROS_SWAY_SESSION").is_some_and(|value| value == "1"))
+     })
+ }
+ 
+ pub fn composited() -> bool {
+     std::env::var_os("WROS_SESSION")
+-        .is_some_and(|kind| matches!(kind.to_str(), Some("foot" | "wgpu" | "wayland")))
++        .is_some_and(|kind| matches!(kind.to_str(), Some("wgpu" | "wayland")))
+ }
+ 
+ /// The packaged sway session is available to try at the next login.
+@@ -60,7 +60,8 @@ pub fn graphical_chosen(settings: &Path) -> bool {
+         .is_some_and(|value| {
+             value.is_object()
+                 && value["backend"] != "console"
+-                && (value["session"] == "graphical" || value.get("session").is_none())
++                && (matches!(value["session"].as_str(), Some("graphical" | "foot"))
++                    || value.get("session").is_none())
+         })
+ }
+ 
+@@ -171,4 +172,26 @@ mod tests {
+             assert!(!graphical_chosen(&settings), "{bad:?}");
+         }
+     }
++
++    #[test]
++    fn saved_foot_session_starts_the_graphical_desk() {
++        let home = scratch("foot");
++        let settings = home.join(".config/wros/session.json");
++        fs::create_dir_all(settings.parent().unwrap()).unwrap();
++        for saved in [
++            r#"{"version":1,"session":"graphical","backend":"foot"}"#,
++            r#"{"version":1,"backend":"foot"}"#,
++            r#"{"version":1,"session":"foot"}"#,
++        ] {
++            fs::write(&settings, saved).unwrap();
++            assert!(graphical_chosen(&settings), "{saved:?}");
++        }
++        choose(&settings, true).unwrap();
++        let written: serde_json::Value =
++            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
++        assert_eq!(
++            written,
++            serde_json::json!({ "version": 1, "session": "graphical" })
++        );
++    }
+ }
+diff --git a/tools/graphical_trial.py b/tools/graphical_trial.py
+index 597a6333..cb890a98 100644
+--- a/tools/graphical_trial.py
++++ b/tools/graphical_trial.py
+@@ -44,7 +44,7 @@ def environment(directory, headless, backend):
+     if headless:
+         env.update(WLR_BACKENDS='headless', WLR_RENDERER='pixman',
+                    WLR_LIBINPUT_NO_DEVICES='1', LIBGL_ALWAYS_SOFTWARE='1')
+-        if backend in ('foot', 'wgpu'):
++        if backend == 'wgpu':
+             # This private fixture has no native colour owner to hand off. A real
+             # tty1 trial still refuses warmth unless the session launcher prepared it.
+             env['WROS_COMPOSITOR_WARMTH'] = 'ready'
+@@ -60,8 +60,6 @@ def command(backend, binary, book, directory):
+     if backend == 'drm':
+         return [str(binary), str(book)]
+     client = [str(binary), str(book)]
+-    if backend == 'foot':
+-        client = ['foot', '--config=' + str(ROOT / 'os/config/foot.ini'), '--', *client]
+     config = directory / 'sway.conf'
+     config.write_text('xwayland disable\ninput type:keyboard xkb_layout us\n'
+                       'input type:keyboard xkb_variant colemak\n'
+@@ -92,7 +90,7 @@ def process_members(pid, proc=Path('/proc')):
+ 
+ 
+ def process_memory(pid, proc=Path('/proc')):
+-    """RSS/PSS for this run's process tree, including foot's new PTY session."""
++    """RSS/PSS for this run's process tree, including child sessions."""
+     processes = []
+     for _, _, _, path, name, rss in process_members(pid, proc):
+         pss = None
+@@ -111,7 +109,7 @@ def process_memory(pid, proc=Path('/proc')):
+ 
+ def stop(child, private_group=True):
+     # start_new_session below makes the child's pid its private process-group id.
+-    # foot's child owns another session. Retain pidfds before stopping sway so
++    # A child may start another session. Retain pidfds before stopping sway so
+     # its editor cannot outlive the disposable home or signal a reused PID.
+     readers = []
+     for pid, *_ in process_members(child.pid):
+@@ -269,9 +267,9 @@ def measure(backend, binary, directory, args):
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('--binary', type=Path, required=True)
+-    for backend in ('foot', 'wgpu', 'drm'):
++    for backend in ('wgpu', 'drm'):
+         parser.add_argument('--' + backend + '-binary', type=Path)
+-    parser.add_argument('--backend', action='append', choices=['foot', 'wgpu', 'drm'], required=True)
++    parser.add_argument('--backend', action='append', choices=['wgpu', 'drm'], required=True)
+     parser.add_argument('--headless', action='store_true')
+     parser.add_argument('--runs', type=int, default=3)
+     parser.add_argument('--settle', type=float, default=1)
+@@ -299,7 +297,7 @@ def main():
+         for backend in args.backend:
+             binary = (getattr(args, backend + '_binary') or args.binary).resolve()
+             features = json.loads(subprocess.check_output([str(binary), '--wros-renderers'], text=True))
+-            if backend != 'foot' and not features.get(backend):
++            if not features.get(backend):
+                 raise RuntimeError(f'{backend} was not compiled in {binary}')
+             record = {'binary_bytes': binary.stat().st_size,
+                       'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
+-- 
+2.39.5
+

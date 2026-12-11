@@ -1,0 +1,787 @@
+From 42ca399fceab8641430e635bb45f140ab1b23f04 Mon Sep 17 00:00:00 2001
+From: Neon <neon@wros.local>
+Date: Fri, 11 Dec 2026 08:40:50 +0000
+Subject: [PATCH] rc36: group graphical desk View rows into Open a view and
+ Arrange views submenus
+
+---
+ CHANGELOG.md                         |   4 +
+ assets/help/27-the-menu.md           |   8 +-
+ assets/help/41-the-graphical-desk.md |  16 +-
+ src/app/layout.rs                    |  78 +++++-
+ src/app/overlays/bar/mod.rs          |  63 +++--
+ src/app/overlays/menu.rs             |   8 +
+ src/bar_ui_tests.rs                  | 357 ++++++++++++++++++++++++++-
+ src/palette.rs                       |   8 +-
+ src/ui_tests.rs                      |  49 ++++
+ 9 files changed, 556 insertions(+), 35 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9ba84654..584b3d75 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -51,6 +51,10 @@
+ - Each project remembers its graphical desk layout per screen setup under
+   `desk-layouts/`, migrating earlier two-view pairs automatically. Going back
+   to rc35 ignores the new layout file cleanly.
++- Group the graphical desk's View menu rows into two submenus — **Open a view**
++  and **Arrange views** — so View stays within its twelve-row cap with up to
++  four views open, while directional focus and divider moves stay on their keys
++  and in Find anything (`Ctrl-K`).
+ - Keep the keyboard in the current view when opening another view, and restore
+   the project's last focused view when returning to a project.
+ - Keep the keyboard with an open box when you click another view. Foot and
+diff --git a/assets/help/27-the-menu.md b/assets/help/27-the-menu.md
+index 77ef86cc..78206b0a 100644
+--- a/assets/help/27-the-menu.md
++++ b/assets/help/27-the-menu.md
+@@ -39,10 +39,10 @@ The mouse works everywhere on the bar: click a view tile to switch views, click
+ 
+ ## View
+ 
+-- **Open Write beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**, and the matching **Open … below** rows open up to four views on the graphical desk. **Close this view**, **Equalise views**, **Focus next view**, **Focus view left/right/up/down**, and **Swap with next view** arrange them.
+-  In Foot and on the text console, the menu leaves out these commands. Switch views with the tiles or Ctrl-K.
+-- **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** adjust a two-view split.
+-- **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** resize the focused split. **Toggle focus mode** gives the active view the screen or restores the layout. See *The graphical desk*.
++- **Open a view ›** (on the graphical desk, while fewer than four views are open): **Open Write beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**, **Open Write below**, **Open read below**, **Open Outline below**, and **Open Study below** open views that are not open yet.
++- **Arrange views ›** (on the graphical desk, with two or more views open): **Focus next view** (`Ctrl-Alt-Tab`), **Swap with next view** (`Ctrl-Alt-S`), **Equalise views** (`Ctrl-Alt-E`), **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40**, **Set split to 70:30** (when the focused split can take a preset), and **Close this view**.
++- **Toggle focus mode** (`Ctrl-D`, when two or more views are open) gives the active view the screen or restores the layout. The four directional focus moves (`Ctrl-Alt-Arrows`: **Focus view left/right/up/down**) and four divider moves (`Ctrl-Alt-Shift-Arrows`: **Move divider left/right/up/down**) stay on their keys and in **Find anything** (`Ctrl-K`).
++  In Foot and on the text console, the menu leaves out these commands. Switch views with the tiles or Ctrl-K. See *The graphical desk*.
+ - The W r O S tiles switch views: **Write** (`Super+1`) returns to the manuscript, **read** (`Super+2`) shows works and editions, **Outline** (`Super+3`) opens your personal outline, and **Study** (`Super+4`) opens cards. You can also use **Find anything**.
+ - In read, press `F` to edit the active filter. An empty filter shows all works. Use `Page Up` and `Page Down` when the list spans several pages.
+ - **Quote into draft…** (`q`): while reading an EPUB with text selected, preview the quote and citation before inserting into Write. See *Read an EPUB*.
+diff --git a/assets/help/41-the-graphical-desk.md b/assets/help/41-the-graphical-desk.md
+index e9c91e49..919d2c85 100644
+--- a/assets/help/41-the-graphical-desk.md
++++ b/assets/help/41-the-graphical-desk.md
+@@ -5,12 +5,16 @@ On the graphical desk, you can keep up to four views open at once — **Write**,
+ one split nested inside another (for example Write on the left, read above
+ Outline on the right).
+ 
+-Open **View** or **Find anything** and choose **Open Write beside**, **Open
+-read beside**, **Open Outline beside**, **Open Study beside**, or the matching
+-**Open … below** action. The current view keeps keyboard focus. Each view can
+-appear once; asking to open a view that is already visible focuses it instead.
+-**Close this view** closes the focused view (the last remaining view cannot be
+-closed).
++Open **View › Open a view** (or **Find anything**) and choose **Open Write
++beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**,
++or the matching **Open … below** action. The current view keeps keyboard focus.
++Each view can appear once; asking to open a view that is already visible focuses
++it instead. **View › Arrange views** holds **Focus next view**, **Swap with next
++view**, **Equalise views**, **Split left-right**, **Split top-bottom**, **Set
++split to 50:50** / **60:40** / **70:30** (when the focused split can take a
++preset), and **Close this view** (the last remaining view cannot be closed). The
++four focus directions and four divider moves stay on their keys and in **Find
++anything** (`Ctrl-K`).
+ 
+ An open box keeps the keyboard even if you click another view. Close the box
+ with Esc and carry on in the same view. If a new view cannot open, your
+diff --git a/src/app/layout.rs b/src/app/layout.rs
+index 3f506263..43b18dc2 100644
+--- a/src/app/layout.rs
++++ b/src/app/layout.rs
+@@ -269,6 +269,19 @@ impl Node {
+         }
+     }
+ 
++    /// Whether `set_focused_preset` can apply to `target` (an enclosing 2-child split exists).
++    fn can_preset(&self, target: DeskView) -> bool {
++        match self {
++            Self::Leaf { .. } => false,
++            Self::Container { children, .. } => {
++                if children.iter().any(|child| child.can_preset(target)) {
++                    return true;
++                }
++                children.len() == 2 && children.iter().any(|c| c.contains(target))
++            }
++        }
++    }
++
+     /// Set a 2-child focused container's shares to `[ratio, 1000 - ratio]`.
+     fn set_focused_preset(&mut self, target: DeskView, ratio: u16) -> bool {
+         let ratio = ratio.clamp(MIN_SHARE, 1000 - MIN_SHARE);
+@@ -875,12 +888,15 @@ impl State {
+         layout.root.remove_view(focus)
+     }
+ 
+-    pub fn choices(&self, current: DeskView) -> Vec<Command> {
++    fn desk_commands_available(&self) -> bool {
+         // Foot owns the only surface. The terminal app cannot tile another one.
+-        if std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "foot") {
+-            return Vec::new();
+-        }
+-        if !self.available {
++        self.available && !std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "foot")
++    }
++
++    /// Commands for the View › Open a view submenu: Open … beside and Open … below
++    /// for views that are not open yet (at most 6; empty once all four views are open).
++    pub fn open_choices(&self, current: DeskView) -> Vec<Command> {
++        if !self.desk_commands_available() {
+             return Vec::new();
+         }
+         let open_views = self
+@@ -899,6 +915,46 @@ impl State {
+                 rows.push(Command::OpenBelow(view));
+             }
+         }
++        rows
++    }
++
++    /// Commands for the View › Arrange views submenu (shown when two or more views are open).
++    /// Leaves out split presets when the focused split cannot take them.
++    pub fn arrange_choices(&self) -> Vec<Command> {
++        if !self.desk_commands_available() {
++            return Vec::new();
++        }
++        let Some(layout) = &self.saved else {
++            return Vec::new();
++        };
++        if !layout.is_multi() {
++            return Vec::new();
++        }
++        let mut rows = vec![
++            Command::Other,
++            Command::Swap,
++            Command::Equalise,
++            Command::Split(Orientation::Horizontal),
++            Command::Split(Orientation::Vertical),
++        ];
++        if layout.root.can_preset(layout.focus) {
++            rows.extend([
++                Command::Preset(500),
++                Command::Preset(600),
++                Command::Preset(700),
++            ]);
++        }
++        rows.push(Command::Close);
++        rows
++    }
++
++    /// All graphical desk commands for Find anything (Ctrl-K), including the four focus
++    /// directions and four divider moves that stay on keys and Ctrl-K rather than the View menu.
++    pub fn choices(&self, current: DeskView) -> Vec<Command> {
++        if !self.desk_commands_available() {
++            return Vec::new();
++        }
++        let mut rows = self.open_choices(current);
+         if let Some(layout) = &self.saved
+             && layout.is_multi()
+         {
+@@ -913,9 +969,15 @@ impl State {
+                 Command::Close,
+                 Command::Split(Orientation::Horizontal),
+                 Command::Split(Orientation::Vertical),
+-                Command::Preset(500),
+-                Command::Preset(600),
+-                Command::Preset(700),
++            ]);
++            if layout.root.can_preset(layout.focus) {
++                rows.extend([
++                    Command::Preset(500),
++                    Command::Preset(600),
++                    Command::Preset(700),
++                ]);
++            }
++            rows.extend([
+                 Command::Move(Direction::Left),
+                 Command::Move(Direction::Right),
+                 Command::Move(Direction::Up),
+diff --git a/src/app/overlays/bar/mod.rs b/src/app/overlays/bar/mod.rs
+index a36a3ef7..29e568ac 100644
+--- a/src/app/overlays/bar/mod.rs
++++ b/src/app/overlays/bar/mod.rs
+@@ -179,15 +179,26 @@ impl App {
+                     "",
+                     Action::OutlineBeside,
+                 )];
+-                rows.extend(
+-                    self.pair
+-                        .choices(self.desk_view)
+-                        .into_iter()
+-                        .map(|command| {
+-                            let (name, keys) = command.text();
+-                            BarRow::new(name, keys, Action::DeskPair(command))
+-                        }),
+-                );
++                if !self.pair.open_choices(self.desk_view).is_empty() {
++                    rows.push(BarRow::new(
++                        Side::OpenView.label(),
++                        "›",
++                        Action::Side(Side::OpenView),
++                    ));
++                }
++                if !self.pair.arrange_choices().is_empty() {
++                    rows.push(BarRow::new(
++                        Side::ArrangeViews.label(),
++                        "›",
++                        Action::Side(Side::ArrangeViews),
++                    ));
++                    let (name, keys) = crate::app::pair::Command::Focus.text();
++                    rows.push(BarRow::new(
++                        name,
++                        keys,
++                        Action::DeskPair(crate::app::pair::Command::Focus),
++                    ));
++                }
+                 #[cfg(target_os = "linux")]
+                 if self.desk_view == DeskView::Read && self.epub_book_open() {
+                     rows.push(
+@@ -424,6 +435,24 @@ impl App {
+         let m = self.mod_label();
+         let writing = self.open.is_some();
+         let rows = match side {
++            Side::OpenView => self
++                .pair
++                .open_choices(self.desk_view)
++                .into_iter()
++                .map(|command| {
++                    let (name, keys) = command.text();
++                    BarRow::new(name, keys, Action::DeskPair(command))
++                })
++                .collect(),
++            Side::ArrangeViews => self
++                .pair
++                .arrange_choices()
++                .into_iter()
++                .map(|command| {
++                    let (name, keys) = command.text();
++                    BarRow::new(name, keys, Action::DeskPair(command))
++                })
++                .collect(),
+             Side::ThisProject => vec![
+                 BarRow::new("Where this project is kept…", "", Action::WhereKept),
+                 BarRow::new("Save a copy (one file)", "", Action::SaveCopy),
+@@ -508,6 +537,12 @@ impl App {
+                 BarRow::new("Story Spark…", "", Action::StorySpark),
+             ],
+         };
++        debug_assert!(
++            rows.len() <= MAX_ROWS,
++            "{} submenu has {} rows (most {MAX_ROWS})",
++            side.label(),
++            rows.len()
++        );
+         self.scope_rows(rows)
+     }
+ 
+@@ -563,12 +598,12 @@ impl App {
+         self.observe_deck(grimoire_core::tutorial::Event::MenuBarOpened);
+     }
+ 
+-    /// Tools, with one of its side groups open beside it.
++    /// Open a menu with one of its side groups open beside it.
+     pub fn open_side(&mut self, side: Side) {
+-        let title = if side == Side::ThisProject {
+-            Title::Book
+-        } else {
+-            Title::Tools
++        let title = match side {
++            Side::OpenView | Side::ArrangeViews => Title::View,
++            Side::ThisProject => Title::Book,
++            Side::Revision | Side::Notes | Side::Practice => Title::Tools,
+         };
+         let sel = self
+             .bar_rows(title)
+diff --git a/src/app/overlays/menu.rs b/src/app/overlays/menu.rs
+index 1ff87226..f6a949d5 100644
+--- a/src/app/overlays/menu.rs
++++ b/src/app/overlays/menu.rs
+@@ -36,6 +36,14 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
+             "Backs this project up now, to the places Settings › Backups and accounts names.",
+             "sync",
+         ),
++        Action::Side(crate::palette::Side::OpenView) => (
++            "Opens another view beside or below this one on the graphical desk.",
++            "the-graphical-desk",
++        ),
++        Action::Side(crate::palette::Side::ArrangeViews) => (
++            "Focuses, swaps, equalises, splits, resizes or closes open views on the graphical desk.",
++            "the-graphical-desk",
++        ),
+         Action::Side(crate::palette::Side::ThisProject) => (
+             "Where the project is kept, saving a copy, and setting its goals.",
+             "books",
+diff --git a/src/bar_ui_tests.rs b/src/bar_ui_tests.rs
+index 90262389..3233a46b 100644
+--- a/src/bar_ui_tests.rs
++++ b/src/bar_ui_tests.rs
+@@ -1329,15 +1329,35 @@ fn every_path_in_help_and_the_tutorial_is_a_real_menu_path() {
+             }
+             seen += 1;
+             if let Err(e) = resolves(&d.app, Title::ALL[title], &path) {
++                let mut ok = false;
+                 d.app.desk_view = crate::app::outline::DeskView::Read;
+-                if resolves(&d.app, Title::ALL[title], &path).is_err() {
++                if resolves(&d.app, Title::ALL[title], &path).is_ok() {
++                    ok = true;
++                }
++                d.app.desk_view = crate::app::outline::DeskView::Write;
++                if !ok {
++                    let prev_avail = d.app.pair.available;
++                    let prev_saved = d.app.pair.saved.clone();
++                    let prev_mode = d.app.pair.mode;
++                    d.app.pair.available = true;
++                    d.app.pair.command(
++                        crate::app::pair::Command::OpenBeside(crate::app::outline::DeskView::Read),
++                        crate::app::outline::DeskView::Write,
++                    );
++                    if resolves(&d.app, Title::ALL[title], &path).is_ok() {
++                        ok = true;
++                    }
++                    d.app.pair.available = prev_avail;
++                    d.app.pair.saved = prev_saved;
++                    d.app.pair.mode = prev_mode;
++                }
++                if !ok {
+                     wrong.push(format!(
+                         "{name}: {} › {}: {e}",
+                         titles[title],
+                         path.join(" › ")
+                     ));
+                 }
+-                d.app.desk_view = crate::app::outline::DeskView::Write;
+             }
+         }
+     }
+@@ -1550,3 +1570,336 @@ fn a_finished_project_shows_a_full_bar() {
+         assert_eq!((symbol, cell.fg), ("━", d.app.theme.accent));
+     }
+ }
++
++#[test]
++fn view_menu_and_submenus_fit_max_rows_in_every_desk_combination() {
++    use crate::app::layout::{Command, Layout, Mode, Node, Orientation};
++    use crate::app::outline::DeskView;
++    use crate::app::overlays::bar::MAX_ROWS;
++
++    let mut d = everything_offered("view-submenus-cap");
++    // Pin a document and show the pins sidebar so Write-focused cases include pin state.
++    d.app.run_action(A::PinCurrent);
++    if !d.app.pins.state().sidebar_visible {
++        d.app.run_action(A::TogglePins);
++    }
++
++    // 1. Console / non-graphical desk: no graphical desk submenus, always <= MAX_ROWS.
++    d.app.pair.available = false;
++    for view in DeskView::ALL {
++        d.app.desk_view = view;
++        let rows = d.app.bar_rows(Title::View);
++        assert!(rows.len() <= MAX_ROWS, "console {view:?}: {}", rows.len());
++        assert!(
++            rows.iter()
++                .all(|r| !matches!(r.action, A::Side(Side::OpenView | Side::ArrangeViews))),
++            "console {view:?} should not show desk submenus"
++        );
++        assert!(d.app.side_rows(Side::OpenView).is_empty());
++        assert!(d.app.side_rows(Side::ArrangeViews).is_empty());
++    }
++
++    // 2. Graphical desk: 1 to 4 views (including flat 3-way split where presets don't apply).
++    d.app.pair.available = true;
++    let mk = |root: Node| Layout {
++        root,
++        focus: DeskView::Write,
++        book: None,
++    };
++    let layouts: Vec<(&str, Option<Layout>, bool)> = vec![
++        ("1-view solo", None, false),
++        (
++            "2-view horizontal",
++            Some(mk(Node::container(
++                Orientation::Horizontal,
++                vec![Node::leaf(DeskView::Write), Node::leaf(DeskView::Read)],
++            ))),
++            true,
++        ),
++        (
++            "3-view nested",
++            Some(mk(Node::container(
++                Orientation::Horizontal,
++                vec![
++                    Node::leaf(DeskView::Write),
++                    Node::container(
++                        Orientation::Vertical,
++                        vec![Node::leaf(DeskView::Read), Node::leaf(DeskView::Outline)],
++                    ),
++                ],
++            ))),
++            true,
++        ),
++        (
++            "3-view flat (no presets)",
++            Some(mk(Node::container(
++                Orientation::Horizontal,
++                vec![
++                    Node::leaf(DeskView::Write),
++                    Node::leaf(DeskView::Read),
++                    Node::leaf(DeskView::Outline),
++                ],
++            ))),
++            false,
++        ),
++        (
++            "4-view 2x2",
++            Some(mk(Node::container(
++                Orientation::Horizontal,
++                vec![
++                    Node::container(
++                        Orientation::Vertical,
++                        vec![Node::leaf(DeskView::Write), Node::leaf(DeskView::Study)],
++                    ),
++                    Node::container(
++                        Orientation::Vertical,
++                        vec![Node::leaf(DeskView::Read), Node::leaf(DeskView::Outline)],
++                    ),
++                ],
++            ))),
++            true,
++        ),
++    ];
++
++    for (name, base_layout, expect_presets) in layouts {
++        let views = base_layout
++            .as_ref()
++            .map(Layout::views)
++            .unwrap_or_else(|| DeskView::ALL.to_vec());
++        let multi = base_layout.as_ref().is_some_and(Layout::is_multi);
++        let count = base_layout.as_ref().map_or(1, |l| l.views().len());
++
++        for &focused in &views {
++            d.app.desk_view = focused;
++            d.app.pair.saved = base_layout.clone().map(|mut l| {
++                l.focus = focused;
++                l
++            });
++            d.app.pair.mode = if multi { Mode::Pair } else { Mode::Solo };
++
++            let view_rows = d.app.bar_rows(Title::View);
++            let open_rows = d.app.side_rows(Side::OpenView);
++            let arrange_rows = d.app.side_rows(Side::ArrangeViews);
++
++            assert!(
++                view_rows.len() <= MAX_ROWS,
++                "{name} ({focused:?}): View has {} rows",
++                view_rows.len()
++            );
++            assert!(
++                open_rows.len() <= MAX_ROWS,
++                "{name} ({focused:?}): Open a view has {} rows",
++                open_rows.len()
++            );
++            assert!(
++                arrange_rows.len() <= MAX_ROWS,
++                "{name} ({focused:?}): Arrange views has {} rows",
++                arrange_rows.len()
++            );
++
++            let has_open_sub = view_rows
++                .iter()
++                .any(|r| r.action == A::Side(Side::OpenView));
++            let has_arrange_sub = view_rows
++                .iter()
++                .any(|r| r.action == A::Side(Side::ArrangeViews));
++            assert_eq!(has_open_sub, count < 4, "{name} ({focused:?}) Open a view");
++            assert_eq!(has_arrange_sub, multi, "{name} ({focused:?}) Arrange views");
++            assert_eq!(
++                open_rows.len(),
++                (4 - count) * 2,
++                "{name} ({focused:?}) open rows"
++            );
++
++            if multi {
++                let has_preset = arrange_rows
++                    .iter()
++                    .any(|r| matches!(r.action, A::DeskPair(Command::Preset(_))));
++                assert_eq!(has_preset, expect_presets, "{name} ({focused:?}) presets");
++            } else {
++                assert!(arrange_rows.is_empty());
++            }
++
++            // Focus directions and divider moves leave the View menu and its submenus.
++            for row in view_rows
++                .iter()
++                .chain(open_rows.iter())
++                .chain(arrange_rows.iter())
++            {
++                assert!(
++                    !matches!(
++                        row.action,
++                        A::DeskPair(Command::FocusDirection(_) | Command::Move(_))
++                    ),
++                    "{name} ({focused:?}): {:?} should not be in View menu",
++                    row.action
++                );
++            }
++
++            // Every desk command is reachable from View/submenus or Ctrl-K (Find anything).
++            let palette_entries = crate::palette::entries(&d.app);
++            for cmd in d.app.pair.choices(focused) {
++                let action = A::DeskPair(cmd);
++                let in_menu = view_rows.iter().any(|r| r.action == action)
++                    || open_rows.iter().any(|r| r.action == action)
++                    || arrange_rows.iter().any(|r| r.action == action);
++                let in_palette = palette_entries.iter().any(|e| {
++                    e.action == action || (cmd == Command::Focus && e.action == A::FocusMode)
++                });
++                assert!(
++                    in_menu || in_palette,
++                    "{name} ({focused:?}): {cmd:?} unreachable from menu and Ctrl-K"
++                );
++            }
++        }
++    }
++}
++
++#[test]
++fn view_submenus_open_back_and_run_commands() {
++    use crate::app::layout::{Command, Orientation};
++    use crate::app::outline::DeskView;
++
++    let mut d = Desk::open(book("view-submenus-nav", true), 120, 35);
++    let fixture = tempfile::tempdir().unwrap();
++    d.app.commonplace.set_paths(
++        fixture.path().join("Commonplace"),
++        fixture.path().join("cache"),
++    );
++    d.app.pair.available = true;
++
++    // Open View menu and highlight "Open a view ›".
++    d.app.open_bar(Some(Title::View), true);
++    let open_idx = d
++        .app
++        .bar_rows(Title::View)
++        .iter()
++        .position(|r| r.action == A::Side(Side::OpenView))
++        .expect("Open a view row");
++    for _ in 0..open_idx {
++        d.key(KeyCode::Down);
++    }
++
++    // Right opens the submenu; Left goes back.
++    d.key(KeyCode::Right);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: Some((Side::OpenView, 0)),
++            ..
++        }
++    ));
++    d.key(KeyCode::Left);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: None,
++            ..
++        }
++    ));
++
++    // Enter opens the submenu; Esc goes back.
++    d.key(KeyCode::Enter);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: Some((Side::OpenView, 0)),
++            ..
++        }
++    ));
++    d.key(KeyCode::Esc);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: None,
++            ..
++        }
++    ));
++
++    // Open again and choose "Open read beside": menu closes and read opens beside Write.
++    d.key(KeyCode::Right);
++    let read_idx = d
++        .app
++        .side_rows(Side::OpenView)
++        .iter()
++        .position(|r| r.action == A::DeskPair(Command::OpenBeside(DeskView::Read)))
++        .expect("Open read beside");
++    for _ in 0..read_idx {
++        d.key(KeyCode::Down);
++    }
++    d.key(KeyCode::Enter);
++    assert_eq!(d.app.overlay, Overlay::None);
++    assert_eq!(
++        d.app.pair.saved.as_ref().unwrap().views(),
++        vec![DeskView::Write, DeskView::Read]
++    );
++
++    // Open View menu again and test "Arrange views ›": Right/Left, Enter/Esc, then Split top-bottom.
++    d.app.open_bar(Some(Title::View), true);
++    let arrange_idx = d
++        .app
++        .bar_rows(Title::View)
++        .iter()
++        .position(|r| r.action == A::Side(Side::ArrangeViews))
++        .expect("Arrange views row");
++    for _ in 0..arrange_idx {
++        d.key(KeyCode::Down);
++    }
++    d.key(KeyCode::Right);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: Some((Side::ArrangeViews, 0)),
++            ..
++        }
++    ));
++    d.key(KeyCode::Left);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: None,
++            ..
++        }
++    ));
++    d.key(KeyCode::Enter);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: Some((Side::ArrangeViews, 0)),
++            ..
++        }
++    ));
++    d.key(KeyCode::Esc);
++    assert!(matches!(
++        d.app.overlay,
++        Overlay::Bar {
++            title: Title::View,
++            side: None,
++            ..
++        }
++    ));
++
++    d.key(KeyCode::Right);
++    let split_idx = d
++        .app
++        .side_rows(Side::ArrangeViews)
++        .iter()
++        .position(|r| r.action == A::DeskPair(Command::Split(Orientation::Vertical)))
++        .expect("Split top-bottom");
++    for _ in 0..split_idx {
++        d.key(KeyCode::Down);
++    }
++    d.key(KeyCode::Enter);
++    assert_eq!(d.app.overlay, Overlay::None);
++    assert_eq!(
++        d.app.pair.saved.as_ref().unwrap().pair_orientation(),
++        Some(Orientation::Vertical)
++    );
++}
+diff --git a/src/palette.rs b/src/palette.rs
+index ab48a8dc..e31b993b 100644
+--- a/src/palette.rs
++++ b/src/palette.rs
+@@ -245,6 +245,8 @@ impl Title {
+ /// Groups that open beside a dropdown.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum Side {
++    OpenView,
++    ArrangeViews,
+     ThisProject,
+     Revision,
+     Notes,
+@@ -254,7 +256,9 @@ pub enum Side {
+ 
+ impl Side {
+     #[cfg(test)]
+-    pub const ALL: [Side; 4] = [
++    pub const ALL: [Side; 6] = [
++        Side::OpenView,
++        Side::ArrangeViews,
+         Side::ThisProject,
+         Side::Revision,
+         Side::Notes,
+@@ -263,6 +267,8 @@ impl Side {
+ 
+     pub fn label(self) -> &'static str {
+         match self {
++            Side::OpenView => "Open a view",
++            Side::ArrangeViews => "Arrange views",
+             Side::ThisProject => "This project",
+             Side::Revision => "Revision",
+             Side::Notes => "Notes",
+diff --git a/src/ui_tests.rs b/src/ui_tests.rs
+index 23e5ed16..316eca79 100644
+--- a/src/ui_tests.rs
++++ b/src/ui_tests.rs
+@@ -1419,6 +1419,45 @@ fn closing_the_focused_view_of_two_shows_the_one_that_stays() {
+     assert_eq!(desk.app.desk_view, DeskView::Write);
+ }
+ 
++#[cfg(target_os = "linux")]
++#[test]
++fn ctrl_k_in_the_read_view_opens_the_palette_and_opens_a_third_view() {
++    use crate::app::outline::DeskView;
++    use crate::app::pair::Command;
++
++    let mut desk = Desk::open(book("paired-read-palette", true), 120, 35);
++    let fixture = tempfile::tempdir().unwrap();
++    desk.app.commonplace.set_paths(
++        fixture.path().join("Commonplace"),
++        fixture.path().join("cache"),
++    );
++    desk.app.pair.available = true;
++    desk.app.pair_command(Command::OpenBeside(DeskView::Read));
++    // Move to read the way the writer does, with Ctrl+Alt+Right.
++    desk.press(KeyEvent::new(
++        KeyCode::Right,
++        KeyModifiers::CONTROL | KeyModifiers::ALT,
++    ));
++    assert_eq!(desk.app.desk_view, DeskView::Read);
++    desk.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
++    assert!(
++        matches!(desk.app.overlay, Overlay::Palette { .. }),
++        "Ctrl-K in read opened {:?}",
++        desk.app.overlay
++    );
++    for c in "Open Outline below".chars() {
++        desk.key(KeyCode::Char(c));
++    }
++    desk.key(KeyCode::Enter);
++    let layout = desk.app.pair.saved.as_ref().unwrap();
++    assert_eq!(
++        layout.views(),
++        vec![DeskView::Write, DeskView::Read, DeskView::Outline],
++        "msg: {}",
++        desk.app.msg
++    );
++}
++
+ #[test]
+ fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
+     use crate::app::outline::DeskView;
+@@ -13928,6 +13967,16 @@ fn every_menu_row_is_in_the_menu_help() {
+         d.app.commonplace.side_visible = on;
+         d.app.history_in_book = on;
+         d.app.cloud = on.then_some(grimoire_core::cloud::Client::Dropbox);
++        d.app.pair.available = on;
++        if on {
++            d.app.pair.command(
++                crate::app::pair::Command::OpenBeside(crate::app::outline::DeskView::Read),
++                crate::app::outline::DeskView::Write,
++            );
++        } else {
++            d.app.pair.saved = None;
++            d.app.pair.mode = crate::app::pair::Mode::Solo;
++        }
+         let rows = Title::ALL
+             .into_iter()
+             .flat_map(|title| d.app.bar_rows(title))
+-- 
+2.39.5
+
