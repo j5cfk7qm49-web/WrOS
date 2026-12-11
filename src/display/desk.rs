@@ -17,11 +17,13 @@ use super::backend::{Backend, WaylandState};
 use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
+#[derive(Default)]
 pub struct Desk {
     socket: Option<PathBuf>,
     companions: Vec<Terminal>,
     opening: Option<Instant>,
     discovery: Option<Discovery>,
+    pending_setup: Option<(PathBuf, String)>,
     flight: Option<Flight>,
     confirmed: Option<Layout>,
     tiles: Option<Tiles>,
@@ -40,7 +42,7 @@ struct DeferredClose {
 
 struct Discovery {
     project: PathBuf,
-    for_open: bool,
+    for_edit: bool,
     result: Receiver<io::Result<String>>,
 }
 
@@ -98,20 +100,10 @@ impl Desk {
             .and_then(|_| std::env::var_os("SWAYSOCK"))
             .map(PathBuf::from);
         app.pair.available = socket.is_some();
-        app.pair.check_screens_before_open = app.pair.available;
+        app.pair.check_screens_before_edit = app.pair.available;
         Self {
             socket,
-            companions: Vec::new(),
-            opening: None,
-            discovery: None,
-            flight: None,
-            confirmed: None,
-            tiles: None,
-            full: None,
-            drag: None,
-            recovery: None,
-            recovery_focus: None,
-            deferred_closes: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -326,12 +318,16 @@ impl Desk {
         }
     }
 
-    fn tick_state(&mut self, app: &mut App) -> Option<Layout> {
+    pub(crate) fn tick_state(&mut self, app: &mut App) -> Option<Layout> {
         // A project switch constructs a fresh App. Its Wayland connection is
         // still the one owned by this desk.
         app.pair.available = true;
-        app.pair.check_screens_before_open = self.socket.is_some();
-        if !self.poll_discovery(app) {
+        app.pair.check_screens_before_edit = self.socket.is_some();
+        self.restore_pending_setup(app);
+        if self.pending_setup.is_none()
+            && (self.flight.is_none() || !app.pair.project_is(&app.project.root))
+            && !self.poll_discovery(app)
+        {
             return None;
         }
         if let Some(flight) = &self.flight {
@@ -390,11 +386,16 @@ impl Desk {
                         if let Some(setup) = observed_setup.filter(|key| key != &flight.setup) {
                             // A screen changed during the request. Reload for the actual setup
                             // before any result can write its layout under that setup's key.
-                            if let Err(notice) = self.load_project(app, setup) {
-                                self.fail_to_solo(app);
-                                app.msg = notice;
+                            match self.load_project(app, setup) {
+                                Ok(true) => return None,
+                                // The review can still expand into this geometry.
+                                Ok(false) => {}
+                                Err(notice) => {
+                                    self.fail_to_solo(app);
+                                    app.msg = notice;
+                                    return None;
+                                }
                             }
-                            return None;
                         }
                         let restored = !flight.preview
                             && self.recovery.take().is_some_and(|layout| {
@@ -434,7 +435,9 @@ impl Desk {
                         if !flight.preview {
                             if matching {
                                 self.recovery_focus = None;
-                                if let Err(error) = app.pair.confirmation() {
+                                if self.pending_setup.is_some() {
+                                    app.pair.pending = false;
+                                } else if let Err(error) = app.pair.confirmation() {
                                     app.msg =
                                         format!("Could not remember this arrangement · {error}");
                                 } else if restored {
@@ -461,6 +464,12 @@ impl Desk {
             }
         }
 
+        if self.pending_setup.is_none()
+            && !app.pair.edits_waiting_for_screens.is_empty()
+            && !self.poll_discovery(app)
+        {
+            return None;
+        }
         if app.pair.mode == Mode::Solo {
             app.pair.clear_confirmed_rects();
             if app.desk_view != DeskView::Read {
@@ -472,7 +481,8 @@ impl Desk {
             }
             return None;
         }
-        if let Some(hash) = app.paired_epub_hash()
+        if self.pending_setup.is_none()
+            && let Some(hash) = app.paired_epub_hash()
             && let Some(layout) = &mut app.pair.saved
             && layout.contains(DeskView::Read)
             && layout.book.as_deref() != Some(hash.as_str())
@@ -501,35 +511,33 @@ impl Desk {
                 }
             };
             if discovery.project == app.project.root
-                && (!discovery.for_open
-                    || !app.pair.opens_waiting_for_screens.is_empty()
+                && (!discovery.for_edit
+                    || !app.pair.edits_waiting_for_screens.is_empty()
                     || !app.pair.project_is(&app.project.root))
             {
                 if let Ok(setup) = result {
-                    if let Err(notice) = self.load_project(app, setup) {
-                        app.pair.opens_waiting_for_screens.clear();
-                        app.msg = notice;
-                        return true;
-                    }
-                    for (command, view) in std::mem::take(&mut app.pair.opens_waiting_for_screens) {
-                        app.activate_paired_view(view);
-                        app.apply_pair_command(command);
+                    match self.load_project(app, setup) {
+                        Ok(true) => Self::replay_screen_edits(app),
+                        Ok(false) => return false,
+                        Err(notice) => {
+                            app.pair.edits_waiting_for_screens.clear();
+                            app.msg = notice;
+                            return true;
+                        }
                     }
                 } else {
                     if !app.pair.project_is(&app.project.root) {
                         let _ = self.load_project(app, layout::DEFAULT_SETUP.into());
                     }
-                    if discovery.for_open {
-                        app.pair.opens_waiting_for_screens.clear();
-                        app.msg =
-                            "Could not check the connected screens. Try opening the view again."
-                                .into();
+                    if discovery.for_edit {
+                        app.pair.edits_waiting_for_screens.clear();
+                        app.msg = "Could not check the connected screens. Try again.".into();
                     }
                 }
             }
         }
-        let for_open = !app.pair.opens_waiting_for_screens.is_empty();
-        if !for_open && app.pair.project_is(&app.project.root) {
+        let for_edit = !app.pair.edits_waiting_for_screens.is_empty();
+        if !for_edit && app.pair.project_is(&app.project.root) {
             return true;
         }
         if let Some(socket) = self.socket.clone() {
@@ -550,15 +558,15 @@ impl Desk {
             {
                 self.discovery = Some(Discovery {
                     project: app.project.root.clone(),
-                    for_open,
+                    for_edit,
                     result,
                 });
                 return false;
             }
         }
-        if for_open {
-            app.pair.opens_waiting_for_screens.clear();
-            app.msg = "Could not check the connected screens. Try opening the view again.".into();
+        if for_edit {
+            app.pair.edits_waiting_for_screens.clear();
+            app.msg = "Could not check the connected screens. Try again.".into();
         }
         if !app.pair.project_is(&app.project.root) {
             let _ = self.load_project(app, layout::DEFAULT_SETUP.into());
@@ -566,9 +574,42 @@ impl Desk {
         true
     }
 
-    fn load_project(&mut self, app: &mut App, setup: String) -> Result<(), String> {
+    fn replay_screen_edits(app: &mut App) {
+        for (command, view) in std::mem::take(&mut app.pair.edits_waiting_for_screens) {
+            app.apply_screen_edit(command, view);
+        }
+    }
+
+    fn restore_pending_setup(&mut self, app: &mut App) {
+        if let Some((project, _)) = &self.pending_setup
+            && project == &app.project.root
+            && app.paired_epub_import_open()
+        {
+            return;
+        }
+        if let Some((project, setup)) = self.pending_setup.take()
+            && project == app.project.root
+        {
+            match self.load_project(app, setup) {
+                Ok(true) => Self::replay_screen_edits(app),
+                Ok(false) => {}
+                Err(notice) => {
+                    app.pair.edits_waiting_for_screens.clear();
+                    self.fail_to_solo(app);
+                    app.msg = notice;
+                }
+            }
+        }
+    }
+
+    /// Returns false while an EPUB import keeps the current desk on screen.
+    pub(crate) fn load_project(&mut self, app: &mut App, setup: String) -> Result<bool, String> {
         if app.pair.project_setup_is(&app.project.root, &setup) {
-            return Ok(());
+            return Ok(true);
+        }
+        if app.paired_epub_import_open() {
+            self.pending_setup = Some((app.project.root.clone(), setup));
+            return Ok(false);
         }
         let switching_setup = app.pair.project_is(&app.project.root);
         if switching_setup {
@@ -584,7 +625,7 @@ impl Desk {
         if was_multi && app.pair.mode == Mode::Solo {
             app.pair.pending = true;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn cancel_stale_drag(&mut self, app: &App) {
@@ -608,22 +649,23 @@ impl Desk {
             }
             return None;
         };
-        let views = layout.views();
-        if views.len() != 1 + self.companions.len() {
-            for companion in &mut self.companions {
-                if companion.draw(|_| {}).is_err() {
-                    self.fail_to_solo(app);
-                    break;
-                }
+        let views = confirmed_views(&layout, self.companions.len());
+        for companion in self
+            .companions
+            .iter_mut()
+            .skip(views.len().saturating_sub(1))
+        {
+            if companion.draw(|_| {}).is_err() {
+                self.fail_to_solo(app);
+                return None;
             }
-            return None;
         }
         let primary_grip = if self.full.is_none() {
             two_view_axis(&layout).map(|(ori, _)| ori)
         } else {
             None
         };
-        if let Some(slot) = self.full {
+        if let Some(slot) = self.full.filter(|&slot| slot < views.len()) {
             if slot == 0 {
                 return Some(draw_view(primary, app, (views[0], None), false, true));
             }
@@ -781,7 +823,7 @@ impl Desk {
             && let Some(input @ (Event::Key(_) | Event::Mouse(_) | Event::Paste(_))) =
                 wros_wayland::to_crossterm_event(&event)
         {
-            return notice_input(true, input);
+            return notice_input(app, true, input);
         }
         let primary_grip = two_view_axis(&layout).map(|(ori, _)| ori);
         let tiled = self.full.is_none();
@@ -806,7 +848,7 @@ impl Desk {
                 activate_view_from_input(app, view, &event);
             }
             return wros_wayland::to_crossterm_event(&event)
-                .and_then(|input| notice_input(false, input));
+                .and_then(|input| notice_input(app, false, input));
         }
         if view != app.desk_view {
             if app.pair_modal() {
@@ -992,13 +1034,22 @@ fn confirm_tile_rects(app: &mut App, layout: &Layout, tiles: &Tiles) {
     app.pair.confirm_rects(layout, rects);
 }
 
+fn confirmed_views(layout: &Layout, companions: usize) -> Vec<DeskView> {
+    let mut views = layout.views();
+    views.truncate(1 + companions);
+    views
+}
+
 fn close_requested_view(app: &mut App, view: DeskView) {
-    if app.pair.mode != Mode::Solo
-        && let Some(saved) = &mut app.pair.saved
-        && saved.contains(view)
-    {
-        saved.focus = view;
-        app.pair_command(layout::Command::Close);
+    if app.pair.mode == Mode::Solo || !requested_view(app, view) {
+        return;
+    }
+    if app.pair.check_screens_before_edit {
+        app.pair
+            .edits_waiting_for_screens
+            .push((layout::Command::Close, view));
+    } else {
+        app.apply_screen_edit(layout::Command::Close, view);
     }
 }
 
@@ -1016,7 +1067,7 @@ fn apply_deferred_closes(
     }
 }
 
-fn notice_input(modal: bool, event: Event) -> Option<Event> {
+fn notice_input(app: &App, modal: bool, event: Event) -> Option<Event> {
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
     let Event::Key(key) = event else {
         return None;
@@ -1025,8 +1076,13 @@ fn notice_input(modal: bool, event: Event) -> Option<Event> {
     let permitted = if modal {
         expand || key.code == KeyCode::Esc
     } else {
+        let alias = match key.code {
+            KeyCode::Char('s' | 'S') => app.deck.shortcuts.find("Ctrl+Alt+S"),
+            KeyCode::Char('e' | 'E') => app.deck.shortcuts.find("Ctrl+Alt+E"),
+            _ => None,
+        };
         expand
-            || layout::Command::from_key(key).is_some()
+            || alias.is_none() && layout::Command::from_key(key).is_some()
             || key.modifiers == KeyModifiers::SUPER && matches!(key.code, KeyCode::Char('1'..='4'))
     };
     permitted.then_some(event)
@@ -1103,6 +1159,95 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use wros_wayland::{CellPos, WindowId, surface::SurfaceTable};
 
+    #[test]
+    fn desk_round4_close_waits_for_the_connected_setup() {
+        let (_dir, mut app) = paired_app();
+        let laptop = app.pair.saved.clone().unwrap();
+        app.pair.check_screens_before_edit = true;
+        let mut desk = desk_with_confirmed(laptop.clone());
+        desk.close_slot(&mut app, 1, companion_window());
+        assert_eq!(app.pair.saved.as_ref(), Some(&laptop));
+        assert_eq!(app.pair.mode, Mode::Pair);
+        assert_eq!(
+            app.pair.edits_waiting_for_screens,
+            [(layout::Command::Close, DeskView::Read)]
+        );
+        // Discovery loaded the dock record. Apply the close to its views and its order.
+        app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Outline));
+        Desk::replay_screen_edits(&mut app);
+        assert_eq!(
+            app.pair.saved.as_ref().unwrap().views(),
+            [DeskView::Outline]
+        );
+        assert_eq!(app.pair.mode, Mode::Solo);
+    }
+
+    #[test]
+    fn desk_round4_solo_result_on_a_new_setup_skips_the_laptop_confirmation() {
+        let (_dir, mut app) = paired_app();
+        let laptop = "eDP-1:1280x800";
+        app.pair.use_project(&app.project.root, laptop.into());
+        app.pair
+            .command(layout::Command::OpenBeside(DeskView::Read), DeskView::Write);
+        app.pair.command(layout::Command::Close, DeskView::Write);
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Ok(Some(Tiles {
+            slots: vec![sway::Rect::default()],
+            focus: 0,
+            total: sway::Rect::default(),
+            outputs: vec![("HDMI-1".into(), 1920, 1080)],
+        })))
+        .unwrap();
+        let mut desk = Desk {
+            flight: Some(Flight {
+                layout: app.pair.saved.clone(),
+                mode: Mode::Solo,
+                preview: false,
+                project: app.project.root.clone(),
+                setup: laptop.into(),
+                result,
+            }),
+            ..Desk::default()
+        };
+        assert!(desk.tick_state(&mut app).is_none());
+        assert_eq!(app.pair.setup_key, "HDMI-1:1920x1080");
+        assert!(app.pair.saved.is_none());
+        // A stale confirmation here would have written the laptop survivor to disk.
+        assert!(app.pair.use_project(&app.project.root, laptop.into()));
+        assert!(app.pair.saved.is_none());
+    }
+
+    #[test]
+    fn desk_round4_tiled_open_waits_for_the_connected_setup() {
+        let (dir, mut app) = paired_app();
+        app.commonplace
+            .set_paths(dir.path().join("library"), dir.path().join("cache"));
+        let laptop = app.pair.saved.clone().unwrap();
+        app.pair.check_screens_before_edit = true;
+        app.pair_command(layout::Command::OpenBelow(DeskView::Outline));
+        assert_eq!(app.pair.saved.as_ref(), Some(&laptop));
+        assert_eq!(
+            app.pair.edits_waiting_for_screens,
+            [(
+                layout::Command::OpenBelow(DeskView::Outline),
+                DeskView::Write
+            )]
+        );
+        app.pair.saved = Some(Layout::pair(DeskView::Write, DeskView::Study));
+        Desk::replay_screen_edits(&mut app);
+        assert_eq!(
+            app.pair.saved.as_ref().unwrap().views(),
+            [DeskView::Write, DeskView::Outline, DeskView::Study]
+        );
+    }
+
+    #[test]
+    fn desk_round4_opening_a_surface_keeps_the_confirmed_slots_visible() {
+        let pair = Layout::pair(DeskView::Write, DeskView::Read);
+        assert_eq!(confirmed_views(&pair, 2), [DeskView::Write, DeskView::Read]);
+        assert_eq!(confirmed_views(&pair, 0), [DeskView::Write]);
+    }
+
     fn paired_app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::with(
@@ -1153,6 +1298,7 @@ mod tests {
             companions: Vec::new(),
             opening: None,
             discovery: None,
+            pending_setup: None,
             flight: None,
             confirmed: Some(layout),
             tiles: None,
@@ -1234,9 +1380,9 @@ mod tests {
             .set_paths(dir.path().join("library"), dir.path().join("cache"));
         let setup = "eDP-1:1280x800";
         app.pair.use_project(&app.project.root, setup.into());
-        app.pair.check_screens_before_open = true;
+        app.pair.check_screens_before_edit = true;
         app.pair_command(layout::Command::OpenBeside(DeskView::Read));
-        assert_eq!(app.pair.opens_waiting_for_screens.len(), 1);
+        assert_eq!(app.pair.edits_waiting_for_screens.len(), 1);
         app.switch_desk_view(DeskView::Study);
         assert_eq!(app.desk_view, DeskView::Study);
         let mut desk = desk_with_confirmed(Layout::pair(DeskView::Write, DeskView::Read));
@@ -1245,7 +1391,7 @@ mod tests {
         send.send(Ok("HDMI-1:1920x1080".into())).unwrap();
         desk.discovery = Some(Discovery {
             project: app.project.root.clone(),
-            for_open: true,
+            for_edit: true,
             result,
         });
         desk.tick_state(&mut app);
@@ -1358,23 +1504,41 @@ mod tests {
     #[test]
     fn desk_round2_notice_blocks_hidden_edit_keys_and_paste() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (_dir, mut app) = paired_app();
         let delete = Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL));
         let expand = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        assert_eq!(notice_input(false, delete), None);
-        assert_eq!(notice_input(false, Event::Paste("text".into())), None);
-        assert_eq!(notice_input(false, expand.clone()), Some(expand));
+        assert_eq!(notice_input(&app, false, delete), None);
+        assert_eq!(notice_input(&app, false, Event::Paste("text".into())), None);
+        assert_eq!(notice_input(&app, false, expand.clone()), Some(expand));
+        let equalise = Event::Key(KeyEvent::new(
+            KeyCode::Char('e'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ));
+        assert_eq!(
+            notice_input(&app, false, equalise.clone()),
+            Some(equalise.clone())
+        );
+        app.deck
+            .shortcuts
+            .bindings
+            .push(wros_sys::shortcuts::Binding {
+                chord: "Ctrl+Alt+E".into(),
+                action: wros_sys::shortcuts::Action::PinCurrent,
+            });
+        assert_eq!(notice_input(&app, false, equalise), None);
     }
 
     #[test]
     fn desk_round2_notice_blocks_mouse_hits_from_a_different_tile() {
         use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let (_dir, app) = paired_app();
         let click = Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 2,
             row: 0,
             modifiers: KeyModifiers::NONE,
         });
-        assert_eq!(notice_input(false, click), None);
+        assert_eq!(notice_input(&app, false, click), None);
     }
 
     #[test]
@@ -1534,17 +1698,22 @@ mod tests {
     #[test]
     fn desk_review_narrow_modal_blocks_confirmation_keys() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (_dir, app) = paired_app();
         let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         let widen = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        assert_eq!(notice_input(true, esc.clone()), Some(esc));
-        assert_eq!(notice_input(true, widen.clone()), Some(widen));
-        for code in [KeyCode::Enter, KeyCode::Char('y')] {
+        assert_eq!(notice_input(&app, true, esc.clone()), Some(esc));
+        assert_eq!(notice_input(&app, true, widen.clone()), Some(widen));
+        for code in [KeyCode::Enter, KeyCode::Char('y'), KeyCode::F(1)] {
             assert_eq!(
-                notice_input(true, Event::Key(KeyEvent::new(code, KeyModifiers::NONE))),
+                notice_input(
+                    &app,
+                    true,
+                    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+                ),
                 None
             );
         }
-        assert_eq!(notice_input(true, Event::Paste("yes".into())), None);
+        assert_eq!(notice_input(&app, true, Event::Paste("yes".into())), None);
     }
 
     #[test]
@@ -1682,6 +1851,7 @@ mod tests {
             companions: Vec::new(),
             opening: None,
             discovery: None,
+            pending_setup: None,
             flight: Some(Flight {
                 layout: Some(previous),
                 mode: Mode::Pair,

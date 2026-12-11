@@ -397,7 +397,7 @@ fn resize_dividers(conn: &mut Connection, sway: &Node, layout: &LayoutNode) -> i
         expected += i64::from(span);
         let actual = i64::from(axis_start(pair[1].rect, *orientation));
         let delta = expected - actual;
-        if delta.abs() > 1 {
+        if delta != 0 {
             moves.push((pair[0].id, delta));
         }
     }
@@ -732,6 +732,9 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
     }
     let mut outputs = Vec::new();
     collect_outputs(&checked, &mut outputs);
+    if outputs.is_empty() {
+        return Err(failure());
+    }
     Ok(Tiles {
         slots,
         focus: expected_focus,
@@ -750,7 +753,19 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
         let tree = conn.tree()?;
         let primary = one(&tree, PRIMARY)?;
         conn.command(&target(primary.id, "fullscreen enable"))?;
-        return Ok(None);
+        let checked = conn.tree()?;
+        let primary = one(&checked, PRIMARY)?;
+        let mut outputs = Vec::new();
+        collect_outputs(&checked, &mut outputs);
+        if outputs.is_empty() {
+            return Err(failure());
+        }
+        return Ok(Some(Tiles {
+            slots: vec![primary.rect],
+            focus: 0,
+            total: primary.rect,
+            outputs,
+        }));
     };
     match arrange_once(&mut conn, &layout, wide) {
         Ok(tiles) => Ok(Some(tiles)),
@@ -1870,6 +1885,44 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn desk_round4_solo_confirms_the_connected_outputs() {
+        let (result, _, _) = run_arrange(FakeTree::with_count(640, 800, 1), Arrange::Solo);
+        assert_eq!(
+            result.unwrap().unwrap().outputs,
+            [("eDP-1".into(), 640, 800)]
+        );
+    }
+
+    #[test]
+    fn desk_round4_one_pixel_transfer_unblocks_the_next_divider() {
+        let mut tree = FakeTree::with_count(640, 800, 3);
+        assert!(tree.apply("[con_id=101] resize shrink right 112 px"));
+        assert!(tree.apply("[con_id=202] resize shrink right 194 px"));
+        let layout = Layout {
+            root: LayoutNode::Container {
+                orientation: Orientation::Horizontal,
+                display: crate::app::layout::DisplayMode::Split,
+                shares: vec![108, 155, 737],
+                children: vec![
+                    LayoutNode::leaf(DeskView::Write),
+                    LayoutNode::leaf(DeskView::Read),
+                    LayoutNode::leaf(DeskView::Outline),
+                ],
+            },
+            focus: DeskView::Read,
+            book: None,
+        };
+        let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
+        let tiles = result
+            .unwrap_or_else(|error| panic!("{error}: {commands:?}"))
+            .unwrap();
+        assert_eq!(
+            tiles.slots.iter().map(|r| r.width).collect::<Vec<_>>(),
+            [100, 100, 440]
+        );
+    }
+
+    #[test]
     fn arrange_focus_mode_and_solo_use_numeric_ids() {
         let tree = FakeTree::new(960, 560);
         let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
@@ -1888,7 +1941,7 @@ pub(super) mod tests {
         assert!(commands.contains(&"[con_id=202] fullscreen disable".to_string()));
 
         let (result, commands, _) = run_arrange(tree, Arrange::Solo);
-        assert!(result.unwrap().is_none());
+        assert_eq!(result.unwrap().unwrap().slots.len(), 1);
         assert_eq!(commands, vec!["[con_id=101] fullscreen enable"]);
     }
 

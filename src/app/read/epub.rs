@@ -367,6 +367,13 @@ impl App {
         self.commonplace.read.suspend_epub().map_or(Ok(()), Err)
     }
 
+    pub(crate) fn paired_epub_import_open(&self) -> bool {
+        matches!(
+            self.commonplace.read.epub.dialog,
+            Some(Dialog::Destination(..) | Dialog::Review(..) | Dialog::Duplicate(..))
+        )
+    }
+
     pub(crate) fn restore_paired_epub(&mut self, hash: Option<&str>) {
         let read = &mut self.commonplace.read;
         read.epub.book = None;

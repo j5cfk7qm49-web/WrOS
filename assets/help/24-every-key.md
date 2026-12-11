@@ -116,7 +116,8 @@ view. Ctrl-Alt-E equalises all splits. If you gave either key to
 another action in Keyboard shortcuts, use the View menu to arrange views.
 Ctrl-D gives the active view the screen and brings your views back on the
 next press. A narrow tile shows a notice and pauses editing there. Widen it
-with a divider or Ctrl-D. If a box is open, Esc closes it.
+with a divider or Ctrl-D, then press F1 for help. If a box is open, Esc
+closes it. Widening keeps your place in the box.
 With exactly two views open, you can drag the divider with the mouse. The
 keyboard can move dividers with more views open, including nested splits.
 In Foot and on the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves

@@ -1392,11 +1392,12 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             app.deck_shortcut(action);
             return false;
         }
-        if app
-            .pair
-            .saved
-            .as_ref()
-            .is_some_and(app::pair::Layout::is_multi)
+        if app.pair.mode != app::pair::Mode::Solo
+            && app
+                .pair
+                .saved
+                .as_ref()
+                .is_some_and(app::pair::Layout::is_multi)
             && !app.pair_modal()
             && let Some(command) = app::pair::Command::from_key(k)
         {

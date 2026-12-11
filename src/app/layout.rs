@@ -29,7 +29,7 @@ pub const MIN_VIEW_ROWS: u16 = 10;
 pub const DEFAULT_SETUP: &str = "default";
 
 pub const UNAVAILABLE: &str = "Multi-view layout is unavailable. Switch views to keep working.";
-pub const TOO_NARROW: &str = "Too narrow: widen this view or press Ctrl-D";
+pub const TOO_NARROW: &str = "Too narrow\nCtrl-D then F1 for help";
 const LIMIT_VIEWS: &str = "At most four views can be open at once.";
 const LIMIT_NESTING: &str = "Views can be nested at most one level deep.";
 const CANNOT_CLOSE_LAST: &str = "Cannot close the last view.";
@@ -804,8 +804,8 @@ pub struct State {
     pub pending: bool,
     pub outline_ready: bool,
     pub setup_key: String,
-    pub check_screens_before_open: bool,
-    pub opens_waiting_for_screens: Vec<(Command, DeskView)>,
+    pub check_screens_before_edit: bool,
+    pub edits_waiting_for_screens: Vec<(Command, DeskView)>,
     confirmed_rects: Option<(Node, Vec<(DeskView, ViewRect)>)>,
     project: PathBuf,
     persisted: Option<Layout>,
@@ -893,7 +893,8 @@ impl State {
             return false;
         }
         if current != view {
-            self.opens_waiting_for_screens.clear();
+            self.edits_waiting_for_screens
+                .retain(|(command, _)| *command == Command::Close);
         }
         if let Some(layout) = &mut self.saved
             && layout.contains(view)

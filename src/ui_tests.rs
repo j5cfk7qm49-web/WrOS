@@ -7878,6 +7878,76 @@ fn wros_workspaces_restore_document_cursor_and_width() {
 }
 
 #[test]
+fn desk_round4_equalise_keeps_the_hidden_layout_hidden() {
+    use crate::app::{
+        outline::DeskView,
+        pair::{Command, Mode},
+    };
+    let mut desk = Desk::open(book("hidden-desk-equalise", true), 100, 30);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app
+        .commonplace
+        .set_paths(fixture.path().join("library"), fixture.path().join("cache"));
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+    desk.app.pair.drag(600);
+    desk.app.switch_desk_view(DeskView::Study);
+    desk.press(KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.pair.mode, Mode::Solo);
+    assert_eq!(desk.app.desk_view, DeskView::Study);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(600)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_narrow_notice_explains_how_to_get_help() {
+    let mut desk = Desk::open(book("narrow-help", true), 30, 10);
+    desk.term
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, true, false))
+        .unwrap();
+    assert!(desk.shows("Ctrl-D then F1"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_narrow_find_keeps_its_insertion_point() {
+    let mut desk = Desk::open(book("narrow-find-caret", true), 100, 30);
+    desk.app.pair.available = true;
+    desk.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        desk.app.desk_view,
+    );
+    desk.ctrl('f');
+    desk.typed("tde");
+    desk.key(KeyCode::Left);
+    desk.key(KeyCode::Left);
+    assert_eq!(desk.app.caret, Some(1));
+    let mut narrow = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    narrow
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, true, false))
+        .unwrap();
+    on_key(
+        &mut desk.app,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        &mut desk.armed,
+    );
+    assert_eq!(desk.app.pair.mode, app::pair::Mode::Focus);
+    desk.term
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, false, true))
+        .unwrap();
+    desk.key(KeyCode::Char('i'));
+    assert!(matches!(&desk.app.overlay, Overlay::Find { query, .. } if query == "tide"));
+}
+
+#[test]
 fn desk_review_writer_shortcut_takes_precedence_over_equalise() {
     use wros_sys::shortcuts::Action;
 
@@ -14331,6 +14401,20 @@ fn open_test_epub_in_read(
     year: Option<&str>,
     wait_text: &str,
 ) {
+    stage_test_epub_in_read(desk, epub_path, title, author, year);
+    desk.key(KeyCode::Enter);
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(desk, wait_text);
+}
+
+#[cfg(target_os = "linux")]
+fn stage_test_epub_in_read(
+    desk: &mut Desk,
+    epub_path: &Path,
+    title: &str,
+    author: &str,
+    year: Option<&str>,
+) {
     desk.press(key_named("Super+2"));
     desk.typed(&format!("n{title}"));
     desk.key(KeyCode::Enter);
@@ -14357,9 +14441,6 @@ fn open_test_epub_in_read(
         "attach prompt missing: {:?}",
         desk.rows()
     );
-    desk.key(KeyCode::Enter);
-    desk.key(KeyCode::Enter);
-    wait_for_epub_text(desk, wait_text);
 }
 
 #[cfg(target_os = "linux")]
@@ -14368,6 +14449,53 @@ fn select_words(desk: &mut Desk, steps: usize) {
     for _ in 0..steps {
         desk.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_setup_restore_waits_for_the_epub_review() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-review-screen-change", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    stage_test_epub_in_read(&mut desk, &epub, "Tide", "Rao, Mira", None);
+    desk.app.pair.available = true;
+    desk.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Write),
+        app::outline::DeskView::Read,
+    );
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces
+        .load_project(&mut desk.app, "dock:1920x1080".into())
+        .unwrap();
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.draw();
+    assert!(desk.shows("Attach to the selected edition"));
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, app::pair::Mode::Focus);
+    assert!(surfaces.tick_state(&mut desk.app).is_some());
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Follow the tide.");
 }
 
 #[cfg(target_os = "linux")]

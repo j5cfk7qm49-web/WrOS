@@ -64,6 +64,11 @@
   for several opening views are handled together once the tiles appear.
 - Remember the open EPUB per screen setup. Closing read removes the book
   from the saved layout and keeps your reading place.
+- Open and close views using the connected screen setup. Existing tiles keep
+  their views while new ones open. An EPUB import review stays open through a
+  screen change.
+- Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
+  tile with a box open keeps the insertion point.
 - Keep the keyboard with an open box when you click another view. Foot and
   the text console show one view and leave out the graphical desk commands.
 - Open a split beside the view on screen. When a split cannot open, WrOS

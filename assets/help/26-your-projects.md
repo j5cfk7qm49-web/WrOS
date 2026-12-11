@@ -76,6 +76,8 @@ that setup. Switching to a view on its own keeps your saved arrangement. See
 If you switch views while an **Open beside** or **Open below** command is
 checking your screens, the switch takes precedence. If you close several
 views while they are opening, WrOS closes each one that finishes opening.
+Opening or closing a view on a newly connected screen uses that screen's
+saved arrangement.
 
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off.
 

@@ -46,9 +46,17 @@ With Write and Study open on the graphical desk (or three views such as Write
 beside read over Outline), open Find anything in Write and click another view.
 Keep typing in the box, then press Esc. Check that Write takes the next key
 and that Ctrl-Alt-Arrows move focus between views.
-Narrow the active view, then open a box. Check that Esc closes it and Ctrl-D
-gives it the screen. With three views in a row, move a divider and check that
-the other one stays in place.
+Open Find while the active view is wide enough. Leave the cursor in the
+middle of the query. Use an external display resolution change to bring the
+tile below 34 columns or 10 rows. Check that typing and Enter leave the
+hidden box alone, then check that Esc closes it.
+
+Restore the display size and repeat with a fresh Find box. This time press
+Ctrl-D to give it the screen. Check that typing continues at the original
+cursor position and that F1 opens help once the view has room.
+
+With three views in a row, move a divider and check that the other one
+stays in place.
 
 ## 2. Lid, lock and sleep
 

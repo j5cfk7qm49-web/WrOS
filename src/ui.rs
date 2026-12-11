@@ -95,7 +95,6 @@ pub fn draw_desk_tile(
     }
     if notice {
         app.screen = (area.width, area.height);
-        app.caret = None;
         app.clear_view_rects();
         let style = Style::default().fg(app.theme.text);
         f.render_widget(Block::default().style(style), area);
@@ -104,13 +103,13 @@ pub fn draw_desk_tile(
         } else if fullscreen || area.height == 1 {
             "Esc: close"
         } else {
-            "Esc: close box\nCtrl-D: widen view"
+            "Esc: close\nCtrl-D then F1 for help"
         };
         let msg = Paragraph::new(text)
             .style(style)
             .alignment(ratatui::layout::Alignment::Center)
             .wrap(ratatui::widgets::Wrap { trim: true });
-        let offset = area.height.saturating_sub(2) / 2;
+        let offset = area.height.saturating_sub(3) / 2;
         f.render_widget(
             msg,
             Rect::new(area.x, area.y + offset, area.width, area.height - offset),

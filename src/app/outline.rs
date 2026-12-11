@@ -954,22 +954,42 @@ impl App {
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
-        if self.pair.check_screens_before_open
-            && self.pair.mode == super::pair::Mode::Solo
-            && matches!(
-                command,
-                Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_)
-            )
-        {
+        let changes_views = match command {
+            Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_) => true,
+            Command::Close => self.pair.mode != super::pair::Mode::Solo,
+            _ => false,
+        };
+        if self.pair.check_screens_before_edit && changes_views {
             self.pair
-                .opens_waiting_for_screens
+                .edits_waiting_for_screens
                 .push((command, self.desk_view));
             return;
         }
         self.apply_pair_command(command);
     }
 
-    pub(crate) fn apply_pair_command(&mut self, command: super::pair::Command) {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn apply_screen_edit(&mut self, command: super::pair::Command, view: DeskView) {
+        if command == super::pair::Command::Close {
+            if self.pair.mode == super::pair::Mode::Solo {
+                return;
+            }
+            let Some(layout) = self
+                .pair
+                .saved
+                .as_mut()
+                .filter(|layout| layout.contains(view))
+            else {
+                return;
+            };
+            layout.focus = view;
+        } else {
+            self.activate_paired_view(view);
+        }
+        self.apply_pair_command(command);
+    }
+
+    fn apply_pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
         match command {
             Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {

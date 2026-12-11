@@ -8,6 +8,8 @@ edition to choose its EPUB. If it has none, Enter opens the import picker.
 On the graphical desk, each screen setup remembers its own open EPUB.
 Closing read as a desk view takes the open book out of that saved arrangement.
 Your place in the book stays on this laptop.
+If the screen setup changes during an EPUB import review, WrOS waits until
+you finish or cancel the review before restoring the arrangement.
 
 ## Read a book
 
