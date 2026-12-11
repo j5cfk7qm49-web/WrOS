@@ -856,6 +856,26 @@ pub struct PendingScreenEdit {
     pub setup: String,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ContextId {
+    // Paths and output keys can recur after returning to a project or setup.
+    app: u64,
+    setup: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Default for ContextId {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_APP: AtomicU64 = AtomicU64::new(0);
+        Self {
+            app: NEXT_APP.fetch_add(1, Ordering::Relaxed),
+            setup: 0,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     pub available: bool,
@@ -869,6 +889,8 @@ pub struct State {
     pub edits_waiting_for_screens: Vec<PendingScreenEdit>,
     confirmed_rects: Option<(Node, Vec<(DeskView, ViewRect)>)>,
     project: PathBuf,
+    #[cfg(target_os = "linux")]
+    context_id: ContextId,
     #[cfg(test)]
     record_dir: Option<PathBuf>,
     persisted: Option<Layout>,
@@ -877,6 +899,11 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn context_id(&self) -> ContextId {
+        self.context_id
+    }
+
     #[cfg(test)]
     pub(crate) fn set_record_dir(&mut self, dir: PathBuf) {
         self.record_dir = Some(dir);
@@ -940,6 +967,10 @@ impl State {
     }
 
     fn use_project_records(&mut self, root: &Path, path: &Path, legacy: &Path) {
+        #[cfg(target_os = "linux")]
+        {
+            self.context_id.setup += 1;
+        }
         self.project = root.to_owned();
         self.clear_confirmed_rects();
         self.outline_ready = false;

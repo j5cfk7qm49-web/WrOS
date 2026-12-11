@@ -18,7 +18,10 @@ use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
 mod transaction;
-use transaction::{Effect, FocusIntent, InputRoute};
+use transaction::{
+    DiscoveryPurpose, Effect, Flight, FocusIntent, InputRoute, Operation, Operations, Ticket,
+    WorkerContext,
+};
 
 const BOOK_RETRY_DELAY: Duration = Duration::from_secs(1);
 
@@ -28,10 +31,13 @@ pub struct Desk {
     companions: Vec<Terminal>,
     opening: Option<Instant>,
     opening_views: Vec<(WindowId, DeskView)>,
-    discovery: Option<Discovery>,
+    operations: Operations,
+    discovery_worker: Option<Worker<String>>,
+    arrangement_worker: Option<Worker<Option<Tiles>>>,
+    #[cfg(test)]
+    test_workers: Option<tests::worker_sequences::Workers>,
     pending_setup: Option<PendingSetup>,
     book_retry_at: Option<Instant>,
-    flight: Option<Flight>,
     confirmed: Option<Layout>,
     confirmed_solo: Option<DeskView>,
     tiles: Option<Tiles>,
@@ -48,30 +54,35 @@ struct DeferredClose {
     view: DeskView,
 }
 
-struct Discovery {
-    project: PathBuf,
-    purpose: DiscoveryPurpose,
-    result: Receiver<io::Result<String>>,
+struct Worker<T> {
+    ticket: Ticket,
+    result: Receiver<io::Result<T>>,
 }
 
-impl Discovery {
-    fn poll(&self) -> Option<io::Result<String>> {
+impl<T> Worker<T> {
+    fn poll(&self, stopped: &'static str) -> Option<io::Result<T>> {
         match self.result.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                Some(Err(io::Error::other("screen discovery worker stopped")))
-            }
+            Err(TryRecvError::Disconnected) => Some(Err(io::Error::other(stopped))),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DiscoveryPurpose {
-    Project,
-    Edit,
-    Restore,
-    Book,
+fn worker_context(app: &App) -> WorkerContext {
+    WorkerContext::new(
+        app.pair.context_id(),
+        app.project.root.clone(),
+        app.pair.setup_key.clone(),
+    )
+}
+
+fn current_context(context: &WorkerContext, app: &App) -> bool {
+    context.matches(
+        app.pair.context_id(),
+        &app.project.root,
+        &app.pair.setup_key,
+    )
 }
 
 struct PendingSetup {
@@ -94,16 +105,6 @@ impl PendingSetup {
             retry_at: None,
         }
     }
-}
-
-struct Flight {
-    layout: Option<Layout>,
-    mode: Mode,
-    preview: bool,
-    project: PathBuf,
-    setup: String,
-    solo_rollback: Option<(Layout, Mode)>,
-    result: Receiver<io::Result<Option<Tiles>>>,
 }
 
 struct Drag {
@@ -232,6 +233,7 @@ impl Desk {
     }
 
     fn close_all(&mut self) -> bool {
+        // An in-flight mutation outlives these bindings until its worker drains.
         let was_multi = !self.companions.is_empty();
         for terminal in self.companions.drain(..) {
             if let Some(state) = wayland(&terminal) {
@@ -259,6 +261,9 @@ impl Desk {
         preview: bool,
         solo_rollback: Option<(Layout, Mode)>,
     ) -> io::Result<()> {
+        if self.operations.flight().is_some() {
+            return Err(io::Error::other("sway worker still arranging the desk"));
+        }
         let socket = self
             .socket
             .clone()
@@ -275,22 +280,62 @@ impl Desk {
                 let fullscreen = (mode == Mode::Focus).then(|| layout.focus_slot());
                 Arrange::Layout(layout, fullscreen)
             });
+        let result = self.spawn_arrangement(socket, request)?;
+        self.track_flight(
+            worker_context(app),
+            Flight {
+                layout,
+                mode,
+                preview,
+                solo_rollback,
+            },
+            result,
+        );
+        Ok(())
+    }
+
+    fn spawn_arrangement(
+        &mut self,
+        socket: PathBuf,
+        request: Arrange,
+    ) -> io::Result<Receiver<io::Result<Option<Tiles>>>> {
+        #[cfg(test)]
+        if let Some(workers) = &mut self.test_workers {
+            return workers.arrange(request);
+        }
         let (send, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("desk-sway".into())
             .spawn(move || {
                 let _ = send.send(sway::arrange(&socket, request));
             })?;
-        self.flight = Some(Flight {
-            layout,
-            mode,
-            preview,
-            project: app.project.root.clone(),
-            setup: app.pair.setup_key.clone(),
-            solo_rollback,
-            result,
-        });
-        Ok(())
+        Ok(result)
+    }
+
+    fn track_flight(
+        &mut self,
+        context: WorkerContext,
+        flight: Flight,
+        result: Receiver<io::Result<Option<Tiles>>>,
+    ) {
+        let ticket = self.operations.start_flight(context, flight);
+        self.arrangement_worker = Some(Worker { ticket, result });
+    }
+
+    fn poll_flight(&mut self) -> Option<(Operation<Flight>, io::Result<Option<Tiles>>)> {
+        let worker = self.arrangement_worker.as_ref()?;
+        let result = worker.poll("sway worker stopped")?;
+        let flight = self.operations.complete_flight(worker.ticket)?;
+        self.arrangement_worker = None;
+        Some((flight, result))
+    }
+
+    fn companion_count(&self) -> usize {
+        #[cfg(test)]
+        if let Some(workers) = &self.test_workers {
+            return workers.mapped_companions;
+        }
+        self.companions.len()
     }
 
     fn fail_to_solo(&mut self, app: &mut App) {
@@ -298,7 +343,7 @@ impl Desk {
         app.pair.failed();
         app.msg = layout::UNAVAILABLE.into();
         if was_multi {
-            if self.flight.is_none() {
+            if self.operations.flight().is_none() {
                 let _ = self.submit(app, None, false, None);
             } else {
                 app.pair.pending = true;
@@ -430,28 +475,23 @@ impl Desk {
             return None;
         }
         if self.pending_setup.is_none()
-            && (self.flight.is_none() || !app.pair.project_is(&app.project.root))
+            && (self.operations.flight().is_none() || !app.pair.project_is(&app.project.root))
             && !self.poll_discovery(app)
         {
             return None;
         }
-        if let Some(flight) = &self.flight {
-            let result = match flight.result.try_recv() {
-                Ok(value) => value,
-                Err(TryRecvError::Empty) => return None,
-                Err(TryRecvError::Disconnected) => Err(io::Error::other("sway worker stopped")),
-            };
+        if self.operations.flight().is_some() {
+            let (operation, result) = self.poll_flight()?;
             if let Err(err) = &result {
                 crate::console_lock::log_desk_event(&format!("arranging the desk failed: {err}"));
             }
-            let flight = self.flight.take()?;
+            let flight = operation.request;
             let expected_companions = flight
                 .layout
                 .as_ref()
                 .map_or(0, |l| l.leaf_count().saturating_sub(1));
-            if flight.project == app.project.root
-                && flight.setup == app.pair.setup_key
-                && (flight.layout.is_none() || self.companions.len() == expected_companions)
+            if current_context(&operation.context, app)
+                && (flight.layout.is_none() || self.companion_count() == expected_companions)
             {
                 let matching = app.pair.mode == flight.mode
                     && same_placement(app.pair.saved.as_ref(), flight.layout.as_ref());
@@ -498,7 +538,8 @@ impl Desk {
                             .filter(|t| !t.outputs.is_empty())
                             .map(|t| layout::format_setup_key(&t.outputs));
                         if self.pending_setup.is_none()
-                            && let Some(setup) = observed_setup.filter(|key| key != &flight.setup)
+                            && let Some(setup) =
+                                observed_setup.filter(|key| key != operation.context.setup())
                         {
                             // A screen changed during the request. Reload for the actual setup
                             // before any result can write its layout under that setup's key.
@@ -646,7 +687,7 @@ impl Desk {
     }
 
     fn applied_placement_matches(&self, app: &App) -> bool {
-        if app.pair.pending || self.flight.is_some() {
+        if app.pair.pending || self.operations.flight().is_some() {
             return false;
         }
         let Some(layout) = &app.pair.saved else {
@@ -682,17 +723,17 @@ impl Desk {
     }
 
     pub fn checking_screens(&self) -> bool {
-        self.discovery.is_some()
+        self.operations.discovery().is_some()
     }
 
     fn poll_discovery(&mut self, app: &mut App) -> bool {
-        if let Some(discovery) = self.discovery.take() {
-            let Some(result) = discovery.poll() else {
-                self.discovery = Some(discovery);
+        if self.checking_screens() {
+            let Some((discovery, result)) = self.poll_discovery_worker() else {
                 return false;
             };
-            if discovery.project == app.project.root
-                && (discovery.purpose != DiscoveryPurpose::Edit
+            let purpose = discovery.request;
+            if current_context(&discovery.context, app)
+                && (purpose != DiscoveryPurpose::Edit
                     || !app.pair.edits_waiting_for_screens.is_empty()
                     || !app.pair.project_is(&app.project.root))
             {
@@ -701,7 +742,7 @@ impl Desk {
                     match self.load_project(app, setup) {
                         Ok(true) => {
                             if same_setup
-                                && discovery.purpose == DiscoveryPurpose::Book
+                                && purpose == DiscoveryPurpose::Book
                                 && self.applied_placement_matches(app)
                             {
                                 self.remember_arrangement(app, false);
@@ -710,7 +751,7 @@ impl Desk {
                         }
                         Ok(false) => return false,
                         Err(notice) => {
-                            if discovery.purpose == DiscoveryPurpose::Book {
+                            if purpose == DiscoveryPurpose::Book {
                                 self.book_retry_at = Some(Instant::now() + BOOK_RETRY_DELAY);
                             }
                             app.pair.edits_waiting_for_screens.clear();
@@ -722,9 +763,9 @@ impl Desk {
                     if !app.pair.project_is(&app.project.root) {
                         let _ = self.load_project(app, layout::DEFAULT_SETUP.into());
                     }
-                    if discovery.purpose == DiscoveryPurpose::Book {
+                    if purpose == DiscoveryPurpose::Book {
                         self.book_check_failed(app);
-                    } else if discovery.purpose == DiscoveryPurpose::Edit {
+                    } else if purpose == DiscoveryPurpose::Edit {
                         app.pair.edits_waiting_for_screens.clear();
                         app.msg = "Could not check the connected screens. Try again.".into();
                     }
@@ -757,8 +798,24 @@ impl Desk {
         let Some(socket) = self.socket.clone() else {
             return false;
         };
+        let Ok(result) = self.spawn_discovery(socket, purpose) else {
+            return false;
+        };
+        self.track_discovery(worker_context(app), purpose, result);
+        true
+    }
+
+    fn spawn_discovery(
+        &mut self,
+        socket: PathBuf,
+        _purpose: DiscoveryPurpose,
+    ) -> io::Result<Receiver<io::Result<String>>> {
+        #[cfg(test)]
+        if let Some(workers) = &mut self.test_workers {
+            return workers.discover(_purpose);
+        }
         let (send, result) = mpsc::sync_channel(1);
-        if std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("desk-sway-outputs".into())
             .spawn(move || {
                 let setup = sway::outputs(&socket).and_then(|outputs| {
@@ -769,17 +826,33 @@ impl Desk {
                     }
                 });
                 let _ = send.send(setup);
-            })
-            .is_ok()
-        {
-            self.discovery = Some(Discovery {
-                project: app.project.root.clone(),
-                purpose,
-                result,
-            });
-            return true;
-        }
-        false
+            })?;
+        Ok(result)
+    }
+
+    fn track_discovery(
+        &mut self,
+        context: WorkerContext,
+        purpose: DiscoveryPurpose,
+        result: Receiver<io::Result<String>>,
+    ) {
+        let ticket = self.operations.start_discovery(context, purpose);
+        self.discovery_worker = Some(Worker { ticket, result });
+    }
+
+    fn poll_discovery_worker(
+        &mut self,
+    ) -> Option<(Operation<DiscoveryPurpose>, io::Result<String>)> {
+        let worker = self.discovery_worker.as_ref()?;
+        let result = worker.poll("screen discovery worker stopped")?;
+        let discovery = self.operations.complete_discovery(worker.ticket)?;
+        self.discovery_worker = None;
+        Some((discovery, result))
+    }
+
+    fn abandon_discovery(&mut self) {
+        self.operations.abandon_discovery();
+        self.discovery_worker = None;
     }
 
     fn replay_screen_edits(app: &mut App) {
@@ -789,21 +862,21 @@ impl Desk {
     }
 
     fn restore_pending_setup(&mut self, app: &mut App) -> bool {
-        let Some(pending) = &mut self.pending_setup else {
+        let Some(pending) = &self.pending_setup else {
             return true;
         };
         if pending.project != app.project.root {
             self.pending_setup = None;
             return true;
         }
-        let discovery = self
-            .discovery
-            .as_ref()
-            .filter(|d| d.purpose == DiscoveryPurpose::Restore);
+        let restoring = self
+            .operations
+            .discovery()
+            .is_some_and(|d| d.request == DiscoveryPurpose::Restore);
         if app.paired_epub_blocks_setup_restore() {
             // If another panel opened during rediscovery, ask again after it closes.
-            if discovery.is_some() {
-                self.discovery = None;
+            if restoring {
+                self.abandon_discovery();
             }
             return true;
         }
@@ -812,17 +885,21 @@ impl Desk {
             self.finish_setup_restore(app, setup);
             return true;
         }
-        if let Some(discovery) = discovery {
-            let Some(result) = discovery.poll() else {
+        if restoring {
+            let Some((discovery, result)) = self.poll_discovery_worker() else {
                 return false;
             };
-            self.discovery = None;
-            match result {
-                Ok(setup) => self.finish_setup_restore(app, setup),
-                Err(_) => return self.retry_setup_restore(app),
+            if current_context(&discovery.context, app) {
+                match result {
+                    Ok(setup) => self.finish_setup_restore(app, setup),
+                    Err(_) => return self.retry_setup_restore(app),
+                }
+                return true;
             }
-            return true;
         }
+        let Some(pending) = &mut self.pending_setup else {
+            return true;
+        };
         if pending.failures == PendingSetup::MAX_ATTEMPTS {
             if app.pair.edits_waiting_for_screens.is_empty() {
                 return true;
@@ -838,16 +915,15 @@ impl Desk {
         }
         // Let the old worker finish moving windows, then ignore its observation.
         // The fresh query and any new arrangement must come after it.
-        if let Some(flight) = &self.flight {
-            if matches!(flight.result.try_recv(), Err(TryRecvError::Empty)) {
+        if self.operations.flight().is_some() {
+            if self.poll_flight().is_none() {
                 return false;
             }
-            self.flight = None;
             self.drag = None;
             app.pair.clear_confirmed_rects();
             app.pair.pending = true;
         }
-        self.discovery = None;
+        self.abandon_discovery();
         if self.start_discovery(app, DiscoveryPurpose::Restore) {
             return false;
         }
@@ -1119,7 +1195,7 @@ impl Desk {
         let views = layout.views();
         let &view = views.get(slot)?;
         if let WindowEvent::Resized { pixels, .. } = event
-            && self.flight.is_none()
+            && self.operations.flight().is_none()
             && self.full.is_none()
             && let Some(tiles) = &self.tiles
             && let Some(tile_rect) = tiles.slots.get(slot)
@@ -1558,6 +1634,7 @@ mod tests {
     use wros_wayland::{CellPos, WindowId, surface::SurfaceTable};
 
     mod focus_sequences;
+    pub(super) mod worker_sequences;
 
     #[test]
     fn desk_round4_close_waits_for_the_connected_setup() {
@@ -1598,18 +1675,17 @@ mod tests {
             outputs: vec![("HDMI-1".into(), 1920, 1080)],
         })))
         .unwrap();
-        let mut desk = Desk {
-            flight: Some(Flight {
+        let mut desk = Desk::default();
+        desk.track_flight(
+            worker_context(&app),
+            Flight {
                 layout: app.pair.saved.clone(),
                 mode: Mode::Solo,
                 preview: false,
-                project: app.project.root.clone(),
-                setup: laptop.into(),
                 solo_rollback: None,
-                result,
-            }),
-            ..Desk::default()
-        };
+            },
+            result,
+        );
         assert!(desk.tick_state(&mut app).is_none());
         assert_eq!(app.pair.setup_key, "HDMI-1:1920x1080");
         assert!(app.pair.saved.is_none());
@@ -1779,11 +1855,7 @@ mod tests {
         for failures in 1..=PendingSetup::MAX_ATTEMPTS {
             let (send, result) = mpsc::sync_channel(1);
             send.send(Err(io::Error::other("no reply"))).unwrap();
-            desk.discovery = Some(Discovery {
-                project: app.project.root.clone(),
-                purpose: DiscoveryPurpose::Restore,
-                result,
-            });
+            desk.track_discovery(worker_context(&app), DiscoveryPurpose::Restore, result);
             let exhausted = failures == PendingSetup::MAX_ATTEMPTS;
             assert_eq!(desk.restore_pending_setup(&mut app), exhausted);
             assert_eq!(desk.pending_setup.as_ref().unwrap().failures, failures);
@@ -1861,15 +1933,16 @@ mod tests {
         let mut finish = None;
         if race == ReviewRace::OldArrangement {
             let (send, result) = mpsc::sync_channel(1);
-            desk.flight = Some(Flight {
-                layout: None,
-                mode: Mode::Solo,
-                preview: false,
-                project: app.project.root.clone(),
-                setup: app.pair.setup_key.clone(),
-                solo_rollback: None,
+            desk.track_flight(
+                worker_context(&app),
+                Flight {
+                    layout: None,
+                    mode: Mode::Solo,
+                    preview: false,
+                    solo_rollback: None,
+                },
                 result,
-            });
+            );
             finish = Some(send);
         }
         // Review just closed. Keep the laptop layout until Sway answers again.
@@ -1889,14 +1962,16 @@ mod tests {
         assert_eq!(app.pair.saved.as_ref(), Some(&laptop));
         reply.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while (desk.checking_screens() || desk.flight.is_some() || desk.pending_setup.is_some())
+        while (desk.checking_screens()
+            || desk.operations.flight().is_some()
+            || desk.pending_setup.is_some())
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(10));
             desk.tick_state(&mut app);
         }
         assert!(!desk.checking_screens());
-        assert!(desk.flight.is_none());
+        assert!(desk.operations.flight().is_none());
         assert!(desk.pending_setup.is_none());
         assert_eq!(app.pair.setup_key, expected_setup);
         let expected_layout = if expected_setup == dock_setup {
@@ -1997,18 +2072,17 @@ mod tests {
         app.pair.remember_book(None);
         let (send, result) = mpsc::sync_channel(1);
         send.send(Err(io::Error::other("still tiled"))).unwrap();
-        let mut desk = Desk {
-            flight: Some(Flight {
+        let mut desk = Desk::default();
+        desk.track_flight(
+            worker_context(&app),
+            Flight {
                 layout: Some(requested),
                 mode: Mode::Solo,
                 preview: false,
-                project: app.project.root.clone(),
-                setup: setup.into(),
                 solo_rollback: Some((previous.clone(), Mode::Pair)),
-                result,
-            }),
-            ..Desk::default()
-        };
+            },
+            result,
+        );
 
         assert!(desk.tick_state(&mut app).is_none());
         assert_eq!(app.pair.mode, Mode::Pair);
@@ -2041,7 +2115,7 @@ mod tests {
         app.pair.remember_book(Some(next.clone()));
         desk.tick_state(&mut app);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while desk.flight.is_some() || desk.checking_screens() {
+        while desk.operations.flight().is_some() || desk.checking_screens() {
             assert!(Instant::now() < deadline);
             desk.tick_state(&mut app);
             std::thread::sleep(Duration::from_millis(5));
@@ -2120,9 +2194,9 @@ mod tests {
     }
 
     fn wait_for_solo_flight(desk: &mut Desk, app: &mut App) {
-        assert!(desk.flight.is_some());
+        assert!(desk.operations.flight().is_some());
         let deadline = Instant::now() + Duration::from_secs(2);
-        while desk.flight.is_some() {
+        while desk.operations.flight().is_some() {
             assert!(Instant::now() < deadline);
             desk.tick_state(app);
             std::thread::sleep(Duration::from_millis(5));
@@ -2198,7 +2272,7 @@ mod tests {
         assert!(app.msg.contains("Could not remember this arrangement"));
         assert!(app.pair.book_save_pending);
         assert!(!app.pair.pending);
-        assert!(desk.flight.is_none());
+        assert!(desk.operations.flight().is_none());
 
         std::fs::remove_file(&records).unwrap();
         std::fs::rename(&parked, &records).unwrap();
@@ -2208,7 +2282,7 @@ mod tests {
         desk.socket = Some(socket);
         desk.tick_state(&mut app);
         assert!(!desk.checking_screens(), "the retry must wait");
-        assert!(desk.flight.is_none());
+        assert!(desk.operations.flight().is_none());
 
         desk.book_retry_at = Some(Instant::now());
         desk.tick_state(&mut app);
@@ -2222,7 +2296,7 @@ mod tests {
         server.join().unwrap();
         assert!(commands.lock().unwrap().is_empty());
         assert!(!app.pair.book_save_pending);
-        assert!(desk.flight.is_none());
+        assert!(desk.operations.flight().is_none());
         let mut reopened = layout::State::default();
         reopened.set_record_dir(dir.path().join("profile"));
         reopened.use_project(&app.project.root, setup.into());
@@ -2232,11 +2306,7 @@ mod tests {
     fn feed_book_discovery(desk: &mut Desk, app: &App, setup: &str) {
         let (send, result) = mpsc::sync_channel(1);
         send.send(Ok(setup.into())).unwrap();
-        desk.discovery = Some(Discovery {
-            project: app.project.root.clone(),
-            purpose: DiscoveryPurpose::Book,
-            result,
-        });
+        desk.track_discovery(worker_context(app), DiscoveryPurpose::Book, result);
     }
 
     #[test]
@@ -2256,15 +2326,11 @@ mod tests {
         app.pair.confirmation().unwrap();
         let mut desk = desk_with_confirmed(layout);
         app.pair_command(layout::Command::Equalise);
-        let (_send, result) = mpsc::sync_channel(1);
         let flight = Flight {
             layout: app.pair.saved.clone(),
             mode: Mode::Pair,
             preview: false,
-            project: app.project.root.clone(),
-            setup: laptop.into(),
             solo_rollback: None,
-            result,
         };
         assert!(
             desk.load_observed_setup(&mut app, &flight, dock.into())
@@ -2459,11 +2525,7 @@ mod tests {
         desk.close_all();
         let (send, result) = mpsc::sync_channel(1);
         send.send(Ok("HDMI-1:1920x1080".into())).unwrap();
-        desk.discovery = Some(Discovery {
-            project: app.project.root.clone(),
-            purpose: DiscoveryPurpose::Edit,
-            result,
-        });
+        desk.track_discovery(worker_context(&app), DiscoveryPurpose::Edit, result);
         desk.tick_state(&mut app);
         assert_eq!(app.desk_view, DeskView::Study);
         assert_eq!(app.pair.mode, Mode::Solo);
@@ -3086,17 +3148,22 @@ mod tests {
 
         let mut desk = Desk {
             socket: Some(sock),
-            flight: Some(Flight {
+            ..Desk::default()
+        };
+        desk.track_flight(
+            WorkerContext::new(
+                layout::ContextId::default(),
+                old_project,
+                "eDP-1:1280x800".into(),
+            ),
+            Flight {
                 layout: Some(previous),
                 mode: Mode::Pair,
                 preview: false,
-                project: old_project,
-                setup: "eDP-1:1280x800".into(),
                 solo_rollback: None,
-                result: stale_rx,
-            }),
-            ..Desk::default()
-        };
+            },
+            stale_rx,
+        );
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while !app.pair.project_is(&app.project.root) {
@@ -3107,14 +3174,14 @@ mod tests {
         assert_eq!(app.pair.mode, Mode::Solo);
         assert!(app.pair.saved.is_none());
         assert!(desk.confirmed.is_none());
-        assert!(desk.flight.is_none());
+        assert!(desk.operations.flight().is_none());
 
         app.pair.pending = true;
         assert!(desk.tick_state(&mut app).is_none());
-        assert!(desk.flight.is_some());
+        assert!(desk.operations.flight().is_some());
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while desk.flight.is_some() {
+        while desk.operations.flight().is_some() {
             assert!(Instant::now() < deadline, "solo sway flight timed out");
             assert!(desk.tick_state(&mut app).is_none());
             std::thread::sleep(Duration::from_millis(10));
@@ -3127,7 +3194,7 @@ mod tests {
             assert!(!app.pair.pending);
             assert!(desk.companions.is_empty());
             assert!(desk.confirmed.is_none());
-            assert!(desk.flight.is_none());
+            assert!(desk.operations.flight().is_none());
         }
 
         server.join().unwrap();
