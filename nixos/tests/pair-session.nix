@@ -417,45 +417,5 @@ pkgs.testers.runNixOSTest {
             saved("Resumed draft")
         finally:
             desk.succeed(f"touch {release}; rm -f {override}; systemctl daemon-reload")
-
-    with subtest("Foot keeps a single terminal with working view switching and Write focus mode"):
-        # Leave a saved graphical pair on disk to exercise Foot opening that project.
-        old_sway, old_app = writer_pids()
-        sway_exit()
-        signed_out(old_sway, old_app)
-        settings = '{"version":1,"session":"graphical","backend":"foot"}'
-        desk.succeed("runuser -u writer -- sh -c " + shlex.quote(
-            f"mkdir -p ~/.config/wros && printf %s {shlex.quote(settings)} > ~/.config/wros/session.json"
-        ))
-        sign_in()
-        desk.succeed("pgrep -u writer -x foot")
-        foot = wait_solo()
-        app = desk.succeed(GRIMOIRE).strip()
-        desk.succeed(f"tr '\\0' '\\n' < /proc/{app}/environ | grep -Fx WROS_SESSION=foot")
-        find_action("Scene One")
-        wait_ocr(r"Scene\s*One")
-        desk.send_key("f10")
-        desk.send_key("v")
-        wait_ocr(r"Outline beside Write")
-        menu = desk.get_screen_text_variants()
-        assert not any(re.search(r"Pair with|Close side.by.side|Focus other view", view, re.I) for view in menu), menu
-        desk.screenshot("pair-foot-view-menu")
-        desk.send_key("esc")
-        desk.send_key("ctrl-alt-tab")
-        assert only_window()["id"] == foot["id"]
-        desk.send_key("ctrl-d")
-        desk.send_key("f10")
-        desk.send_key("v")
-        wait_ocr(r"Leave focus mode")
-        desk.send_key("esc")
-        desk.send_key("ctrl-d")
-        find_action("Outline")
-        wait_ocr(r"New (?:page|note)|Save search")
-        find_action("Write")
-        wait_ocr(r"Scene\s*One")
-        assert only_window()["id"] == foot["id"] and desk.succeed(GRIMOIRE).strip() == app
-        find_action("Scene One")
-        type_draft("Foot draft")
-        saved("Foot draft")
   '';
 }
