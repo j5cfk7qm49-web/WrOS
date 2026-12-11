@@ -20,9 +20,11 @@ Review for the features and preserves the existing entry points.
 
 - **Catch a thought.** In the terminal, open **Outline** with `Ctrl-K` or the
   view tile and press `t` for Today. Press `n`, write a bullet and press
-  `Enter` to save. The next `n` starts a sibling. In browse mode, `↑/↓`
-  select, `→` unfolds and enters children, `←` folds or goes back, and
-  `Enter` edits the selected bullet. `Tab` indents under the previous sibling,
+  `Enter` to save. The next `n` starts a sibling. **New child…** adds a
+  bullet under the selected item. In browse mode, `↑/↓` select, `→`
+  unfolds a branch or selects its first visible child, `←` folds it
+  or selects its parent, and `Enter` edits the selected bullet.
+  `Tab` indents under the previous sibling,
   `Shift-Tab` outdents, and `Shift-↑/↓` reorder. `p` opens Pages. From the
   Pages list, `n` creates a named page. **Show as page** opens any item in its
   own outline and can add it to Pages without changing links or children.
@@ -115,7 +117,9 @@ edit creates several records. Legacy-derived IDs use a separate namespace
 and a collision-free encoding of their existing keys. Database row numbers,
 Loro container IDs, filenames, titles and outline paths stay out of public
 identifiers. Routes are sequences of placement IDs and can be refreshed from
-an item ID when the route moves.
+an item ID when the route moves. Record a stable library identity in the
+versioned Loro data. An isolated restore retains that identity and uses a
+fresh writer identity.
 
 ### Placement and deletion
 
@@ -131,10 +135,11 @@ current route; a stale route falls back to the closest surviving ancestor.
 
 Validate a local add or move against the current graph and refuse a
 self-placement or a path back to the parent. Concurrent operations can create
-a cycle even when each passed locally. Resolve active positions in a stable
-order of operation and placement IDs, admitting a candidate only while the
-effective graph stays acyclic. Keep competing moves and cycle-causing
-candidates, with their original destination and an explanation in Conflicts.
+a cycle even when each passed locally. Visit causally maximal position
+candidates in descending operation and placement ID order. Admit the first
+valid candidate per placement, checking cycles against already admitted
+positions. Keep competing moves and cycle-causing candidates, with their
+original destination and an explanation in Conflicts.
 Choose another position or restore a valid candidate explicitly. This
 deterministic visible projection also applies to type-extension and tag-parent
 cycles, with a separate graph for each. Explicit references and named
@@ -229,19 +234,23 @@ history, including after a restore. Library works, editions, media and
 Review keep their existing keys and records.
 
 New items and ordinary body edits still emit the existing v1 operations.
+For legacy multi-token bodies, address edits to the existing tokens so
+their history and alternatives survive.
 Keep the Library and Review writes in that compatible form. Publish
 new graph actions and their versions in a separate **Loro root namespace
 in the same document**, outside the old edit maps and page directory.
 Never write unfamiliar JSON variants into an old edit page. Use existing
 checked journal files and the same manifest/engine contract. A command
-with both parts commits them together; link mirror operations to their
-graph command by ID so replay applies each semantic change once. Allocate
-clocks across both histories, keep v1 dependency references within v1,
-and let graph operations observe causal tips in both. An unmapped v1
-write made while rolled back is imported as an ordinary v1 action. If it
-changes a property previously given a graph-only representation, retain
-both versions and surface the overlap. An old display cannot establish
-that the writer saw a graph-only value.
+with both parts commits them together. Link mirror operations to their
+graph command by ID so replay applies each semantic change once. Give
+graph operations a separate ID namespace so an old writer can advance
+its v1 clock without colliding with graph-only operations it cannot see.
+The new writer allocates clocks above observed dependencies, keeps v1
+dependency references within v1, and lets graph operations observe causal
+tips in both. An unmapped v1 write made while rolled back is imported
+as an ordinary v1 action. If it changes a property previously given a
+graph-only representation, retain both versions and surface the overlap.
+An old display cannot establish that the writer saw a graph-only value.
 
 On Go back, an older release should open the same Commonplace and expose
 ordinary words, the work links, editions and Review history it understands.
@@ -251,11 +260,13 @@ otherwise get a visible compatible location, and a new item deletion
 uses v1 deletion of that item only, with surviving children refiled in the
 compatibility forest if needed. Record compatibility-only position updates
 with the command so they do not move the canonical graph placements.
-An older editor sees the supported tag, field and query forms, while
-additional placements, named edges, extended schemas and full queries
-reappear on return to RC36. Retain any previous simple query as the
-fallback after upgrading it. For a fresh advanced query the saved item's
-ordinary text is readable in the old app.
+Write representable tags, plain links and legacy query forms through their
+v1 operations. Mirror a compatible single value on a legacy field with its
+existing `FieldId`. Keep the last compatible value when a field grows
+beyond v1. Additional placements, named edges, extended schemas and full
+queries reappear on return to RC36. Retain any previous simple query as
+the fallback after upgrading it. For a fresh advanced query, the saved
+item's ordinary text is readable in the old app.
 
 This is a release gate, with a disposable fixture written by a shipped
 reader, then opened and edited by RC36, then opened, edited, checkpointed
@@ -374,7 +385,12 @@ values, writes, file access and unbounded generators are outside the
 grammar. Built-in typed facts include `item`, `text`, `tag`,
 `tag_under` (including self), `direct_type`, `type` (including inferred
 ancestors), `extends`, `value`, `edge`, `placed`, `source`,
-`incomplete`, `conflict`, `alternative` and `unresolved`.
+`incomplete`, `conflict`, `alternative` and `unresolved`. For example,
+`alternative(?item, ?field, ?value, ?edit)` exposes a field conflict's
+values with their provenance, and `unresolved(?edge, ?target, ?reason)`
+finds dangling links. Use the same typed equality and ordering in the
+reference model and the index, including UTC-independent date comparison
+and a total, locale-independent sort for pagination.
 
 Normal facts use active placements and live items, including Unfiled.
 `value` includes agreed valid values. Unresolved endpoints have an
@@ -435,14 +451,15 @@ reached before the fixed point is incomplete, including for dependent
 negation. Engine SQL and execution plans are disposable.
 
 Start with budgets of 16 KiB of query text, 32 rules, 128 clauses,
-1,000 returned rows (pages up to 100), 50,000 intermediate tuples or
-recursive rounds' generated candidates in total, and a one-second wall
-deadline per interactive run. Tune these implementation defaults on the
-HP Stream. Bound intermediate work independently of the output limit.
-Use a read-only query worker and SQLite's progress/interrupt facilities
-with deadline and cancellation checks, including between rule rounds.
-Bound temp/cache memory and disk use, including sorts and a large CTE's
-working set. A new search, view close or `Esc` cancels the old request.
+1,000 returned rows (pages up to 100), 50,000 staged rule candidates
+across rounds, and a one-second wall deadline per interactive run. Tune
+these implementation defaults on the HP Stream. A CTE that reaches its
+bound must report it before the result is used. Use a read-only index
+connection with private scratch tables, and use SQLite's progress and
+interrupt facilities to bound work inside joins and sorts as well as
+between rule rounds. Bound temp/cache memory and disk use, including
+sorts and a large CTE's working set. A new search, view close or `Esc`
+cancels the old request.
 Discard late results by request and revision ID. A row cap reports
 truncation. Work or time exhaustion reports **Query limit reached** with
 the relevant limit and a way to refine the query. Cancelled or incomplete
@@ -462,7 +479,10 @@ preserves the record; an invalid or unsupported record is retained and
 reported. Reader marks and Brain source links derive from the same capture
 and its lifecycle. Removing a placement leaves the mark; deleting or
 restoring the item hides or restores it. Save retries use the original
-command identity and do not duplicate captures.
+command identity and do not duplicate captures. Quoted source text and
+the source record cannot accidentally create cards. A capture can use the
+existing envelope with an empty card list. **Make card…** starts a
+separate linked draft.
 
 - **PDF.** The target is `EditionKey { work: NodeId, edition: OpId }`,
   attachment SHA-256 and zero-based physical page index. A page note
@@ -506,10 +526,10 @@ stay in Loro; rebuild schedules using the existing replay for the installed
 version. Form a filtered due set once per revision by joining the complete
 query's distinct item IDs to card keys.
 
-The PDF source contract was read from
-`sprint/pdf-library-design` at `3990d97a`. Use its **Source references
-for Brain** section when integrating with the reader work.
-[PDF design](2026-12-11-pdf-reader-and-library-design.md#source-references-for-brain) ·
+Use **Source references for Brain** in
+`docs/superpowers/specs/2026-12-11-pdf-reader-and-library-design.md`
+from commit `3990d97a` on `sprint/pdf-library-design` when integrating
+with the reader work.
 [EPUB anchors](2026-12-04-epub-reader-and-side-by-side-design.md#place-bookmarks-and-search) ·
 [Library records](../../../crates/grimoire-brain/src/library.rs) ·
 [Review identities](../../../crates/grimoire-brain/src/review.rs)
@@ -528,9 +548,10 @@ and reports what it finished.
 
 The versioned WrOS export round-trips stable IDs, content, placements and
 ordering, edges, schema, queries, source records, tombstones, aliases,
-conflicts, editions, card IDs and review history. Include full checked
-authority and causal history with an inventory and hashes, using the
-existing checkpoint representation as a restorable payload. Include
+conflicts, editions, card IDs and review history. Stream versioned WrOS
+records for interchange. Include full checked authority and causal history
+in the same inventory, using the existing checkpoint representation as
+a restorable payload. Hash and verify both forms. Include
 available source blobs for a complete local transfer and list missing
 blobs by hash. Restore to a new directory, validate the inventory and
 open independently before activation. Preserve unknown versioned records
@@ -581,15 +602,20 @@ pass. Ship the capabilities together in RC36.
 | 1 | Legacy decode, logical identity lift and versioned Loro publication envelope. | Shipped stores open with original IDs, dates, links, aliases, ordering, editions, cards and conflicts. Graph records survive the actual old reader's reopen, edit and checkpoint, with journal-only and checkpoint variants. Interrupted publication cannot split a command. |
 | 2 | Placement commands and deterministic replay in the reference model. | Two and three offline writers converge across reordered/duplicate delivery. Shared parents, reorders, cycles, removal versus move or edit, global delete versus edit, Unfiled, restores and Undo preserve identities and variants. Old frozen-member deletions and rollback-time moves remain intelligible. |
 | 3 | Plain and named edges, backlinks and recovery. | Parallel edges survive rename, source/target move, delete and restore. Undo affects one edge ID. Conflicting details remain available. Missing endpoints show their ID. |
-| 4 | Field and schema commands, preview and diagnostics. | Multiple types, diamond inheritance, cycle conflicts and tag hierarchy behave independently. Same names distinguish different IDs. One/many, choice and target-type violations retain values, essential fields never prevent text saves, and stale previews refresh. |
-| 5 | Projection interface with SQLite delta and rebuild, using the reference model as oracle. | Conformance covers facts and order, version stamps, cache loss, failed transaction, stale cursors, concurrent rebuild and save, restart and low-space recovery. Rebuild keeps the input loop responsive on a representative large fixture. |
-| 6 | Query grammar, validation and simple SQL compilation. | Every legacy query preserves its match behavior. Compound filters, joins, picker-bound ID rename, typed comparisons, conflict diagnostics and invalid syntax or versions match the reference. Injection strings stay data. |
-| 7 | Recursive compilation, rule runner and cooperative limits. | Inference, positive cycles, mutually recursive and multi-call rules agree with the reference. Invalid or unsafe negation is rejected. Deadline, dense traversals, cancellation, temp budgets, row caps and late completions cannot block input or publish authoritative partial results. |
-| 8 | Terminal Outline navigation, editing, action picker and details. | At 80×24, existing keys and new actions reach all core operations, focus returns correctly, drafts survive save errors and graph changes, and query rows distinguish item actions from placement actions. |
-| 9 | PDF and EPUB capture/open integration. | Exact file/edition targets survive rename and reflow. Missing media and ambiguous spans leave useful notes. PDF page-only notes, EPUB span recovery, reattach history, retries, removal and restore give correct marks from the same item. |
-| 10 | Study adapter and card capture. | Multiple placements or joined queries never duplicate due cards. Child answers and card identities survive edits, old grades replay, and deleted or conflicted cards are handled without dropping events. |
-| 11 | Markdown, complete WrOS export and authority boundary for later sync. | Shared/cyclic links export without expanding every route. A restored bundle reproduces IDs, structures, tombstones, conflict alternatives, queries, sources and card history. Missing blobs, bad inventory, interrupted export and unsupported formats are reported. |
-| 12 | Owner-approved graphical treatment, help and integrated qualification. | Console, Foot and Sway share actions. Write beside Brain keeps drafts, fold state and modal focus. Keyboard-only paths fit small views. Help, key reference, tutorial and release notes describe every shipped action and Go back behavior. |
+| 4 | Type and tag hierarchies and memberships. | Multiple types, diamond inheritance, cycle conflicts and tags behave independently, including concurrent membership changes. |
+| 5 | Field definitions, validation, preview and diagnostics. | Same names distinguish different IDs. One/many, choice and target-type violations retain values. Essential fields never prevent text saves, and stale previews refresh. |
+| 6 | Projection interface, SQLite reads and atomic deltas. | Conformance against reference fixtures covers facts and order, errors, failed transactions and stale cursors. |
+| 7 | Bounded history replay and cache generation activation. | Cache loss, concurrent rebuild and save, restart and low-space recovery leave the journal intact. A representative large rebuild keeps the input loop responsive. |
+| 8 | Query grammar, validation and simple SQL compilation. | Every legacy query preserves its match behavior. Compound filters, joins, picker-bound ID rename, typed comparisons, conflict diagnostics and invalid syntax or versions match the reference. Injection strings stay data. |
+| 9 | Recursive compilation, rule runner and cooperative limits. | Inference, positive cycles, mutually recursive and multi-call rules agree with the reference. Invalid or unsafe negation is rejected. Deadlines, dense traversals, cancellation, temp budgets, row caps and late completions cannot block input or publish authoritative partial results. |
+| 10 | Terminal Outline navigation, editing and placement actions. | At 80×24, existing keys and placement actions work, focus returns correctly, and drafts survive save errors and graph changes. |
+| 11 | Connection/schema details and the advanced query editor. | Terminal users can create and inspect each connection kind, preview schema changes, resolve conflicts and run or cancel queries. Result rows distinguish item actions from placement actions. |
+| 12 | PDF capture and source opening. | Exact edition/hash/page targets survive rename and reflow. Missing media and ambiguous spans leave useful notes. Page-only notes, reattach history, retries, removal and restore produce the right marks. |
+| 13 | EPUB capture and source opening. | Point and span anchors survive reflow. Ambiguous quotes and changed bytes require the source recovery flow. A saved capture can be opened when the file returns. |
+| 14 | Study adapter and card capture. | Multiple placements or joined queries never duplicate due cards. Child answers and card identities survive edits, old grades replay, and deleted or conflicted cards retain events. |
+| 15 | Markdown export and readable copy. | Stable anchors, shared blocks and cyclic links export without expanding every route. Cancellation leaves prior complete output available. |
+| 16 | WrOS export, isolated restore and authority boundary for later sync. | A restored bundle reproduces IDs, structures, tombstones, alternatives, queries, sources and card history. Missing blobs, bad inventory, interrupted export and unsupported formats are reported. |
+| 17 | Owner-approved graphical treatment and integrated qualification. | Console, Foot and Sway share actions. Write beside Brain keeps drafts, fold state and modal focus. Keyboard-only paths fit small views. Help, key reference, tutorial and release notes describe every shipped action and Go back behavior. |
 
 Use the existing `brain-backup` and `update-goback` VM paths for backup
 and rollback, extending their fixtures for the real old/new Brain format
