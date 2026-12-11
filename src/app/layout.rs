@@ -63,13 +63,13 @@ pub enum Node {
     },
 }
 
-/// Normalized rectangle in `[0..1000]` coordinates used for pure geometric queries.
+/// A view's bounds in model units or in compositor coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NormRect {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
+pub(crate) struct ViewRect {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
 }
 
 impl Node {
@@ -150,13 +150,13 @@ impl Node {
         }
     }
 
-    pub fn leaf_rects(&self, bounds: NormRect) -> Vec<(DeskView, NormRect)> {
+    fn leaf_rects(&self, bounds: ViewRect) -> Vec<(DeskView, ViewRect)> {
         let mut out = Vec::with_capacity(MAX_LEAVES);
         self.collect_rects(bounds, &mut out);
         out
     }
 
-    fn collect_rects(&self, bounds: NormRect, out: &mut Vec<(DeskView, NormRect)>) {
+    fn collect_rects(&self, bounds: ViewRect, out: &mut Vec<(DeskView, ViewRect)>) {
         match self {
             Self::Leaf { view } => out.push((*view, bounds)),
             Self::Container {
@@ -169,22 +169,22 @@ impl Node {
                     Orientation::Horizontal => bounds.width,
                     Orientation::Vertical => bounds.height,
                 };
-                let mut offset = 0u32;
+                let mut offset = 0i64;
                 let last = children.len().saturating_sub(1);
                 for (i, (child, &share)) in children.iter().zip(shares).enumerate() {
                     let span = if i == last {
                         total.saturating_sub(offset)
                     } else {
-                        (u64::from(total) * u64::from(share) + 500) as u32 / 1000
+                        (total * i64::from(share) + 500) / 1000
                     };
                     let rect = match orientation {
-                        Orientation::Horizontal => NormRect {
+                        Orientation::Horizontal => ViewRect {
                             x: bounds.x + offset,
                             y: bounds.y,
                             width: span,
                             height: bounds.height,
                         },
-                        Orientation::Vertical => NormRect {
+                        Orientation::Vertical => ViewRect {
                             x: bounds.x,
                             y: bounds.y + offset,
                             width: bounds.width,
@@ -551,16 +551,26 @@ impl Layout {
     }
 
     /// Find the nearest neighbor leaf in `direction` from `self.focus`.
-    pub fn neighbor(&self, direction: Direction) -> Option<DeskView> {
-        let rects = self.root.leaf_rects(NormRect {
-            x: 0,
-            y: 0,
-            width: 1000,
-            height: 1000,
-        });
+    fn neighbor(
+        &self,
+        direction: Direction,
+        actual: Option<&[(DeskView, ViewRect)]>,
+    ) -> Option<DeskView> {
+        let model;
+        let rects = if let Some(rects) = actual {
+            rects
+        } else {
+            model = self.root.leaf_rects(ViewRect {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 1000,
+            });
+            &model
+        };
         let (_, cur) = rects.iter().find(|(v, _)| *v == self.focus)?;
-        let mut best: Option<(u32, u32, DeskView)> = None;
-        for &(view, r) in &rects {
+        let mut best: Option<(i64, u64, DeskView)> = None;
+        for &(view, r) in rects {
             if view == self.focus {
                 continue;
             }
@@ -646,7 +656,7 @@ impl Layout {
     }
 }
 
-fn overlaps(a_start: u32, a_len: u32, b_start: u32, b_len: u32) -> bool {
+fn overlaps(a_start: i64, a_len: i64, b_start: i64, b_len: i64) -> bool {
     let a_end = a_start + a_len;
     let b_end = b_start + b_len;
     a_start < b_end && b_start < a_end
@@ -796,6 +806,7 @@ pub struct State {
     pub setup_key: String,
     pub check_screens_before_open: bool,
     pub opens_waiting_for_screens: Vec<(Command, DeskView)>,
+    confirmed_rects: Option<(Node, Vec<(DeskView, ViewRect)>)>,
     project: PathBuf,
     persisted: Option<Layout>,
     imported: bool,
@@ -803,6 +814,15 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn confirm_rects(&mut self, layout: &Layout, rects: Vec<(DeskView, ViewRect)>) {
+        self.confirmed_rects = Some((layout.root.clone(), rects));
+    }
+
+    pub(crate) fn clear_confirmed_rects(&mut self) {
+        self.confirmed_rects = None;
+    }
+
     fn active_setup(&self) -> &str {
         if self.setup_key.is_empty() {
             DEFAULT_SETUP
@@ -815,8 +835,12 @@ impl State {
         self.project == root
     }
 
+    pub(crate) fn project_setup_is(&self, root: &Path, setup: &str) -> bool {
+        self.project_is(root) && self.active_setup() == setup
+    }
+
     pub fn use_project(&mut self, root: &Path, setup: String) -> bool {
-        if self.project == root && self.active_setup() == setup {
+        if self.project_setup_is(root, &setup) {
             return false;
         }
         self.setup_key = setup;
@@ -826,6 +850,7 @@ impl State {
 
     fn use_project_records(&mut self, root: &Path, path: &Path, legacy: &Path) {
         self.project = root.to_owned();
+        self.clear_confirmed_rects();
         self.outline_ready = false;
         self.persisted = load_record(path, self.active_setup());
         self.saved = if std::fs::symlink_metadata(path).is_ok() {
@@ -857,6 +882,7 @@ impl State {
     }
 
     pub fn failed(&mut self) {
+        self.clear_confirmed_rects();
         self.pending = false;
         self.mode = Mode::Solo;
         self.saved.clone_from(&self.persisted);
@@ -865,6 +891,9 @@ impl State {
     pub fn switch(&mut self, current: DeskView, view: DeskView) -> bool {
         if !self.available {
             return false;
+        }
+        if current != view {
+            self.opens_waiting_for_screens.clear();
         }
         if let Some(layout) = &mut self.saved
             && layout.contains(view)
@@ -880,6 +909,7 @@ impl State {
             return true;
         }
         if self.mode != Mode::Solo {
+            self.clear_confirmed_rects();
             self.mode = Mode::Solo;
             self.pending = true;
         }
@@ -1025,6 +1055,11 @@ impl State {
         }
 
         let mut changed = true;
+        let rects = self
+            .confirmed_rects
+            .as_ref()
+            .filter(|(root, _)| self.mode == Mode::Pair && root == &layout.root)
+            .map(|(_, rects)| rects.as_slice());
         match command {
             Command::Other => {
                 let views = layout.views();
@@ -1032,7 +1067,7 @@ impl State {
                 layout.focus = views[next];
             }
             Command::FocusDirection(dir) => {
-                if let Some(next) = layout.neighbor(dir) {
+                if let Some(next) = layout.neighbor(dir, rects) {
                     layout.focus = next;
                 } else {
                     changed = false;
@@ -1050,7 +1085,7 @@ impl State {
                 }
             }
             Command::SwapDirection(dir) => {
-                if let Some(other) = layout.neighbor(dir) {
+                if let Some(other) = layout.neighbor(dir, rects) {
                     layout.root.swap_views(layout.focus, other);
                 } else {
                     changed = false;
@@ -1060,11 +1095,11 @@ impl State {
                 let target = layout.focus;
                 if let Some(next_focus) = layout.root.remove_view(target) {
                     layout.focus = next_focus;
+                    if !layout.contains(DeskView::Read) {
+                        layout.book = None;
+                    }
                     if !layout.is_multi() {
                         self.mode = Mode::Solo;
-                        if next_focus != DeskView::Read {
-                            layout.book = None;
-                        }
                     }
                 } else {
                     return Some(CANNOT_CLOSE_LAST);
@@ -1085,6 +1120,7 @@ impl State {
                 changed = layout.root.move_divider(layout.focus, direction, 50);
             }
             Command::Focus => {
+                self.confirmed_rects = None;
                 self.mode = if self.mode == Mode::Focus {
                     Mode::Pair
                 } else {
@@ -1358,6 +1394,23 @@ fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desk_round3_closing_read_clears_the_saved_epub() {
+        for (close, expected) in [
+            (DeskView::Read, None),
+            (DeskView::Write, Some("a".repeat(64))),
+        ] {
+            let mut state = three_across();
+            let layout = state.saved.as_mut().unwrap();
+            layout.focus = close;
+            layout.book = Some("a".repeat(64));
+            assert_eq!(state.command(Command::Close, close), None);
+            let layout = state.saved.unwrap();
+            assert_eq!(layout.leaf_count(), 2);
+            assert_eq!(layout.book, expected);
+        }
+    }
 
     fn three_across() -> State {
         let mut state = State {

@@ -14372,6 +14372,43 @@ fn select_words(desk: &mut Desk, steps: usize) {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn desk_round3_setup_with_no_saved_epub_leaves_read_empty() {
+    use crate::app::{outline::DeskView, pair::Layout};
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-screen-setup", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        None,
+        "Follow the tide.",
+    );
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+    crate::display::desk::restore_saved_layout(&mut desk.app, &layout);
+    assert_eq!(desk.app.paired_epub_hash(), None);
+    layout.book = Some(hash.clone());
+    crate::display::desk::restore_saved_layout(&mut desk.app, &layout);
+    assert_eq!(desk.app.paired_epub_hash(), Some(hash));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
     let data = tempfile::tempdir().unwrap();
     let mut desk = Desk::open(book("epub-save-on-close", true), 100, 30);

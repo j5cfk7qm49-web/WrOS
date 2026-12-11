@@ -363,11 +363,17 @@ impl App {
             .map(|reader| reader.media_hash().to_owned())
     }
 
-    pub(crate) fn restore_paired_epub(&mut self, hash: &str) {
-        let Some(store) = &mut self.commonplace.store else {
+    pub(crate) fn save_paired_epub_place(&mut self) -> Result<(), String> {
+        self.commonplace.read.suspend_epub().map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn restore_paired_epub(&mut self, hash: Option<&str>) {
+        let read = &mut self.commonplace.read;
+        read.epub.book = None;
+        read.epub.dialog = None;
+        let (Some(store), Some(hash)) = (&mut self.commonplace.store, hash) else {
             return;
         };
-        let read = &mut self.commonplace.read;
         let restore = (|| -> anyhow::Result<String> {
             let edition = store
                 .edition_with_epub(hash)

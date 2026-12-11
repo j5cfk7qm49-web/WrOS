@@ -107,7 +107,8 @@ The same scrolling keys move through pictures and fixed pages. The text
 console shows the caption or description in the reading flow.
 
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
-Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus in that direction,
+Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
+in that direction,
 and Ctrl-Alt-Tab moves to the next view. Ctrl-Alt-Shift with an arrow moves
 the nearest divider on that axis until it reaches its limit. Ctrl-Alt-S
 swaps the focused view with the next in layout order, wrapping to the first

@@ -5,6 +5,10 @@ opens it too. Press F1 for this topic from the works or editions list.
 Choose a work and press Enter to see its editions. Press Enter on an
 edition to choose its EPUB. If it has none, Enter opens the import picker.
 
+On the graphical desk, each screen setup remembers its own open EPUB.
+Closing read as a desk view takes the open book out of that saved arrangement.
+Your place in the book stays on this laptop.
+
 ## Read a book
 
 Use Up and Down to scroll a line, and Page Up and Page Down to move a screen.
@@ -74,8 +78,9 @@ WrOS tells you if the whole value won't fit. Use Up and Down to scroll a
 long passage.
 
 Press **Enter** to save the source record to project sources and insert the
-quote and citation into your draft as one Undo step. When read and Write are open together on the graphical desk with
-Write, focus moves to your draft for the edit. If you expanded read with
+quote and citation into your draft as one Undo step. When read and Write are
+open together on the graphical desk, focus moves to your draft for the edit.
+If you expanded read with
 Ctrl-D, your draft is expanded instead. WrOS adds a space if an
 inline quote touches a word. Undo removes the quote and
 citation while keeping the source record in your project.

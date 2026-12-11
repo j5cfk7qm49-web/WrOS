@@ -59,8 +59,11 @@
   layout file fills up, WrOS makes room by dropping layouts it saved least
   recently.
   Going back to rc35 ignores the new layout file cleanly.
-- Keep the keyboard in the current view when opening another view, and restore
-  the project's last focused view when returning to a project.
+- Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. A view
+  switch cancels a split that is still checking the screens. Close requests
+  for several opening views are handled together once the tiles appear.
+- Remember the open EPUB per screen setup. Closing read removes the book
+  from the saved layout and keeps your reading place.
 - Keep the keyboard with an open box when you click another view. Foot and
   the text console show one view and leave out the graphical desk commands.
 - Open a split beside the view on screen. When a split cannot open, WrOS
