@@ -49,6 +49,20 @@ pub(crate) fn narrow_desk_tile(width: u16, height: u16) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn desk_tile_notice(
+    width: u16,
+    height: u16,
+    grip: Option<crate::app::pair::Orientation>,
+    tiled: bool,
+    modal: bool,
+) -> bool {
+    use crate::app::pair::Orientation;
+    let width = width.saturating_sub(u16::from(grip == Some(Orientation::Horizontal)));
+    let height = height.saturating_sub(u16::from(grip == Some(Orientation::Vertical)));
+    (tiled || modal) && narrow_desk_tile(width, height)
+}
+
+#[cfg(target_os = "linux")]
 pub fn draw_desk_tile(
     f: &mut Frame,
     app: &mut App,
@@ -59,6 +73,8 @@ pub fn draw_desk_tile(
 ) {
     use crate::app::pair::Orientation;
     let mut area = f.area();
+    let modal = app.pair_modal();
+    let notice = desk_tile_notice(area.width, area.height, grip, compact && !fullscreen, modal);
     if let Some(grip) = grip {
         let (divider, mark) = match grip {
             Orientation::Horizontal => {
@@ -77,8 +93,7 @@ pub fn draw_desk_tile(
             }
         }
     }
-    let modal = app.pair_modal();
-    if narrow_desk_tile(area.width, area.height) && (modal || compact && !fullscreen) {
+    if notice {
         app.screen = (area.width, area.height);
         app.caret = None;
         app.clear_view_rects();

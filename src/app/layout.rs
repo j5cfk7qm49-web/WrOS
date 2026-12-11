@@ -269,81 +269,98 @@ impl Node {
         }
     }
 
+    /// The deepest enclosing split that meets the command's requirements.
+    fn focused_split_depth(
+        &self,
+        target: DeskView,
+        eligible: impl Fn(Orientation, usize) -> bool + Copy,
+    ) -> Option<usize> {
+        let Self::Container {
+            orientation,
+            children,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let child = children.iter().find(|child| child.contains(target))?;
+        child
+            .focused_split_depth(target, eligible)
+            .map(|depth| depth + 1)
+            .or_else(|| eligible(*orientation, children.len()).then_some(0))
+    }
+
+    fn split_at_depth(&mut self, target: DeskView, depth: usize) -> Option<&mut Self> {
+        if depth == 0 {
+            return Some(self);
+        }
+        let Self::Container { children, .. } = self else {
+            return None;
+        };
+        children
+            .iter_mut()
+            .find(|child| child.contains(target))?
+            .split_at_depth(target, depth - 1)
+    }
+
+    fn preset_depth(&self, target: DeskView) -> Option<usize> {
+        self.focused_split_depth(target, |_, count| count == 2)
+    }
+
     /// Set a 2-child focused container's shares to `[ratio, 1000 - ratio]`.
     fn set_focused_preset(&mut self, target: DeskView, ratio: u16) -> bool {
+        let Some(depth) = self.preset_depth(target) else {
+            return false;
+        };
+        let Some(Self::Container { shares, .. }) = self.split_at_depth(target, depth) else {
+            return false;
+        };
         let ratio = ratio.clamp(MIN_SHARE, 1000 - MIN_SHARE);
-        match self {
-            Self::Leaf { .. } => false,
-            Self::Container {
-                shares, children, ..
-            } => {
-                for child in children.iter_mut() {
-                    if child.set_focused_preset(target, ratio) {
-                        return true;
-                    }
-                }
-                if children.len() == 2 && children.iter().any(|c| c.contains(target)) {
-                    shares[0] = ratio;
-                    shares[1] = 1000 - ratio;
-                    return true;
-                }
-                false
-            }
-        }
+        shares[0] = ratio;
+        shares[1] = 1000 - ratio;
+        true
+    }
+
+    fn divider_depth(&self, target: DeskView, direction: Direction) -> Option<usize> {
+        self.focused_split_depth(target, |axis, _| axis == direction.orientation())
     }
 
     /// Adjust the innermost container enclosing `target` whose axis matches `direction`.
     fn move_divider(&mut self, target: DeskView, direction: Direction, step: u16) -> bool {
-        let axis = direction.orientation();
-        match self {
-            Self::Leaf { .. } => false,
-            Self::Container {
-                orientation,
-                shares,
-                children,
-                ..
-            } => {
-                for child in children.iter_mut() {
-                    if child.move_divider(target, direction, step) {
-                        return true;
-                    }
-                }
-                if *orientation != axis {
-                    return false;
-                }
-                let Some(idx) = children.iter().position(|c| c.contains(target)) else {
-                    return false;
-                };
-                // Choose which boundary moves: if `idx` is not the last child, adjust
-                // the divider between `idx` and `idx + 1`; if `idx` is the last child,
-                // adjust the divider between `idx - 1` and `idx`.
-                let left_idx = if idx + 1 < children.len() {
-                    idx
-                } else {
-                    idx.saturating_sub(1)
-                };
-                let right_idx = left_idx + 1;
-                if right_idx >= shares.len() {
-                    return false;
-                }
-                let shrink_left = matches!(direction, Direction::Left | Direction::Up);
-                let pair_total = shares[left_idx].saturating_add(shares[right_idx]);
-                let min_share = MIN_SHARE.min(pair_total / 2).max(1);
-                let max_left = pair_total.saturating_sub(min_share);
-                let left = shares[left_idx];
-                let next_left = if shrink_left {
-                    left.saturating_sub(step).max(min_share).min(left)
-                } else {
-                    left.saturating_add(step).min(max_left).max(left)
-                };
-                if next_left == shares[left_idx] {
-                    return false;
-                }
-                shares[left_idx] = next_left;
-                shares[right_idx] = pair_total - next_left;
-                true
-            }
+        let Some(depth) = self.divider_depth(target, direction) else {
+            return false;
+        };
+        let Some(Self::Container {
+            shares, children, ..
+        }) = self.split_at_depth(target, depth)
+        else {
+            return false;
+        };
+        let Some(idx) = children.iter().position(|child| child.contains(target)) else {
+            return false;
+        };
+        // Move the divider after the focused child, or before it at the end.
+        let left_idx = idx.min(children.len().saturating_sub(2));
+        let right_idx = left_idx + 1;
+        if right_idx >= shares.len() {
+            return false;
         }
+        let shrink_left = matches!(direction, Direction::Left | Direction::Up);
+        let pair_total = shares[left_idx].saturating_add(shares[right_idx]);
+        let min_share = MIN_SHARE.min(pair_total / 2).max(1);
+        let max_left = pair_total.saturating_sub(min_share);
+        let left = shares[left_idx];
+        let next_left = if shrink_left {
+            left.saturating_sub(step).max(min_share).min(left)
+        } else {
+            left.saturating_add(step).min(max_left).max(left)
+        };
+        if next_left == left {
+            return false;
+        }
+        shares[left_idx] = next_left;
+        shares[right_idx] = pair_total - next_left;
+        true
     }
 
     /// Open `new_view` adjacent to `target` along `axis`, respecting `MAX_LEAVES` and `MAX_CONTAINER_DEPTH`.
@@ -777,6 +794,8 @@ pub struct State {
     pub pending: bool,
     pub outline_ready: bool,
     pub setup_key: String,
+    pub check_screens_before_open: bool,
+    pub opens_waiting_for_screens: Vec<(Command, DeskView)>,
     project: PathBuf,
     persisted: Option<Layout>,
     imported: bool,
@@ -867,14 +886,6 @@ impl State {
         false
     }
 
-    /// The view left on screen if `Close` runs now. Closing the last but one view clears
-    /// `saved`, so the app asks before the command which view it must show afterwards.
-    pub fn survivor_of_close(&self) -> Option<DeskView> {
-        let mut layout = self.saved.clone().filter(Layout::is_multi)?;
-        let focus = layout.focus;
-        layout.root.remove_view(focus)
-    }
-
     pub fn choices(&self, current: DeskView) -> Vec<Command> {
         // Foot owns the only surface. The terminal app cannot tile another one.
         if std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "foot") {
@@ -900,7 +911,8 @@ impl State {
                 rows.push(Command::OpenBelow(view));
             }
         }
-        if let Some(layout) = &self.saved
+        if self.mode != Mode::Solo
+            && let Some(layout) = &self.saved
             && layout.is_multi()
         {
             rows.extend([
@@ -914,15 +926,25 @@ impl State {
                 Command::Close,
                 Command::Split(Orientation::Horizontal),
                 Command::Split(Orientation::Vertical),
-                Command::Preset(500),
-                Command::Preset(600),
-                Command::Preset(700),
-                Command::Move(Direction::Left),
-                Command::Move(Direction::Right),
-                Command::Move(Direction::Up),
-                Command::Move(Direction::Down),
-                Command::Focus,
             ]);
+            if layout.root.preset_depth(layout.focus).is_some() {
+                rows.extend([
+                    Command::Preset(500),
+                    Command::Preset(600),
+                    Command::Preset(700),
+                ]);
+            }
+            for direction in [
+                Direction::Left,
+                Direction::Right,
+                Direction::Up,
+                Direction::Down,
+            ] {
+                if layout.root.divider_depth(layout.focus, direction).is_some() {
+                    rows.push(Command::Move(direction));
+                }
+            }
+            rows.push(Command::Focus);
         }
         rows
     }
@@ -934,6 +956,9 @@ impl State {
             } else {
                 Some(UNAVAILABLE)
             };
+        }
+        if command == Command::Close && self.mode == Mode::Solo {
+            return Some(CANNOT_CLOSE_LAST);
         }
         match command {
             Command::OpenBeside(other) => {
@@ -1036,8 +1061,10 @@ impl State {
                 if let Some(next_focus) = layout.root.remove_view(target) {
                     layout.focus = next_focus;
                     if !layout.is_multi() {
-                        self.saved = None;
                         self.mode = Mode::Solo;
+                        if next_focus != DeskView::Read {
+                            layout.book = None;
+                        }
                     }
                 } else {
                     return Some(CANNOT_CLOSE_LAST);
@@ -1173,6 +1200,9 @@ struct Record {
     /// The most recently saved setup, used when there is no exact screen match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<String>,
+    /// Oldest to newest, by save. Records made before this list still have `last`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recent: Vec<String>,
 }
 
 /// Legacy `desk-pairs/<key>.json` record format from earlier rc36 builds.
@@ -1210,23 +1240,29 @@ fn legacy_pair_path(root: &Path) -> PathBuf {
         .join(format!("{}.json", project_key(root)))
 }
 
-fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
-    if !std::fs::symlink_metadata(path).ok()?.is_file() {
-        return None;
+fn read_record(path: &Path) -> io::Result<Option<Record>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(io::Error::other("desk layout record is not a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
+    std::fs::File::open(path)?
         .take((MAX_RECORD_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
+        .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_RECORD_BYTES {
-        return None;
+        return Err(io::Error::other("desk layout record exceeds 16 KiB"));
     }
-    let record: Record = serde_json::from_slice(&bytes).ok()?;
+    let record: Record = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if record.version != 1 {
-        return None;
+        return Err(io::Error::other("unsupported desk layout record version"));
     }
+    Ok(Some(record))
+}
+
+fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
+    let record = read_record(path).ok()??;
     let last = record
         .last
         .as_deref()
@@ -1279,44 +1315,176 @@ fn load_legacy_pair(path: &Path) -> Option<Layout> {
 }
 
 fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Result<()> {
-    let mut setups = BTreeMap::new();
-    if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.is_file()
-        && let Ok(mut file) = std::fs::File::open(path)
-    {
-        let mut bytes = Vec::new();
-        if file
-            .by_ref()
-            .take((MAX_RECORD_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .is_ok()
-            && bytes.len() <= MAX_RECORD_BYTES
-            && let Ok(existing) = serde_json::from_slice::<Record>(&bytes)
-            && existing.version == 1
-        {
-            setups = existing.setups;
+    let mut record = read_record(path)?.unwrap_or_else(|| Record {
+        version: 1,
+        setups: BTreeMap::new(),
+        last: None,
+        recent: Vec::new(),
+    });
+    let mut recent: Vec<_> = record
+        .setups
+        .keys()
+        .filter(|key| !record.recent.contains(key))
+        .cloned()
+        .collect();
+    for key in record.recent.into_iter().chain(record.last) {
+        if record.setups.contains_key(&key) {
+            recent.retain(|old| old != &key);
+            recent.push(key);
         }
     }
-    setups.insert(setup_key.to_owned(), layout.cloned());
-    let record = Record {
-        version: 1,
-        setups,
-        last: Some(setup_key.to_owned()),
+    recent.retain(|key| key != setup_key);
+    recent.push(setup_key.to_owned());
+    record.recent = recent;
+    record.last = Some(setup_key.to_owned());
+    record.setups.insert(setup_key.to_owned(), layout.cloned());
+    let bytes = loop {
+        let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+        if bytes.len() <= MAX_RECORD_BYTES {
+            break bytes;
+        }
+        if record.recent.len() == 1 {
+            return Err(io::Error::other("desk layout record exceeds 16 KiB"));
+        }
+        record.setups.remove(&record.recent.remove(0));
     };
-    let bytes = serde_json::to_string(&record).map_err(io::Error::other)?;
-    if bytes.len() > MAX_RECORD_BYTES {
-        return Err(io::Error::other("desk layout record exceeds 16 KiB"));
-    }
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("invalid desk layout path"))?;
     std::fs::create_dir_all(dir)?;
-    grimoire_core::atomic::write_io(path, bytes.as_bytes())
+    grimoire_core::atomic::write_io(path, &bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn three_across() -> State {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+        state.command(Command::OpenBeside(DeskView::Outline), DeskView::Write);
+        state
+    }
+
+    #[test]
+    fn desk_round2_presets_require_a_two_child_split() {
+        let mut state = three_across();
+        let rows = state.choices(DeskView::Write);
+        assert!(!rows.contains(&Command::Preset(600)));
+        assert!(rows.contains(&Command::Split(Orientation::Vertical)));
+        state.command(Command::Close, DeskView::Write);
+        assert!(
+            state
+                .choices(DeskView::Read)
+                .contains(&Command::Preset(600))
+        );
+    }
+
+    #[test]
+    fn desk_round2_divider_choices_follow_the_focused_view_axes() {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+        assert!(
+            !state
+                .choices(DeskView::Write)
+                .contains(&Command::Move(Direction::Up))
+        );
+        state.command(Command::OpenBelow(DeskView::Outline), DeskView::Read);
+        let rows = state.choices(DeskView::Read);
+        assert!(rows.contains(&Command::Move(Direction::Up)));
+        assert!(rows.contains(&Command::Move(Direction::Right)));
+    }
+
+    #[test]
+    fn desk_round2_full_record_still_saves_the_current_setup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("layout.json");
+        let mut layout = three_across().saved.unwrap();
+        layout.book = Some("a".repeat(64));
+        for n in 0..64 {
+            let setup = format!("screen-{n:02}:1600x900");
+            save_record(&path, &setup, Some(&layout)).unwrap();
+            assert_eq!(load_record(&path, &setup), Some(layout.clone()));
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_RECORD_BYTES as u64);
+        let record: Record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(record.setups.contains_key("screen-62:1600x900"));
+    }
+
+    #[test]
+    fn desk_round2_solo_close_cannot_change_a_hidden_layout() {
+        let mut state = three_across();
+        state.switch(DeskView::Write, DeskView::Study);
+        let before = state.saved.clone();
+        assert_eq!(
+            state.command(Command::Close, DeskView::Study),
+            Some(CANNOT_CLOSE_LAST)
+        );
+        assert_eq!(state.saved, before);
+        assert_eq!(state.mode, Mode::Solo);
+        assert!(!state.choices(DeskView::Study).contains(&Command::Close));
+    }
+
+    #[test]
+    fn desk_round2_inner_divider_at_its_limit_leaves_outer_divider_in_place() {
+        let mut root = Node::container(
+            Orientation::Horizontal,
+            vec![
+                Node::leaf(DeskView::Write),
+                Node::container(
+                    Orientation::Horizontal,
+                    vec![Node::leaf(DeskView::Read), Node::leaf(DeskView::Outline)],
+                ),
+            ],
+        );
+        assert!(root.set_focused_preset(DeskView::Read, 900));
+        let before = root.clone();
+        assert!(!root.move_divider(DeskView::Read, Direction::Right, 50));
+        assert_eq!(root, before);
+        assert!(root.move_divider(DeskView::Read, Direction::Left, 50));
+    }
+
+    #[test]
+    fn desk_round2_explicit_close_persists_the_surviving_view() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("layout.json");
+        let legacy = tmp.path().join("legacy.json");
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.use_project_records(tmp.path(), &path, &legacy);
+        state.command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+        assert!(state.command(Command::Close, DeskView::Write).is_none());
+        state.confirm_record(&path).unwrap();
+        state.use_project_records(tmp.path(), &path, &legacy);
+        assert_eq!(state.mode, Mode::Solo);
+        assert_eq!(state.saved.unwrap().views(), [DeskView::Read]);
+    }
+
+    #[test]
+    fn desk_round2_unmergeable_existing_record_is_preserved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("layout.json");
+        for bytes in [b"bad JSON".as_slice(), br#"{"version":2,"setups":{}}"#] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(
+                save_record(
+                    &path,
+                    "dock",
+                    Some(&Layout::pair(DeskView::Write, DeskView::Read))
+                )
+                .is_err()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
@@ -1563,7 +1731,7 @@ mod tests {
         );
         state.command(Command::Close, DeskView::Write);
         assert_eq!(state.mode, Mode::Solo);
-        assert!(state.saved.is_none());
+        assert_eq!(state.saved.as_ref().unwrap().views(), [DeskView::Read]);
         // Closing the last view refuses cleanly.
         assert_eq!(
             state.command(Command::Close, DeskView::Read),

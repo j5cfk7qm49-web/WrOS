@@ -68,7 +68,9 @@ kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. If you
 have an open editor in another view, finish that edit first. See
 *Read an EPUB* for filing, edition details and the copy from Google Drive.
 Use View to open up to four views on the graphical desk. Each project
-remembers its arrangement on this laptop for each screen setup. See
+remembers its arrangement on this laptop for each screen setup. If you close
+down to one view, that view opens the next time you return to the project on
+that setup. Switching to a view on its own keeps your saved arrangement. See
 *The graphical desk*.
 
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off.

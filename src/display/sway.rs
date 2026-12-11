@@ -277,7 +277,66 @@ fn matches_topology(ws: &Node, layout: &LayoutNode, ids: &[u64]) -> bool {
     matches_node(ws, layout, ids, &mut cursor) && cursor == ids.len()
 }
 
-/// Checks that every split container's children have sizes within tolerance of their shares.
+// Sway 1.12's minimum logical size for an edge resize.
+fn leaf_minimum(orientation: Orientation) -> u32 {
+    match orientation {
+        Orientation::Horizontal => 100,
+        Orientation::Vertical => 60,
+    }
+}
+
+fn minimum_span(layout: &LayoutNode, axis: Orientation) -> u32 {
+    match layout {
+        LayoutNode::Leaf { .. } => leaf_minimum(axis),
+        LayoutNode::Container {
+            orientation,
+            children,
+            ..
+        } => {
+            let spans = children.iter().map(|child| minimum_span(child, axis));
+            if *orientation == axis {
+                spans.sum()
+            } else {
+                spans.max().unwrap_or(0)
+            }
+        }
+    }
+}
+
+/// Project the saved proportions onto the space available on this output.
+/// A nested split needs enough space for its own dividers to move, too.
+fn effective_spans(
+    total: u32,
+    axis: Orientation,
+    shares: &[u16],
+    children: &[LayoutNode],
+) -> Option<Vec<u32>> {
+    if total == 0 || shares.len() != children.len() {
+        return None;
+    }
+    let minimums: Vec<_> = children
+        .iter()
+        .map(|child| minimum_span(child, axis))
+        .collect();
+    let mut remaining: u32 = minimums.iter().sum();
+    if remaining > total {
+        return None;
+    }
+    let mut prefix = 0;
+    let mut edge = 0;
+    let mut spans = Vec::with_capacity(children.len());
+    for (&share, minimum) in shares.iter().zip(minimums) {
+        remaining -= minimum;
+        prefix += u64::from(share);
+        let requested = ((u64::from(total) * prefix + 500) / 1000) as u32;
+        let next = requested.clamp(edge + minimum, total - remaining);
+        spans.push(next - edge);
+        edge = next;
+    }
+    Some(spans)
+}
+
+/// Checks the applied sizes against the effective shares for this output.
 fn shares_within_tolerance(sway: &Node, layout: &LayoutNode) -> bool {
     let LayoutNode::Container {
         orientation,
@@ -289,12 +348,14 @@ fn shares_within_tolerance(sway: &Node, layout: &LayoutNode) -> bool {
         return true;
     };
     let total = axis(sway.rect, *orientation);
-    if total == 0 || sway.nodes.len() != children.len() || shares.len() != children.len() {
+    let Some(spans) = effective_spans(total, *orientation, shares, children) else {
+        return false;
+    };
+    if sway.nodes.len() != children.len() {
         return false;
     }
     let tol = (total / 25).max(4);
-    for ((sway_child, layout_child), &share) in sway.nodes.iter().zip(children).zip(shares) {
-        let expected = total * u32::from(share) / 1000;
+    for ((sway_child, layout_child), expected) in sway.nodes.iter().zip(children).zip(spans) {
         let actual = axis(sway_child.rect, *orientation);
         if actual.abs_diff(expected) > tol {
             return false;
@@ -312,23 +373,28 @@ fn resize_dividers(conn: &mut Connection, sway: &Node, layout: &LayoutNode) -> i
     let LayoutNode::Container {
         orientation,
         shares,
+        children,
         ..
     } = layout
     else {
         return Ok(false);
     };
-    let total = i64::from(axis(sway.rect, *orientation));
-    let start = i64::from(axis_start(sway.rect, *orientation));
+    let spans = effective_spans(
+        axis(sway.rect, *orientation),
+        *orientation,
+        shares,
+        children,
+    )
+    .ok_or_else(|| failure())?;
     let edge = if *orientation == Orientation::Horizontal {
         "right"
     } else {
         "down"
     };
-    let mut prefix = 0;
+    let mut expected = i64::from(axis_start(sway.rect, *orientation));
     let mut moves = Vec::new();
-    for (pair, &share) in sway.nodes.windows(2).zip(shares) {
-        prefix += i64::from(share);
-        let expected = start + (total * prefix + 500) / 1000;
+    for (pair, span) in sway.nodes.windows(2).zip(spans) {
+        expected += i64::from(span);
         let actual = i64::from(axis_start(pair[1].rect, *orientation));
         let delta = expected - actual;
         if delta.abs() > 1 {
@@ -966,13 +1032,14 @@ pub(super) mod tests {
                 .map(|l| l.id)
         }
 
-        fn move_boundary(sizes: &mut [u32], idx: usize, delta: i32) -> bool {
+        fn move_boundary(sizes: &mut [u32], idx: usize, delta: i32, is_width: bool) -> bool {
             let Some(&next) = sizes.get(idx + 1) else {
                 return false;
             };
             let first = i64::from(sizes[idx]) + i64::from(delta);
             let second = i64::from(next) - i64::from(delta);
-            if first <= 0 || second <= 0 {
+            let minimum = if is_width { 100 } else { 60 };
+            if first < minimum || second < minimum {
                 return false;
             }
             sizes[idx] = first as u32;
@@ -998,7 +1065,7 @@ pub(super) mod tests {
                     }
                 })
                 .collect();
-            if !Self::move_boundary(&mut sizes, idx, delta) {
+            if !Self::move_boundary(&mut sizes, idx, delta, is_width) {
                 return false;
             }
             let r = self.parent_rect;
@@ -1114,7 +1181,7 @@ pub(super) mod tests {
                             }
                         })
                         .collect();
-                    if !Self::move_boundary(&mut sizes, idx, delta) {
+                    if !Self::move_boundary(&mut sizes, idx, delta, is_width) {
                         return false;
                     }
                     let mut pos = if is_width { rect.x } else { rect.y };
@@ -1509,6 +1576,20 @@ pub(super) mod tests {
             .is_some()
             || resize_action(action).is_some();
         assert!(valid_action, "unexpected sway action: {cmd}");
+    }
+
+    #[test]
+    fn desk_round2_divider_stops_at_sways_measured_minimum() {
+        let mut tree = FakeTree::new(640, 800);
+        let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+        layout.set_root_ratio(200);
+        let (result, _, sized) = run_arrange(tree, Arrange::Layout(layout.clone(), None));
+        assert_eq!(result.unwrap().unwrap().slots[0].width, 128);
+        tree = sized;
+        assert!(layout.set_root_ratio(150));
+        let (result, _, _) = run_arrange(tree, Arrange::Layout(layout.clone(), None));
+        assert_eq!(result.unwrap().unwrap().slots[0].width, 100);
+        assert_eq!(layout.pair_ratio(), Some(150));
     }
 
     #[test]

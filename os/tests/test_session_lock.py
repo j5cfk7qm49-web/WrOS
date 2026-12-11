@@ -190,7 +190,7 @@ class SessionLock(unittest.TestCase):
             (b'invalid JSON', success, restored),
             (companion, None, 'kept companion focus after unlock'),
             (third_view, None, 'kept companion focus after unlock'),
-            (old_companion, success, restored),
+            (old_companion, None, 'kept companion focus after unlock'),
         ):
             with self.subTest(tree=tree, reply=reply), \
                     mock.patch.object(lock.ctypes, 'CDLL') as native, \
@@ -212,7 +212,7 @@ class SessionLock(unittest.TestCase):
                         sway.sendall(struct.pack('<6sII', b'i3-ipc', len(reply), 0) + reply)
 
                     def finish_unlock(_waiters):
-                        request = get_tree if tree in (companion, third_view) else get_tree + focus_request
+                        request = get_tree if tree in (companion, third_view, old_companion) else get_tree + focus_request
                         with sway.makefile('rb') as stream:
                             self.assertEqual(stream.read(len(request)), request)
                             sway.setblocking(False)

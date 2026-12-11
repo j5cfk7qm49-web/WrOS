@@ -5,6 +5,9 @@
 With several views open on the graphical desk, Ctrl-D gives the active view
 the whole screen. Ctrl-D again brings your views back. If a box is too large
 for a narrow view, press Ctrl-D to give it room or Esc to close it.
+A view that shows only a narrow-view notice pauses editing until you widen it.
+If a desk layout fails and WrOS can't restore it, one view stays open so you
+can keep working.
 See *The graphical desk*.
 
 `Ctrl-D` gives the scene the whole screen. A line at the bottom appears only for a failed save, a conflict or an imminent low-battery sleep. `Ctrl-D` again (*Leave focus mode*) brings the bars and panes back. Both are on the *View* menu and in `Ctrl-K` too.

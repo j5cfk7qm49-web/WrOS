@@ -69,6 +69,8 @@ the Commonplace backup brings back the book and its edition.
 
 Graphical desk layouts stay on this laptop. WrOS saves them per project and
 screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
+If a project's layout file fills up, WrOS makes room for the current setup by
+dropping layouts it saved least recently.
 
 ## Your settings
 

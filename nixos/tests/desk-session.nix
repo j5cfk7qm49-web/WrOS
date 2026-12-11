@@ -388,8 +388,11 @@ pkgs.testers.runNixOSTest {
         desk.fail(marker_in("ziggurat"))
 
     with subtest("Three views (Write | read over Outline): directional focus, restore, close back to one, and idle CPU"):
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 1)
         find_action("Close this view")
         wait_solo()
+        wait_ocr(r"Compositor draft")
         time.sleep(3)
         solo = cpu_times("Write alone")
         # Build Write | (read over Outline)
@@ -407,6 +410,7 @@ pkgs.testers.runNixOSTest {
         desk.send_key("ctrl-alt-right")
         wait_three_nested(VIEW_1)
         # Idle CPU with three open views must stay within twice single-view CPU
+        wait_ocr(r"Compositor draft")
         time.sleep(3)
         three_cpu = cpu_times("Write with read over Outline")
         assert three_cpu <= 2 * solo, f"3-view Grimoire CPU {three_cpu} ticks exceeds twice single-view {solo} ticks"

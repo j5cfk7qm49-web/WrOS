@@ -954,6 +954,23 @@ impl App {
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
+        if self.pair.check_screens_before_open
+            && self.pair.mode == super::pair::Mode::Solo
+            && matches!(
+                command,
+                Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_)
+            )
+        {
+            self.pair
+                .opens_waiting_for_screens
+                .push((command, self.desk_view));
+            return;
+        }
+        self.apply_pair_command(command);
+    }
+
+    pub(crate) fn apply_pair_command(&mut self, command: super::pair::Command) {
+        use super::pair::Command;
         match command {
             Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
                 if !self.pair.available
@@ -997,23 +1014,17 @@ impl App {
             }
             _ => {}
         }
-        let survivor = (command == Command::Close)
-            .then(|| self.pair.survivor_of_close())
-            .flatten();
         if let Some(message) = self.pair.command(command, self.desk_view) {
             self.msg = message.into();
+            return;
         }
-        if self.pair.mode == super::pair::Mode::Solo
-            && let Some(view) = survivor
-        {
-            // Back to one view: show the view that stayed, not the one just closed.
-            self.activate_paired_view(view);
-        } else if self.pair.mode != super::pair::Mode::Solo {
+        if self.pair.mode != super::pair::Mode::Solo {
             self.focus_mode = false;
             if let Some(layout) = &self.pair.saved {
                 self.activate_paired_view(layout.focus);
             }
-        } else if let Some(layout) = &self.pair.saved
+        } else if command == Command::Close
+            && let Some(layout) = &self.pair.saved
             && layout.leaf_count() == 1
         {
             self.activate_paired_view(layout.focus);

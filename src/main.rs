@@ -1034,9 +1034,13 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             }
         }
 
+        #[cfg(target_os = "linux")]
+        let checking_screens = desk.checking_screens();
+        #[cfg(not(target_os = "linux"))]
+        let checking_screens = false;
         let tick = if let Some(wait) = splash_wait {
             wait
-        } else if app::read::epub_picture_pending(app) || app.pair.pending {
+        } else if app::read::epub_picture_pending(app) || app.pair.pending || checking_screens {
             FAST_TICK
         } else if app.deck.state.low_power && !spectrum && app.reading.is_none() {
             Duration::from_secs(1)
@@ -1388,7 +1392,11 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             app.deck_shortcut(action);
             return false;
         }
-        if app.pair.saved.is_some()
+        if app
+            .pair
+            .saved
+            .as_ref()
+            .is_some_and(app::pair::Layout::is_multi)
             && !app.pair_modal()
             && let Some(command) = app::pair::Command::from_key(k)
         {
