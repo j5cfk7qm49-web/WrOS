@@ -232,19 +232,15 @@ fn axis(rect: Rect, orientation: Orientation) -> u32 {
     }
 }
 
-fn axis_name(orientation: Orientation) -> &'static str {
+fn axis_start(rect: Rect, orientation: Orientation) -> i32 {
     match orientation {
-        Orientation::Horizontal => "width",
-        Orientation::Vertical => "height",
+        Orientation::Horizontal => rect.x,
+        Orientation::Vertical => rect.y,
     }
 }
 
 fn target(id: u64, action: &str) -> String {
     format!("[con_id={id}] {action}")
-}
-
-fn share_to_ppt(share: u16) -> u32 {
-    ((u32::from(share) + 5) / 10).clamp(1, 99)
 }
 
 /// Checks whether a Sway node subtree matches the expected layout node topology
@@ -310,63 +306,133 @@ fn shares_within_tolerance(sway: &Node, layout: &LayoutNode) -> bool {
     true
 }
 
-/// Collects resize commands (using `ppt`) for a Sway tree that already matches `layout` topology.
-fn collect_resize_commands(sway: &Node, layout: &LayoutNode, out: &mut Vec<String>) {
+/// Move each divider with an edge-specific resize. Sway's `resize set` takes
+/// space from both sides of an interior tile.
+fn resize_dividers(conn: &mut Connection, sway: &Node, layout: &LayoutNode) -> io::Result<bool> {
     let LayoutNode::Container {
         orientation,
         shares,
+        ..
+    } = layout
+    else {
+        return Ok(false);
+    };
+    let total = i64::from(axis(sway.rect, *orientation));
+    let start = i64::from(axis_start(sway.rect, *orientation));
+    let edge = if *orientation == Orientation::Horizontal {
+        "right"
+    } else {
+        "down"
+    };
+    let mut prefix = 0;
+    let mut moves = Vec::new();
+    for (pair, &share) in sway.nodes.windows(2).zip(shares) {
+        prefix += i64::from(share);
+        let expected = start + (total * prefix + 500) / 1000;
+        let actual = i64::from(axis_start(pair[1].rect, *orientation));
+        let delta = expected - actual;
+        if delta.abs() > 1 {
+            moves.push((pair[0].id, delta));
+        }
+    }
+    // Transfer space toward the growing side first, so an intermediate tile
+    // gets its space before passing part of it on to the next tile.
+    for &(id, delta) in moves.iter().filter(|(_, delta)| *delta < 0) {
+        conn.command(&target(id, &format!("resize shrink {edge} {} px", -delta)))?;
+    }
+    for &(id, delta) in moves.iter().rev().filter(|(_, delta)| *delta > 0) {
+        conn.command(&target(id, &format!("resize grow {edge} {delta} px")))?;
+    }
+    Ok(!moves.is_empty())
+}
+
+/// Find an outward move from a nested parent, or undo an empty split around
+/// its last window. A same-axis move from any earlier sibling only swaps it.
+fn move_out(ws: &Node) -> Option<(u64, &'static str)> {
+    let mut parent = ws.nodes.iter().find(|child| !child.nodes.is_empty())?;
+    while let Some(child) = parent.nodes.iter().find(|child| !child.nodes.is_empty()) {
+        parent = child;
+    }
+    if let [only] = parent.nodes.as_slice() {
+        return Some((only.id, "split none"));
+    }
+    let leaf = if parent.layout == ws.layout {
+        parent.nodes.last()?
+    } else {
+        parent.nodes.first()?
+    };
+    Some((
+        leaf.id,
+        if ws.layout == "splitv" {
+            "move down"
+        } else {
+            "move right"
+        },
+    ))
+}
+
+fn nested_depth(node: &Node, id: u64) -> Option<usize> {
+    if node.id == id {
+        Some(0)
+    } else {
+        node.nodes
+            .iter()
+            .find_map(|child| nested_depth(child, id).map(|depth| depth + 1))
+    }
+}
+
+/// Change orientations in place when the root and window groups already match.
+fn reorient_nested(
+    conn: &mut Connection,
+    ws: &Node,
+    layout: &LayoutNode,
+    ids: &[u64],
+) -> io::Result<bool> {
+    let LayoutNode::Container {
+        orientation,
         children,
         ..
     } = layout
     else {
-        return;
+        return Ok(false);
     };
-    let total = axis(sway.rect, *orientation);
-    if total > 0 && sway.nodes.len() == children.len() {
-        let dim = axis_name(*orientation);
-        // Resize the first N-1 children; the last child absorbs the remainder.
-        for (sway_child, &share) in sway
-            .nodes
-            .iter()
-            .zip(shares)
-            .take(children.len().saturating_sub(1))
-        {
-            let ppt = share_to_ppt(share);
-            let expected = total * ppt / 100;
-            let actual = axis(sway_child.rect, *orientation);
-            if actual.abs_diff(expected) > 2 {
-                out.push(target(
-                    sway_child.id,
-                    &format!("resize set {dim} {ppt} ppt"),
-                ));
-            }
-        }
+    if ws.layout != orientation_str(*orientation) || ws.nodes.len() != children.len() {
+        return Ok(false);
     }
-    for (sway_child, layout_child) in sway.nodes.iter().zip(children) {
-        collect_resize_commands(sway_child, layout_child, out);
-    }
-}
-
-/// The first desk window below a direct child of `ws`, and whether it is alone in its
-/// container. Sway 1.12 keeps a split after the other windows in it close.
-fn find_nested_leaf(ws: &Node, ids: &[u64]) -> Option<(u64, bool)> {
-    fn search(node: &Node, ids: &[u64]) -> Option<(u64, bool)> {
-        let alone = node.nodes.len() == 1;
-        for child in &node.nodes {
-            if child.nodes.is_empty() {
-                if ids.contains(&child.id) {
-                    return Some((child.id, alone));
+    let mut cursor = 0;
+    let mut commands = Vec::new();
+    for (actual, desired) in ws.nodes.iter().zip(children) {
+        match desired {
+            LayoutNode::Leaf { .. } => {
+                if !matches_node(actual, desired, ids, &mut cursor) {
+                    return Ok(false);
                 }
-            } else if let Some(found) = search(child, ids) {
-                return Some(found);
+            }
+            LayoutNode::Container {
+                orientation,
+                children,
+                ..
+            } => {
+                if actual.nodes.len() != children.len()
+                    || !actual
+                        .nodes
+                        .iter()
+                        .zip(children)
+                        .all(|(actual, desired)| matches_node(actual, desired, ids, &mut cursor))
+                {
+                    return Ok(false);
+                }
+                let desired = orientation_str(*orientation);
+                if actual.layout != desired {
+                    commands.push(target(actual.nodes[0].id, &format!("layout {desired}")));
+                }
             }
         }
-        None
     }
-    ws.nodes
-        .iter()
-        .filter(|child| !child.nodes.is_empty())
-        .find_map(|child| search(child, ids))
+    for command in commands {
+        conn.command(&command)?;
+    }
+    Ok(true)
 }
 
 fn connect(path: &Path) -> io::Result<UnixStream> {
@@ -416,6 +482,16 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
+pub fn outputs(socket: &Path) -> io::Result<Vec<(String, u32, u32)>> {
+    let mut conn = Connection {
+        socket: connect(socket)?,
+        deadline: Instant::now() + DEADLINE,
+    };
+    let mut outputs = Vec::new();
+    collect_outputs(&conn.tree()?, &mut outputs);
+    Ok(outputs)
+}
+
 fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> io::Result<Tiles> {
     let n = layout.leaf_count();
     if !(2..=VIEW_IDS.len()).contains(&n) {
@@ -427,7 +503,7 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
         windows.push(one(&tree, app_id)?);
     }
     let ids: Vec<u64> = windows.iter().map(|w| w.id).collect();
-    let ws = find_workspace(&tree, &ids).ok_or_else(failure)?;
+    let ws = find_workspace(&tree, &ids).ok_or_else(|| failure())?;
     let focus_slot = layout.focus_slot();
     let focus_id = ids[focus_slot];
 
@@ -451,7 +527,9 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
             }
         }
 
-        if !matches_topology(ws, &layout.root, &ids) {
+        if !matches_topology(ws, &layout.root, &ids)
+            && !reorient_nested(conn, ws, &layout.root, &ids)?
+        {
             let LayoutNode::Container {
                 orientation: root_ori,
                 children: root_children,
@@ -463,26 +541,22 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
             // Step 1: Flatten any nested sub-containers so all N windows are direct workspace children.
             for _ in 0..(n * 3) {
                 let current = conn.tree()?;
-                let cur_ws = find_workspace(&current, &ids).ok_or_else(failure)?;
-                let Some((nested_id, alone)) = find_nested_leaf(cur_ws, &ids) else {
+                let cur_ws = find_workspace(&current, &ids).ok_or_else(|| failure())?;
+                let Some((nested_id, action)) = move_out(cur_ws) else {
                     break;
                 };
-                // A window alone in its container: an outward move answers success and changes
-                // nothing (sway treats it as workspace level), so undo the split instead.
-                let move_out = if alone {
-                    "split none"
-                } else if cur_ws.layout == "splitv" {
-                    "move down"
-                } else {
-                    "move right"
-                };
-                conn.command(&target(nested_id, move_out))?;
+                conn.command(&target(nested_id, action))?;
+                let updated = conn.tree()?;
+                let updated_ws = find_workspace(&updated, &ids).ok_or_else(|| failure())?;
+                if nested_depth(updated_ws, nested_id) >= nested_depth(cur_ws, nested_id) {
+                    return Err(failure());
+                }
             }
 
             // Step 2: Set workspace root orientation.
             let root_layout = orientation_str(*root_ori);
             let current = conn.tree()?;
-            let cur_ws = find_workspace(&current, &ids).ok_or_else(failure)?;
+            let cur_ws = find_workspace(&current, &ids).ok_or_else(|| failure())?;
             if cur_ws.layout != root_layout {
                 conn.command(&target(ids[0], &format!("layout {root_layout}")))?;
             }
@@ -490,7 +564,7 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
             // Step 3: Put the flat direct children in exact leaf order ids[0..n].
             for i in 0..n {
                 let ordered = conn.tree()?;
-                let cur_ws = find_workspace(&ordered, &ids).ok_or_else(failure)?;
+                let cur_ws = find_workspace(&ordered, &ids).ok_or_else(|| failure())?;
                 // Swapping a window with a container that holds it is refused by sway.
                 if cur_ws.nodes.len() != n
                     || cur_ws
@@ -536,16 +610,29 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
             }
         }
 
-        // Step 5: Resize containers using percentage points (ppt).
+        // Step 5: Resize the root, then use the new geometry for any nested split.
         let sized_tree = conn.tree()?;
-        let sized_ws = find_workspace(&sized_tree, &ids).ok_or_else(failure)?;
+        let sized_ws = find_workspace(&sized_tree, &ids).ok_or_else(|| failure())?;
         if !matches_topology(sized_ws, &layout.root, &ids) {
             return Err(failure());
         }
-        let mut resizes = Vec::new();
-        collect_resize_commands(sized_ws, &layout.root, &mut resizes);
-        for cmd in resizes {
-            conn.command(&cmd)?;
+        if let LayoutNode::Container { children, .. } = &layout.root {
+            let resized = resize_dividers(conn, sized_ws, &layout.root)?;
+            if children
+                .iter()
+                .any(|child| matches!(child, LayoutNode::Container { .. }))
+            {
+                let updated;
+                let sized_ws = if resized {
+                    updated = conn.tree()?;
+                    find_workspace(&updated, &ids).ok_or_else(|| failure())?
+                } else {
+                    sized_ws
+                };
+                for (actual, desired) in sized_ws.nodes.iter().zip(children) {
+                    resize_dividers(conn, actual, desired)?;
+                }
+            }
         }
         conn.command(&target(focus_id, "focus"))?;
     }
@@ -556,7 +643,7 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
     for app_id in &VIEW_IDS[..n] {
         final_windows.push(one(&checked, app_id)?);
     }
-    let root = find_workspace(&checked, &ids).ok_or_else(failure)?;
+    let root = find_workspace(&checked, &ids).ok_or_else(|| failure())?;
     let slots: Vec<Rect> = final_windows.iter().map(|w| w.rect).collect();
     let focused_slots: Vec<usize> = final_windows
         .iter()
@@ -879,19 +966,27 @@ pub(super) mod tests {
                 .map(|l| l.id)
         }
 
-        fn resize_top_level(&mut self, id: u64, is_width: bool, ppt: u32) -> bool {
+        fn move_boundary(sizes: &mut [u32], idx: usize, delta: i32) -> bool {
+            let Some(&next) = sizes.get(idx + 1) else {
+                return false;
+            };
+            let first = i64::from(sizes[idx]) + i64::from(delta);
+            let second = i64::from(next) - i64::from(delta);
+            if first <= 0 || second <= 0 {
+                return false;
+            }
+            sizes[idx] = first as u32;
+            sizes[idx + 1] = second as u32;
+            true
+        }
+
+        fn resize_top_level(&mut self, id: u64, is_width: bool, delta: i32) -> bool {
             if (self.layout == "splith") != is_width {
                 return false;
             }
             let Some(idx) = self.children.iter().position(|c| c.id() == id) else {
                 return false;
             };
-            let total = if is_width {
-                self.parent_rect.width
-            } else {
-                self.parent_rect.height
-            };
-            let target_px = (total * ppt / 100).clamp(1, total.saturating_sub(1));
             let mut sizes: Vec<u32> = self
                 .children
                 .iter()
@@ -903,20 +998,8 @@ pub(super) mod tests {
                     }
                 })
                 .collect();
-            let old = sizes[idx];
-            sizes[idx] = target_px;
-            // Adjust the next sibling (or last sibling) to preserve total.
-            let adj = if idx + 1 < sizes.len() {
-                idx + 1
-            } else {
-                idx - 1
-            };
-            let new_adj = (sizes[adj] as i64 + old as i64 - target_px as i64).max(1) as u32;
-            sizes[adj] = new_adj;
-            // Re-normalize total on the last element.
-            let prefix_sum: u32 = sizes[..sizes.len() - 1].iter().sum();
-            if prefix_sum < total {
-                *sizes.last_mut().unwrap() = total - prefix_sum;
+            if !Self::move_boundary(&mut sizes, idx, delta) {
+                return false;
             }
             let r = self.parent_rect;
             let mut pos = if is_width { r.x } else { r.y };
@@ -1008,7 +1091,7 @@ pub(super) mod tests {
             true
         }
 
-        fn resize_nested(&mut self, id: u64, is_width: bool, ppt: u32) -> bool {
+        fn resize_nested(&mut self, id: u64, is_width: bool, delta: i32) -> bool {
             for child in &mut self.children {
                 if let FakeChild::Con {
                     layout,
@@ -1021,8 +1104,6 @@ pub(super) mod tests {
                     if (layout == "splith") != is_width {
                         return false;
                     }
-                    let total = if is_width { rect.width } else { rect.height };
-                    let target_px = (total * ppt / 100).clamp(1, total.saturating_sub(1));
                     let mut sizes: Vec<u32> = children
                         .iter()
                         .map(|l| {
@@ -1033,17 +1114,8 @@ pub(super) mod tests {
                             }
                         })
                         .collect();
-                    let old = sizes[idx];
-                    sizes[idx] = target_px;
-                    let adj = if idx + 1 < sizes.len() {
-                        idx + 1
-                    } else {
-                        idx - 1
-                    };
-                    sizes[adj] = (sizes[adj] as i64 + old as i64 - target_px as i64).max(1) as u32;
-                    let prefix_sum: u32 = sizes[..sizes.len() - 1].iter().sum();
-                    if prefix_sum < total {
-                        *sizes.last_mut().unwrap() = total - prefix_sum;
+                    if !Self::move_boundary(&mut sizes, idx, delta) {
+                        return false;
                     }
                     let mut pos = if is_width { rect.x } else { rect.y };
                     for (leaf, sz) in children.iter_mut().zip(sizes) {
@@ -1084,6 +1156,20 @@ pub(super) mod tests {
                 return false;
             };
             if let Some(layout) = action.strip_prefix("layout ") {
+                for child in &mut self.children {
+                    if let FakeChild::Con {
+                        layout: orientation,
+                        rect,
+                        children,
+                        ..
+                    } = child
+                        && children.iter().any(|leaf| leaf.id == id)
+                    {
+                        *orientation = layout.into();
+                        layout_leaves_equal(children, *rect, layout);
+                        return true;
+                    }
+                }
                 self.layout = layout.into();
                 self.relayout_equal();
                 return true;
@@ -1153,14 +1239,29 @@ pub(super) mod tests {
                 // window alone in its container is treated as workspace level: with one output
                 // the move answers success and changes nothing.
                 for idx in 0..self.children.len() {
-                    if let FakeChild::Con { children, .. } = &mut self.children[idx]
+                    let at_edge = idx + 1 == self.children.len();
+                    if let FakeChild::Con {
+                        children, layout, ..
+                    } = &mut self.children[idx]
                         && let Some(sub_idx) = children.iter().position(|l| l.id == id)
                     {
                         if children.len() == 1 {
                             return true;
                         }
+                        if (action == "move right") == (layout == "splith")
+                            && sub_idx + 1 < children.len()
+                        {
+                            children.swap(sub_idx, sub_idx + 1);
+                            self.relayout_equal();
+                            return true;
+                        }
                         let leaf = children.remove(sub_idx);
-                        if children.len() == 1 {
+                        // With a same-axis group at the far edge, Sway unwraps
+                        // its last sibling. Before another tile it keeps the group.
+                        if children.len() == 1
+                            && at_edge
+                            && (action == "move right") == (layout == "splith")
+                        {
                             let remaining = children.remove(0);
                             self.children[idx] = FakeChild::Leaf(remaining);
                         }
@@ -1185,23 +1286,9 @@ pub(super) mod tests {
                 }
                 return false;
             }
-            if let Some(ppt_str) = action
-                .strip_prefix("resize set width ")
-                .and_then(|s| s.strip_suffix(" ppt"))
-            {
-                let Ok(ppt) = ppt_str.parse::<u32>() else {
-                    return false;
-                };
-                return self.resize_top_level(id, true, ppt) || self.resize_nested(id, true, ppt);
-            }
-            if let Some(ppt_str) = action
-                .strip_prefix("resize set height ")
-                .and_then(|s| s.strip_suffix(" ppt"))
-            {
-                let Ok(ppt) = ppt_str.parse::<u32>() else {
-                    return false;
-                };
-                return self.resize_top_level(id, false, ppt) || self.resize_nested(id, false, ppt);
+            if let Some((is_width, delta)) = resize_action(action) {
+                return self.resize_top_level(id, is_width, delta)
+                    || self.resize_nested(id, is_width, delta);
             }
             if action == "focus" {
                 if self.fail_first_focus {
@@ -1368,6 +1455,21 @@ pub(super) mod tests {
         (result, commands, final_tree)
     }
 
+    fn resize_action(action: &str) -> Option<(bool, i32)> {
+        let (sign, rest) = if let Some(rest) = action.strip_prefix("resize grow ") {
+            (1, rest)
+        } else {
+            (-1, action.strip_prefix("resize shrink ")?)
+        };
+        let (edge, amount) = rest.split_once(' ')?;
+        let pixels: i32 = amount.strip_suffix(" px")?.parse().ok()?;
+        match edge {
+            "right" => Some((true, sign * pixels)),
+            "down" => Some((false, sign * pixels)),
+            _ => None,
+        }
+    }
+
     fn assert_numeric_id_only(cmd: &str) {
         assert!(
             !cmd.contains(';')
@@ -1397,6 +1499,7 @@ pub(super) mod tests {
                 | "move right"
                 | "move up"
                 | "move down"
+                | "split none"
                 | "focus"
                 | "fullscreen enable"
                 | "fullscreen disable"
@@ -1404,17 +1507,114 @@ pub(super) mod tests {
             .strip_prefix("swap container with con_id ")
             .and_then(|s| s.parse::<u64>().ok())
             .is_some()
-            || action
-                .strip_prefix("resize set width ")
-                .or_else(|| action.strip_prefix("resize set height "))
-                .and_then(|s| s.strip_suffix(" ppt"))
-                .and_then(|s| s.parse::<u32>().ok())
-                .is_some();
+            || resize_action(action).is_some();
         assert!(valid_action, "unexpected sway action: {cmd}");
     }
 
     #[test]
-    fn arrange_two_views_on_both_axes_uses_numeric_ids_and_ppt() {
+    fn desk_review_moving_the_second_divider_keeps_the_first_in_place() {
+        let tree = FakeTree::with_count(600, 800, 3);
+        let layout = Layout {
+            root: LayoutNode::Container {
+                orientation: Orientation::Horizontal,
+                display: crate::app::layout::DisplayMode::Split,
+                shares: vec![333, 383, 284],
+                children: vec![
+                    LayoutNode::leaf(DeskView::Write),
+                    LayoutNode::leaf(DeskView::Read),
+                    LayoutNode::leaf(DeskView::Outline),
+                ],
+            },
+            focus: DeskView::Read,
+            book: None,
+        };
+        let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!(tiles.slots[1].x, 200, "{commands:?}");
+        assert_eq!(tiles.slots[2].x, 430, "{commands:?}");
+    }
+
+    #[test]
+    fn desk_review_reorients_a_nested_split_in_place() {
+        let mut tree = FakeTree::with_count(1200, 800, 3);
+        assert!(tree.apply("[con_id=202] splith"));
+        assert!(tree.apply("[con_id=303] move left"));
+        let layout = Layout {
+            root: LayoutNode::container(
+                Orientation::Horizontal,
+                vec![
+                    LayoutNode::leaf(DeskView::Write),
+                    LayoutNode::container(
+                        Orientation::Vertical,
+                        vec![
+                            LayoutNode::leaf(DeskView::Read),
+                            LayoutNode::leaf(DeskView::Outline),
+                        ],
+                    ),
+                ],
+            ),
+            focus: DeskView::Read,
+            book: None,
+        };
+        let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
+        assert!(result.is_ok(), "{result:?}, {commands:?}");
+        assert_eq!(
+            commands,
+            ["[con_id=202] layout splitv", "[con_id=202] focus"]
+        );
+    }
+
+    #[test]
+    fn desk_review_reparents_from_the_edge_of_a_same_axis_group() {
+        let mut tree = FakeTree::with_count(1200, 800, 3);
+        assert!(tree.apply("[con_id=101] splith"));
+        assert!(tree.apply("[con_id=202] move left"));
+        let layout = Layout {
+            root: LayoutNode::container(
+                Orientation::Horizontal,
+                vec![
+                    LayoutNode::leaf(DeskView::Write),
+                    LayoutNode::container(
+                        Orientation::Vertical,
+                        vec![
+                            LayoutNode::leaf(DeskView::Read),
+                            LayoutNode::leaf(DeskView::Outline),
+                        ],
+                    ),
+                ],
+            ),
+            focus: DeskView::Read,
+            book: None,
+        };
+        let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!(
+            commands[..2],
+            ["[con_id=202] move right", "[con_id=101] split none"]
+        );
+        assert_eq!(tiles.slots[2].y, 400);
+    }
+
+    #[test]
+    fn desk_review_missing_workspace_error_reports_the_workspace_check() {
+        let tree = FakeTree::with_count(1200, 800, 3);
+        let layout = Layout::pair(DeskView::Write, DeskView::Read);
+        let (result, _, _) = run_arrange(tree, Arrange::Layout(layout, None));
+        let error = result.unwrap_err().to_string();
+        let (_, location) = error.rsplit_once("sway.rs:").unwrap();
+        let line: usize = location.trim_end_matches(')').parse().unwrap();
+        assert!(
+            include_str!("sway.rs")
+                .lines()
+                .nth(line - 1)
+                .unwrap()
+                .contains("find_workspace"),
+            "{error}",
+        );
+    }
+
+    #[test]
+    fn arrange_two_views_on_both_axes_uses_numeric_ids_and_edge_resizes() {
         let mut tree = FakeTree::new(1000, 600);
         for orientation in [Orientation::Horizontal, Orientation::Vertical] {
             for ratio in [500u16, 600, 700] {

@@ -330,10 +330,11 @@ impl Node {
                 let pair_total = shares[left_idx].saturating_add(shares[right_idx]);
                 let min_share = MIN_SHARE.min(pair_total / 2).max(1);
                 let max_left = pair_total.saturating_sub(min_share);
+                let left = shares[left_idx];
                 let next_left = if shrink_left {
-                    shares[left_idx].saturating_sub(step).max(min_share)
+                    left.saturating_sub(step).max(min_share).min(left)
                 } else {
-                    shares[left_idx].saturating_add(step).min(max_left)
+                    left.saturating_add(step).min(max_left).max(left)
                 };
                 if next_left == shares[left_idx] {
                     return false;
@@ -777,7 +778,8 @@ pub struct State {
     pub outline_ready: bool,
     pub setup_key: String,
     project: PathBuf,
-    confirmed: Option<Layout>,
+    persisted: Option<Layout>,
+    imported: bool,
     explained: bool,
 }
 
@@ -790,57 +792,55 @@ impl State {
         }
     }
 
-    pub fn set_setup_key(&mut self, outputs: &[(String, u32, u32)]) {
-        let key = format_setup_key(outputs);
-        if self.setup_key != key {
-            self.setup_key = key;
-        }
+    pub fn project_is(&self, root: &Path) -> bool {
+        self.project == root
     }
 
-    pub fn use_project(&mut self, root: &Path) -> bool {
-        if self.project == root {
+    pub fn use_project(&mut self, root: &Path, setup: String) -> bool {
+        if self.project == root && self.active_setup() == setup {
             return false;
         }
+        self.setup_key = setup;
+        self.use_project_records(root, &layout_path(root), &legacy_pair_path(root));
+        true
+    }
+
+    fn use_project_records(&mut self, root: &Path, path: &Path, legacy: &Path) {
         self.project = root.to_owned();
         self.outline_ready = false;
-        let setup = self.active_setup().to_owned();
-        self.saved = load(root, &setup);
-        self.confirmed = self.saved.clone();
+        self.persisted = load_record(path, self.active_setup());
+        self.saved = if std::fs::symlink_metadata(path).is_ok() {
+            self.persisted.clone()
+        } else {
+            load_legacy_pair(legacy)
+        };
+        self.imported = self.saved.is_some() && self.persisted.is_none();
         self.mode = if self.available && self.saved.as_ref().is_some_and(Layout::is_multi) {
             Mode::Pair
         } else {
             Mode::Solo
         };
         self.pending = self.mode == Mode::Pair;
-        true
     }
 
     pub fn confirmation(&mut self) -> io::Result<()> {
-        self.pending = false;
-        if self.saved != self.confirmed {
-            save(&self.project, self.active_setup(), self.saved.as_ref())?;
-            self.confirmed = self.saved.clone();
-        }
-        Ok(())
+        self.confirm_record(&layout_path(&self.project))
     }
 
-    /// Revert to the last confirmed layout (or solo if none was confirmed).
-    pub fn revert_to_confirmed(&mut self) -> bool {
+    fn confirm_record(&mut self, path: &Path) -> io::Result<()> {
         self.pending = false;
-        self.saved.clone_from(&self.confirmed);
-        if self.saved.as_ref().is_some_and(Layout::is_multi) {
-            self.mode = Mode::Pair;
-            true
-        } else {
-            self.mode = Mode::Solo;
-            false
+        if self.imported || self.saved != self.persisted {
+            save_record(path, self.active_setup(), self.saved.as_ref())?;
+            self.persisted.clone_from(&self.saved);
+            self.imported = false;
         }
+        Ok(())
     }
 
     pub fn failed(&mut self) {
         self.pending = false;
         self.mode = Mode::Solo;
-        self.saved.clone_from(&self.confirmed);
+        self.saved.clone_from(&self.persisted);
     }
 
     pub fn switch(&mut self, current: DeskView, view: DeskView) -> bool {
@@ -886,6 +886,7 @@ impl State {
         let open_views = self
             .saved
             .as_ref()
+            .filter(|layout| layout.contains(current))
             .map(Layout::views)
             .unwrap_or_else(|| vec![current]);
         let mut rows = Vec::new();
@@ -1085,36 +1086,53 @@ impl State {
         other: DeskView,
         axis: Orientation,
     ) -> Option<&'static str> {
-        if current == other {
-            return None;
-        }
-        if let Some(layout) = &mut self.saved
-            && layout.is_multi()
-        {
-            if layout.contains(other) {
-                layout.focus = other;
+        match self.proposed_open(current, other, axis) {
+            Ok(Some(layout)) => {
+                self.saved = Some(layout);
                 self.mode = Mode::Pair;
                 self.pending = true;
-                return None;
+                None
+            }
+            Ok(None) => None,
+            Err(msg) => Some(msg),
+        }
+    }
+
+    pub fn check_open(&self, command: Command, current: DeskView) -> Result<(), &'static str> {
+        let (other, axis) = match command {
+            Command::OpenBeside(other) => (other, Orientation::Horizontal),
+            Command::OpenBelow(other) => (other, Orientation::Vertical),
+            _ => return Ok(()),
+        };
+        self.proposed_open(current, other, axis).map(|_| ())
+    }
+
+    fn proposed_open(
+        &self,
+        current: DeskView,
+        other: DeskView,
+        axis: Orientation,
+    ) -> Result<Option<Layout>, &'static str> {
+        if current == other {
+            return Ok(None);
+        }
+        if let Some(layout) = &self.saved
+            && layout.is_multi()
+            && layout.contains(current)
+        {
+            let mut layout = layout.clone();
+            if layout.contains(other) {
+                layout.focus = other;
+                return Ok(Some(layout));
             }
             if layout.leaf_count() >= MAX_LEAVES {
-                return Some(LIMIT_VIEWS);
+                return Err(LIMIT_VIEWS);
             }
-            let target = if layout.contains(current) {
-                current
-            } else {
-                layout.focus
-            };
-            match layout.root.open_relative(target, other, axis, 0) {
-                Ok(true) => {
-                    layout.focus = target;
-                    self.mode = Mode::Pair;
-                    self.pending = true;
-                    None
-                }
-                Ok(false) => None,
-                Err(msg) => Some(msg),
+            if layout.root.open_relative(current, other, axis, 0)? {
+                layout.focus = current;
+                return Ok(Some(layout));
             }
+            Ok(None)
         } else {
             let mut layout = Layout::pair(current, other);
             if axis == Orientation::Vertical
@@ -1122,10 +1140,7 @@ impl State {
             {
                 *orientation = Orientation::Vertical;
             }
-            self.saved = Some(layout);
-            self.mode = Mode::Pair;
-            self.pending = true;
-            None
+            Ok(Some(layout))
         }
     }
 
@@ -1155,8 +1170,7 @@ pub fn format_setup_key(outputs: &[(String, u32, u32)]) -> String {
 struct Record {
     version: u8,
     setups: BTreeMap<String, Option<Layout>>,
-    /// The screen setup saved most recently. Before WrOS knows the screens (at sign-in, or
-    /// with one view, when it doesn't ask sway), it restores that one.
+    /// The most recently saved setup, used when there is no exact screen match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<String>,
 }
@@ -1194,14 +1208,6 @@ fn legacy_pair_path(root: &Path) -> PathBuf {
     grimoire_core::paths::data_dir()
         .join("desk-pairs")
         .join(format!("{}.json", project_key(root)))
-}
-
-fn load(root: &Path, setup_key: &str) -> Option<Layout> {
-    let path = layout_path(root);
-    if std::fs::symlink_metadata(&path).is_ok() {
-        return load_record(&path, setup_key);
-    }
-    load_legacy_pair(&legacy_pair_path(root))
 }
 
 fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
@@ -1272,10 +1278,6 @@ fn load_legacy_pair(path: &Path) -> Option<Layout> {
     layout.valid().then_some(layout)
 }
 
-fn save(root: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Result<()> {
-    save_record(&layout_path(root), setup_key, layout)
-}
-
 fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Result<()> {
     let mut setups = BTreeMap::new();
     if let Ok(meta) = std::fs::symlink_metadata(path)
@@ -1318,6 +1320,86 @@ mod tests {
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn desk_review_legacy_divider_only_moves_in_the_requested_direction() {
+        for (ratio, toward_limit, toward_middle, expected) in [
+            (50, Direction::Left, Direction::Right, 100),
+            (950, Direction::Right, Direction::Left, 900),
+        ] {
+            let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+            let Node::Container { shares, .. } = &mut layout.root else {
+                unreachable!();
+            };
+            *shares = vec![ratio, 1000 - ratio];
+            assert!(!layout.root.move_divider(DeskView::Write, toward_limit, 50));
+            assert_eq!(layout.pair_ratio(), Some(ratio));
+            assert!(layout.root.move_divider(DeskView::Write, toward_middle, 50));
+            assert_eq!(layout.pair_ratio(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn desk_review_first_confirmed_legacy_restore_writes_the_new_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("layout.json");
+        let legacy = tmp.path().join("legacy.json");
+        std::fs::write(
+            &legacy,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":600,"focus":"read","book":null}}"#,
+        )
+        .unwrap();
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.use_project_records(tmp.path(), &path, &legacy);
+        assert_eq!(state.saved.as_ref().unwrap().pair_ratio(), Some(600));
+        assert!(!path.exists());
+        let blocked = tmp.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        assert!(state.confirm_record(&blocked.join("layout.json")).is_err());
+        state.confirm_record(&path).unwrap();
+        assert_eq!(load_record(&path, DEFAULT_SETUP), state.saved);
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn desk_review_connected_setup_takes_precedence_over_the_last_saved_setup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("layout.json");
+        let internal = "eDP-1:1280x800";
+        let external = "HDMI-A-1:1920x1080";
+        let writing = Layout::pair(DeskView::Write, DeskView::Outline);
+        let reading = Layout::pair(DeskView::Read, DeskView::Study);
+        save_record(&path, internal, Some(&writing)).unwrap();
+        save_record(&path, external, Some(&reading)).unwrap();
+        let mut state = State {
+            available: true,
+            setup_key: internal.into(),
+            ..State::default()
+        };
+        state.use_project_records(tmp.path(), &path, &tmp.path().join("legacy.json"));
+        assert_eq!(state.saved, Some(writing.clone()));
+        state.confirm_record(&path).unwrap();
+        assert_eq!(load_record(&path, internal), Some(writing));
+        assert_eq!(load_record(&path, external), Some(reading));
+    }
+
+    #[test]
+    fn desk_review_open_beside_keeps_the_visible_solo_view() {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+        state.switch(DeskView::Write, DeskView::Study);
+        assert_eq!(state.mode, Mode::Solo);
+        state.command(Command::OpenBeside(DeskView::Outline), DeskView::Study);
+        let layout = state.saved.unwrap();
+        assert_eq!(layout.views(), [DeskView::Study, DeskView::Outline]);
+        assert_eq!(layout.focus, DeskView::Study);
     }
 
     #[test]

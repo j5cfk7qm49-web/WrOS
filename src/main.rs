@@ -1262,6 +1262,18 @@ fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
 fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     use app::wros::Page;
     use grimoire_core::tutorial::Event as LessonEvent;
+    #[cfg(target_os = "linux")]
+    if app.pair.mode != app::pair::Mode::Solo
+        && app.pair_modal()
+        && ui::narrow_desk_tile(app.screen.0, app.screen.1)
+        && k.modifiers == KeyModifiers::CONTROL
+        && k.code == KeyCode::Char('d')
+    {
+        if app.pair.mode == app::pair::Mode::Pair {
+            app.toggle_focus_mode();
+        }
+        return false;
+    }
     // A tap of Super on its own (the native session reports it): Find anything,
     // under the lit menu bar. A second tap closes it.
     // Only where Ctrl-K would open it, so a brushed Super never throws away a
@@ -1361,13 +1373,6 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             app.toggle_focus_mode();
             return false;
         }
-        if app.pair.saved.is_some()
-            && !app.pair_modal()
-            && let Some(command) = app::pair::Command::from_key(k)
-        {
-            app.pair_command(command);
-            return false;
-        }
         let chord = match k.code {
             KeyCode::F(n @ 10..=12) if k.modifiers.is_empty() => Some(format!("F{n}")),
             KeyCode::Char(c)
@@ -1381,6 +1386,13 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         };
         if let Some(action) = chord.and_then(|c| app.deck.shortcuts.find(&c)) {
             app.deck_shortcut(action);
+            return false;
+        }
+        if app.pair.saved.is_some()
+            && !app.pair_modal()
+            && let Some(command) = app::pair::Command::from_key(k)
+        {
+            app.pair_command(command);
             return false;
         }
     }

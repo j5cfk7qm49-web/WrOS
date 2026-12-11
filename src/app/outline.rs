@@ -969,6 +969,12 @@ impl App {
                     }
                     return;
                 }
+                if self.pair.available
+                    && let Err(message) = self.pair.check_open(command, self.desk_view)
+                {
+                    self.msg = message.into();
+                    return;
+                }
                 let prepared = if self.pair.available && self.desk_view == DeskView::Outline {
                     self.prepare_paired_view(DeskView::Outline)
                 } else {

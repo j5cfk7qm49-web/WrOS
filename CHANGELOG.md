@@ -46,17 +46,21 @@
   desk, side by side or stacked up to one nesting level deep. Move focus with
   Ctrl-Alt-Arrows or Ctrl-Alt-Tab, move dividers with Ctrl-Alt-Shift-Arrows
   or by dragging, swap with Ctrl-Alt-S, equalise with Ctrl-Alt-E, and expand
-  or restore the layout with Ctrl-D. Views below 34 columns or 10 rows show a
-  narrow-view notice instead of breaking the layout.
+  or restore the layout with Ctrl-D. Your own shortcuts take precedence
+  over Ctrl-Alt-E and Ctrl-Alt-S. Both commands stay in the View menu. Moving a divider
+  keeps the other dividers in place. When a box needs more room, a narrow
+  view offers Esc to close it or Ctrl-D to give it the screen.
 - Each project remembers its graphical desk layout per screen setup under
-  `desk-layouts/`, migrating earlier two-view pairs automatically. Going back
-  to rc35 ignores the new layout file cleanly.
+  `desk-layouts/`. It loads the layout for the connected screens and
+  migrates earlier two-view pairs after their first successful restore.
+  Going back to rc35 ignores the new layout file cleanly.
 - Keep the keyboard in the current view when opening another view, and restore
   the project's last focused view when returning to a project.
 - Keep the keyboard with an open box when you click another view. Foot and
   the text console show one view and leave out the graphical desk commands.
-- Keep the current arrangement if another view can't open or Sway does not
-  match. Closing a catalogue search gives the other views their controls back.
+- Open a split beside the view on screen. When a split cannot open, WrOS
+  restores the last arrangement it applied. Closing a catalogue search gives
+  the other views their controls back.
   Typewriter scrolling works when Write fills the screen from a multi-view desk.
 
 - WrOS downloads update files in parallel and shows when it is checking files,

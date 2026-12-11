@@ -44,6 +44,11 @@ pub fn draw_with_pictures(
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn narrow_desk_tile(width: u16, height: u16) -> bool {
+    width < crate::app::layout::MIN_VIEW_COLS || height < crate::app::layout::MIN_VIEW_ROWS
+}
+
+#[cfg(target_os = "linux")]
 pub fn draw_desk_tile(
     f: &mut Frame,
     app: &mut App,
@@ -72,25 +77,29 @@ pub fn draw_desk_tile(
             }
         }
     }
-    if compact
-        && !fullscreen
-        && (area.width < crate::app::layout::MIN_VIEW_COLS
-            || area.height < crate::app::layout::MIN_VIEW_ROWS)
-    {
+    let modal = app.pair_modal();
+    if narrow_desk_tile(area.width, area.height) && (modal || compact && !fullscreen) {
+        app.screen = (area.width, area.height);
+        app.caret = None;
+        app.clear_view_rects();
         let style = Style::default().fg(app.theme.text);
         f.render_widget(Block::default().style(style), area);
-        let msg = Paragraph::new(crate::app::layout::TOO_NARROW)
+        let text = if !modal {
+            crate::app::layout::TOO_NARROW
+        } else if fullscreen || area.height == 1 {
+            "Esc: close"
+        } else {
+            "Esc: close box\nCtrl-D: widen view"
+        };
+        let msg = Paragraph::new(text)
             .style(style)
             .alignment(ratatui::layout::Alignment::Center)
             .wrap(ratatui::widgets::Wrap { trim: true });
-        let y = area.y + area.height / 2;
-        let msg_area = Rect::new(
-            area.x,
-            y,
-            area.width,
-            area.height.saturating_sub(area.height / 2).max(1),
+        let offset = area.height.saturating_sub(2) / 2;
+        f.render_widget(
+            msg,
+            Rect::new(area.x, area.y + offset, area.width, area.height - offset),
         );
-        f.render_widget(msg, msg_area);
         return;
     }
     draw_surface(f, app, None, pictures, area, compact, fullscreen);

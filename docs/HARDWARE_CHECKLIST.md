@@ -46,6 +46,9 @@ With Write and Study open on the graphical desk (or three views such as Write
 beside read over Outline), open Find anything in Write and click another view.
 Keep typing in the box, then press Esc. Check that Write takes the next key
 and that Ctrl-Alt-Arrows move focus between views.
+Narrow the active view, then open a box. Check that Esc closes it and Ctrl-D
+gives it the screen. With three views in a row, move a divider and check that
+the other one stays in place.
 
 ## 2. Lid, lock and sleep
 

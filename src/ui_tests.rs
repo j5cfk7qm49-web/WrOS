@@ -4997,6 +4997,20 @@ fn every_topic_fits_and_scrolls_at_80x24_and_120x35() {
 }
 
 #[test]
+fn desk_review_help_uses_current_layout_path_and_topic() {
+    for topic in crate::help::TOPICS {
+        assert!(!topic.body.contains("desk-pairs/"), "{}", topic.name);
+        assert!(
+            !topic.body.contains("*Side-by-side views*"),
+            "{}",
+            topic.name
+        );
+    }
+    let disk = &crate::help::TOPICS[crate::help::index("on-disk")];
+    assert!(disk.body.contains("desk-layouts/"));
+}
+
+#[test]
 fn every_palette_action_is_explained_in_the_help() {
     let words: String = crate::help::TOPICS
         .iter()
@@ -7861,6 +7875,116 @@ fn wros_workspaces_restore_document_cursor_and_width() {
     assert_eq!((d.app.editor.cy, d.app.editor.cx), old_pos);
     assert_eq!(d.app.rect_tree.width + 2, 30);
     assert!(d.app.editor.text().contains("Original words."));
+}
+
+#[test]
+fn desk_review_writer_shortcut_takes_precedence_over_equalise() {
+    use wros_sys::shortcuts::Action;
+
+    let mut d = Desk::open(book("desk-equalise-alias", true), 100, 30);
+    d.app.pair.available = true;
+    d.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        d.app.desk_view,
+    );
+    d.app.pair.drag(600);
+    d.app
+        .deck
+        .shortcuts
+        .bindings
+        .push(wros_sys::shortcuts::Binding {
+            chord: "Ctrl+Alt+E".into(),
+            action: Action::Save,
+        });
+    let equalise = KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    d.press(equalise);
+    assert_eq!(d.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(600));
+    assert!(d.app.msg.contains("saved"), "{}", d.app.msg);
+    d.app.deck.shortcuts.bindings.clear();
+    d.press(equalise);
+    assert_eq!(d.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(500));
+
+    d.app
+        .deck
+        .shortcuts
+        .bindings
+        .push(wros_sys::shortcuts::Binding {
+            chord: "Ctrl+Alt+S".into(),
+            action: Action::Save,
+        });
+    let layout = d.app.pair.saved.clone();
+    d.press(KeyEvent::new(
+        KeyCode::Char('s'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(d.app.pair.saved, layout);
+}
+
+#[test]
+fn desk_review_refused_split_does_not_prepare_outline() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let library = fixture.path().join("Commonplace");
+    let mut d = Desk::open(book("desk-outline-preflight", true), 100, 30);
+    d.app
+        .commonplace
+        .set_paths(library.clone(), fixture.path().join("cache"));
+    d.app.pair.available = true;
+    d.app
+        .pair
+        .command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+    d.app
+        .pair
+        .command(Command::OpenBelow(DeskView::Study), DeskView::Read);
+    d.app.activate_paired_view(DeskView::Read);
+    let before = d.app.pair.saved.clone();
+    d.app.pair_command(Command::OpenBeside(DeskView::Outline));
+    assert!(d.app.msg.contains("nested at most one level"));
+    assert!(d.app.project.meta.outline_tag.is_none());
+    assert!(!library.exists());
+    assert_eq!(d.app.pair.saved, before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_review_narrow_confirmation_exposes_escape_and_widen() {
+    let mut d = Desk::open(book("desk-narrow-confirm", true), 30, 10);
+    d.app.pair.available = true;
+    d.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        d.app.desk_view,
+    );
+    d.app.overlay = Overlay::Confirm {
+        path: first_scene(&d.root),
+        name: "Draft".into(),
+        noun: "scene".into(),
+        words: 0,
+        permanent: false,
+        trash_entries: None,
+    };
+    d.term
+        .draw(|f| ui::draw_desk_tile(f, &mut d.app, None, None, true, false))
+        .unwrap();
+    assert!(d.shows("Esc"));
+    assert!(d.shows("Ctrl-D"));
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        &mut d.armed,
+    );
+    assert_eq!(d.app.pair.mode, app::pair::Mode::Focus);
+    assert!(matches!(d.app.overlay, Overlay::Confirm { .. }));
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut d.armed,
+    );
+    assert_eq!(d.app.overlay, Overlay::None);
 }
 
 #[test]

@@ -110,8 +110,11 @@ On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus in that direction,
 and Ctrl-Alt-Tab moves to the next view. Ctrl-Alt-Shift with an arrow moves
 the divider of the focused split. Ctrl-Alt-S swaps the focused view with its
-neighbour, and Ctrl-Alt-E equalises all splits. Ctrl-D gives the active view
-the screen and brings your views back on the next press. In Foot and on the
+neighbour and Ctrl-Alt-E equalises all splits. If you gave either key to
+another action in Keyboard shortcuts, use the View menu to arrange views.
+Ctrl-D gives the active view the screen and brings your views back on the
+next press. If a box is too large for a narrow tile, Ctrl-D gives it room
+and Esc closes it. In Foot and on the
 text console, use the tiles or Ctrl-K to switch views; Ctrl-Alt-Tab leaves
 the current view open, and Ctrl-D toggles Write's focus mode.
 

@@ -67,8 +67,8 @@ Reading places and bookmarks live separately in `~/.local/share/grimoire/reader/
 by default. They stay on this laptop through a filename correction. Restoring
 the Commonplace backup brings back the book and its edition.
 
-Side-by-side arrangements also stay on this laptop. WrOS saves them per
-project under `~/.local/share/grimoire/desk-pairs/` by default.
+Graphical desk layouts stay on this laptop. WrOS saves them per project and
+screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
 
 ## Your settings
 
