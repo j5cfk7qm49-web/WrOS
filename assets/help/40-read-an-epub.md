@@ -6,14 +6,18 @@ Choose a work and press Enter to see its editions. Press Enter on an
 edition to choose its EPUB. If it has none, Enter opens the import picker.
 
 On the graphical desk, each screen setup remembers its own open EPUB,
-even when read is the only view left in the arrangement.
+even when read is the only view left in the arrangement. Opening another
+book keeps that view in place.
 If read is part of the saved arrangement on screen, close the book with Esc
 or close the read view to take the book out of that arrangement. Your place
 in the book stays on this laptop.
 If the screens change while a reader box is open, such as **Add
 bookmark…** or **Find in book…**, WrOS waits for you to finish or cancel.
 It also waits during an EPUB import review or **Correct EPUB**. It then
-checks which screens are connected and restores their arrangement.
+checks which screens are connected and restores their arrangement. If you
+unplugged the extra screen before closing the box, WrOS saves any divider
+changes it applied to the original arrangement. If WrOS still can't check
+the screens after retrying, open or close a view from View to try again.
 
 ## Read a book
 

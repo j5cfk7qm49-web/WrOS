@@ -65,6 +65,10 @@ is still active afterwards. Repeat while leaving the dock connected and check
 that its saved arrangement opens after confirmation.
 Repeat with an unfinished bookmark label and with a search query. Finish the
 bookmark or close Find and check that WrOS then restores the connected layout.
+Move a divider just before opening Find and connecting the dock. Unplug the
+dock, close Find, then reopen the project to check that the laptop kept the
+divider position it applied. Close down to read, open a different EPUB, and
+check that read stays in place and remembers that EPUB when the project reopens.
 
 ## 2. Lid, lock and sleep
 

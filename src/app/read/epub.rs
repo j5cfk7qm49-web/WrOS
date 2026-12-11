@@ -590,11 +590,8 @@ impl App {
                     self.msg = notice;
                 } else {
                     self.commonplace.read.epub.book = None;
-                    if self.active_layout_includes_read()
-                        && let Some(layout) = &mut self.pair.saved
-                        && layout.book.take().is_some()
-                    {
-                        self.pair.pending = true;
+                    if self.active_layout_includes_read() {
+                        self.pair.remember_book(None);
                     }
                 }
             }

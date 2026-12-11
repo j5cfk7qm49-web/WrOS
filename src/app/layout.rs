@@ -809,6 +809,7 @@ pub struct State {
     pub saved: Option<Layout>,
     pub mode: Mode,
     pub pending: bool,
+    pub(crate) book_save_pending: bool,
     pub outline_ready: bool,
     pub setup_key: String,
     pub check_screens_before_edit: bool,
@@ -867,13 +868,17 @@ impl State {
         self.project = root.to_owned();
         self.clear_confirmed_rects();
         self.outline_ready = false;
-        self.persisted = load_record(path, self.active_setup());
-        self.saved = if std::fs::symlink_metadata(path).is_ok() {
-            self.persisted.clone()
-        } else {
-            load_legacy_pair(legacy)
+        let record = read_record(path);
+        self.persisted = match &record {
+            Ok(Some(record)) => record_layout(record, self.active_setup()),
+            _ => None,
+        };
+        self.saved = match record {
+            Ok(None) => load_legacy_pair(legacy),
+            _ => self.persisted.clone(),
         };
         self.imported = self.saved.is_some() && self.persisted.is_none();
+        self.book_save_pending = false;
         self.mode = if self.available && self.saved.as_ref().is_some_and(Layout::is_multi) {
             Mode::Pair
         } else {
@@ -888,6 +893,7 @@ impl State {
 
     fn confirm_record(&mut self, path: &Path) -> io::Result<()> {
         self.pending = false;
+        self.book_save_pending = false;
         if self.imported || self.saved != self.persisted {
             save_record(path, self.active_setup(), self.saved.as_ref())?;
             self.persisted.clone_from(&self.saved);
@@ -899,18 +905,32 @@ impl State {
     pub fn failed(&mut self) {
         self.clear_confirmed_rects();
         self.pending = false;
+        self.book_save_pending = false;
         self.mode = Mode::Solo;
         self.saved.clone_from(&self.persisted);
+    }
+
+    pub(crate) fn remember_book(&mut self, book: Option<String>) {
+        if let Some(layout) = &mut self.saved
+            && layout.book != book
+        {
+            layout.book = book;
+            self.book_save_pending = true;
+        }
+    }
+
+    pub(crate) fn cancel_openings_on_view_change(&mut self, current: DeskView, view: DeskView) {
+        if current != view {
+            self.edits_waiting_for_screens
+                .retain(|edit| edit.command == Command::Close);
+        }
     }
 
     pub fn switch(&mut self, current: DeskView, view: DeskView) -> bool {
         if !self.available {
             return false;
         }
-        if current != view {
-            self.edits_waiting_for_screens
-                .retain(|edit| edit.command == Command::Close);
-        }
+        self.cancel_openings_on_view_change(current, view);
         if let Some(layout) = &mut self.saved
             && layout.contains(view)
         {
@@ -948,13 +968,15 @@ impl State {
             .unwrap_or_else(|| vec![current]);
         let mut rows = Vec::new();
         for &view in &DeskView::ALL {
-            if !open_views.contains(&view) {
-                rows.push(Command::OpenBeside(view));
+            let command = Command::OpenBeside(view);
+            if !open_views.contains(&view) && self.check_open(command, current).is_ok() {
+                rows.push(command);
             }
         }
         for &view in &DeskView::ALL {
-            if !open_views.contains(&view) {
-                rows.push(Command::OpenBelow(view));
+            let command = Command::OpenBelow(view);
+            if !open_views.contains(&view) && self.check_open(command, current).is_ok() {
+                rows.push(command);
             }
         }
         if self.mode != Mode::Solo
@@ -1341,8 +1363,12 @@ fn read_record(path: &Path) -> io::Result<Option<Record>> {
     Ok(Some(record))
 }
 
+#[cfg(test)]
 fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
-    let record = read_record(path).ok()??;
+    record_layout(&read_record(path).ok()??, setup_key)
+}
+
+fn record_layout(record: &Record, setup_key: &str) -> Option<Layout> {
     let last = record
         .last
         .as_deref()
@@ -1475,6 +1501,30 @@ mod tests {
     }
 
     #[test]
+    fn desk_round7_choices_omit_a_split_that_exceeds_nesting() {
+        let mut state = State {
+            available: true,
+            ..State::default()
+        };
+        state.command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+        state.command(Command::OpenBelow(DeskView::Outline), DeskView::Read);
+        let beside = Command::OpenBeside(DeskView::Study);
+        let below = Command::OpenBelow(DeskView::Study);
+        assert!(state.check_open(beside, DeskView::Read).is_err());
+        assert!(state.check_open(below, DeskView::Read).is_ok());
+        let choices = state.choices(DeskView::Read);
+        assert!(choices.contains(&below));
+        assert!(!choices.contains(&beside));
+        state.switch(DeskView::Read, DeskView::Study);
+        assert_eq!(state.mode, Mode::Solo);
+        assert!(
+            state
+                .choices(DeskView::Study)
+                .contains(&Command::OpenBeside(DeskView::Write))
+        );
+    }
+
+    #[test]
     fn desk_round2_divider_choices_follow_the_focused_view_axes() {
         let mut state = State {
             available: true,
@@ -1597,6 +1647,32 @@ mod tests {
             assert!(layout.root.move_divider(DeskView::Write, toward_middle, 50));
             assert_eq!(layout.pair_ratio(), Some(expected));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desk_round7_legacy_pair_requires_a_missing_current_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("legacy.json");
+        std::fs::write(
+            &legacy,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":600,"focus":"read","book":null}}"#,
+        )
+        .unwrap();
+        let blocked = tmp.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let path = blocked.join("desk.json");
+        assert_ne!(
+            std::fs::symlink_metadata(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        let mut state = State::default();
+        state.use_project_records(tmp.path(), &path, &legacy);
+        assert!(state.saved.is_none());
+        assert!(!state.imported);
+        state.use_project_records(tmp.path(), &tmp.path().join("absent.json"), &legacy);
+        assert_eq!(state.saved.as_ref().unwrap().pair_ratio(), Some(600));
+        assert!(state.imported);
     }
 
     #[test]

@@ -75,7 +75,9 @@ you had open. Switching to a view on its own keeps your saved arrangement.
 See *The graphical desk*.
 
 If you switch views while an **Open beside** or **Open below** command is
-checking your screens, the switch takes precedence. If you close several
+checking your screens, the switch takes precedence. Clicking or typing in
+another view also cancels the waiting split. View shows the split directions
+that fit the layout. If you close several
 views while they are opening, WrOS closes each one that finishes opening.
 If the screens change while WrOS checks, it opens the connected setup's
 arrangement. To close a view, ask again there. **Open beside** and

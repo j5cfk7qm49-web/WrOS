@@ -4997,6 +4997,16 @@ fn every_topic_fits_and_scrolls_at_80x24_and_120x35() {
 }
 
 #[test]
+fn desk_round7_help_gives_narrow_boxes_the_keys_that_work() {
+    let keys = include_str!("../assets/help/24-every-key.md");
+    assert!(
+        keys.contains(
+            "If a box is open in a narrow view, press Ctrl-D for room or Esc to close it."
+        )
+    );
+}
+
+#[test]
 fn desk_review_help_uses_current_layout_path_and_topic() {
     for topic in crate::help::TOPICS {
         assert!(!topic.body.contains("desk-pairs/"), "{}", topic.name);
@@ -14574,7 +14584,8 @@ fn desk_round5_singleton_read_updates_saved_epub_hash() {
         desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
         Some(hash_b.as_str())
     );
-    assert!(desk.app.pair.pending);
+    assert!(desk.app.pair.book_save_pending);
+    assert!(!desk.app.pair.pending);
     desk.app.pair.confirmation().unwrap();
     let mut reopened = pair::State::default();
     reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
@@ -14706,10 +14717,25 @@ fn desk_round6_setup_restore_waits_for_epub_search() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn desk_round7_reader_panels_use_distinct_projects() {
+    assert_ne!(reader_panel_project(true), reader_panel_project(false));
+}
+
+#[cfg(target_os = "linux")]
+fn reader_panel_project(bookmark: bool) -> &'static str {
+    if bookmark {
+        "epub-bookmark-screen-change"
+    } else {
+        "epub-search-screen-change"
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn check_desk_setup_waits_for_reader_panel(bookmark: bool) {
     use crate::app::{outline::DeskView, pair};
 
-    let (_data, mut desk) = open_epub_for_desk_round6("epub-editor-screen-change");
+    let (_data, mut desk) = open_epub_for_desk_round6(reader_panel_project(bookmark));
     let hash = desk.app.paired_epub_hash().unwrap();
     let dock = pair::Layout::pair(DeskView::Write, DeskView::Study);
     desk.app
@@ -14786,8 +14812,9 @@ fn desk_round6_explicit_epub_close_clears_read_singleton_hash() {
     desk.key(KeyCode::Esc);
     assert!(desk.app.paired_epub_hash().is_none());
     assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
-    assert!(desk.app.pair.pending);
-    // The normal arrangement confirmation saves the explicit close.
+    assert!(desk.app.pair.book_save_pending);
+    assert!(!desk.app.pair.pending);
+    // Saving the confirmed setup records the explicit close.
     desk.app.pair.confirmation().unwrap();
     let mut reopened = pair::State::default();
     reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
@@ -14830,7 +14857,7 @@ fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
     desk.key(KeyCode::Esc);
     assert!(desk.app.paired_epub_hash().is_none());
     assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
-    assert!(desk.app.pair.pending);
+    assert!(desk.app.pair.book_save_pending);
     desk.app.pair.confirmation().unwrap();
     let mut reopened = pair::State::default();
     reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());

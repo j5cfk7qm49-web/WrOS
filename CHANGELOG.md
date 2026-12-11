@@ -55,26 +55,31 @@
   that needs more room.
 - Each project remembers its graphical desk layout per screen setup under
   `desk-layouts/`. It loads the layout for the connected screens and
-  migrates earlier two-view pairs after their first successful restore.
+  migrates earlier two-view pairs when the new record is missing, after
+  their first successful restore.
   Closing down to one view remembers the view that stayed open. If the close
   fails, WrOS tries to restore the previous arrangement. When the
   layout file fills up, WrOS makes room by dropping layouts it saved least
   recently.
   Going back to rc35 ignores the new layout file cleanly.
-- Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. A view
-  switch cancels a split that is still checking the screens. Close requests
+- Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. View offers
+  split directions that fit. A view switch, click or key that moves focus
+  cancels a split that is still checking the screens. Close requests
   for several opening views are handled together once the tiles appear.
 - Remember the open EPUB per screen setup, including when read is the only
-  saved view. Closing the book with Esc or closing read removes the book from
-  the displayed layout and keeps your reading place.
+  saved view. Opening or closing a book keeps that view in place. Closing
+  the book with Esc keeps it closed even if WrOS has to bring back the pair.
+  Closing the book or the read view keeps your reading place.
 - Keep a newly connected screen's layout if a queued close came from another
   setup or a queued split's source view is missing. Try the edit again from
   the connected desk. Existing tiles keep their views while new ones open.
 - Keep reader boxes, EPUB import reviews and corrections open through screen
-  changes. Check the connected screens again when the box closes.
+  changes. Retry the screen check if it fails after the box closes. If the
+  original screens are back, remember any divider changes already applied.
 - Find *The graphical desk* in help by searching for *side-by-side views*.
 - Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
-  tile with a box open keeps the insertion point.
+  tile with a box open keeps the insertion point. Writing time pauses when
+  a narrow Write tile loses focus.
 - Keep the keyboard with an open box when you click another view. Foot and
   the text console show one view and leave out the graphical desk commands.
 - Open a split beside the view on screen and keep its keyboard focus.
