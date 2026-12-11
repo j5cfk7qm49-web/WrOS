@@ -310,6 +310,13 @@ impl App {
                         if !self.request_suspend() {
                             return;
                         }
+                        if self.deck.suspend_requested {
+                            // Sleep goes back to the writing, like Lock: a Settings
+                            // overlay left open would swallow the desk keys after wake.
+                            self.deck.shell.external = false;
+                            self.overlay = Overlay::None;
+                            return;
+                        }
                     } else if yes {
                         let kind = if action == PowerAction::Restart {
                             PowerWait::Restart

@@ -1726,6 +1726,58 @@ fn power_menu_uses_the_settings_confirmations() {
 }
 
 #[test]
+fn power_sleep_returns_to_the_desk_and_pair_keys_work_after_unlock() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+    use wros_sys::PowerAction;
+
+    let mut desk = Desk::open(book("menu-sleep-returns", true), 100, 30);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.deck.suspend_available = true;
+    desk.app.deck.lock_available = true;
+    desk.app
+        .deck
+        .use_test_backend(Box::new(Simulated::laptop()));
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.press(KeyEvent::new(
+        KeyCode::Tab,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().focus,
+        DeskView::Outline
+    );
+
+    desk.menu(&["Power", "Sleep"]);
+    wait_system(&mut desk);
+    let confirmation = Overlay::Deck(Page::Power {
+        action: PowerAction::Suspend,
+        yes: false,
+    });
+    assert_eq!(desk.app.overlay, confirmation);
+    desk.key(KeyCode::Left);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.deck.suspend_requested);
+    // Sleep goes back to the writing, like Lock: nothing modal is left over after wake.
+    assert_eq!(desk.app.overlay, Overlay::None);
+
+    desk.app.deck.lock_requested = false;
+    desk.app.deck.suspend_requested = false;
+    desk.app.on_unlocked();
+    assert_eq!(desk.app.overlay, Overlay::None);
+    desk.press(KeyEvent::new(
+        KeyCode::Tab,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
+}
+
+#[test]
 fn settings_descriptions_are_never_chosen_and_options_show_where_they_lead() {
     let mut desk = Desk::open(book("menu-row-kinds", true), 100, 30);
     desk.app.open_settings();
