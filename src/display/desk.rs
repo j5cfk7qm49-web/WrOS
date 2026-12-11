@@ -187,7 +187,14 @@ impl Desk {
         }
     }
 
+    #[track_caller]
     fn fallback_or_fail(&mut self, app: &mut App, failed_layout: Option<&Layout>) {
+        let at = std::panic::Location::caller();
+        crate::console_lock::log_desk_event(&format!(
+            "falling back from {} views (desk.rs:{})",
+            failed_layout.map_or(0, Layout::leaf_count),
+            at.line()
+        ));
         // Fall back to the last confirmed layout if it differs from the one that failed.
         if let Some(prev) = self.confirmed.clone()
             && prev.is_multi()

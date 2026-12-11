@@ -109,6 +109,7 @@ pkgs.testers.runNixOSTest {
                             return left, sub[0], sub[1]
             time.sleep(0.2)
             tree = sway_tree()
+        print(desk.execute("journalctl -b -o cat | grep -F wros-desk: | tail -20")[1])
         raise AssertionError(f"no 3-view nested layout with {focus_app_id} focused: {tree}")
 
     def only_window():
