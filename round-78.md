@@ -6,7 +6,7 @@ Product code, NixOS modules, tests and help. Effort: medium.
 ## Why
 
 The owner approved the rc36 sway desk design (`docs/superpowers/specs/2026-12-10-rc36-sway-desk-design.md`
-on branch `rc36/swayexp`, section "Text console and Foot", and slice 7). Its rule, verbatim:
+on branch `rc36/sway-exploration` (PR #240), section "Text console and Foot", and slice 7). Its rule, verbatim:
 
 > **Foot is dropped.** The session choice, its launcher path, settings, help and tests go. A
 > writer whose saved session is Foot gets the graphical desk on the next sign-in, and the
