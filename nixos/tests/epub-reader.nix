@@ -335,8 +335,12 @@ pkgs.testers.runNixOSTest {
         reader.send_key("meta_l-2")
         wait_pair("splitv", .60, focus=1)
         wait_ocr("the waterline")
+        # Close Write, so the book is the view that stays for the picture page.
+        reader.send_key("meta_l-1")
+        wait_pair("splitv", .60, focus=0)
         find_action("Close this view")
         wait_solo()
+        wait_ocr("the waterline")
 
     with subtest("Fit the fixed picture page and retain the text alternative on a console"):
         reader.send_chars("]")
