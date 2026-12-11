@@ -154,6 +154,10 @@ impl Desk {
             .clone()
             .ok_or_else(|| io::Error::other("sway socket missing"))?;
         let mode = app.pair.mode;
+        crate::console_lock::log_desk_event(&format!(
+            "arranging {} views ({mode:?}, preview {preview})",
+            layout.as_ref().map_or(1, Layout::leaf_count)
+        ));
         let request = layout.clone().map_or(Arrange::Solo, |layout| {
             let fullscreen = (mode == Mode::Focus).then(|| layout.focus_slot());
             Arrange::Layout(layout, fullscreen)
