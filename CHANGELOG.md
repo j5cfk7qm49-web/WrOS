@@ -2,6 +2,10 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- The Foot writing session is dropped; writers whose saved session was `foot`
+  start on the graphical desk at the next sign-in, while the text console
+  stays available as a fallback.
+
 - Open and read long EPUB sections on the HP Stream. End goes to the last
   screen of the current section even if the pane resizes during the jump.
   Scroll and selection keys apply in order as text loads, and closing during a

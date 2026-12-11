@@ -1,6 +1,6 @@
 """The login session launcher (os/scripts/wros-session): console or graphical, and the fallback.
 
-Nothing here starts sway, Foot or Grimoire: running and exec'ing go through recording fakes.
+Nothing here starts sway or Grimoire: running and exec'ing go through recording fakes.
 """
 import importlib.machinery
 import json
@@ -40,7 +40,7 @@ class Machine:
         path.write_text(json.dumps(value) if not isinstance(value, str) else value)
 
     def exists(self, path):
-        if path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.FOOT, session.WAYLAND_EGL):
+        if path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.WAYLAND_EGL):
             return self.installed
         return Path(path).exists()
 
@@ -79,7 +79,7 @@ class Launcher(unittest.TestCase):
         # rc12 shipped without libwayland-egl1: the window panicked before its first screen.
         m = self.machine()
         m.write(m.home / '.config/wros/session.json', {'session': 'graphical', 'backend': 'wgpu'})
-        m.exists = lambda path: path == session.SWAY or (path not in (session.FOOT, session.WAYLAND_EGL) and Path(path).exists())
+        m.exists = lambda path: path == session.SWAY or (path != session.WAYLAND_EGL and Path(path).exists())
         self.assertEqual(m.start(), 'exec')
         path, _, env = m.execs[-1]
         self.assertEqual(path, session.GRIMOIRE)
@@ -114,7 +114,7 @@ class Launcher(unittest.TestCase):
                 self.assertIsNone(m.notice())
 
     def test_fresh_and_upgraded_writers_start_wayland(self):
-        for backend in (None, 'drm'):
+        for backend in (None, 'drm', 'foot'):
             for live in (False, True):
                 with self.subTest(backend=backend, live=live):
                     m = self.machine(choice=None)
@@ -128,9 +128,25 @@ class Launcher(unittest.TestCase):
                     self.assertEqual(m.runs[-1][0][0], session.SWAY)
                     self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wayland')
 
+    def test_saved_foot_session_starts_the_graphical_desk(self):
+        for saved in (
+            {'version': 1, 'session': 'graphical', 'backend': 'foot'},
+            {'version': 1, 'backend': 'foot'},
+            {'version': 1, 'session': 'foot'},
+        ):
+            with self.subTest(saved=saved):
+                m = self.machine(choice=None)
+                original_exists = m.exists
+                m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG) or original_exists(path)
+                m.write(m.home / '.config/wros/session.json', saved)
+                self.assertEqual(m.start(), 0)
+                self.assertEqual(m.execs, [])
+                self.assertEqual(m.runs[-1][0][0], session.SWAY)
+                self.assertEqual(m.runs[-1][1]['WROS_SESSION'], 'wayland')
+
     def test_explicit_backends_keep_their_renderer(self):
         for backend, expected in (('console', 'console'), ('drm-native', 'drm'),
-                                  ('foot', 'foot'), ('wgpu', 'wgpu')):
+                                  ('wgpu', 'wgpu')):
             with self.subTest(backend=backend):
                 m = self.machine(choice=None)
                 original_exists = m.exists

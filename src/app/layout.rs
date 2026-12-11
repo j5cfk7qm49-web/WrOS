@@ -1027,15 +1027,10 @@ impl State {
         false
     }
 
-    fn desk_commands_available(&self) -> bool {
-        // Foot owns the only surface. The terminal app cannot tile another one.
-        self.available && !std::env::var_os("WROS_SESSION").is_some_and(|kind| kind == "foot")
-    }
-
     /// Commands for the View › Open a view submenu: Open … beside and Open … below
     /// for views that are not open yet (at most 6; empty once all four views are open).
     pub fn open_choices(&self, current: DeskView) -> Vec<Command> {
-        if !self.desk_commands_available() {
+        if !self.available {
             return Vec::new();
         }
         let open_views = self
@@ -1063,7 +1058,7 @@ impl State {
     /// Commands for the View › Arrange views submenu (shown when two or more views are open).
     /// Leaves out split presets when the focused split cannot take them.
     pub fn arrange_choices(&self) -> Vec<Command> {
-        if !self.desk_commands_available() || self.mode == Mode::Solo {
+        if !self.available || self.mode == Mode::Solo {
             return Vec::new();
         }
         let Some(layout) = &self.saved else {
@@ -1093,7 +1088,7 @@ impl State {
     /// All graphical desk commands for Find anything (Ctrl-K), including the four focus
     /// directions and four divider moves that stay on keys and Ctrl-K rather than the View menu.
     pub fn choices(&self, current: DeskView) -> Vec<Command> {
-        if !self.desk_commands_available() {
+        if !self.available {
             return Vec::new();
         }
         let mut rows = self.open_choices(current);

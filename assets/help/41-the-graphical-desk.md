@@ -52,7 +52,7 @@ Ctrl-D or **Toggle focus mode** gives the active view the whole screen. Press
 Ctrl-D again to restore your views. Tab still belongs to the controls inside
 each view. F11 still opens Write's independent second pane.
 
-In Foot and on the text console, the View menu leaves out the graphical desk
+On the text console, the View menu leaves out the graphical desk
 commands and Ctrl-Alt-Tab leaves the view where it is. Switch views with the
 W r O S tiles or Ctrl-K; your book and draft keep their places, and your saved
 graphical layout is untouched. **Outline beside Write** can show your project

@@ -127,7 +127,6 @@ in
     wrosPkgs.wros-prose-runtime
     wrosPkgs.wros-helpers
     wrosPkgs.wros-licenses
-    pkgs.foot
     pkgs.kbd
     pkgs.vlock
     pkgs.brightnessctl
