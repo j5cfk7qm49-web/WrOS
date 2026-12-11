@@ -718,10 +718,7 @@ mod tests {
             .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
             .unwrap();
         let companion = table
-            .open_window(
-                WindowConfig::new("wros.grimoire.companion", "Grimoire"),
-                size,
-            )
+            .open_window(WindowConfig::new("wros.grimoire.view-1", "Grimoire"), size)
             .unwrap();
 
         for (initial, restored) in [(primary, companion), (companion, primary)] {
@@ -778,10 +775,8 @@ mod tests {
             height: 400,
         };
         let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
-        let companion = table.open_window(
-            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
-            size,
-        )?;
+        let companion =
+            table.open_window(WindowConfig::new("wros.grimoire.view-1", "Grimoire"), size)?;
         table.handle_keyboard_enter(primary);
         table.drain_events();
         let mut events = WaylandEvents {
@@ -857,10 +852,8 @@ mod tests {
             height: 400,
         };
         let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
-        let companion = table.open_window(
-            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
-            size,
-        )?;
+        let companion =
+            table.open_window(WindowConfig::new("wros.grimoire.view-1", "Grimoire"), size)?;
         table.handle_keyboard_enter(primary);
         table.drain_events();
         let mut events = WaylandEvents {
@@ -1011,10 +1004,8 @@ mod tests {
             height: 400,
         };
         let primary = table.open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)?;
-        let companion = table.open_window(
-            WindowConfig::new("wros.grimoire.companion", "Grimoire"),
-            size,
-        )?;
+        let companion =
+            table.open_window(WindowConfig::new("wros.grimoire.view-1", "Grimoire"), size)?;
         table.handle_keyboard_enter(primary);
         table.drain_events();
         let mut events = WaylandEvents {
@@ -1081,10 +1072,7 @@ mod tests {
             .open_window(WindowConfig::new("wros.grimoire", "Grimoire"), size)
             .unwrap();
         let companion = table
-            .open_window(
-                WindowConfig::new("wros.grimoire.companion", "Grimoire"),
-                size,
-            )
+            .open_window(WindowConfig::new("wros.grimoire.view-1", "Grimoire"), size)
             .unwrap();
         table.handle_configure(primary, PixelSize { width: 800, ..size });
         table.handle_keyboard_enter(primary);

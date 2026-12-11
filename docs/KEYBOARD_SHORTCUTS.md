@@ -24,6 +24,11 @@ In an EPUB, press T for Contents, Ctrl-F to search, B for Bookmarks, and
 Shift-B to save a place. Backspace returns from a link and Esc goes back to
 the previous reader screen or the edition.
 
+On the graphical desk, Ctrl-D expands the active view or restores the layout.
+If a box is too large for a narrow tile, Ctrl-D gives it room and Esc closes
+it. Your own shortcuts take precedence over Ctrl-Alt-S and Ctrl-Alt-E.
+The View menu also offers Swap with next view and Equalise views.
+
 ## Custom aliases
 
 Settings › Look and keyboard › Keyboard › Keyboard shortcuts selects an action, then Enter captures a new alias. Choose Ctrl+Alt+A–Z or F10–F12. Plain letters, legacy Ctrl bindings, Tab, Esc and F1–F9 are protected. Duplicate aliases are replaced explicitly in the capture UI; invalid/reserved keys are rejected. This is an **additive compatibility strategy**, not arbitrary rebinding/removal of all legacy shortcuts.

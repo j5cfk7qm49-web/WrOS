@@ -5,6 +5,8 @@ mod backend;
 pub mod desk;
 #[cfg(target_os = "linux")]
 mod sway;
+#[cfg(target_os = "linux")]
+pub(crate) use sway::move_divider_shares;
 pub type Terminal = ratatui::Terminal<backend::Backend>;
 
 #[cfg(target_os = "linux")]

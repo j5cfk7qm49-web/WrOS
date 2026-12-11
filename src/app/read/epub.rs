@@ -7,6 +7,8 @@ use grimoire_brain::library::epub::{StagedEpub, is_download_ticket, is_epub};
 use grimoire_core::epub::display_label;
 use serde_json::json;
 
+use crate::app::{outline::DeskView, pair::Mode};
+
 use super::*;
 
 #[derive(Clone)]
@@ -363,11 +365,36 @@ impl App {
             .map(|reader| reader.media_hash().to_owned())
     }
 
-    pub(crate) fn restore_paired_epub(&mut self, hash: &str) {
-        let Some(store) = &mut self.commonplace.store else {
+    pub(crate) fn active_layout_includes_read(&self) -> bool {
+        self.pair.saved.as_ref().is_some_and(|layout| {
+            layout.contains(DeskView::Read)
+                && (self.pair.mode != Mode::Solo
+                    || self.desk_view == DeskView::Read && !layout.is_multi())
+        })
+    }
+
+    pub(crate) fn save_paired_epub_place(&mut self) -> Result<(), String> {
+        self.commonplace.read.suspend_epub().map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn paired_epub_blocks_setup_restore(&self) -> bool {
+        self.commonplace.read.epub.active()
+            || self
+                .commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .is_some_and(super::reader::Reader::has_panel)
+    }
+
+    pub(crate) fn restore_paired_epub(&mut self, hash: Option<&str>) {
+        let read = &mut self.commonplace.read;
+        read.epub.book = None;
+        read.epub.dialog = None;
+        let (Some(store), Some(hash)) = (&mut self.commonplace.store, hash) else {
             return;
         };
-        let read = &mut self.commonplace.read;
         let restore = (|| -> anyhow::Result<String> {
             let edition = store
                 .edition_with_epub(hash)
@@ -386,12 +413,8 @@ impl App {
     }
 
     pub(in crate::app) fn add_an_epub(&mut self) {
-        use crate::app::outline::DeskView;
         self.overlay = crate::app::Overlay::None;
-        if self.desk_view != DeskView::Read
-            && self.pair.mode != crate::app::pair::Mode::Solo
-            && self.pair_modal()
-        {
+        if self.desk_view != DeskView::Read && self.pair.mode != Mode::Solo && self.pair_modal() {
             self.msg = "Finish the open edit before adding an EPUB.".into();
             return;
         }
@@ -560,6 +583,9 @@ impl App {
                     self.msg = notice;
                 } else {
                     self.commonplace.read.epub.book = None;
+                    if self.active_layout_includes_read() {
+                        self.pair.remember_book(None);
+                    }
                 }
             }
             return true;
@@ -886,6 +912,64 @@ fn suggest_edition(staged: &StagedEpub) -> Edition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desk_round8_setup_restore_waits_for_epub_files_and_repair() {
+        use crate::app::{Setup, layout::Layout, outline::DeskView};
+        use crate::display::desk::Desk;
+        use grimoire_core::project::Project;
+
+        let id = EditionKey {
+            work: NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            edition: grimoire_brain::model::OpId {
+                clock: 1,
+                device: 1,
+            },
+        };
+        for dialog in [
+            Dialog::Files(id, Vec::new()),
+            Dialog::Repair(
+                id,
+                MediaToRepair {
+                    hash: "a".repeat(64),
+                    name: "Tide".into(),
+                    error: "File is missing".into(),
+                },
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = App::with(
+                Project::load(dir.path()).unwrap(),
+                Setup {
+                    music: Default::default(),
+                    theme: crate::theme::default_theme(),
+                    settings: Default::default(),
+                    background: false,
+                },
+            )
+            .unwrap();
+            app.commonplace
+                .set_paths(dir.path().join("library"), dir.path().join("cache"));
+            app.commonplace
+                .set_epub_data_dir(dir.path().join("profile"));
+            app.pair.set_record_dir(dir.path().join("profile"));
+            app.pair
+                .use_project(&app.project.root, "laptop:1280x800".into());
+            app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Write));
+            app.commonplace.read.epub.show(dialog);
+            let mut desk = Desk::default();
+            assert!(
+                !desk
+                    .load_project(&mut app, "dock:1920x1080".into())
+                    .unwrap()
+            );
+            assert!(app.commonplace.read.epub.active());
+            assert_eq!(app.pair.setup_key, "laptop:1280x800");
+            app.commonplace.read.epub.dialog = None;
+            desk.tick_state(&mut app);
+            assert_eq!(app.pair.setup_key, "dock:1920x1080");
+        }
+    }
 
     #[test]
     fn a_visible_epub_dialog_keeps_paste_and_history_out_of_a_hidden_prompt() {

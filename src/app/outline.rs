@@ -169,7 +169,7 @@ fn move_legacy_folder(old: &Path, new: &Path) -> anyhow::Result<()> {
 }
 
 impl CommonplaceDesk {
-    pub(super) fn commonplace_path(&self) -> PathBuf {
+    pub(crate) fn commonplace_path(&self) -> PathBuf {
         self.paths
             .as_ref()
             .map(|(store, _)| store.clone())
@@ -870,7 +870,7 @@ impl App {
                 .pair
                 .saved
                 .as_ref()
-                .is_some_and(|pair| pair.views.contains(&view))
+                .is_some_and(|layout| layout.contains(view))
         {
             if self.pair.switch(self.desk_view, view) {
                 self.activate_paired_view(view);
@@ -954,37 +954,121 @@ impl App {
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
-        if let Command::PairWith(other) = command {
-            if !self.pair.available
-                && [self.desk_view, other].contains(&DeskView::Write)
-                && [self.desk_view, other].contains(&DeskView::Outline)
-            {
-                self.switch_desk_view(DeskView::Write);
-                if !self.commonplace.side_visible {
-                    self.toggle_outline_beside();
-                }
-                if let Some(message) = self.pair.command(command, self.desk_view) {
-                    self.msg = message.into();
-                }
+        let changes_views = match command {
+            Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_) => true,
+            Command::Close => self.pair.mode != super::pair::Mode::Solo,
+            _ => false,
+        };
+        if self.pair.check_screens_before_edit && changes_views {
+            self.pair.queue_screen_edit(command, self.desk_view);
+            return;
+        }
+        self.apply_pair_command(command);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn apply_screen_edit(
+        &mut self,
+        command: super::pair::Command,
+        view: DeskView,
+        origin_setup: &str,
+    ) {
+        if self.pair_modal() {
+            return;
+        }
+        let setup_changed = self.pair.active_setup() != origin_setup;
+        if command == super::pair::Command::Close {
+            if setup_changed {
+                self.msg = "Screens changed. Try closing the view again.".into();
                 return;
             }
-            let prepared = if self.pair.available && self.desk_view == DeskView::Outline {
-                self.prepare_paired_view(DeskView::Outline)
-            } else {
-                Ok(())
+            if self.pair.mode == super::pair::Mode::Solo {
+                return;
+            }
+            let Some(layout) = self
+                .pair
+                .saved
+                .as_mut()
+                .filter(|layout| layout.contains(view))
+            else {
+                return;
             };
-            if self.pair.available
-                && let Err(error) = prepared.and_then(|()| self.prepare_paired_view(other))
+            layout.focus = view;
+        } else {
+            if setup_changed
+                && self
+                    .pair
+                    .saved
+                    .as_ref()
+                    .is_some_and(|layout| !layout.contains(view))
             {
-                self.msg = format!("Could not open {} · {error}", other.label());
+                self.msg = "Screens changed. Focus a view here and open it again.".into();
                 return;
             }
+            self.activate_paired_view(view);
+        }
+        self.apply_pair_command(command);
+    }
+
+    fn apply_pair_command(&mut self, command: super::pair::Command) {
+        use super::pair::Command;
+        match command {
+            Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
+                if !self.pair.available
+                    && [self.desk_view, other].contains(&DeskView::Write)
+                    && [self.desk_view, other].contains(&DeskView::Outline)
+                {
+                    self.switch_desk_view(DeskView::Write);
+                    if !self.commonplace.side_visible {
+                        self.toggle_outline_beside();
+                    }
+                    if let Some(message) = self.pair.command(command, self.desk_view) {
+                        self.msg = message.into();
+                    }
+                    return;
+                }
+                if self.pair.available
+                    && let Err(message) = self.pair.check_open(command, self.desk_view)
+                {
+                    self.msg = message.into();
+                    return;
+                }
+                let prepared = if self.pair.available && self.desk_view == DeskView::Outline {
+                    self.prepare_paired_view(DeskView::Outline)
+                } else {
+                    Ok(())
+                };
+                if self.pair.available
+                    && let Err(error) = prepared.and_then(|()| self.prepare_paired_view(other))
+                {
+                    self.msg = format!("Could not open {} · {error}", other.label());
+                    return;
+                }
+            }
+            Command::ReplaceWith(other) => {
+                if self.pair.available
+                    && let Err(error) = self.prepare_paired_view(other)
+                {
+                    self.msg = format!("Could not open {} · {error}", other.label());
+                    return;
+                }
+            }
+            _ => {}
         }
         if let Some(message) = self.pair.command(command, self.desk_view) {
             self.msg = message.into();
+            return;
         }
         if self.pair.mode != super::pair::Mode::Solo {
             self.focus_mode = false;
+            if let Some(layout) = &self.pair.saved {
+                self.activate_paired_view(layout.focus);
+            }
+        } else if command == Command::Close
+            && let Some(layout) = &self.pair.saved
+            && layout.leaf_count() == 1
+        {
+            self.activate_paired_view(layout.focus);
         }
     }
 
@@ -1073,7 +1157,7 @@ impl App {
                     .pair
                     .saved
                     .as_ref()
-                    .is_some_and(|pair| pair.views.contains(&DeskView::Read)))
+                    .is_some_and(|layout| layout.contains(DeskView::Read)))
             && self.overlay == Overlay::None;
         if let Some(store) = &mut self.commonplace.store
             && let Some(result) = self.commonplace.read.poll(store, show_preview)

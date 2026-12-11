@@ -106,12 +106,32 @@ from a jump or leaves the book.
 The same scrolling keys move through pictures and fixed pages. The text
 console shows the caption or description in the reading flow.
 
-In a side-by-side pair, Ctrl-Alt-Tab focuses the other view and Ctrl-Alt-S
-swaps the views. Ctrl-Alt-Left and Ctrl-Alt-Right move the vertical divider.
-Ctrl-Alt-Up and Ctrl-Alt-Down move the horizontal divider. Ctrl-D gives
-the active view the screen and brings the pair back on the next press.
-In Foot, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves the
-current view open, and Ctrl-D toggles Write's focus mode.
+On the graphical desk with two to four views open, Ctrl-Alt-Left,
+Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
+in that direction,
+and Ctrl-Alt-Tab moves to the next view. Two quick presses move two places.
+Ctrl-Alt-Shift with an arrow moves the nearest divider on that axis.
+It stops when the tile that is shrinking runs out of room. Other dividers
+stay in place. Ctrl-Alt-S swaps the focused view with the next in layout
+order, wrapping to the first
+view. Ctrl-Alt-E equalises all splits. If you gave either key to
+another action in Keyboard shortcuts, use the View menu to arrange views.
+If the screens change while WrOS applies a layout edit, try the edit again
+once the connected screens' arrangement opens.
+Ctrl-D gives the active view the screen and brings your views back on the
+next press. A narrow tile shows a notice and pauses editing there.
+With no box open, widen the tile with a divider or Ctrl-D, then press F1
+for help.
+If a box is open in a narrow view, press Ctrl-D for room or Esc to close it.
+Ctrl-D keeps your place in the box.
+The writing clock pauses when a narrow Write tile loses focus.
+With exactly two views open, you can drag the divider with the mouse.
+A click on the grip leaves the divider in place. The keyboard can move
+dividers with more views open, including nested splits.
+When you open a view beside or below the current one, the keyboard stays
+with the current view.
+In Foot and on the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves
+the current view open, and Ctrl-D toggles Write's focus mode.
 
 Type @ at the start of a word in Outline to link a Commonplace edition, or in
 Write to cite it. Type @@ for a plain @. When you see “Details changed.
@@ -272,7 +292,8 @@ The laptop's own play/pause, next and previous keys work anywhere, the Music vie
 | `←` | back to the topics; `h` too |
 | `F1` | close the help |
 
-Type to search every topic. `Esc` clears the search, then closes the help. In a narrow window the article has the whole box, and `Esc` steps back from it to the topics first.
+Type to search every topic. For example, *side-by-side views* finds *The graphical desk*.
+`Esc` clears the search, then closes the help. In a narrow window the article has the whole box, and `Esc` steps back from it to the topics first.
 
 ## Writing journal (WrOS)
 

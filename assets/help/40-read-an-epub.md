@@ -5,6 +5,23 @@ opens it too. Press F1 for this topic from the works or editions list.
 Choose a work and press Enter to see its editions. Press Enter on an
 edition to choose its EPUB. If it has none, Enter opens the import picker.
 
+On the graphical desk, each screen setup remembers its own open EPUB,
+even when read is the only view left in the arrangement. Opening another
+book keeps that view in place.
+If saving the open EPUB fails, WrOS retries after checking the screens.
+You can keep reading while it retries.
+If read is part of the saved arrangement on screen, close the book with Esc
+or close the read view to take the book out of that arrangement. Your place
+in the book stays on this laptop.
+If the screens change while a reader box is open, such as **Add
+bookmark…** or **Find in book…**, WrOS waits for you to finish or cancel.
+It also waits during **Choose an EPUB**, **Find the EPUB again…**, an EPUB
+import review or **Correct EPUB**. It then checks which screens are connected
+and restores their arrangement. If you unplugged the extra screen before
+closing the box, WrOS saves any divider
+changes it applied to the original arrangement. If WrOS still can't check
+the screens after retrying, open or close a view from View to try again.
+
 ## Read a book
 
 Use Up and Down to scroll a line, and Page Up and Page Down to move a screen.
@@ -74,8 +91,9 @@ WrOS tells you if the whole value won't fit. Use Up and Down to scroll a
 long passage.
 
 Press **Enter** to save the source record to project sources and insert the
-quote and citation into your draft as one Undo step. In a side-by-side pair with
-Write, focus moves to your draft for the edit. If you expanded read with
+quote and citation into your draft as one Undo step. When read and Write are
+open together on the graphical desk, focus moves to your draft for the edit.
+If you expanded read with
 Ctrl-D, your draft is expanded instead. WrOS adds a space if an
 inline quote touches a word. Undo removes the quote and
 citation while keeping the source record in your project.

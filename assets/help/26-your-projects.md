@@ -64,11 +64,26 @@ The draft itself is never changed. When you import from the shelf, the new proje
 ## Switching projects
 
 Use the **read** tile or Super+2 to find the editions and EPUB attachments
-kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. If your
-pair has an open editor in another view, finish that edit first. See
+kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. If you
+have an open editor in another view, finish that edit first. See
 *Read an EPUB* for filing, edition details and the copy from Google Drive.
-Use View to pair two views on the graphical desk. Each project remembers
-its own arrangement on this laptop. See *Side-by-side views*.
+Use View to open up to four views on the graphical desk. Each project
+remembers its arrangement on this laptop for each screen setup. If you close
+down to one view, that view opens the next time you return to the project on
+that setup. If WrOS can't apply the close, it tries to bring back the views
+you had open. Switching to a view on its own keeps your saved arrangement.
+See *The graphical desk*.
+
+If you switch views while an **Open beside** or **Open below** command is
+checking your screens, the switch takes precedence. Clicking or typing in
+another view also cancels the waiting split. View shows the split directions
+that fit the layout. If you close several
+views while they are opening, WrOS closes each one that finishes opening.
+If the screens change while WrOS checks, it opens the connected setup's
+arrangement. To close a view, ask again there. **Open beside** and
+**Open below** carry across when the source view is still open. Otherwise,
+choose a view in the connected arrangement and open the split again.
+If a box opens while a layout edit waits, finish the box and try again.
 
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off.
 

@@ -1031,7 +1031,7 @@ pub(crate) fn epub_picture_pending(app: &App) -> bool {
                 .pair
                 .saved
                 .as_ref()
-                .is_some_and(|pair| pair.views.contains(&super::outline::DeskView::Read)))
+                .is_some_and(|layout| layout.contains(super::outline::DeskView::Read)))
         && app
             .commonplace
             .read
