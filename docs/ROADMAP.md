@@ -35,18 +35,20 @@ The owner approves the order. Each RC takes its row, along with confirmed carry-
 | 33 | Per-machine firmware, pixel pointer (#176), update retry/resume (#179). | Released. |
 | 34 | Plymouth start, sway Wayland desk, night light, automatic brightness, startup tiles (#178), bar controls (#184), USB path hardening (#185, #187). | Released; check current issue status rather than assuming every reported problem is resolved. |
 | 35 | Fixes from the RC34 laptop trial (#199, #197, #195, #201, #196, #202). | Released. |
-| 36 | Carry-over fixes first (#200, #194, #193, #198, #204), current compatible dependencies (major bumps: fsrs, harper, loro), the EPUB reader with readable filing of EPUBs in Commonplace, Sway tiling with side-by-side views (#190) and broader window-management exploration. | In development; confirm candidate and scope at RC start. |
-| 37 | Text-containing PDF reader, Library and Drive import/metadata/renaming for other media. | Planned. |
-| 38 | Brain outliner, relationships, fields and search; visual work on Brain, Library and Review. | Planned; research architecture and prepare mock-ups first. |
-| 39 | Brain Drive sync and one recovery phrase. | Planned. |
-| 40 | OCR and reflow for scanned books. | Planned. |
+| 36 | Development sprint (owner, 2026-12-11): the EPUB reader with readable filing of EPUBs in Commonplace, the Sway-managed desk (#190 and the broader window-management work), the text-containing PDF reader and Library, the Brain outliner, and Brain Drive sync with one recovery phrase, including the Drive sync race (#204). Only major functional bugs are fixed during the sprint; edge cases follow. | In development. |
+| 37 | Carry-over fixes deferred from RC36 (#200, #194, #193, #198), current compatible dependencies (major bumps: fsrs, harper, loro) and edge cases found while using RC36. | Planned. |
+| 38 | OCR and reflow for scanned books. | Planned. |
 | Later | Typst editing and page views; Bluetooth; Spotify research; phone companion; optional plugins; standalone desktop application. General audio is shelved. | Not assigned to numbered RCs. |
 
 Deferred issue #175 (black gap at lock) requires the laptop journal. Verify whether any other issue is still open or already fixed; an issue remaining open does not prove a fix has not landed.
 
-## RC36 — fixes, EPUB and the Sway-managed desk
+## RC36 — the development sprint
 
-**Fixes first:** carry-over work includes the WrOS lock appearance (#200), startup screen (#194), sign-in appearance (#193), faster downloads and progress (#198), and the Drive sync race (#204). Confirm the latest status and laptop results. Bring compatible dependencies current, including consideration of fsrs, Harper and Loro major updates; test changed behavior and older-version compatibility.
+The owner moved RC36 to a development sprint on 2026-12-11. RC36 now carries the EPUB reader, the Sway-managed desk, the PDF reader and Library, the Brain outliner, and Brain sync with one recovery phrase. The sections below keep their detail; their old RC numbers are noted in each heading. During the sprint only major functional bugs are fixed. The carry-over fixes other than #204, and the dependency updates, move to RC37.
+
+### EPUB and the Sway-managed desk
+
+**Moved to RC37:** carry-over work includes the WrOS lock appearance (#200), startup screen (#194), sign-in appearance (#193), and faster downloads and progress (#198). The Drive sync race (#204) stays in RC36 with the sync work. Confirm the latest status and laptop results. Bring compatible dependencies current, including consideration of fsrs, Harper and Loro major updates; test changed behavior and older-version compatibility.
 
 **EPUB:** implement the approved EPUB design after checking whether its separate design branch has landed: readable import into Commonplace and duplicate detection; reading position and bookmarks local to the laptop for RC36; page images in the graphical session with text alternatives in the console; preserve structure while ignoring publisher styling; clearly handle fixed-layout books; use source page-list or numbered chapter for citation locators and never invent page numbers. The owner can edit the citation preview. Preserve older-version access and the exact accepted filing and collision rules in the approved spec. The approved design is [the EPUB reader and side-by-side design](superpowers/specs/2026-12-04-epub-reader-and-side-by-side-design.md); it shipped with PR #214. Avoid overwriting newer integration decisions.
 
@@ -54,14 +56,14 @@ Deferred issue #175 (black gap at lock) requires the laptop journal. Verify whet
 
 Sway is graphical: retain an independent terminal layout and the same core writing, reading and navigation capabilities, with keyboard and single-view fallbacks on small screens. Test console, Foot and graphical window behavior separately, including save, restart, compositor or app failure, modal focus, idle CPU, lock/sleep and recovery. The exploration should make later RCs easier to integrate; it does not require completing every possible window-manager feature in RC36.
 
-## RC37 — PDF reader and Library
+### PDF reader and Library (was RC37)
 
-- For PDFs that already contain text, offer both the original visual page and fitted/reflowed text. The graphical view should preserve useful page appearance; terminal users get readable extracted text and navigation. Explain when reflow cannot preserve columns, tables, pictures or other layout. Image-only PDFs should be identified honestly; OCR belongs to RC40.
-- Store notes and highlights in Brain, linked to the source book and its page. Automatically capture available book and page details and let the writer edit them. Preserve original PDF bytes; define robust anchors that survive reopening and renaming and show when a reference can no longer be resolved. Coordinate with Brain's existing capabilities and RC38's future model.
+- For PDFs that already contain text, offer both the original visual page and fitted/reflowed text. The graphical view should preserve useful page appearance; terminal users get readable extracted text and navigation. Explain when reflow cannot preserve columns, tables, pictures or other layout. Image-only PDFs should be identified honestly; OCR belongs to RC38.
+- Store notes and highlights in Brain, linked to the source book and its page. Automatically capture available book and page details and let the writer edit them. Preserve original PDF bytes; define robust anchors that survive reopening and renaming and show when a reference can no longer be resolved. Coordinate with Brain's existing capabilities and the Brain outliner's future model.
 - Review imports before adding them. Read available PDF metadata and look for likely matches to prefill title, author and other details; show uncertainty and let the writer correct them. Decide a safe, explicit behavior for missing metadata, unavailable network, duplicates, multiple matches and collisions. Research which lookup sources and permissions are appropriate; do not promise automatic identification of every book.
 - Complete the Library/Drive drop folder, metadata editing and readable renaming for remaining media, respecting RC36's EPUB decisions. Keep references stable through corrected metadata and moves, retain originals and handle interrupted imports and offline files. Test graphical and terminal workflows, page navigation, source links, recovery and laptop resource use.
 
-## RC38 — Brain and its visual design
+### Brain and its visual design (was RC38)
 
 Brain is an adjustable outliner and connected knowledge system inspired by Tana and Logseq DB. The writer can keep the view clean or reveal more information and save preferences. Produce real-size mock-ups first for Brain, Library and Review, including terminal sizes and Write + Brain; obtain the owner's visual choices. Day themes remain proposed and need review for contrast and consistency.
 
@@ -71,15 +73,21 @@ Brain is an adjustable outliner and connected knowledge system inspired by Tana 
 - Allow user-defined acceptable values and field kinds, including links constrained to selected item types where useful; support one or several values. Changes to types, permitted values or field kinds should preview effects, preserve existing values and flag exceptions rather than silently changing or deleting them.
 - Links must survive rename and move. Plan safe behavior for deletion, recovery, export, conflicts and changes from different devices. Provide usable keyboard and terminal operations in addition to graphical views. Determine which complex relationship details can be delivered in this RC without silently changing the agreed schedule.
 
+**Decided for the sprint (owner, 2026-12-11):** no storage benchmark. Blocks are the basic unit. The same editable item can sit in more than one outline from the start. Saved searches get a full query language: filters, connections, recursive paths and custom rules. Loro stays the authoritative store. Searches run on a SQLite index that can be rebuilt from Loro, behind one interface, so a graph engine can replace it later. Saved queries are kept in WrOS's own form, not in an engine's language. The research below informed this and stays as background.
+
 **Storage research before choosing:** reassess the current Loro + SQLite architecture and credible alternatives, including embedded graph and local-first approaches, alone or in combination. Research current maintenance, licenses, Rust/Nix packaging, future phone support, performance on the HP Stream, searchable graph queries, offline edits and conflict recovery. Compare representative relationship-heavy workloads and failure/restart behavior fairly; report evidence and unknowns before recommending a choice. The owner currently has no Brain notes, so migrating those notes is not a deciding constraint. Preserve unrelated data and review shipped-release, rollback and backup requirements. The detailed research prompt is in [RC Forward Design Notes](RC-FORWARD-DESIGN-NOTES.md).
 
-## RC39 — Brain sync and recovery
+### Brain sync and recovery (was RC39)
 
 Sync projects, Brain notes, outliner, cards, connections, highlights, source metadata and associated media through Google Drive, supporting offline work, reconnection and recovery on another device. Prefer automatic sync of written material and metadata with selective per-device download of books and other media. Notes, cards and highlights must remain usable when the original file is not downloaded; show when opening it needs a download. Investigate and test this with the desktop app and phone companion. If it cannot be made reliable without breaking those items, show the evidence and fall back to syncing everything, as the owner has accepted. Design and test concurrent edits, interrupted uploads, duplicate or missing remote files, long-offline devices, corruption and storage limits; surface recoverable conflicts instead of silently losing data.
 
 Replace the separate backup-key experience with one recovery phrase, subject to a proven migration and restore. The owner wants an option to keep a clearly named copy in Google Drive so the phrase can be recovered by signing in there. Explain that access to the Drive copy can grant access to the encrypted backup, and offer a separately saved or printed copy in case the account is unavailable. Define precisely which backups and data the phrase unlocks, storage permissions, download/recovery, loss, rotation, revocation, existing-key transition and older-version behavior. Independently restore and verify before retiring any old key or data. The owner's preference for a Drive copy is settled; implementation details and tested security properties are not.
 
-## RC40 — scanned books
+## RC37 — deferred fixes and dependencies
+
+The RC36 carry-over fixes (#200, #194, #193, #198), the dependency updates described under RC36, and edge cases found while using RC36.
+
+## RC38 — scanned books
 
 Offer OCR to make image-only pages searchable and readable as fitted text, while retaining the original pages. The writer can change the default between asking first and automatic processing, and choose per book; start with ask first. Show language choices, progress and resource use; support cancellation and, if feasible, pause/resume. Keep text connected to the original book and page, make uncertainty visible, and preserve notes and highlights in Brain. Assess columns, tables, images and imperfect scans, and make limitations clear. Test processing, errors, offline operation, terminal reading, storage and battery/CPU impact on the HP Stream.
 
