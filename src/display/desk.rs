@@ -17,6 +17,9 @@ use super::backend::{Backend, WaylandState};
 use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
+mod transaction;
+use transaction::{Effect, FocusIntent, InputRoute};
+
 const BOOK_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -1155,7 +1158,7 @@ impl Desk {
             && let Some(input @ (Event::Key(_) | Event::Mouse(_) | Event::Paste(_))) =
                 wros_wayland::to_crossterm_event(&event)
         {
-            return notice_input(app, true, input);
+            return focus_notice_input(app, view, &event, Some(input));
         }
         let primary_grip = two_view_axis(&layout).map(|(ori, _)| ori);
         let tiled = self.full.is_none();
@@ -1176,26 +1179,11 @@ impl Desk {
                     crate::ui::desk_tile_notice(size.width, size.height, grip, tiled, false)
                 })
         {
-            if view != app.desk_view {
-                if matches!(event, WindowEvent::FocusLost { .. }) {
-                    return None;
-                }
-                activate_view_from_input(app, view, &event);
-            }
-            return wros_wayland::to_crossterm_event(&event)
-                .and_then(|input| notice_input(app, false, input));
+            return focus_notice_input(app, view, &event, wros_wayland::to_crossterm_event(&event));
         }
         if view != app.desk_view {
-            if app.pair_modal() {
-                // Sway can focus the clicked tile before the app sees the click.
-                // Return focus to the box and accept keys while IPC catches up.
-                if matches!(event, WindowEvent::FocusGained { .. }) {
-                    app.pair.pending = true;
-                }
-                if matches!(event, WindowEvent::Key { .. }) {
-                    return wros_wayland::to_crossterm_event(&event);
-                }
-                return None;
+            if modal {
+                return forward_view_input(app, view, &event, InputRoute::Companion);
             }
             match event {
                 WindowEvent::PointerScroll { cell, vertical, .. } if vertical != 0 => {
@@ -1232,8 +1220,9 @@ impl Desk {
                     }
                 }
             }
+            return wros_wayland::to_crossterm_event(&event);
         }
-        wros_wayland::to_crossterm_event(&event)
+        forward_view_input(app, view, &event, InputRoute::Active)
     }
 
     fn divider(
@@ -1448,31 +1437,84 @@ fn requested_view(app: &App, view: DeskView) -> bool {
     }
 }
 
-fn activate_view_from_input(app: &mut App, view: DeskView, event: &WindowEvent) -> bool {
-    // A keyboard enter queued during mapping can arrive after IPC has already
-    // focused the requested tile. Only writer input should change the saved focus.
-    let activates = match event {
-        WindowEvent::PointerButton { pressed: true, .. } => true,
-        WindowEvent::Key { pressed: true, .. } => match wros_wayland::to_crossterm_event(event) {
-            Some(Event::Key(key)) if crate::desk_layout_shortcut(app, key).is_some() => {
-                // Desk controls start from the requested focus while Sway catches up.
-                return requested_view(app, view);
+fn focus_intent(app: &App, event: &WindowEvent, translated: Option<&Event>) -> FocusIntent {
+    match event {
+        WindowEvent::FocusGained { .. } => FocusIntent::FocusGained,
+        WindowEvent::FocusLost { .. } => FocusIntent::FocusLost,
+        WindowEvent::PointerButton { pressed: true, .. } => FocusIntent::Click,
+        WindowEvent::Key { pressed, .. } => match translated {
+            Some(_) if !pressed => FocusIntent::KeyRelease,
+            Some(Event::Key(key)) if crate::desk_layout_shortcut(app, *key).is_some() => {
+                FocusIntent::DeskShortcut
             }
-            Some(_) => true,
-            None => false,
+            Some(_) => FocusIntent::ContentPress,
+            None => FocusIntent::Ignored,
         },
-        _ => false,
-    };
-    if !activates || !requested_view(app, view) {
-        return false;
+        _ => FocusIntent::Ignored,
     }
-    app.pair.cancel_openings_on_view_change(app.desk_view, view);
-    app.activate_paired_view(view);
-    if let Some(layout) = &mut app.pair.saved {
-        layout.focus = view;
-        app.pair.pending = true;
+}
+
+fn forward_view_input(
+    app: &mut App,
+    view: DeskView,
+    event: &WindowEvent,
+    route: InputRoute,
+) -> Option<Event> {
+    let translated = wros_wayland::to_crossterm_event(event);
+    apply_focus_input(app, view, event, translated.as_ref(), route)
+        .then_some(translated)
+        .flatten()
+}
+
+fn focus_notice_input(
+    app: &mut App,
+    view: DeskView,
+    event: &WindowEvent,
+    translated: Option<Event>,
+) -> Option<Event> {
+    let modal = app.pair_modal();
+    if !apply_focus_input(app, view, event, translated.as_ref(), InputRoute::Notice) {
+        return None;
     }
-    true
+    translated.and_then(|input| notice_input(app, modal, input))
+}
+
+fn activate_view_from_input(app: &mut App, view: DeskView, event: &WindowEvent) -> bool {
+    let translated = wros_wayland::to_crossterm_event(event);
+    apply_focus_input(app, view, event, translated.as_ref(), InputRoute::Companion)
+}
+
+fn apply_focus_input(
+    app: &mut App,
+    view: DeskView,
+    event: &WindowEvent,
+    translated: Option<&Event>,
+    route: InputRoute,
+) -> bool {
+    match transaction::reduce(transaction::Event::FocusInput {
+        source: view,
+        requested: requested_view(app, view),
+        active: app.desk_view,
+        modal: app.pair_modal(),
+        intent: focus_intent(app, event, translated),
+        route,
+    }) {
+        Effect::Ignore => false,
+        Effect::Forward => true,
+        Effect::RefocusModal => {
+            app.pair.pending = true;
+            false
+        }
+        Effect::Activate(view) => {
+            app.pair.cancel_openings_on_view_change(app.desk_view, view);
+            app.activate_paired_view(view);
+            if let Some(layout) = &mut app.pair.saved {
+                layout.focus = view;
+                app.pair.pending = true;
+            }
+            true
+        }
+    }
 }
 
 fn draw_view(
@@ -1514,6 +1556,8 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
     use wros_wayland::{CellPos, WindowId, surface::SurfaceTable};
+
+    mod focus_sequences;
 
     #[test]
     fn desk_round4_close_waits_for_the_connected_setup() {
