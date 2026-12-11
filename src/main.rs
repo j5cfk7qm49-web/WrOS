@@ -1263,6 +1263,25 @@ fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     app.capture_productivity();
     leave
 }
+fn desk_layout_shortcut(app: &App, key: KeyEvent) -> Option<app::pair::Command> {
+    if app.pair.mode == app::pair::Mode::Solo
+        || app.pair_modal()
+        || !app
+            .pair
+            .saved
+            .as_ref()
+            .is_some_and(app::pair::Layout::is_multi)
+    {
+        return None;
+    }
+    let command = app::pair::Command::from_key(key)?;
+    app.deck
+        .shortcuts
+        .find(command.text().1)
+        .is_none()
+        .then_some(command)
+}
+
 fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     use app::wros::Page;
     use grimoire_core::tutorial::Event as LessonEvent;
@@ -1392,15 +1411,7 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
             app.deck_shortcut(action);
             return false;
         }
-        if app.pair.mode != app::pair::Mode::Solo
-            && app
-                .pair
-                .saved
-                .as_ref()
-                .is_some_and(app::pair::Layout::is_multi)
-            && !app.pair_modal()
-            && let Some(command) = app::pair::Command::from_key(k)
-        {
+        if let Some(command) = desk_layout_shortcut(app, k) {
             app.pair_command(command);
             return false;
         }

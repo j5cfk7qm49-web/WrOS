@@ -378,21 +378,14 @@ impl App {
     }
 
     pub(crate) fn paired_epub_blocks_setup_restore(&self) -> bool {
-        matches!(
-            self.commonplace.read.epub.dialog,
-            Some(
-                Dialog::Destination(..)
-                    | Dialog::Review(..)
-                    | Dialog::Duplicate(..)
-                    | Dialog::Correct(..)
-            )
-        ) || self
-            .commonplace
-            .read
-            .epub
-            .book
-            .as_ref()
-            .is_some_and(super::reader::Reader::has_panel)
+        self.commonplace.read.epub.active()
+            || self
+                .commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .is_some_and(super::reader::Reader::has_panel)
     }
 
     pub(crate) fn restore_paired_epub(&mut self, hash: Option<&str>) {
@@ -919,6 +912,64 @@ fn suggest_edition(staged: &StagedEpub) -> Edition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desk_round8_setup_restore_waits_for_epub_files_and_repair() {
+        use crate::app::{Setup, layout::Layout, outline::DeskView};
+        use crate::display::desk::Desk;
+        use grimoire_core::project::Project;
+
+        let id = EditionKey {
+            work: NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            edition: grimoire_brain::model::OpId {
+                clock: 1,
+                device: 1,
+            },
+        };
+        for dialog in [
+            Dialog::Files(id, Vec::new()),
+            Dialog::Repair(
+                id,
+                MediaToRepair {
+                    hash: "a".repeat(64),
+                    name: "Tide".into(),
+                    error: "File is missing".into(),
+                },
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = App::with(
+                Project::load(dir.path()).unwrap(),
+                Setup {
+                    music: Default::default(),
+                    theme: crate::theme::default_theme(),
+                    settings: Default::default(),
+                    background: false,
+                },
+            )
+            .unwrap();
+            app.commonplace
+                .set_paths(dir.path().join("library"), dir.path().join("cache"));
+            app.commonplace
+                .set_epub_data_dir(dir.path().join("profile"));
+            app.pair.set_record_dir(dir.path().join("profile"));
+            app.pair
+                .use_project(&app.project.root, "laptop:1280x800".into());
+            app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Write));
+            app.commonplace.read.epub.show(dialog);
+            let mut desk = Desk::default();
+            assert!(
+                !desk
+                    .load_project(&mut app, "dock:1920x1080".into())
+                    .unwrap()
+            );
+            assert!(app.commonplace.read.epub.active());
+            assert_eq!(app.pair.setup_key, "laptop:1280x800");
+            app.commonplace.read.epub.dialog = None;
+            desk.tick_state(&mut app);
+            assert_eq!(app.pair.setup_key, "dock:1920x1080");
+        }
+    }
 
     #[test]
     fn a_visible_epub_dialog_keeps_paste_and_history_out_of_a_hidden_prompt() {

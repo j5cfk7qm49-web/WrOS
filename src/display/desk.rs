@@ -17,13 +17,17 @@ use super::backend::{Backend, WaylandState};
 use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
+const BOOK_RETRY_DELAY: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 pub struct Desk {
     socket: Option<PathBuf>,
     companions: Vec<Terminal>,
     opening: Option<Instant>,
+    opening_views: Vec<(WindowId, DeskView)>,
     discovery: Option<Discovery>,
     pending_setup: Option<PendingSetup>,
+    book_retry_at: Option<Instant>,
     flight: Option<Flight>,
     confirmed: Option<Layout>,
     confirmed_solo: Option<DeskView>,
@@ -70,6 +74,7 @@ enum DiscoveryPurpose {
 struct PendingSetup {
     project: PathBuf,
     observed: String,
+    discarded_edit: bool,
     failures: u8,
     retry_at: Option<Instant>,
 }
@@ -81,6 +86,7 @@ impl PendingSetup {
         Self {
             project,
             observed,
+            discarded_edit: false,
             failures: 0,
             retry_at: None,
         }
@@ -159,7 +165,7 @@ impl Desk {
         }
     }
 
-    fn open_one(&mut self, primary: &WaylandState) -> io::Result<()> {
+    fn open_one(&mut self, primary: &WaylandState, target: &Layout) -> io::Result<()> {
         let slot = 1 + self.companions.len();
         let Some(&app_id) = sway::VIEW_IDS.get(slot) else {
             return Err(io::Error::other("view slot limit exceeded"));
@@ -183,25 +189,41 @@ impl Desk {
                 return Err(error);
             }
         }
+        self.bind_opening(target, slot, id);
         self.opening = Some(Instant::now());
         Ok(())
     }
 
-    fn sync_window_count(
-        &mut self,
-        primary: &WaylandState,
-        target_leaves: usize,
-    ) -> io::Result<()> {
-        let wanted = target_leaves.saturating_sub(1);
+    fn bind_opening(&mut self, target: &Layout, slot: usize, window: WindowId) {
+        let existing = self.confirmed.as_ref().map_or_else(
+            || target.views().into_iter().take(1).collect(),
+            |confirmed| confirmed_views(confirmed, slot - 1),
+        );
+        if let Some(view) = target.views().into_iter().find(|view| {
+            !existing.contains(view)
+                && !self
+                    .opening_views
+                    .iter()
+                    .any(|(_, opening)| opening == view)
+        }) {
+            self.opening_views.push((window, view));
+        }
+    }
+
+    fn sync_window_count(&mut self, primary: &WaylandState, target: &Layout) -> io::Result<()> {
+        let wanted = target.leaf_count().saturating_sub(1);
         while self.companions.len() > wanted {
             if let Some(terminal) = self.companions.pop()
                 && let Some(state) = wayland(&terminal)
             {
                 state.presenter.borrow_mut().close_window(state.id);
+                self.opening_views.retain(|(window, _)| *window != state.id);
+                self.deferred_closes
+                    .retain(|close| close.window != state.id);
             }
         }
         while self.companions.len() < wanted {
-            self.open_one(primary)?;
+            self.open_one(primary, target)?;
         }
         Ok(())
     }
@@ -214,6 +236,8 @@ impl Desk {
             }
         }
         self.opening = None;
+        self.opening_views.clear();
+        self.book_retry_at = None;
         self.tiles = None;
         self.confirmed = None;
         self.confirmed_solo = None;
@@ -340,8 +364,7 @@ impl Desk {
         let Some(layout) = self.tick_state(app) else {
             return;
         };
-        let leaf_count = layout.leaf_count();
-        if self.sync_window_count(primary, leaf_count).is_err() {
+        if self.sync_window_count(primary, &layout).is_err() {
             self.fallback_or_fail(app, &layout, app.pair.mode);
             return;
         }
@@ -458,7 +481,7 @@ impl Desk {
                             && !app.pair.pending
                             && app.pair.book_save_pending
                         {
-                            Self::book_check_failed(app);
+                            self.book_check_failed(app);
                         } else if let Some(layout) = &flight.layout {
                             self.fallback_or_fail(app, layout, flight.mode);
                         } else {
@@ -476,7 +499,7 @@ impl Desk {
                         {
                             // A screen changed during the request. Reload for the actual setup
                             // before any result can write its layout under that setup's key.
-                            match self.load_project(app, setup) {
+                            match self.load_observed_setup(app, &flight, setup) {
                                 Ok(true) => return None,
                                 // The review can still expand into this geometry.
                                 Ok(false) => {}
@@ -520,6 +543,7 @@ impl Desk {
                             }
                             if !flight.preview {
                                 self.confirmed = Some(layout.clone());
+                                self.opening_views.clear();
                             } else if let Some(drag) = &mut self.drag
                                 && let Some((_, ratio)) = two_view_axis(layout)
                             {
@@ -533,7 +557,7 @@ impl Desk {
                                 if self.pending_setup.is_some() {
                                     app.pair.pending = false;
                                 } else {
-                                    Self::remember_arrangement(app, restored);
+                                    self.remember_arrangement(app, restored);
                                 }
                             } else if solo {
                                 // A temporary solo view keeps its desk arrangement for later.
@@ -544,10 +568,7 @@ impl Desk {
                                 apply_deferred_closes(app, pending, confirmed, |window| {
                                     self.companions
                                         .iter()
-                                        .position(|t| {
-                                            wayland(t).is_some_and(|state| state.id == window)
-                                        })
-                                        .map(|index| index + 1)
+                                        .any(|t| wayland(t).is_some_and(|state| state.id == window))
                                 });
                             }
                         }
@@ -567,15 +588,19 @@ impl Desk {
         {
             app.pair.remember_book(Some(hash));
         }
+        let book_check_due = app.pair.book_save_pending
+            && self
+                .book_retry_at
+                .is_none_or(|deadline| Instant::now() >= deadline);
         if self.socket.is_some()
             && self.pending_setup.is_none()
-            && app.pair.book_save_pending
+            && book_check_due
             && self.applied_placement_matches(app)
         {
             if self.start_discovery(app, DiscoveryPurpose::Book) {
                 return None;
             }
-            Self::book_check_failed(app);
+            self.book_check_failed(app);
         }
         if app.pair.mode == Mode::Solo {
             app.pair.clear_confirmed_rects();
@@ -599,7 +624,7 @@ impl Desk {
             let needs_verification = app.pair.pending
                 || self.socket.is_some()
                     && survivor.is_some()
-                    && app.pair.book_save_pending
+                    && book_check_due
                     && self.confirmed_solo.is_none();
             if !self.companions.is_empty() || self.confirmed.is_some() || needs_verification {
                 self.close_all();
@@ -607,7 +632,7 @@ impl Desk {
                     if let Some((layout, mode)) = rollback {
                         self.restore_arrangement(app, layout, mode);
                     } else if !app.pair.pending && app.pair.book_save_pending {
-                        Self::book_check_failed(app);
+                        self.book_check_failed(app);
                     }
                 }
             }
@@ -634,16 +659,22 @@ impl Desk {
         }
     }
 
-    fn remember_arrangement(app: &mut App, restored: bool) {
+    fn remember_arrangement(&mut self, app: &mut App, restored: bool) {
         if let Err(error) = app.pair.confirmation() {
+            if app.pair.book_save_pending {
+                self.book_retry_at = Some(Instant::now() + BOOK_RETRY_DELAY);
+            }
             app.msg = format!("Could not remember this arrangement · {error}");
-        } else if restored {
-            app.msg = "Could not apply layout. Restored the previous arrangement.".into();
+        } else {
+            self.book_retry_at = None;
+            if restored {
+                app.msg = "Could not apply layout. Restored the previous arrangement.".into();
+            }
         }
     }
 
-    fn book_check_failed(app: &mut App) {
-        app.pair.book_save_pending = false;
+    fn book_check_failed(&mut self, app: &mut App) {
+        self.book_retry_at = Some(Instant::now() + BOOK_RETRY_DELAY);
         app.msg = "Could not check the connected screens to remember this EPUB.".into();
     }
 
@@ -670,13 +701,15 @@ impl Desk {
                                 && discovery.purpose == DiscoveryPurpose::Book
                                 && self.applied_placement_matches(app)
                             {
-                                Self::remember_arrangement(app, false);
+                                self.remember_arrangement(app, false);
                             }
                             Self::replay_screen_edits(app);
                         }
                         Ok(false) => return false,
                         Err(notice) => {
-                            app.pair.book_save_pending = false;
+                            if discovery.purpose == DiscoveryPurpose::Book {
+                                self.book_retry_at = Some(Instant::now() + BOOK_RETRY_DELAY);
+                            }
                             app.pair.edits_waiting_for_screens.clear();
                             app.msg = notice;
                             return true;
@@ -687,7 +720,7 @@ impl Desk {
                         let _ = self.load_project(app, layout::DEFAULT_SETUP.into());
                     }
                     if discovery.purpose == DiscoveryPurpose::Book {
-                        Self::book_check_failed(app);
+                        self.book_check_failed(app);
                     } else if discovery.purpose == DiscoveryPurpose::Edit {
                         app.pair.edits_waiting_for_screens.clear();
                         app.msg = "Could not check the connected screens. Try again.".into();
@@ -837,13 +870,22 @@ impl Desk {
 
     fn finish_setup_restore(&mut self, app: &mut App, setup: String) {
         let same_setup = app.pair.project_setup_is(&app.project.root, &setup);
+        let discarded_edit = !same_setup
+            && self
+                .pending_setup
+                .as_ref()
+                .is_some_and(|p| p.discarded_edit);
+        let previous_notice = discarded_edit.then(|| app.msg.clone());
         match self.load_project(app, setup) {
             Ok(true) => {
                 self.pending_setup = None;
                 if same_setup && self.applied_placement_matches(app) {
-                    Self::remember_arrangement(app, false);
+                    self.remember_arrangement(app, false);
                 }
                 Self::replay_screen_edits(app);
+                if let Some(previous_notice) = previous_notice {
+                    Self::report_discarded_edit(app, &previous_notice);
+                }
             }
             Ok(false) => {}
             Err(notice) => {
@@ -853,6 +895,45 @@ impl Desk {
                 app.pair.edits_waiting_for_screens.clear();
                 app.msg = notice;
             }
+        }
+    }
+
+    fn load_observed_setup(
+        &mut self,
+        app: &mut App,
+        flight: &Flight,
+        setup: String,
+    ) -> Result<bool, String> {
+        let discarded_edit = !flight.preview
+            && self.confirmed.as_ref().is_some_and(|previous| {
+                [flight.layout.as_ref(), app.pair.saved.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|request| request.root != previous.root)
+            });
+        if !discarded_edit {
+            return self.load_project(app, setup);
+        }
+        let previous_notice = app.msg.clone();
+        let loaded = self.load_project(app, setup);
+        match loaded {
+            Ok(true) => Self::report_discarded_edit(app, &previous_notice),
+            Ok(false) => {
+                if let Some(pending) = &mut self.pending_setup {
+                    pending.discarded_edit = true;
+                }
+            }
+            Err(_) => {}
+        }
+        loaded
+    }
+
+    fn report_discarded_edit(app: &mut App, previous_notice: &str) {
+        const RETRY: &str = "Screens changed. Try the layout change again.";
+        if app.msg == previous_notice || app.msg.is_empty() {
+            app.msg = RETRY.into();
+        } else {
+            app.msg = format!("{RETRY} {}", app.msg);
         }
     }
 
@@ -991,23 +1072,19 @@ impl Desk {
     }
 
     fn close_slot(&mut self, app: &mut App, slot: usize, window: WindowId) {
-        let Some(view) = self
+        if let Some((_, view)) = self.opening_views.iter().find(|(id, _)| *id == window) {
+            self.deferred_closes.retain(|close| close.window != window);
+            self.deferred_closes.push(DeferredClose {
+                window,
+                view: *view,
+            });
+        } else if let Some(view) = self
             .confirmed
             .as_ref()
             .and_then(|layout| layout.views().get(slot).copied())
-        else {
-            let opening = if let Some(flight) = &self.flight {
-                flight.layout.as_ref()
-            } else {
-                app.pair.saved.as_ref()
-            };
-            if let Some(view) = opening.and_then(|layout| layout.views().get(slot).copied()) {
-                self.deferred_closes.retain(|close| close.window != window);
-                self.deferred_closes.push(DeferredClose { window, view });
-            }
-            return;
-        };
-        close_requested_view(app, view);
+        {
+            close_requested_view(app, view);
+        }
     }
 
     pub fn input(
@@ -1264,7 +1341,7 @@ pub(crate) fn restore_saved_layout(app: &mut App, layout: &Layout) {
         if let Err(error) = app.prepare_paired_view(view) {
             app.pair.failed();
             app.msg = format!("{} {error}", layout::UNAVAILABLE);
-            break;
+            return;
         }
     }
     let book = layout
@@ -1319,11 +1396,10 @@ fn apply_deferred_closes(
     app: &mut App,
     pending: Vec<DeferredClose>,
     confirmed: &Layout,
-    mut slot_for_window: impl FnMut(WindowId) -> Option<usize>,
+    mut window_is_live: impl FnMut(WindowId) -> bool,
 ) {
-    let views = confirmed.views();
     for close in pending {
-        if slot_for_window(close.window).and_then(|slot| views.get(slot)) == Some(&close.view) {
+        if window_is_live(close.window) && confirmed.contains(close.view) {
             close_requested_view(app, close.view);
         }
     }
@@ -1377,7 +1453,14 @@ fn activate_view_from_input(app: &mut App, view: DeskView, event: &WindowEvent) 
     // focused the requested tile. Only writer input should change the saved focus.
     let activates = match event {
         WindowEvent::PointerButton { pressed: true, .. } => true,
-        WindowEvent::Key { pressed: true, .. } => wros_wayland::to_crossterm_event(event).is_some(),
+        WindowEvent::Key { pressed: true, .. } => match wros_wayland::to_crossterm_event(event) {
+            Some(Event::Key(key)) if crate::desk_layout_shortcut(app, key).is_some() => {
+                // Desk controls start from the requested focus while Sway catches up.
+                return requested_view(app, view);
+            }
+            Some(_) => true,
+            None => false,
+        },
         _ => false,
     };
     if !activates || !requested_view(app, view) {
@@ -1493,9 +1576,7 @@ mod tests {
 
     #[test]
     fn desk_round4_tiled_open_waits_for_the_connected_setup() {
-        let (dir, mut app) = paired_app();
-        app.commonplace
-            .set_paths(dir.path().join("library"), dir.path().join("cache"));
+        let (_dir, mut app) = paired_app();
         let laptop = app.pair.saved.clone().unwrap();
         app.pair.check_screens_before_edit = true;
         app.pair_command(layout::Command::OpenBelow(DeskView::Outline));
@@ -1576,9 +1657,7 @@ mod tests {
 
     #[test]
     fn desk_round5_absent_source_view_keeps_dock_layout() {
-        let (dir, mut app) = paired_app();
-        app.commonplace
-            .set_paths(dir.path().join("library"), dir.path().join("cache"));
+        let (_dir, mut app) = paired_app();
         app.pair.setup_key = "eDP-1:1280x800".into();
         app.pair.check_screens_before_edit = true;
         app.desk_view = DeskView::Read;
@@ -1595,9 +1674,7 @@ mod tests {
 
     #[test]
     fn desk_round5_same_setup_open_uses_the_visible_solo_view() {
-        let (dir, mut app) = paired_app();
-        app.commonplace
-            .set_paths(dir.path().join("library"), dir.path().join("cache"));
+        let (_dir, mut app) = paired_app();
         app.pair.setup_key = "eDP-1:1280x800".into();
         app.pair.check_screens_before_edit = true;
         app.switch_desk_view(DeskView::Study);
@@ -1711,7 +1788,7 @@ mod tests {
             write_ipc(&mut stream, GET_TREE, &payload).unwrap();
         });
 
-        let (_dir, mut app) = paired_app();
+        let (dir, mut app) = paired_app();
         let dock_setup = "HDMI-1:1920x1080";
         let dock = Layout::pair(DeskView::Write, DeskView::Study);
         app.pair.use_project(&app.project.root, dock_setup.into());
@@ -1730,10 +1807,10 @@ mod tests {
         }
         let mut desk = Desk {
             socket: Some(sock),
-            pending_setup: Some(PendingSetup::new(
-                app.project.root.clone(),
-                dock_setup.into(),
-            )),
+            pending_setup: Some(PendingSetup {
+                discarded_edit: race == ReviewRace::AppliedResize,
+                ..PendingSetup::new(app.project.root.clone(), dock_setup.into())
+            }),
             confirmed: Some(laptop.clone()),
             ..Desk::default()
         };
@@ -1785,7 +1862,12 @@ mod tests {
         };
         assert_eq!(app.pair.saved.as_ref(), Some(&expected_layout));
         if race == ReviewRace::AppliedResize {
+            assert_eq!(
+                app.msg.contains("Try the layout change again"),
+                expected_setup == dock_setup
+            );
             let mut reopened = layout::State::default();
+            reopened.set_record_dir(dir.path().join("profile"));
             reopened.use_project(&app.project.root, "eDP-1:1280x800".into());
             let expected_ratio = if expected_setup == dock_setup {
                 500
@@ -1922,6 +2004,7 @@ mod tests {
         }
         assert_eq!(*commands.lock().unwrap(), ["[con_id=10] fullscreen enable"]);
         let mut reopened = layout::State::default();
+        reopened.set_record_dir(dir.path().join("profile"));
         reopened.use_project(&app.project.root, setup.into());
         assert_eq!(reopened.saved.unwrap().book, Some(next));
         server.join().unwrap();
@@ -1949,6 +2032,7 @@ mod tests {
         assert!(!app.pair.pending);
         assert!(desk.confirmed.is_none());
         let mut reopened = layout::State::default();
+        reopened.set_record_dir(dir.path().join("profile"));
         reopened.use_project(&app.project.root, setup.into());
         assert_eq!(reopened.saved.unwrap().views(), [DeskView::Write]);
     }
@@ -2020,10 +2104,205 @@ mod tests {
             },
         )
         .unwrap();
+        app.commonplace
+            .set_paths(dir.path().join("library"), dir.path().join("cache"));
+        app.commonplace
+            .set_epub_data_dir(dir.path().join("profile"));
+        app.pair.set_record_dir(dir.path().join("profile"));
         app.pair.available = true;
         app.pair
             .command(layout::Command::PairWith(DeskView::Read), DeskView::Write);
         (dir, app)
+    }
+
+    #[test]
+    fn desk_round8_commonplace_restore_uses_the_fixture() {
+        let (dir, mut app) = paired_app();
+        let library = dir.path().join("library");
+        assert_eq!(app.commonplace.commonplace_path(), library);
+        let study = Layout::pair(DeskView::Write, DeskView::Study);
+        restore_saved_layout(&mut app, &study);
+        assert!(library.join("store").is_dir());
+    }
+
+    #[test]
+    fn desk_round8_failed_book_save_stays_pending_without_rearranging() {
+        let (dir, mut app) = paired_app();
+        let setup = "eDP-1:1280x800";
+        app.pair.use_project(&app.project.root, setup.into());
+        let read = Layout {
+            root: Node::leaf(DeskView::Read),
+            focus: DeskView::Read,
+            book: Some("a".repeat(64)),
+        };
+        app.pair.saved = Some(read);
+        app.activate_paired_view(DeskView::Read);
+        app.pair.confirmation().unwrap();
+        let records = dir.path().join("profile/desk-layouts");
+        let parked = records.with_extension("parked");
+        std::fs::rename(&records, &parked).unwrap();
+        std::fs::write(&records, "").unwrap();
+
+        let book = "b".repeat(64);
+        app.pair.remember_book(Some(book.clone()));
+        let mut desk = Desk {
+            confirmed_solo: Some(DeskView::Read),
+            ..Desk::default()
+        };
+        feed_book_discovery(&mut desk, &app, setup);
+        assert!(desk.tick_state(&mut app).is_none());
+        assert!(app.msg.contains("Could not remember this arrangement"));
+        assert!(app.pair.book_save_pending);
+        assert!(!app.pair.pending);
+        assert!(desk.flight.is_none());
+
+        std::fs::remove_file(&records).unwrap();
+        std::fs::rename(&parked, &records).unwrap();
+        let socket = dir.path().join("unused-sway.sock");
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = spawn_solo_sway(&socket, commands.clone(), 1);
+        desk.socket = Some(socket);
+        desk.tick_state(&mut app);
+        assert!(!desk.checking_screens(), "the retry must wait");
+        assert!(desk.flight.is_none());
+
+        desk.book_retry_at = Some(Instant::now());
+        desk.tick_state(&mut app);
+        assert!(desk.checking_screens());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while desk.checking_screens() {
+            assert!(Instant::now() < deadline);
+            desk.tick_state(&mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        server.join().unwrap();
+        assert!(commands.lock().unwrap().is_empty());
+        assert!(!app.pair.book_save_pending);
+        assert!(desk.flight.is_none());
+        let mut reopened = layout::State::default();
+        reopened.set_record_dir(dir.path().join("profile"));
+        reopened.use_project(&app.project.root, setup.into());
+        assert_eq!(reopened.saved.unwrap().book, Some(book));
+    }
+
+    fn feed_book_discovery(desk: &mut Desk, app: &App, setup: &str) {
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Ok(setup.into())).unwrap();
+        desk.discovery = Some(Discovery {
+            project: app.project.root.clone(),
+            purpose: DiscoveryPurpose::Book,
+            result,
+        });
+    }
+
+    #[test]
+    fn desk_round8_discarded_equalise_explains_how_to_retry() {
+        let (dir, mut app) = paired_app();
+        let laptop = "eDP-1:1280x800";
+        let dock = "HDMI-1:1920x1080";
+        let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+        app.pair.use_project(&app.project.root, dock.into());
+        layout.set_root_ratio(700);
+        app.pair.saved = Some(layout.clone());
+        app.pair.confirmation().unwrap();
+        app.pair.use_project(&app.project.root, laptop.into());
+        layout.set_root_ratio(600);
+        app.pair.saved = Some(layout.clone());
+        app.pair.mode = Mode::Pair;
+        app.pair.confirmation().unwrap();
+        let mut desk = desk_with_confirmed(layout);
+        app.pair_command(layout::Command::Equalise);
+        let (_send, result) = mpsc::sync_channel(1);
+        let flight = Flight {
+            layout: app.pair.saved.clone(),
+            mode: Mode::Pair,
+            preview: false,
+            project: app.project.root.clone(),
+            setup: laptop.into(),
+            solo_rollback: None,
+            result,
+        };
+        assert!(
+            desk.load_observed_setup(&mut app, &flight, dock.into())
+                .unwrap()
+        );
+        assert!(app.msg.contains("Try the layout change again"));
+        assert_eq!(app.pair.saved.as_ref().unwrap().pair_ratio(), Some(700));
+        let mut reopened = layout::State::default();
+        reopened.set_record_dir(dir.path().join("profile"));
+        reopened.use_project(&app.project.root, laptop.into());
+        assert_eq!(reopened.saved.as_ref().unwrap().pair_ratio(), Some(600));
+        reopened.use_project(&app.project.root, dock.into());
+        assert_eq!(reopened.saved.unwrap().pair_ratio(), Some(700));
+    }
+
+    #[test]
+    fn desk_round8_rapid_focus_cycles_use_the_requested_view() {
+        let (_dir, mut app) = paired_app();
+        app.pair.command(
+            layout::Command::OpenBeside(DeskView::Outline),
+            DeskView::Read,
+        );
+        app.pair.saved.as_mut().unwrap().focus = DeskView::Write;
+        let confirmed = app.pair.saved.clone().unwrap();
+        let window = companion_window();
+        let tab = WindowEvent::Key {
+            window,
+            keysym: 0xff09,
+            text: None,
+            modifiers: wros_wayland::Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Default::default()
+            },
+            pressed: true,
+        };
+        let Event::Key(key) = wros_wayland::to_crossterm_event(&tab).unwrap() else {
+            panic!("Tab did not translate to a key");
+        };
+        for next in [DeskView::Read, DeskView::Outline] {
+            // Both key presses can still come from Write while Sway catches up.
+            assert!(activate_view_from_input(&mut app, confirmed.focus, &tab));
+            crate::route_key(&mut app, key, &mut false);
+            assert_eq!(app.desk_view, next);
+            assert_eq!(app.pair.saved.as_ref().unwrap().focus, next);
+        }
+    }
+
+    #[test]
+    fn desk_round8_close_blank_window_targets_the_opening_view() {
+        let (_dir, mut app) = paired_app();
+        let mut desk = desk_with_confirmed(app.pair.saved.clone().unwrap());
+        app.pair_command(layout::Command::OpenBeside(DeskView::Outline));
+        let opening = app.pair.saved.clone().unwrap();
+        assert_eq!(
+            opening.views(),
+            [DeskView::Write, DeskView::Outline, DeskView::Read]
+        );
+        let window = test_window(&mut SurfaceTable::new(), 2);
+        desk.bind_opening(&opening, 2, window);
+        desk.close_slot(&mut app, 2, window);
+        apply_deferred_closes(&mut app, desk.deferred_closes, &opening, |id| id == window);
+        assert_eq!(
+            app.pair.saved.as_ref().unwrap().views(),
+            [DeskView::Write, DeskView::Read]
+        );
+    }
+
+    #[test]
+    fn desk_round8_failed_study_restore_keeps_the_active_view() {
+        let (dir, mut app) = paired_app();
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        app.commonplace.set_paths(blocked, dir.path().join("cache"));
+        let study = Layout {
+            root: Node::leaf(DeskView::Study),
+            focus: DeskView::Study,
+            book: None,
+        };
+        restore_saved_layout(&mut app, &study);
+        assert!(app.msg.contains(layout::UNAVAILABLE));
+        assert_eq!(app.desk_view, DeskView::Write);
     }
 
     fn companion_window() -> WindowId {
@@ -2124,9 +2403,7 @@ mod tests {
 
     #[test]
     fn desk_round3_newer_view_switch_supersedes_a_queued_open() {
-        let (dir, mut app) = paired_app();
-        app.commonplace
-            .set_paths(dir.path().join("library"), dir.path().join("cache"));
+        let (_dir, mut app) = paired_app();
         let setup = "eDP-1:1280x800";
         app.pair.use_project(&app.project.root, setup.into());
         app.pair.check_screens_before_edit = true;
@@ -2165,6 +2442,9 @@ mod tests {
             let mut surfaces = SurfaceTable::new();
             let outline = test_window(&mut surfaces, 2);
             let study = test_window(&mut surfaces, 3);
+            let opening = app.pair.saved.as_ref().unwrap();
+            desk.bind_opening(opening, 2, outline);
+            desk.bind_opening(opening, 3, study);
             desk.close_slot(&mut app, 2, outline);
             desk.close_slot(&mut app, 3, study);
             desk.close_slot(&mut app, 3, study); // Repeated requests from one window coalesce.
@@ -2179,15 +2459,7 @@ mod tests {
                 &mut app,
                 desk.deferred_closes,
                 desk.confirmed.as_ref().unwrap(),
-                |window| {
-                    if window == outline {
-                        Some(2)
-                    } else if window == third_companion {
-                        Some(3)
-                    } else {
-                        None
-                    }
-                },
+                |window| window == outline || window == third_companion,
             );
             let expected = if replace_second_window {
                 vec![DeskView::Write, DeskView::Read, DeskView::Study]
@@ -2377,8 +2649,6 @@ mod tests {
     fn desk_round2_first_split_refreshes_changed_or_unknown_screen_setup() {
         for old_setup in ["dock:1920x1080", layout::DEFAULT_SETUP] {
             let (dir, mut app) = paired_app();
-            app.commonplace
-                .set_paths(dir.path().join("library"), dir.path().join("cache"));
             app.pair.use_project(&app.project.root, old_setup.into());
             let sock = dir.path().join("sway.sock");
             let server = spawn_solo_sway(&sock, Arc::new(Mutex::new(Vec::new())), 1);
@@ -2488,7 +2758,10 @@ mod tests {
             DeskView::Read,
         );
         let requested = app.pair.saved.clone();
-        let window = companion_window();
+        let mut surfaces = SurfaceTable::new();
+        let read = test_window(&mut surfaces, 1);
+        let window = test_window(&mut surfaces, 2);
+        desk.bind_opening(requested.as_ref().unwrap(), 2, window);
         desk.close_slot(&mut app, 2, window);
         assert_eq!(app.pair.saved, requested);
         assert_eq!(
@@ -2503,7 +2776,7 @@ mod tests {
             DeskView::Read,
         );
         let requested = app.pair.saved.clone();
-        desk.close_slot(&mut app, 1, window);
+        desk.close_slot(&mut app, 1, read);
         assert_eq!(app.pair.saved, requested);
     }
 
@@ -2598,9 +2871,7 @@ mod tests {
     #[test]
     fn desk_round7_companion_input_supersedes_only_queued_opens() {
         for use_key in [false, true] {
-            let (dir, mut app) = paired_app();
-            app.commonplace
-                .set_paths(dir.path().join("library"), dir.path().join("cache"));
+            let (_dir, mut app) = paired_app();
             let (_, tree) = confirm_layout(&mut app, FakeTree::new(1280, 800));
             app.pair.check_screens_before_edit = true;
             let open = layout::Command::OpenBelow(DeskView::Outline);
@@ -2759,6 +3030,11 @@ mod tests {
             },
         )
         .unwrap();
+        app.commonplace
+            .set_paths(base.path().join("library"), base.path().join("cache"));
+        app.commonplace
+            .set_epub_data_dir(base.path().join("profile"));
+        app.pair.set_record_dir(base.path().join("profile"));
 
         let previous = Layout::pair(DeskView::Write, DeskView::Read);
         let (stale_tx, stale_rx) = mpsc::sync_channel(1);

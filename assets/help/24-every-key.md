@@ -109,11 +109,15 @@ console shows the caption or description in the reading flow.
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
 in that direction,
-and Ctrl-Alt-Tab moves to the next view. Ctrl-Alt-Shift with an arrow moves
-the nearest divider on that axis until it reaches its limit. Ctrl-Alt-S
-swaps the focused view with the next in layout order, wrapping to the first
+and Ctrl-Alt-Tab moves to the next view. Two quick presses move two places.
+Ctrl-Alt-Shift with an arrow moves the nearest divider on that axis.
+It stops when the tile that is shrinking runs out of room. Other dividers
+stay in place. Ctrl-Alt-S swaps the focused view with the next in layout
+order, wrapping to the first
 view. Ctrl-Alt-E equalises all splits. If you gave either key to
 another action in Keyboard shortcuts, use the View menu to arrange views.
+If the screens change while WrOS applies a layout edit, try the edit again
+once the connected screens' arrangement opens.
 Ctrl-D gives the active view the screen and brings your views back on the
 next press. A narrow tile shows a notice and pauses editing there.
 With no box open, widen the tile with a divider or Ctrl-D, then press F1

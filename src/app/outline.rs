@@ -169,7 +169,7 @@ fn move_legacy_folder(old: &Path, new: &Path) -> anyhow::Result<()> {
 }
 
 impl CommonplaceDesk {
-    pub(super) fn commonplace_path(&self) -> PathBuf {
+    pub(crate) fn commonplace_path(&self) -> PathBuf {
         self.paths
             .as_ref()
             .map(|(store, _)| store.clone())

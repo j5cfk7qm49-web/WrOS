@@ -24,9 +24,10 @@ On the graphical desk, the View menu opens up to four views from Write,
 read, Outline and Study. Each project remembers its layout for the connected
 screens, including which view is left when you close the others. Use Ctrl-D
 to expand one view and bring back the layout. If the screens change while
-you are closing a view, repeat the close on the connected desk.
-Reader boxes stay open through a screen change. WrOS checks the connected
-screens again when the box closes. Close the book with Esc to take it out
+WrOS applies a layout edit, repeat the edit on the connected desk.
+Reader boxes, including EPUB file choices and repair prompts, stay open
+through a screen change. WrOS checks the connected screens again when the
+box closes. Close the book with Esc to take it out
 of the arrangement on screen and keep your reading place.
 
 ## Startup and recovery

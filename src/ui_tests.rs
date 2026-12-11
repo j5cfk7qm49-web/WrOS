@@ -1582,7 +1582,8 @@ impl Desk {
             settings: Settings::default(),
             background: false,
         };
-        let app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+        let mut app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, &root);
         let mut d = Desk {
             app,
             term: Terminal::new(TestBackend::new(w, h)).unwrap(),
@@ -1724,6 +1725,15 @@ impl Desk {
         }
         panic!("no {label} row:\n{}", self.rows().join("\n"));
     }
+}
+
+fn isolate_desk_storage(app: &mut App, root: &Path) {
+    let fixture = root.join(".grimoire/desk-fixture");
+    app.commonplace
+        .set_paths(fixture.join("library"), fixture.join("cache"));
+    #[cfg(target_os = "linux")]
+    app.commonplace.set_epub_data_dir(fixture.join("profile"));
+    app.pair.set_record_dir(fixture.join("profile"));
 }
 
 impl Drop for Desk {
@@ -4731,6 +4741,7 @@ fn music_desk_at(root: PathBuf) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>)
         background: false,
     };
     let mut app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+    isolate_desk_storage(&mut app, &root);
     let rx = app.music.catch_commands();
     let mut d = Desk {
         app,
@@ -14588,6 +14599,7 @@ fn desk_round5_singleton_read_updates_saved_epub_hash() {
     assert!(!desk.app.pair.pending);
     desk.app.pair.confirmation().unwrap();
     let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
     reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
     assert_eq!(reopened.saved.as_ref(), desk.app.pair.saved.as_ref());
 
@@ -14817,6 +14829,7 @@ fn desk_round6_explicit_epub_close_clears_read_singleton_hash() {
     // Saving the confirmed setup records the explicit close.
     desk.app.pair.confirmation().unwrap();
     let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
     reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
     assert!(reopened.saved.unwrap().book.is_none());
     desk.app.restore_paired_epub(Some(&hash));
@@ -14860,6 +14873,7 @@ fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
     assert!(desk.app.pair.book_save_pending);
     desk.app.pair.confirmation().unwrap();
     let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
     reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
     assert!(reopened.saved.unwrap().book.is_none());
 }

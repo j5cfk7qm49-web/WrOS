@@ -66,15 +66,23 @@
   split directions that fit. A view switch, click or key that moves focus
   cancels a split that is still checking the screens. Close requests
   for several opening views are handled together once the tiles appear.
+  Two quick Ctrl-Alt-Tab presses advance two views, and closing a blank
+  window while a view opens closes the opening view. If Study can't open
+  from a saved layout, the current view stays open.
 - Remember the open EPUB per screen setup, including when read is the only
   saved view. Opening or closing a book keeps that view in place. Closing
   the book with Esc keeps it closed even if WrOS has to bring back the pair.
   Closing the book or the read view keeps your reading place.
+  WrOS rechecks the connected screens and retries a failed EPUB layout save
+  without rearranging the desk.
 - Keep a newly connected screen's layout if a queued close came from another
   setup or a queued split's source view is missing. Try the edit again from
   the connected desk. Existing tiles keep their views while new ones open.
-- Keep reader boxes, EPUB import reviews and corrections open through screen
-  changes. Retry the screen check if it fails after the box closes. If the
+- Ask you to retry a layout edit such as Equalise if the connected screens
+  change while WrOS applies it.
+- Keep reader boxes, EPUB file choices, repair prompts, import reviews and
+  corrections open through screen changes. Retry the screen check if it
+  fails after the box closes. If the
   original screens are back, remember any divider changes already applied.
 - Find *The graphical desk* in help by searching for *side-by-side views*.
 - Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a

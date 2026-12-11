@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::app::layout::{Layout, Node as LayoutNode, Orientation};
+use crate::app::layout::{Layout, Node as LayoutNode, Orientation, ViewRect};
+use crate::app::outline::DeskView;
 
 pub const PRIMARY: &str = "wros.grimoire";
 pub const VIEW_IDS: [&str; 4] = [
@@ -334,6 +335,103 @@ fn effective_spans(
         edge = next;
     }
     Some(spans)
+}
+
+/// Resize one boundary using the room in the children on either side of it.
+/// Keep the resulting boundary positions representable by the saved shares.
+pub(crate) fn move_divider_shares(
+    axis: Orientation,
+    children: &[LayoutNode],
+    shares: &mut [u16],
+    left: usize,
+    next_left: u16,
+    rects: &[(DeskView, ViewRect)],
+    applied: bool,
+) -> bool {
+    let Some(bounds) = children
+        .iter()
+        .map(|child| {
+            let mut start = i64::MAX;
+            let mut end = i64::MIN;
+            for view in child.views() {
+                let (_, rect) = rects.iter().find(|(candidate, _)| *candidate == view)?;
+                let (at, span) = match axis {
+                    Orientation::Horizontal => (rect.x, rect.width),
+                    Orientation::Vertical => (rect.y, rect.height),
+                };
+                start = start.min(at);
+                end = end.max(at + span);
+            }
+            Some((start, end))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    if !bounds.windows(2).all(|pair| pair[0].1 == pair[1].0) {
+        return false;
+    }
+    let mut spans: Vec<_> = bounds
+        .iter()
+        .map(|&(start, end)| (end - start) as u32)
+        .collect();
+    let total: u32 = spans.iter().sum();
+    if !applied {
+        let Some(requested) = effective_spans(total, axis, shares, children) else {
+            return false;
+        };
+        spans = requested;
+    }
+    let right = left + 1;
+    let share_change = i64::from(next_left) - i64::from(shares[left]);
+    let pixels = (i64::from(total) * share_change.abs() + 500) / 1000;
+    let delta = pixels * share_change.signum();
+    let room = |i: usize| i64::from(spans[i].saturating_sub(minimum_span(&children[i], axis)));
+    let delta = delta.clamp(-room(left), room(right));
+    if delta == 0 {
+        return false;
+    }
+    spans[left] = (i64::from(spans[left]) + delta) as u32;
+    spans[right] = (i64::from(spans[right]) - delta) as u32;
+
+    let mut requested = shares.to_vec();
+    requested[right] = requested[left] + requested[right] - next_left;
+    requested[left] = next_left;
+    if effective_spans(total, axis, &requested, children).as_ref() != Some(&spans) {
+        let mut edge = 0;
+        let mut prefix = 0;
+        for (share, &span) in requested.iter_mut().zip(&spans) {
+            edge += u64::from(span);
+            let next = ((edge * 1000 + u64::from(total) / 2) / u64::from(total)) as u16;
+            *share = next - prefix;
+            prefix = next;
+        }
+        let Some(projected) = effective_spans(total, axis, &requested, children) else {
+            return false;
+        };
+        let mut offset = 0i64;
+        if requested.contains(&0)
+            || projected
+                .into_iter()
+                .zip(spans)
+                .enumerate()
+                .any(|(i, (actual, intended))| {
+                    offset += i64::from(actual) - i64::from(intended);
+                    if i == left {
+                        (delta + offset).signum() != delta.signum()
+                    } else {
+                        offset != 0
+                    }
+                })
+        {
+            return false;
+        }
+    }
+    if shares == requested.as_slice() {
+        return false;
+    }
+    shares.copy_from_slice(&requested);
+    true
 }
 
 /// Checks the applied sizes against the effective shares for this output.
@@ -1923,6 +2021,129 @@ pub(super) mod tests {
             tiles.slots.iter().map(|r| r.width).collect::<Vec<_>>(),
             [100, 100, 440]
         );
+    }
+
+    #[test]
+    fn desk_round8_divider_stops_at_the_adjacent_tiles() {
+        use crate::app::layout::{Command, Direction, DisplayMode, Mode, State, ViewRect};
+
+        for (orientation, direction, width, height, shares, before, after, nested) in [
+            (
+                Orientation::Horizontal,
+                Direction::Right,
+                640,
+                800,
+                [150, 150, 700],
+                [100, 100, 440],
+                [100, 100, 440],
+                false,
+            ),
+            (
+                Orientation::Horizontal,
+                Direction::Right,
+                640,
+                800,
+                [150, 200, 650],
+                [100, 124, 416],
+                [124, 100, 416],
+                false,
+            ),
+            (
+                Orientation::Horizontal,
+                Direction::Right,
+                640,
+                800,
+                [234, 313, 453],
+                [150, 200, 290],
+                [182, 168, 290],
+                false,
+            ),
+            (
+                Orientation::Vertical,
+                Direction::Down,
+                640,
+                400,
+                [150, 150, 700],
+                [60, 60, 280],
+                [60, 60, 280],
+                false,
+            ),
+            (
+                Orientation::Vertical,
+                Direction::Down,
+                640,
+                400,
+                [150, 185, 665],
+                [60, 74, 266],
+                [74, 60, 266],
+                true,
+            ),
+        ] {
+            let split = LayoutNode::Container {
+                orientation,
+                display: DisplayMode::Split,
+                shares: shares.to_vec(),
+                children: [DeskView::Write, DeskView::Outline, DeskView::Read]
+                    .into_iter()
+                    .map(LayoutNode::leaf)
+                    .collect(),
+            };
+            let layout = Layout {
+                root: if nested {
+                    LayoutNode::container(
+                        Orientation::Horizontal,
+                        vec![LayoutNode::leaf(DeskView::Study), split],
+                    )
+                } else {
+                    split
+                },
+                focus: DeskView::Write,
+                book: None,
+            };
+            let (result, _, tree) = run_arrange(
+                FakeTree::with_count(width, height, layout.leaf_count()),
+                Arrange::Layout(layout.clone(), None),
+            );
+            let slots = result.unwrap().unwrap().slots;
+            let spans = |slots: &[Rect]| {
+                slots[usize::from(nested)..]
+                    .iter()
+                    .map(|r| axis(*r, orientation))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(spans(&slots), before);
+            let mut state = State::default();
+            state.available = true;
+            state.mode = Mode::Pair;
+            state.saved = Some(layout.clone());
+            state.confirm_rects(
+                &layout,
+                layout
+                    .views()
+                    .into_iter()
+                    .zip(slots)
+                    .map(|(view, r)| {
+                        (
+                            view,
+                            ViewRect {
+                                x: r.x.into(),
+                                y: r.y.into(),
+                                width: r.width.into(),
+                                height: r.height.into(),
+                            },
+                        )
+                    })
+                    .collect(),
+            );
+            state.command(Command::Move(direction), DeskView::Write);
+            let (result, commands, _) =
+                run_arrange(tree, Arrange::Layout(state.saved.unwrap(), None));
+            assert_eq!(spans(&result.unwrap().unwrap().slots), after);
+            assert_eq!(state.pending, before != after);
+            if before == after {
+                assert!(!commands.iter().any(|cmd| cmd.contains("resize")));
+            }
+        }
     }
 
     #[test]

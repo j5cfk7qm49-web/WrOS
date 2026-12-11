@@ -100,6 +100,32 @@ impl Node {
         out
     }
 
+    #[cfg(target_os = "linux")]
+    fn same_split_tree(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Container {
+                    orientation,
+                    children,
+                    ..
+                },
+                Self::Container {
+                    orientation: axis,
+                    children: siblings,
+                    ..
+                },
+            ) => {
+                orientation == axis
+                    && children.len() == siblings.len()
+                    && children
+                        .iter()
+                        .zip(siblings)
+                        .all(|(a, b)| a.same_split_tree(b))
+            }
+            _ => self == other,
+        }
+    }
+
     fn collect_views(&self, out: &mut Vec<DeskView>) {
         match self {
             Self::Leaf { view } => out.push(*view),
@@ -326,12 +352,22 @@ impl Node {
     }
 
     /// Adjust the innermost container enclosing `target` whose axis matches `direction`.
-    fn move_divider(&mut self, target: DeskView, direction: Direction, step: u16) -> bool {
+    fn move_divider(
+        &mut self,
+        target: DeskView,
+        direction: Direction,
+        step: u16,
+        _geometry: Option<(&[(DeskView, ViewRect)], bool)>,
+        _require_geometry: bool,
+    ) -> bool {
         let Some(depth) = self.divider_depth(target, direction) else {
             return false;
         };
         let Some(Self::Container {
-            shares, children, ..
+            orientation: _orientation,
+            shares,
+            children,
+            ..
         }) = self.split_at_depth(target, depth)
         else {
             return false;
@@ -357,6 +393,23 @@ impl Node {
         };
         if next_left == left {
             return false;
+        }
+        #[cfg(target_os = "linux")]
+        if shares.len() > 2 {
+            if let Some((rects, applied)) = _geometry {
+                return crate::display::move_divider_shares(
+                    *_orientation,
+                    children,
+                    shares,
+                    left_idx,
+                    next_left,
+                    rects,
+                    applied,
+                );
+            }
+            if _require_geometry {
+                return false;
+            }
         }
         shares[left_idx] = next_left;
         shares[right_idx] = pair_total - next_left;
@@ -816,12 +869,29 @@ pub struct State {
     pub edits_waiting_for_screens: Vec<PendingScreenEdit>,
     confirmed_rects: Option<(Node, Vec<(DeskView, ViewRect)>)>,
     project: PathBuf,
+    #[cfg(test)]
+    record_dir: Option<PathBuf>,
     persisted: Option<Layout>,
     imported: bool,
     explained: bool,
 }
 
 impl State {
+    #[cfg(test)]
+    pub(crate) fn set_record_dir(&mut self, dir: PathBuf) {
+        self.record_dir = Some(dir);
+    }
+
+    fn record_dir(&self) -> PathBuf {
+        #[cfg(test)]
+        return self
+            .record_dir
+            .clone()
+            .expect("desk test needs a private record directory");
+        #[cfg(not(test))]
+        grimoire_core::paths::data_dir()
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn confirm_rects(&mut self, layout: &Layout, rects: Vec<(DeskView, ViewRect)>) {
         self.confirmed_rects = Some((layout.root.clone(), rects));
@@ -860,7 +930,12 @@ impl State {
             return false;
         }
         self.setup_key = setup;
-        self.use_project_records(root, &layout_path(root), &legacy_pair_path(root));
+        let dir = self.record_dir();
+        self.use_project_records(
+            root,
+            &layout_path(&dir, root),
+            &legacy_pair_path(&dir, root),
+        );
         true
     }
 
@@ -888,17 +963,17 @@ impl State {
     }
 
     pub fn confirmation(&mut self) -> io::Result<()> {
-        self.confirm_record(&layout_path(&self.project))
+        self.confirm_record(&layout_path(&self.record_dir(), &self.project))
     }
 
     fn confirm_record(&mut self, path: &Path) -> io::Result<()> {
         self.pending = false;
-        self.book_save_pending = false;
         if self.imported || self.saved != self.persisted {
             save_record(path, self.active_setup(), self.saved.as_ref())?;
             self.persisted.clone_from(&self.saved);
             self.imported = false;
         }
+        self.book_save_pending = false;
         Ok(())
     }
 
@@ -1155,7 +1230,23 @@ impl State {
                 changed = layout.root.set_focused_preset(layout.focus, ratio);
             }
             Command::Move(direction) => {
-                changed = layout.root.move_divider(layout.focus, direction, 50);
+                #[cfg(target_os = "linux")]
+                let geometry = self
+                    .confirmed_rects
+                    .as_ref()
+                    .filter(|(root, _)| {
+                        self.mode == Mode::Pair && root.same_split_tree(&layout.root)
+                    })
+                    .map(|(root, rects)| (rects.as_slice(), root == &layout.root));
+                #[cfg(not(target_os = "linux"))]
+                let geometry = None;
+                changed = layout.root.move_divider(
+                    layout.focus,
+                    direction,
+                    50,
+                    geometry,
+                    self.check_screens_before_edit,
+                );
             }
             Command::Focus => {
                 self.confirmed_rects = None;
@@ -1302,15 +1393,13 @@ fn project_key(root: &Path) -> String {
     })
 }
 
-fn layout_path(root: &Path) -> PathBuf {
-    grimoire_core::paths::data_dir()
-        .join("desk-layouts")
+fn layout_path(dir: &Path, root: &Path) -> PathBuf {
+    dir.join("desk-layouts")
         .join(format!("{}.json", project_key(root)))
 }
 
-fn legacy_pair_path(root: &Path) -> PathBuf {
-    grimoire_core::paths::data_dir()
-        .join("desk-pairs")
+fn legacy_pair_path(dir: &Path, root: &Path) -> PathBuf {
+    dir.join("desk-pairs")
         .join(format!("{}.json", project_key(root)))
 }
 
@@ -1559,6 +1648,32 @@ mod tests {
     }
 
     #[test]
+    fn desk_round8_current_and_legacy_records_use_the_fixture() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let project = dir.path().join("project");
+        let mut state = State::default();
+        state.set_record_dir(profile.clone());
+        assert_eq!(state.record_dir(), profile);
+
+        let legacy = legacy_pair_path(&profile, &project);
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(
+            &legacy,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":500,"focus":"write","book":null}}"#,
+        )
+        .unwrap();
+        state.use_project(&project, DEFAULT_SETUP.into());
+        assert_eq!(
+            state.saved,
+            Some(Layout::pair(DeskView::Write, DeskView::Read))
+        );
+        state.confirmation().unwrap();
+        assert!(layout_path(&profile, &project).is_file());
+        assert!(legacy.is_file());
+    }
+
+    #[test]
     fn desk_round2_solo_close_cannot_change_a_hidden_layout() {
         let mut state = three_across();
         state.switch(DeskView::Write, DeskView::Study);
@@ -1586,9 +1701,9 @@ mod tests {
         );
         assert!(root.set_focused_preset(DeskView::Read, 900));
         let before = root.clone();
-        assert!(!root.move_divider(DeskView::Read, Direction::Right, 50));
+        assert!(!root.move_divider(DeskView::Read, Direction::Right, 50, None, false));
         assert_eq!(root, before);
-        assert!(root.move_divider(DeskView::Read, Direction::Left, 50));
+        assert!(root.move_divider(DeskView::Read, Direction::Left, 50, None, false));
     }
 
     #[test]
@@ -1642,9 +1757,17 @@ mod tests {
                 unreachable!();
             };
             *shares = vec![ratio, 1000 - ratio];
-            assert!(!layout.root.move_divider(DeskView::Write, toward_limit, 50));
+            assert!(
+                !layout
+                    .root
+                    .move_divider(DeskView::Write, toward_limit, 50, None, false)
+            );
             assert_eq!(layout.pair_ratio(), Some(ratio));
-            assert!(layout.root.move_divider(DeskView::Write, toward_middle, 50));
+            assert!(
+                layout
+                    .root
+                    .move_divider(DeskView::Write, toward_middle, 50, None, false)
+            );
             assert_eq!(layout.pair_ratio(), Some(expected));
         }
     }
