@@ -991,10 +991,18 @@ impl App {
             }
             _ => {}
         }
+        let survivor = (command == Command::Close)
+            .then(|| self.pair.survivor_of_close())
+            .flatten();
         if let Some(message) = self.pair.command(command, self.desk_view) {
             self.msg = message.into();
         }
-        if self.pair.mode != super::pair::Mode::Solo {
+        if self.pair.mode == super::pair::Mode::Solo
+            && let Some(view) = survivor
+        {
+            // Back to one view: show the view that stayed, not the one just closed.
+            self.activate_paired_view(view);
+        } else if self.pair.mode != super::pair::Mode::Solo {
             self.focus_mode = false;
             if let Some(layout) = &self.pair.saved {
                 self.activate_paired_view(layout.focus);

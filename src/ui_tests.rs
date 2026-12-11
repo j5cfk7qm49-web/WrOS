@@ -1398,6 +1398,28 @@ fn every_ordered_desk_pair_renders_both_compact_tiles_in_both_orientations() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn closing_the_focused_view_of_two_shows_the_one_that_stays() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let mut desk = Desk::open(book("paired-close-survivor", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.press(KeyEvent::new(
+        KeyCode::Right,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.desk_view, DeskView::Outline);
+    desk.app.pair_command(Command::Close);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+}
+
+#[test]
 fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     use crate::app::outline::DeskView;
     use crate::app::pair::{Command, Mode, Orientation};

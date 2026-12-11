@@ -867,6 +867,14 @@ impl State {
         false
     }
 
+    /// The view left on screen if `Close` runs now. Closing the last but one view clears
+    /// `saved`, so the app asks before the command which view it must show afterwards.
+    pub fn survivor_of_close(&self) -> Option<DeskView> {
+        let mut layout = self.saved.clone().filter(Layout::is_multi)?;
+        let focus = layout.focus;
+        layout.root.remove_view(focus)
+    }
+
     pub fn choices(&self, current: DeskView) -> Vec<Command> {
         if !self.available {
             return Vec::new();
