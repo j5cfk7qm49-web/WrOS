@@ -5,12 +5,16 @@ On the graphical desk, you can keep up to four views open at once — **Write**,
 one split nested inside another (for example Write on the left, read above
 Outline on the right).
 
-Open **View** or **Find anything** and choose **Open Write beside**, **Open
-read beside**, **Open Outline beside**, **Open Study beside**, or the matching
-**Open … below** action. The current view keeps keyboard focus. Each view can
-appear once; asking to open a view that is already visible focuses it instead.
-**Close this view** closes the focused view (the last remaining view cannot be
-closed).
+Open **View › Open a view** (or **Find anything**) and choose **Open Write
+beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**,
+or the matching **Open … below** action. The current view keeps keyboard focus.
+Each view can appear once; asking to open a view that is already visible focuses
+it instead. **View › Arrange views** holds **Focus next view**, **Swap with next
+view**, **Equalise views**, **Split left-right**, **Split top-bottom**, **Set
+split to 50:50** / **60:40** / **70:30** (when the focused split can take a
+preset), and **Close this view** (the last remaining view cannot be closed). The
+four focus directions and four divider moves stay on their keys and in **Find
+anything** (`Ctrl-K`).
 
 An open box keeps the keyboard even if you click another view. Close the box
 with Esc and carry on in the same view. If a new view cannot open, your
@@ -29,7 +33,10 @@ current arrangement stays where it is.
 - **Ctrl-Alt-E** (**Equalise views**) resets every split to equal shares.
 - For a two-view split, **Split left-right**, **Split top-bottom**, **Set split
   to 50:50**, **Set split to 60:40**, and **Set split to 70:30** adjust the
-  split, and you can drag the divider from its grip (Esc cancels a drag).
+  split.
+- When exactly two views are open, you can also drag the divider from its grip
+  with the mouse (Esc cancels a drag). For three or four views in a nested
+  layout, use the divider keys (**Ctrl-Alt-Shift-Arrows**) instead.
 
 Each project remembers its desk layout on this laptop, keyed by the connected
 screen setup. When you return to a project, its layout opens with the last

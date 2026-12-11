@@ -62,6 +62,10 @@
   layout file fills up, WrOS makes room by dropping layouts it saved least
   recently.
   Going back to rc35 ignores the new layout file cleanly.
+- Group the graphical desk's View menu rows into two submenus — **Open a view**
+  and **Arrange views** — so View stays within its twelve-row cap with up to
+  four views open, while directional focus and divider moves stay on their keys
+  and in Find anything (`Ctrl-K`).
 - Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. View offers
   split directions that fit. A view switch, click or key that moves focus
   cancels a split that is still checking the screens. Close requests
