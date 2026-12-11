@@ -347,17 +347,26 @@ fn collect_resize_commands(sway: &Node, layout: &LayoutNode, out: &mut Vec<Strin
     }
 }
 
-fn find_nested_leaf(ws: &Node, ids: &[u64]) -> Option<u64> {
-    for child in &ws.nodes {
-        if !child.nodes.is_empty() {
-            let mut leaves = Vec::new();
-            collect_leaf_ids(child, &mut leaves);
-            if let Some(id) = leaves.into_iter().find(|id| ids.contains(id)) {
-                return Some(id);
+/// The first desk window below a direct child of `ws`, and whether it is alone in its
+/// container. Sway 1.12 keeps a split after the other windows in it close.
+fn find_nested_leaf(ws: &Node, ids: &[u64]) -> Option<(u64, bool)> {
+    fn search(node: &Node, ids: &[u64]) -> Option<(u64, bool)> {
+        let alone = node.nodes.len() == 1;
+        for child in &node.nodes {
+            if child.nodes.is_empty() {
+                if ids.contains(&child.id) {
+                    return Some((child.id, alone));
+                }
+            } else if let Some(found) = search(child, ids) {
+                return Some(found);
             }
         }
+        None
     }
-    None
+    ws.nodes
+        .iter()
+        .filter(|child| !child.nodes.is_empty())
+        .find_map(|child| search(child, ids))
 }
 
 fn connect(path: &Path) -> io::Result<UnixStream> {
@@ -455,10 +464,14 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
             for _ in 0..(n * 3) {
                 let current = conn.tree()?;
                 let cur_ws = find_workspace(&current, &ids).ok_or_else(failure)?;
-                let Some(nested_id) = find_nested_leaf(cur_ws, &ids) else {
+                let Some((nested_id, alone)) = find_nested_leaf(cur_ws, &ids) else {
                     break;
                 };
-                let move_out = if cur_ws.layout == "splitv" {
+                // A window alone in its container: an outward move answers success and changes
+                // nothing (sway treats it as workspace level), so undo the split instead.
+                let move_out = if alone {
+                    "split none"
+                } else if cur_ws.layout == "splitv" {
                     "move down"
                 } else {
                     "move right"
@@ -478,7 +491,13 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
             for i in 0..n {
                 let ordered = conn.tree()?;
                 let cur_ws = find_workspace(&ordered, &ids).ok_or_else(failure)?;
-                if cur_ws.nodes.len() != n {
+                // Swapping a window with a container that holds it is refused by sway.
+                if cur_ws.nodes.len() != n
+                    || cur_ws
+                        .nodes
+                        .iter()
+                        .any(|child| !child.nodes.is_empty() || !ids.contains(&child.id))
+                {
                     return Err(failure());
                 }
                 let actual = cur_ws.nodes[i].id;
@@ -1114,12 +1133,32 @@ pub(super) mod tests {
                 }
                 return false;
             }
+            if action == "split none" {
+                // Sway undoes a split whose container holds only this window.
+                for idx in 0..self.children.len() {
+                    if let FakeChild::Con { children, .. } = &mut self.children[idx]
+                        && children.len() == 1
+                        && children[0].id == id
+                    {
+                        let leaf = children.remove(0);
+                        self.children[idx] = FakeChild::Leaf(leaf);
+                        self.relayout_equal();
+                        return true;
+                    }
+                }
+                return true;
+            }
             if action == "move right" || action == "move down" {
-                // Move a leaf out of a nested container to the workspace.
+                // Move a leaf out of a nested container to the workspace. Like sway 1.12, a
+                // window alone in its container is treated as workspace level: with one output
+                // the move answers success and changes nothing.
                 for idx in 0..self.children.len() {
                     if let FakeChild::Con { children, .. } = &mut self.children[idx]
                         && let Some(sub_idx) = children.iter().position(|l| l.id == id)
                     {
+                        if children.len() == 1 {
+                            return true;
+                        }
                         let leaf = children.remove(sub_idx);
                         if children.len() == 1 {
                             let remaining = children.remove(0);
@@ -1449,6 +1488,47 @@ pub(super) mod tests {
         assert_eq!(tiles.slots[2].x, 600);
         assert_eq!(tiles.slots[2].y, 400);
         assert_eq!(tiles.slots[2].height, 400);
+    }
+
+    #[test]
+    fn closing_three_views_to_two_undoes_the_split_sway_leaves_behind() {
+        // After view-2 closes, sway 1.12 keeps the split that held it: Write | splitv[Outline].
+        let mut tree = FakeTree::with_count(1200, 800, 2);
+        let FakeChild::Leaf(survivor) = tree.children.remove(1) else {
+            unreachable!();
+        };
+        tree.children.push(FakeChild::Con {
+            id: 500,
+            layout: "splitv".into(),
+            rect: Rect::default(),
+            children: vec![survivor],
+        });
+        tree.next_con_id = 501;
+        tree.relayout_equal();
+        let layout = Layout {
+            root: LayoutNode::container(
+                Orientation::Horizontal,
+                vec![
+                    LayoutNode::leaf(DeskView::Write),
+                    LayoutNode::leaf(DeskView::Outline),
+                ],
+            ),
+            focus: DeskView::Write,
+            book: None,
+        };
+
+        let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
+        let tiles = result.unwrap().unwrap();
+        assert!(
+            !commands
+                .iter()
+                .any(|cmd| cmd.contains("swap container with con_id 500")),
+            "{commands:?}"
+        );
+        assert_eq!(tiles.slots.len(), 2);
+        assert_eq!(tiles.slots[0].width, 600);
+        assert_eq!(tiles.slots[1].x, 600);
+        assert_eq!(tiles.slots[1].height, 800);
     }
 
     #[test]
