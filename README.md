@@ -25,6 +25,8 @@ read, Outline and Study. Each project remembers its layout for the connected
 screens, including which view is left when you close the others. Use Ctrl-D
 to expand one view and bring back the layout. If the screens change while
 you are closing a view, repeat the close on the connected desk.
+Reader boxes stay open through a screen change. Close the book with Esc to
+take it out of the arrangement on screen and keep your reading place.
 
 ## Startup and recovery
 

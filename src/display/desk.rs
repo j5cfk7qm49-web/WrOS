@@ -29,7 +29,7 @@ pub struct Desk {
     tiles: Option<Tiles>,
     full: Option<usize>,
     drag: Option<Drag>,
-    recovery: Option<Layout>,
+    recovery: Option<(Layout, Mode)>,
     recovery_focus: Option<DeskView>,
     deferred_closes: Vec<DeferredClose>,
 }
@@ -53,6 +53,7 @@ struct Flight {
     preview: bool,
     project: PathBuf,
     setup: String,
+    solo_rollback: Option<(Layout, Mode)>,
     result: Receiver<io::Result<Option<Tiles>>>,
 }
 
@@ -60,14 +61,24 @@ struct Drag {
     basis: Layout,
     orientation: Orientation,
     total: u32,
-    ratio: u16,
+    ratio: Option<u16>,
     verified: u16,
 }
 
 impl Drag {
+    fn new(basis: Layout, orientation: Orientation, total: u32, ratio: u16) -> Self {
+        Self {
+            basis,
+            orientation,
+            total,
+            ratio: None,
+            verified: ratio,
+        }
+    }
+
     fn preview_ratio(&self) -> Option<u16> {
         let effective = self
-            .ratio
+            .ratio?
             .clamp(layout::MIN_SHARE, 1000 - layout::MIN_SHARE);
         (effective != self.verified).then_some(effective)
     }
@@ -173,7 +184,13 @@ impl Desk {
         was_multi
     }
 
-    fn submit(&mut self, app: &App, layout: Option<Layout>, preview: bool) -> io::Result<()> {
+    fn submit(
+        &mut self,
+        app: &App,
+        layout: Option<Layout>,
+        preview: bool,
+        solo_rollback: Option<(Layout, Mode)>,
+    ) -> io::Result<()> {
         let socket = self
             .socket
             .clone()
@@ -202,6 +219,7 @@ impl Desk {
             preview,
             project: app.project.root.clone(),
             setup: app.pair.setup_key.clone(),
+            solo_rollback,
             result,
         });
         Ok(())
@@ -213,7 +231,7 @@ impl Desk {
         app.msg = layout::UNAVAILABLE.into();
         if was_multi {
             if self.flight.is_none() {
-                let _ = self.submit(app, None, false);
+                let _ = self.submit(app, None, false, None);
             } else {
                 app.pair.pending = true;
             }
@@ -233,7 +251,10 @@ impl Desk {
         app.pair.clear_confirmed_rects();
         // A preview is temporary. The last confirmed arrangement is the recovery target.
         let next_focus = std::mem::take(&mut self.recovery_focus);
-        if self.recovery.as_ref() != Some(failed_layout)
+        if !self
+            .recovery
+            .as_ref()
+            .is_some_and(|(layout, _)| layout == failed_layout)
             && let Some(mut prev) = self.confirmed.clone()
             && (failed_layout != &prev || failed_mode != self.confirmed_mode())
         {
@@ -243,13 +264,17 @@ impl Desk {
             {
                 prev.focus = focus;
             }
-            self.recovery = Some(prev.clone());
-            app.pair.saved = Some(prev);
-            app.pair.mode = self.confirmed_mode();
-            app.pair.pending = true;
+            self.restore_arrangement(app, prev, self.confirmed_mode());
             return;
         }
         self.fail_to_solo(app);
+    }
+
+    fn restore_arrangement(&mut self, app: &mut App, layout: Layout, mode: Mode) {
+        self.recovery = Some((layout.clone(), mode));
+        app.pair.saved = Some(layout);
+        app.pair.mode = mode;
+        app.pair.pending = true;
     }
 
     fn confirmed_mode(&self) -> Mode {
@@ -313,7 +338,10 @@ impl Desk {
             if !target.contains(target.focus) {
                 target.focus = target.views()[0];
             }
-            if self.submit(app, Some(target.clone()), preview).is_err() {
+            if self
+                .submit(app, Some(target.clone()), preview, None)
+                .is_err()
+            {
                 self.fallback_or_fail(app, &target, app.pair.mode);
             }
         }
@@ -374,6 +402,8 @@ impl Desk {
                         } else if flight.mode != app.pair.mode && app.pair.mode == Mode::Solo {
                             // A newer solo request must still make the primary fullscreen.
                             app.pair.pending = true;
+                        } else if matching && let Some((layout, mode)) = flight.solo_rollback {
+                            self.restore_arrangement(app, layout, mode);
                         } else if let Some(layout) = &flight.layout {
                             self.fallback_or_fail(app, layout, flight.mode);
                         } else {
@@ -401,9 +431,8 @@ impl Desk {
                             }
                         }
                         let restored = !flight.preview
-                            && self.recovery.take().is_some_and(|layout| {
-                                flight.layout.as_ref() == Some(&layout)
-                                    && flight.mode == self.confirmed_mode()
+                            && self.recovery.take().is_some_and(|(layout, mode)| {
+                                flight.layout.as_ref() == Some(&layout) && flight.mode == mode
                             });
                         self.full = if flight.mode == Mode::Focus {
                             tiles.as_ref().map(|t| t.focus)
@@ -474,16 +503,9 @@ impl Desk {
             return None;
         }
         if self.pending_setup.is_none()
-            && (app.pair.mode != Mode::Solo
-                || (app.desk_view == DeskView::Read
-                    && app
-                        .pair
-                        .saved
-                        .as_ref()
-                        .is_some_and(|layout| !layout.is_multi())))
+            && app.active_layout_includes_read()
             && let Some(hash) = app.paired_epub_hash()
             && let Some(layout) = &mut app.pair.saved
-            && layout.contains(DeskView::Read)
             && layout.book.as_deref() != Some(hash.as_str())
         {
             layout.book = Some(hash);
@@ -494,9 +516,21 @@ impl Desk {
             if app.desk_view != DeskView::Read {
                 app.retire_paired_reader_pictures();
             }
-            if self.close_all() || app.pair.pending {
-                let survivor = app.pair.saved.clone().filter(|layout| !layout.is_multi());
-                let _ = self.submit(app, survivor, false);
+            let survivor = app.pair.saved.clone().filter(|layout| !layout.is_multi());
+            // Closing the surfaces also clears their live input mapping. Keep
+            // the old arrangement only as a rollback target for this request.
+            let rollback = if app.pair.pending && survivor.is_some() {
+                self.confirmed
+                    .clone()
+                    .map(|layout| (layout, self.confirmed_mode()))
+            } else {
+                None
+            };
+            if (self.close_all() || app.pair.pending)
+                && self.submit(app, survivor, false, rollback.clone()).is_err()
+                && let Some((layout, mode)) = rollback
+            {
+                self.restore_arrangement(app, layout, mode);
             }
             return None;
         }
@@ -607,7 +641,7 @@ impl Desk {
             self.pending_setup = None;
             return true;
         }
-        if app.paired_epub_import_open() {
+        if app.paired_epub_blocks_setup_restore() {
             return true;
         }
         if self.socket.is_some() {
@@ -644,12 +678,12 @@ impl Desk {
         true
     }
 
-    /// Returns false while an EPUB import keeps the current desk on screen.
+    /// Returns false while an EPUB dialog or reader panel keeps this desk on screen.
     pub(crate) fn load_project(&mut self, app: &mut App, setup: String) -> Result<bool, String> {
         if app.pair.project_setup_is(&app.project.root, &setup) {
             return Ok(true);
         }
-        if app.paired_epub_import_open() {
+        if app.paired_epub_blocks_setup_restore() {
             self.pending_setup = Some((app.project.root.clone(), setup));
             return Ok(false);
         }
@@ -951,45 +985,8 @@ impl Desk {
         first: bool,
     ) -> bool {
         self.cancel_stale_drag(app);
-        if let Some(drag) = &mut self.drag {
-            match event {
-                WindowEvent::PointerMove { pixel, .. } if first => {
-                    let axis = if drag.orientation == Orientation::Horizontal {
-                        pixel.0
-                    } else {
-                        pixel.1
-                    };
-                    let size = u32::try_from(axis).unwrap_or(0).min(drag.total);
-                    drag.ratio = u16::try_from(u64::from(size) * 1000 / u64::from(drag.total))
-                        .unwrap_or(999)
-                        .clamp(1, 999);
-                    return true;
-                }
-                WindowEvent::PointerButton {
-                    button: PointerButton::Left,
-                    pressed: false,
-                    ..
-                } if first => {
-                    let ratio = drag.ratio;
-                    self.drag = None;
-                    app.pair.drag(ratio);
-                    return true;
-                }
-                WindowEvent::Key {
-                    keysym: 0xff1b,
-                    pressed: true,
-                    ..
-                } => {
-                    self.drag = None;
-                    app.pair.pending = true;
-                    return true;
-                }
-                WindowEvent::FocusLost { .. } | WindowEvent::PointerLeft { .. } if first => {
-                    self.drag = None;
-                    app.pair.pending = true;
-                }
-                _ => {}
-            }
+        if self.drag_input(app, event, first) {
+            return true;
         }
         let (Some(layout), Some(tiles), Some(state)) =
             (&self.confirmed, &self.tiles, wayland(primary))
@@ -1027,14 +1024,56 @@ impl Desk {
         if at != edge.saturating_sub(1) || span == 0 {
             return false;
         }
-        self.drag = Some(Drag {
-            basis: layout.clone(),
-            orientation,
-            total: span,
-            ratio,
-            verified: ratio,
-        });
+        self.drag = Some(Drag::new(layout.clone(), orientation, span, ratio));
         true
+    }
+
+    fn drag_input(&mut self, app: &mut App, event: &WindowEvent, first: bool) -> bool {
+        if let Some(drag) = &mut self.drag {
+            match event {
+                WindowEvent::PointerMove { pixel, .. } if first => {
+                    let axis = if drag.orientation == Orientation::Horizontal {
+                        pixel.0
+                    } else {
+                        pixel.1
+                    };
+                    let size = u32::try_from(axis).unwrap_or(0).min(drag.total);
+                    drag.ratio = Some(
+                        u16::try_from(u64::from(size) * 1000 / u64::from(drag.total))
+                            .unwrap_or(999)
+                            .clamp(1, 999),
+                    );
+                    return true;
+                }
+                WindowEvent::PointerButton {
+                    button: PointerButton::Left,
+                    pressed: false,
+                    ..
+                } if first => {
+                    let ratio = drag.ratio;
+                    self.drag = None;
+                    if let Some(ratio) = ratio {
+                        app.pair.drag(ratio);
+                    }
+                    return true;
+                }
+                WindowEvent::Key {
+                    keysym: 0xff1b,
+                    pressed: true,
+                    ..
+                } => {
+                    app.pair.pending |= drag.ratio.is_some();
+                    self.drag = None;
+                    return true;
+                }
+                WindowEvent::FocusLost { .. } | WindowEvent::PointerLeft { .. } if first => {
+                    app.pair.pending |= drag.ratio.is_some();
+                    self.drag = None;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 }
 
@@ -1143,13 +1182,12 @@ fn requested_view(app: &App, view: DeskView) -> bool {
 fn activate_view_from_input(app: &mut App, view: DeskView, event: &WindowEvent) -> bool {
     // A keyboard enter queued during mapping can arrive after IPC has already
     // focused the requested tile. Only writer input should change the saved focus.
-    if !requested_view(app, view)
-        || !matches!(
-            event,
-            WindowEvent::PointerButton { pressed: true, .. }
-                | WindowEvent::Key { pressed: true, .. }
-        )
-    {
+    let activates = match event {
+        WindowEvent::PointerButton { pressed: true, .. } => true,
+        WindowEvent::Key { pressed: true, .. } => wros_wayland::to_crossterm_event(event).is_some(),
+        _ => false,
+    };
+    if !activates || !requested_view(app, view) {
         return false;
     }
     app.activate_paired_view(view);
@@ -1246,6 +1284,7 @@ mod tests {
                 preview: false,
                 project: app.project.root.clone(),
                 setup: laptop.into(),
+                solo_rollback: None,
                 result,
             }),
             ..Desk::default()
@@ -1440,6 +1479,7 @@ mod tests {
                 preview: false,
                 project: app.project.root.clone(),
                 setup: app.pair.setup_key.clone(),
+                solo_rollback: None,
                 result,
             });
             finish = Some(send);
@@ -1485,25 +1525,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let sock = base.path().join("sway-tiled.sock");
         let commands = Arc::new(Mutex::new(Vec::new()));
-        let listener = UnixListener::bind(&sock).unwrap();
-        let pid = std::process::id();
-        let tree = format!(
-            r#"{{"id":1,"type":"output","name":"eDP-1","layout":"splith","rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[{{"id":10,"pid":{pid},"app_id":"wros.grimoire","focused":true,"fullscreen_mode":0,"rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[]}}]}}"#
-        );
-        let cmds = commands.clone();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            while let Ok((kind, payload)) = read_ipc(&mut stream) {
-                match kind {
-                    GET_TREE => write_ipc(&mut stream, GET_TREE, &tree).unwrap(),
-                    RUN_COMMAND => {
-                        cmds.lock().unwrap().push(payload);
-                        write_ipc(&mut stream, RUN_COMMAND, r#"[{"success":true}]"#).unwrap();
-                    }
-                    other => panic!("unexpected sway IPC message type {other}"),
-                }
-            }
-        });
+        let server = spawn_sway_stuck_in_tiled_mode(&sock, commands.clone());
         let result = sway::arrange(&sock, Arrange::Solo);
         server.join().unwrap();
         assert_eq!(*commands.lock().unwrap(), ["[con_id=10] fullscreen enable"]);
@@ -1511,6 +1533,114 @@ mod tests {
             result.is_err(),
             "expected Solo arrange to fail when fullscreen_mode stays 0"
         );
+    }
+
+    fn spawn_sway_stuck_in_tiled_mode(
+        socket: &std::path::Path,
+        commands: Arc<Mutex<Vec<String>>>,
+    ) -> std::thread::JoinHandle<()> {
+        let listener = UnixListener::bind(socket).unwrap();
+        let pid = std::process::id();
+        let tree = format!(
+            r#"{{"id":1,"type":"output","name":"eDP-1","layout":"splith","rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[{{"id":10,"pid":{pid},"app_id":"wros.grimoire","focused":true,"fullscreen_mode":0,"rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[]}}]}}"#
+        );
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while let Ok((kind, payload)) = read_ipc(&mut stream) {
+                match kind {
+                    GET_TREE => write_ipc(&mut stream, GET_TREE, &tree).unwrap(),
+                    RUN_COMMAND => {
+                        commands.lock().unwrap().push(payload);
+                        write_ipc(&mut stream, RUN_COMMAND, r#"[{"success":true}]"#).unwrap();
+                    }
+                    other => panic!("unexpected sway IPC message type {other}"),
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn desk_round6_failed_solo_restores_last_confirmed_pair() {
+        check_failed_solo_restores_confirmed(Mode::Pair);
+    }
+
+    #[test]
+    fn desk_round6_failed_solo_restores_last_confirmed_fullscreen_view() {
+        check_failed_solo_restores_confirmed(Mode::Focus);
+    }
+
+    #[test]
+    fn desk_round6_confirmed_solo_close_persists_the_survivor() {
+        let (dir, mut app) = paired_app();
+        let setup = "eDP-1:1280x800";
+        app.pair.use_project(&app.project.root, setup.into());
+        let previous = Layout::pair(DeskView::Read, DeskView::Write);
+        app.pair.saved = Some(previous.clone());
+        app.pair.mode = Mode::Pair;
+        app.activate_paired_view(DeskView::Read);
+        app.pair.confirmation().unwrap();
+        let mut desk = desk_with_confirmed(previous);
+        let sock = dir.path().join("sway-solo.sock");
+        let server = spawn_solo_sway(&sock, Arc::new(Mutex::new(Vec::new())), 1);
+        desk.socket = Some(sock);
+        app.pair_command(layout::Command::Close);
+        assert!(desk.tick_state(&mut app).is_none());
+        wait_for_solo_flight(&mut desk, &mut app);
+        server.join().unwrap();
+        assert_eq!(app.pair.mode, Mode::Solo);
+        assert!(!app.pair.pending);
+        assert!(desk.confirmed.is_none());
+        let mut reopened = layout::State::default();
+        reopened.use_project(&app.project.root, setup.into());
+        assert_eq!(reopened.saved.unwrap().views(), [DeskView::Write]);
+    }
+
+    fn check_failed_solo_restores_confirmed(mode: Mode) {
+        let (dir, mut app) = paired_app();
+        let setup = "eDP-1:1280x800";
+        app.pair.use_project(&app.project.root, setup.into());
+        let previous = Layout::pair(DeskView::Read, DeskView::Write);
+        app.pair.saved = Some(previous.clone());
+        app.pair.mode = mode;
+        app.activate_paired_view(DeskView::Read);
+        app.pair.confirmation().unwrap();
+        let mut desk = desk_with_confirmed(previous.clone());
+        desk.full = (mode == Mode::Focus).then(|| previous.focus_slot());
+        let sock = dir.path().join("sway-tiled.sock");
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = spawn_sway_stuck_in_tiled_mode(&sock, commands.clone());
+        desk.socket = Some(sock);
+        app.pair_command(layout::Command::Close);
+        assert_eq!(app.pair.mode, Mode::Solo);
+        assert_eq!(app.pair.saved.as_ref().unwrap().views(), [DeskView::Write]);
+        assert!(desk.tick_state(&mut app).is_none());
+        // The old surfaces and their input mapping are already gone.
+        assert!(desk.confirmed.is_none());
+        assert!(desk.full.is_none());
+        server.join().unwrap();
+        wait_for_solo_flight(&mut desk, &mut app);
+        assert_eq!(*commands.lock().unwrap(), ["[con_id=10] fullscreen enable"]);
+        assert_eq!(app.pair.mode, mode);
+        assert_eq!(app.pair.saved.as_ref(), Some(&previous));
+        assert!(app.pair.pending);
+        let target = desk.tick_state(&mut app).unwrap();
+        let fullscreen = (mode == Mode::Focus).then(|| target.focus_slot());
+        let (result, _, tree) = run_arrange(
+            FakeTree::new(1280, 800),
+            Arrange::Layout(target, fullscreen),
+        );
+        assert_eq!(result.unwrap().unwrap().slots.len(), 2);
+        assert_eq!(tree.focused_id(), Some(101));
+    }
+
+    fn wait_for_solo_flight(desk: &mut Desk, app: &mut App) {
+        assert!(desk.flight.is_some());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while desk.flight.is_some() {
+            assert!(Instant::now() < deadline);
+            desk.tick_state(app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -1587,7 +1717,7 @@ mod tests {
             basis,
             orientation: Orientation::Horizontal,
             total: 1200,
-            ratio: 600,
+            ratio: Some(600),
             verified: 500,
         }
     }
@@ -1725,12 +1855,61 @@ mod tests {
     #[test]
     fn desk_round2_preview_stops_resubmitting_at_the_limit() {
         let mut drag = drag_on(Layout::pair(DeskView::Write, DeskView::Read));
-        drag.ratio = 25;
+        drag.ratio = Some(25);
         assert_eq!(drag.preview_ratio(), Some(100));
         drag.verified = 100;
         assert_eq!(drag.preview_ratio(), None);
-        drag.ratio = 150;
+        drag.ratio = Some(150);
         assert_eq!(drag.preview_ratio(), Some(150));
+    }
+
+    fn legacy_divider() -> (tempfile::TempDir, App, Desk) {
+        let (dir, mut app) = paired_app();
+        let layout = app.pair.saved.as_mut().unwrap();
+        let Node::Container { shares, .. } = &mut layout.root else {
+            unreachable!();
+        };
+        *shares = vec![50, 950];
+        let mut desk = desk_with_confirmed(layout.clone());
+        desk.drag = Some(Drag::new(layout.clone(), Orientation::Horizontal, 1200, 50));
+        app.pair.pending = false;
+        (dir, app, desk)
+    }
+
+    #[test]
+    fn desk_round6_legacy_divider_click_does_not_preview_resize() {
+        let (_dir, _app, desk) = legacy_divider();
+        assert_eq!(desk.drag.as_ref().unwrap().preview_ratio(), None);
+    }
+
+    #[test]
+    fn desk_round6_legacy_divider_click_does_not_commit_resize() {
+        let (_dir, mut app, mut desk) = legacy_divider();
+        let window = test_window(&mut SurfaceTable::new(), 0);
+        let cell = CellPos { column: 4, row: 1 };
+        let release = WindowEvent::PointerButton {
+            window,
+            cell,
+            button: PointerButton::Left,
+            pressed: false,
+        };
+        assert!(desk.drag_input(&mut app, &release, true));
+        assert!(desk.drag.is_none());
+        assert_eq!(app.pair.saved.as_ref().unwrap().pair_ratio(), Some(50));
+        assert!(!app.pair.pending);
+
+        let basis = app.pair.saved.clone().unwrap();
+        desk.drag = Some(Drag::new(basis, Orientation::Horizontal, 1200, 50));
+        let movement = WindowEvent::PointerMove {
+            window,
+            cell,
+            pixel: (72, 16),
+        };
+        assert!(desk.drag_input(&mut app, &movement, true));
+        assert_eq!(desk.drag.as_ref().unwrap().preview_ratio(), Some(100));
+        assert!(desk.drag_input(&mut app, &release, true));
+        assert_eq!(app.pair.saved.as_ref().unwrap().pair_ratio(), Some(100));
+        assert!(app.pair.pending);
     }
 
     #[test]
@@ -2019,6 +2198,44 @@ mod tests {
     }
 
     #[test]
+    fn desk_round6_untranslated_keys_cannot_activate_the_new_companion() {
+        let (_dir, mut app) = paired_app();
+        app.pair.saved = Some(Layout::pair(DeskView::Write, DeskView::Study));
+        let mut tree = FakeTree::new(1280, 800);
+        assert!(tree.apply("[con_id=202] focus"));
+        let (_, tree) = confirm_layout(&mut app, tree);
+        assert_eq!(tree.focused_id(), Some(101));
+
+        let window = companion_window();
+        for keysym in [0xffe3, 0xffe9, 0xffe1] {
+            let event = WindowEvent::Key {
+                window,
+                keysym,
+                text: None,
+                modifiers: Default::default(),
+                pressed: true,
+            };
+            assert_eq!(wros_wayland::to_crossterm_event(&event), None);
+            assert!(!activate_view_from_input(&mut app, DeskView::Study, &event));
+            assert_eq!(app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
+            assert_eq!(app.desk_view, DeskView::Write);
+            assert!(!app.pair.pending);
+        }
+        let key = WindowEvent::Key {
+            window,
+            keysym: u32::from(b'k'),
+            text: Some("k".into()),
+            modifiers: Default::default(),
+            pressed: true,
+        };
+        assert!(wros_wayland::to_crossterm_event(&key).is_some());
+        assert!(activate_view_from_input(&mut app, DeskView::Study, &key));
+        assert_eq!(app.pair.saved.as_ref().unwrap().focus, DeskView::Study);
+        assert_eq!(app.desk_view, DeskView::Study);
+        assert!(app.pair.pending);
+    }
+
+    #[test]
     fn clicking_the_companion_after_confirmation_keeps_it_focused() {
         let (_dir, mut app) = paired_app();
         let (_, mut tree) = confirm_layout(&mut app, FakeTree::new(1280, 800));
@@ -2140,6 +2357,7 @@ mod tests {
                 preview: false,
                 project: old_project,
                 setup: "eDP-1:1280x800".into(),
+                solo_rollback: None,
                 result: stale_rx,
             }),
             confirmed: None,

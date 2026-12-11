@@ -14695,6 +14695,183 @@ fn desk_round5_replayed_close_preserves_epub_search() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn desk_round6_setup_restore_waits_for_epub_bookmark_label() {
+    check_desk_setup_waits_for_reader_panel(true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_setup_restore_waits_for_epub_search() {
+    check_desk_setup_waits_for_reader_panel(false);
+}
+
+#[cfg(target_os = "linux")]
+fn check_desk_setup_waits_for_reader_panel(bookmark: bool) {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6("epub-editor-screen-change");
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let dock = pair::Layout::pair(DeskView::Write, DeskView::Study);
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "dock:1920x1080".into());
+    desk.app.pair.saved = Some(dock.clone());
+    desk.app.pair.confirmation().unwrap();
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    let mut laptop = pair::Layout::pair(DeskView::Read, DeskView::Write);
+    laptop.book = Some(hash.clone());
+    desk.app.pair.saved = Some(laptop.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.pair.confirmation().unwrap();
+    let (panel, input) = if bookmark {
+        desk.key(KeyCode::Char('B'));
+        desk.key(KeyCode::Home);
+        ("Add bookmark", "Tidegate")
+    } else {
+        desk.ctrl('f');
+        ("Find in book", "Harbor waves")
+    };
+    desk.typed(input);
+    assert!(desk.shows(panel));
+    assert!(desk.shows(input));
+
+    let mut surfaces = crate::display::desk::Desk::default();
+    assert!(
+        !surfaces
+            .load_project(&mut desk.app, "dock:1920x1080".into())
+            .unwrap()
+    );
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&laptop));
+    assert_eq!(desk.app.paired_epub_hash(), Some(hash));
+    desk.draw();
+    assert!(desk.shows(panel));
+    assert!(desk.shows(input));
+
+    desk.key(KeyCode::Enter);
+    if bookmark {
+        assert!(desk.app.msg.contains("Bookmark saved"));
+    } else {
+        // The query was submitted, and the results panel is still open.
+        assert!(desk.shows(panel));
+        desk.key(KeyCode::Esc);
+    }
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&dock));
+    assert!(desk.app.paired_epub_hash().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_explicit_epub_close_clears_read_singleton_hash() {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6("epub-close-singleton");
+    let mut saved = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    saved.book = desk.app.paired_epub_hash();
+    desk.app.pair.saved = Some(saved);
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.pair.command(pair::Command::Close, DeskView::Write);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        [DeskView::Read]
+    );
+    desk.app.pair.confirmation().unwrap();
+    let hash = desk.app.paired_epub_hash().unwrap();
+
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
+    assert!(desk.app.pair.pending);
+    // The normal arrangement confirmation saves the explicit close.
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert!(reopened.saved.unwrap().book.is_none());
+    desk.app.restore_paired_epub(Some(&hash));
+    wait_for_epub_text(&mut desk, "Harbor waves.");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6("epub-close-pair");
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let mut saved = pair::Layout::pair(DeskView::Read, DeskView::Write);
+    saved.book = Some(hash.clone());
+    desk.app.pair.saved = Some(saved.clone());
+    desk.app.pair.mode = pair::Mode::Solo;
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&saved));
+
+    // An unavailable saved EPUB is also absent from the live reader.
+    let unavailable = "f".repeat(64);
+    desk.app.pair.saved.as_mut().unwrap().book = Some(unavailable.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.restore_paired_epub(Some(&unavailable));
+    assert!(desk.app.paired_epub_hash().is_none());
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(unavailable.as_str())
+    );
+
+    desk.app.pair.saved = Some(saved);
+    desk.app.restore_paired_epub(Some(&hash));
+    wait_for_epub_text(&mut desk, "Harbor waves.");
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
+    assert!(desk.app.pair.pending);
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert!(reopened.saved.unwrap().book.is_none());
+}
+
+#[cfg(target_os = "linux")]
+fn open_epub_for_desk_round6(project: &str) -> (tempfile::TempDir, Desk) {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book(project, true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        None,
+        "Harbor waves.",
+    );
+    desk.app.pair.available = true;
+    (data, desk)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn desk_round3_setup_with_no_saved_epub_leaves_read_empty() {
     use crate::app::{outline::DeskView, pair::Layout};
     let data = tempfile::tempdir().unwrap();
@@ -14733,6 +14910,8 @@ fn desk_round3_setup_with_no_saved_epub_leaves_read_empty() {
 #[cfg(target_os = "linux")]
 #[test]
 fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
+    use crate::app::{outline::DeskView, pair};
+
     let data = tempfile::tempdir().unwrap();
     let mut desk = Desk::open(book("epub-save-on-close", true), 100, 30);
     desk.app
@@ -14757,14 +14936,20 @@ fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
         None,
         "Follow the tide.",
     );
+    let mut layout = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    layout.book = desk.app.paired_epub_hash();
+    desk.app.pair.saved = Some(layout.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
     desk.keys(&[KeyCode::Char('B'), KeyCode::Enter]);
     assert!(desk.app.msg.contains("Could not save reading places"));
     desk.key(KeyCode::Esc);
     assert!(desk.app.epub_book_open());
     assert!(desk.app.msg.contains("Could not save reading places"));
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&layout));
     fs::remove_file(profile).unwrap();
     desk.key(KeyCode::Esc);
     assert!(!desk.app.epub_book_open());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
     desk.key(KeyCode::Enter);
     wait_for_epub_text(&mut desk, "Follow the tide.");
     desk.key(KeyCode::Char('b'));

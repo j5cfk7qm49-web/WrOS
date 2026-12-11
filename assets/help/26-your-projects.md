@@ -70,8 +70,9 @@ have an open editor in another view, finish that edit first. See
 Use View to open up to four views on the graphical desk. Each project
 remembers its arrangement on this laptop for each screen setup. If you close
 down to one view, that view opens the next time you return to the project on
-that setup. Switching to a view on its own keeps your saved arrangement. See
-*The graphical desk*.
+that setup. If WrOS can't apply the close, it tries to bring back the views
+you had open. Switching to a view on its own keeps your saved arrangement.
+See *The graphical desk*.
 
 If you switch views while an **Open beside** or **Open below** command is
 checking your screens, the switch takes precedence. If you close several

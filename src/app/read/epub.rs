@@ -7,6 +7,8 @@ use grimoire_brain::library::epub::{StagedEpub, is_download_ticket, is_epub};
 use grimoire_core::epub::display_label;
 use serde_json::json;
 
+use crate::app::{outline::DeskView, pair::Mode};
+
 use super::*;
 
 #[derive(Clone)]
@@ -363,11 +365,19 @@ impl App {
             .map(|reader| reader.media_hash().to_owned())
     }
 
+    pub(crate) fn active_layout_includes_read(&self) -> bool {
+        self.pair.saved.as_ref().is_some_and(|layout| {
+            layout.contains(DeskView::Read)
+                && (self.pair.mode != Mode::Solo
+                    || self.desk_view == DeskView::Read && !layout.is_multi())
+        })
+    }
+
     pub(crate) fn save_paired_epub_place(&mut self) -> Result<(), String> {
         self.commonplace.read.suspend_epub().map_or(Ok(()), Err)
     }
 
-    pub(crate) fn paired_epub_import_open(&self) -> bool {
+    pub(crate) fn paired_epub_blocks_setup_restore(&self) -> bool {
         matches!(
             self.commonplace.read.epub.dialog,
             Some(
@@ -376,7 +386,13 @@ impl App {
                     | Dialog::Duplicate(..)
                     | Dialog::Correct(..)
             )
-        )
+        ) || self
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .is_some_and(super::reader::Reader::has_panel)
     }
 
     pub(crate) fn restore_paired_epub(&mut self, hash: Option<&str>) {
@@ -404,12 +420,8 @@ impl App {
     }
 
     pub(in crate::app) fn add_an_epub(&mut self) {
-        use crate::app::outline::DeskView;
         self.overlay = crate::app::Overlay::None;
-        if self.desk_view != DeskView::Read
-            && self.pair.mode != crate::app::pair::Mode::Solo
-            && self.pair_modal()
-        {
+        if self.desk_view != DeskView::Read && self.pair.mode != Mode::Solo && self.pair_modal() {
             self.msg = "Finish the open edit before adding an EPUB.".into();
             return;
         }
@@ -578,6 +590,12 @@ impl App {
                     self.msg = notice;
                 } else {
                     self.commonplace.read.epub.book = None;
+                    if self.active_layout_includes_read()
+                        && let Some(layout) = &mut self.pair.saved
+                        && layout.book.take().is_some()
+                    {
+                        self.pair.pending = true;
+                    }
                 }
             }
             return true;

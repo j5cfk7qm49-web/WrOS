@@ -63,6 +63,8 @@ review or **Correct EPUB**, connect the dock, and disconnect it again before
 confirming. Check that the confirmation stays open and the laptop arrangement
 is still active afterwards. Repeat while leaving the dock connected and check
 that its saved arrangement opens after confirmation.
+Repeat with an unfinished bookmark label and with a search query. Finish the
+bookmark or close Find and check that WrOS then restores the connected layout.
 
 ## 2. Lid, lock and sleep
 

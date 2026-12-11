@@ -50,12 +50,14 @@
   or restore the layout with Ctrl-D. Your own shortcuts take precedence
   over Ctrl-Alt-E and Ctrl-Alt-S. Both commands stay in the View menu. Moving a divider
   keeps the other dividers in place and stops when the tiles run out of room.
+  Clicking a divider grip leaves it in place, including on an older split.
   A narrow view pauses editing and offers Ctrl-D for room. Esc closes a box
   that needs more room.
 - Each project remembers its graphical desk layout per screen setup under
   `desk-layouts/`. It loads the layout for the connected screens and
   migrates earlier two-view pairs after their first successful restore.
-  Closing down to one view remembers the view that stayed open. When the
+  Closing down to one view remembers the view that stayed open. If the close
+  fails, WrOS tries to restore the previous arrangement. When the
   layout file fills up, WrOS makes room by dropping layouts it saved least
   recently.
   Going back to rc35 ignores the new layout file cleanly.
@@ -63,19 +65,20 @@
   switch cancels a split that is still checking the screens. Close requests
   for several opening views are handled together once the tiles appear.
 - Remember the open EPUB per screen setup, including when read is the only
-  saved view. Closing read removes the book from the saved layout and keeps
-  your reading place.
+  saved view. Closing the book with Esc or closing read removes the book from
+  the displayed layout and keeps your reading place.
 - Keep a newly connected screen's layout if a queued close came from another
   setup or a queued split's source view is missing. Try the edit again from
   the connected desk. Existing tiles keep their views while new ones open.
-- Keep EPUB import reviews and corrections open through screen changes.
-  Check the connected screens again after the review or correction ends.
+- Keep reader boxes, EPUB import reviews and corrections open through screen
+  changes. Check the connected screens again when the box closes.
 - Find *The graphical desk* in help by searching for *side-by-side views*.
 - Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
   tile with a box open keeps the insertion point.
 - Keep the keyboard with an open box when you click another view. Foot and
   the text console show one view and leave out the graphical desk commands.
-- Open a split beside the view on screen. When a split cannot open, WrOS
+- Open a split beside the view on screen and keep its keyboard focus.
+  When a split cannot open, WrOS
   tries the last arrangement it applied. If that also fails, one view stays
   open. Closing a catalogue search gives
   the other views their controls back.

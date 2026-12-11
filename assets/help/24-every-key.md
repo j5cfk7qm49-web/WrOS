@@ -118,8 +118,11 @@ Ctrl-D gives the active view the screen and brings your views back on the
 next press. A narrow tile shows a notice and pauses editing there. Widen it
 with a divider or Ctrl-D, then press F1 for help. If a box is open, Esc
 closes it. Widening keeps your place in the box.
-With exactly two views open, you can drag the divider with the mouse. The
-keyboard can move dividers with more views open, including nested splits.
+With exactly two views open, you can drag the divider with the mouse.
+A click on the grip leaves the divider in place. The keyboard can move
+dividers with more views open, including nested splits.
+When you open a view beside or below the current one, the keyboard stays
+with the current view.
 In Foot and on the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves
 the current view open, and Ctrl-D toggles Write's focus mode.
 
