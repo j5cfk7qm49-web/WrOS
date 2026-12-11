@@ -134,11 +134,18 @@ impl Connection {
         #[derive(Deserialize)]
         struct Reply {
             success: bool,
+            #[serde(default)]
+            error: Option<String>,
         }
         let reply: Vec<Reply> =
             serde_json::from_slice(&self.request(COMMAND, command)?).map_err(io::Error::other)?;
         if reply.is_empty() || !reply.iter().all(|reply| reply.success) {
-            return Err(failure());
+            // Say which command sway refused and why: the journal is all a VM run leaves.
+            let why = reply
+                .iter()
+                .find_map(|reply| reply.error.as_deref())
+                .unwrap_or("no reply");
+            return Err(io::Error::other(format!("sway refused `{command}`: {why}")));
         }
         Ok(())
     }
