@@ -6,9 +6,15 @@
    and child outline are shared. Each location has its own position and folded
    state. Removing one location leaves the others. Deleting the item hides it
    everywhere and leaves its children available for refiling.
-2. **Choose the visual treatment from Neon round 84.** Review Brain, Library and
-   Study at terminal sizes and with Write beside Brain on the HP Stream. This
-   design specifies the interactions so the visual choice can land independently.
+2. **Visual treatment: chosen (owner, 2026-12-11, from Neon round 84).** A hybrid:
+   Treatment A's quiet clean view for outlining and writing; Treatment B's
+   right-hand Inspector pane for the detailed view (the outline never shifts);
+   Treatment B's side-by-side local-versus-suggestion table for PDF import review.
+   On 80x24, Write keeps its full width and `Ctrl-O` opens a 6-row Brain peek
+   drawer at the bottom (Treatment A). The day theme is Daylight Slate; boot and
+   the lock stay dark. The dark theme's dim colour rises from `#5f7a63` to
+   `#7c9980` to meet WCAG AA. The mock-ups are kept in the coordinator's work
+   folder (`rc36-work/neon-r84`).
 
 The RC36 sprint decisions stand. Loro holds the synced history. SQLite serves
 searches from a rebuildable index. The coordinator's storage choice is the
@@ -32,8 +38,9 @@ Review for the features and preserves the existing entry points.
   existing item…** from the action menu or `Ctrl-K`, pick the bullet by title
   or ID, and choose a position under a project page. Editing at either location
   updates both. `i` shows its locations and the route back to each. On a
-  placement, `Delete` opens **Remove this placement** and **Delete item
-  everywhere…**. When the location is inside a shared parent's child list, the
+  placement, `Delete` removes this placement at once, with Undo, and leaves the
+  item's other locations (owner, 2026-12-11). `Shift-Delete` opens **Delete item
+  everywhere…**, which confirms the item and its placement count. When the location is inside a shared parent's child list, the
   removal preview names the parent and explains where the same row will vanish.
   An item with no remaining placement is still in **Unfiled**.
 - **Connect ideas.** From a selected bullet, `@` opens the target picker for a
