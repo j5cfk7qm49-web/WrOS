@@ -1,7 +1,6 @@
 //! Start, supervise and reap the private EPUB bitmap decoder.
 
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -11,8 +10,11 @@ use grimoire_core::epub::limits::MAX_IMAGE_BYTES;
 use wros_wayland::image::Bitmap;
 
 mod protocol;
+#[path = "worker_pipe.rs"]
+mod worker_pipe;
 pub use protocol::{MAX_OUTPUT_PIXELS, Size, fit};
 use protocol::{fits_scratch, invalid, source_pixels_for_format, words, write_words};
+use worker_pipe::Pipe;
 
 pub const JOB_TIME: Duration = Duration::from_millis(500);
 static DECODER: Mutex<()> = Mutex::new(());
@@ -225,54 +227,6 @@ fn decode_with_worker(
         result.bitmap = None;
     }
     result
-}
-
-struct Pipe<'a, T> {
-    stream: T,
-    check: &'a dyn Fn() -> io::Result<()>,
-}
-
-impl<'a, T: AsRawFd> Pipe<'a, T> {
-    fn new(stream: T, check: &'a dyn Fn() -> io::Result<()>) -> io::Result<Self> {
-        let fd = stream.as_raw_fd();
-        // This wrapper has exclusive ownership of the pipe endpoint.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { stream, check })
-    }
-
-    fn transfer(
-        &mut self,
-        mut action: impl FnMut(&mut T) -> io::Result<usize>,
-    ) -> io::Result<usize> {
-        loop {
-            (self.check)()?;
-            match action(&mut self.stream) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => return result,
-            }
-        }
-    }
-}
-
-impl<T: Read + AsRawFd> Read for Pipe<'_, T> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.transfer(|pipe| pipe.read(buf))
-    }
-}
-
-impl<T: Write + AsRawFd> Write for Pipe<'_, T> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.transfer(|pipe| pipe.write(buf))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        (self.check)()
-    }
 }
 
 #[cfg(test)]

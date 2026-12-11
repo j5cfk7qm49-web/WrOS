@@ -1,0 +1,331 @@
+//! Host side of the private PDF reader. Run open and requests on the reader's job thread.
+
+#[allow(dead_code)] // Worker and host each compile the protocol independently.
+mod protocol;
+#[path = "../worker_pipe.rs"]
+mod worker_pipe;
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use protocol::*;
+pub use protocol::{Failure, Rect, Request, Tile};
+use worker_pipe::Pipe;
+
+const DEADLINE: Duration = Duration::from_secs(5);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Pdf(Failure),
+    Busy,
+    Cancelled,
+    TimedOut,
+    Unavailable,
+    Exited,
+    InvalidReply,
+}
+
+#[derive(Debug)]
+pub struct PageFacts {
+    pub crop: Rect,
+    pub width: f32,
+    pub height: f32,
+    pub rotation: u32,
+    pub label: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Glyph {
+    pub offset: u32,
+    pub value: char,
+    pub generated: bool,
+    pub bounds: Option<Rect>,
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    Page(PageFacts),
+    Text(Vec<Glyph>),
+    Tile(Vec<u8>),
+}
+
+pub struct Session {
+    worker: Option<Worker>,
+    page_count: u32,
+    timeout: Duration,
+}
+
+impl Session {
+    pub fn open(file: &File, cancelled: impl Fn() -> bool) -> Result<Self, Error> {
+        let exe = std::env::current_exe().map_err(|_| Error::Unavailable)?;
+        let mut command = Command::new(exe.with_file_name("wros-pdf-reader"));
+        Self::open_with(file, &mut command, DEADLINE, cancelled)
+    }
+
+    pub(crate) fn open_with(
+        file: &File,
+        command: &mut Command,
+        timeout: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, Error> {
+        let check = deadline(timeout, &cancelled);
+        check().map_err(transport_error)?;
+        file_len(file).map_err(Error::Pdf)?;
+        let permit = Permit::take()?;
+        let (host, worker) = UnixStream::pair().map_err(|_| Error::Unavailable)?;
+        let child = command
+            .env_clear()
+            .current_dir("/")
+            .stdin(file.try_clone().map_err(|_| Error::Unavailable)?)
+            .stdout(OwnedFd::from(worker))
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Error::Unavailable)?;
+        let mut worker = Worker {
+            child,
+            pipe: host,
+            _permit: permit,
+        };
+        let mut pipe = Pipe::new(&worker.pipe, &check).map_err(transport_error)?;
+        write_words(&mut pipe, &[VERSION, std::process::id()]).map_err(transport_error)?;
+        if reply_len(&mut pipe, OPEN)? != 4 {
+            return Err(Error::InvalidReply);
+        }
+        let [page_count] = read_words(&mut pipe).map_err(transport_error)?;
+        if !(1..=MAX_PAGES).contains(&page_count) {
+            return Err(Error::InvalidReply);
+        }
+        worker.check_alive(&check)?;
+        Ok(Self {
+            worker: Some(worker),
+            page_count,
+            timeout,
+        })
+    }
+
+    pub fn page_count(&self) -> u32 {
+        self.page_count
+    }
+
+    /// A worker/protocol failure retires the session. A document error can be local to a page.
+    pub fn request(
+        &mut self,
+        request: Request,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Reply, Error> {
+        let result = self.request_inner(request, cancelled);
+        if matches!(result, Err(error) if !matches!(error, Error::Pdf(_))) {
+            self.worker = None;
+        }
+        result
+    }
+
+    fn request_inner(
+        &mut self,
+        request: Request,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Reply, Error> {
+        let worker = self.worker.as_mut().ok_or(Error::Exited)?;
+        let check = deadline(self.timeout, &cancelled);
+        worker.check_alive(&check)?;
+        let words = request.words();
+        let [_, op, page, ..] = words;
+        if page >= self.page_count {
+            return Err(Error::Pdf(Failure::InvalidPage));
+        }
+        let tile_len = if let Request::Tile(_, tile) = request {
+            tile.byte_len().ok_or(Error::Pdf(Failure::Limit))?
+        } else {
+            0
+        };
+        let mut pipe = Pipe::new(&worker.pipe, &check).map_err(transport_error)?;
+        write_words(&mut pipe, &words).map_err(transport_error)?;
+        let reply = (|| {
+            let len = reply_len(&mut pipe, op)?;
+            match request {
+                Request::Page(_) => read_page(&mut pipe, len).map(Reply::Page),
+                Request::Text(_) => read_text(&mut pipe, len).map(Reply::Text),
+                Request::Tile(_, _) if len == tile_len => {
+                    read_data(&mut pipe, len).map(Reply::Tile)
+                }
+                Request::Tile(_, _) => Err(Error::InvalidReply),
+            }
+        })();
+        worker.check_alive(&check)?;
+        reply
+    }
+}
+
+struct Permit;
+
+impl Permit {
+    fn take() -> Result<Self, Error> {
+        ACTIVE
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self)
+            .map_err(|_| Error::Busy)
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+struct Worker {
+    child: Child,
+    pipe: UnixStream,
+    _permit: Permit,
+}
+
+impl Worker {
+    fn check_alive(&mut self, check: &dyn Fn() -> io::Result<()>) -> Result<(), Error> {
+        check().map_err(transport_error)?;
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            _ => Err(Error::Exited),
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Always reap, including errors during the initial handshake or a partially read reply.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn deadline(timeout: Duration, cancelled: &dyn Fn() -> bool) -> impl Fn() -> io::Result<()> + '_ {
+    let until = Instant::now() + timeout;
+    move || {
+        if cancelled() {
+            // Pipe retries Interrupted I/O, so use a separate kind for cancellation.
+            Err(io::ErrorKind::ConnectionAborted.into())
+        } else if Instant::now() >= until {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn transport_error(error: io::Error) -> Error {
+    match error.kind() {
+        io::ErrorKind::ConnectionAborted => Error::Cancelled,
+        io::ErrorKind::TimedOut => Error::TimedOut,
+        _ => Error::Exited,
+    }
+}
+
+fn reply_len(pipe: &mut impl Read, op: u32) -> Result<usize, Error> {
+    let [version, reply_op, status, len] = read_words(pipe).map_err(transport_error)?;
+    if version != VERSION || reply_op != op || (status != 0 && len != 0) {
+        return Err(Error::InvalidReply);
+    }
+    let failure = match status {
+        0 => return Ok(len as usize),
+        1 => Failure::Unavailable,
+        2 => Failure::InvalidFile,
+        3 => Failure::Password,
+        4 => Failure::Limit,
+        5 => Failure::InvalidPage,
+        6 => Failure::Text,
+        7 => Failure::Render,
+        _ => return Err(Error::InvalidReply),
+    };
+    Err(Error::Pdf(failure))
+}
+
+fn read_data(pipe: &mut impl Read, len: usize) -> Result<Vec<u8>, Error> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(len)
+        .map_err(|_| Error::InvalidReply)?;
+    data.resize(len, 0);
+    pipe.read_exact(&mut data).map_err(transport_error)?;
+    Ok(data)
+}
+
+fn read_page(pipe: &mut impl Read, len: usize) -> Result<PageFacts, Error> {
+    const FIXED: usize = 7 * 4;
+    if !(FIXED..=FIXED + MAX_LABEL_BYTES).contains(&len) {
+        return Err(Error::InvalidReply);
+    }
+    let crop = Rect::from_words(read_words(pipe).map_err(transport_error)?);
+    let [width, height, rotation] = read_words(pipe).map_err(transport_error)?;
+    let [width, height] = [width, height].map(f32::from_bits);
+    let expected = [crop.right - crop.left, crop.top - crop.bottom];
+    let expected = if rotation.is_multiple_of(2) {
+        expected
+    } else {
+        [expected[1], expected[0]]
+    };
+    if !crop.has_area()
+        || rotation > 3
+        || !valid_dimension(width)
+        || !valid_dimension(height)
+        || (width - expected[0]).abs() > 1.0
+        || (height - expected[1]).abs() > 1.0
+    {
+        return Err(Error::InvalidReply);
+    }
+    let label =
+        String::from_utf8(read_data(pipe, len - FIXED)?).map_err(|_| Error::InvalidReply)?;
+    if label.chars().any(char::is_control) {
+        return Err(Error::InvalidReply);
+    }
+    Ok(PageFacts {
+        crop,
+        width,
+        height,
+        rotation,
+        label: (!label.is_empty()).then_some(label),
+    })
+}
+
+fn read_text(pipe: &mut impl Read, len: usize) -> Result<Vec<Glyph>, Error> {
+    let count = len / GLYPH_BYTES;
+    if count > MAX_CHARS || !len.is_multiple_of(GLYPH_BYTES) {
+        return Err(Error::InvalidReply);
+    }
+    let mut chars = Vec::new();
+    chars
+        .try_reserve_exact(count)
+        .map_err(|_| Error::InvalidReply)?;
+    let mut next_offset = 0;
+    for _ in 0..count {
+        let mut record = [0; GLYPH_BYTES];
+        pipe.read_exact(&mut record).map_err(transport_error)?;
+        let [offset, scalar, flags, left, bottom, right, top] =
+            read_words(&mut record.as_slice()).map_err(transport_error)?;
+        let raw_bounds = [left, bottom, right, top];
+        let generated = flags & GENERATED != 0;
+        let bounds = (flags & HAS_BOUNDS != 0).then(|| Rect::from_words(raw_bounds));
+        let value = char::from_u32(scalar)
+            .filter(|c| retained_char(*c, generated))
+            .ok_or(Error::InvalidReply)?;
+        if flags & !(GENERATED | HAS_BOUNDS) != 0
+            || offset < next_offset
+            || offset as usize >= MAX_CHARS
+            || bounds.is_some_and(|r| !r.valid())
+            || (bounds.is_none() && (raw_bounds != [0; 4] || !generated && value != '\u{2}'))
+        {
+            return Err(Error::InvalidReply);
+        }
+        chars.push(Glyph {
+            offset,
+            value,
+            generated,
+            bounds,
+        });
+        next_offset = offset + 1;
+    }
+    Ok(chars)
+}
