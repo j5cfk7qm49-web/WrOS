@@ -1,0 +1,49 @@
+diff --git a/src/ui_tests.rs b/src/ui_tests.rs
+index 254ae209..8cfd5b06 100644
+--- a/src/ui_tests.rs
++++ b/src/ui_tests.rs
+@@ -1397,6 +1397,44 @@ fn every_ordered_desk_pair_renders_both_compact_tiles_in_both_orientations() {
+ }
+ 
+ #[cfg(target_os = "linux")]
++#[test]
++fn ctrl_k_in_the_read_view_opens_the_palette_and_opens_a_third_view() {
++    use crate::app::outline::DeskView;
++    use crate::app::pair::Command;
++
++    let mut desk = Desk::open(book("paired-read-palette", true), 120, 35);
++    let fixture = tempfile::tempdir().unwrap();
++    desk.app.commonplace.set_paths(
++        fixture.path().join("Commonplace"),
++        fixture.path().join("cache"),
++    );
++    desk.app.pair.available = true;
++    desk.app.pair_command(Command::OpenBeside(DeskView::Read));
++    // Move to read the way the writer does, with Ctrl+Alt+Right.
++    desk.press(KeyEvent::new(
++        KeyCode::Right,
++        KeyModifiers::CONTROL | KeyModifiers::ALT,
++    ));
++    assert_eq!(desk.app.desk_view, DeskView::Read);
++    desk.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
++    assert!(
++        matches!(desk.app.overlay, Overlay::Palette { .. }),
++        "Ctrl-K in read opened {:?}",
++        desk.app.overlay
++    );
++    for c in "Open Outline below".chars() {
++        desk.key(KeyCode::Char(c));
++    }
++    desk.key(KeyCode::Enter);
++    let layout = desk.app.pair.saved.as_ref().unwrap();
++    assert_eq!(
++        layout.views(),
++        vec![DeskView::Write, DeskView::Read, DeskView::Outline],
++        "msg: {}",
++        desk.app.msg
++    );
++}
++
+ #[test]
+ fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
+     use crate::app::outline::DeskView;
