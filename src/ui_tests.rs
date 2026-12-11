@@ -14500,6 +14500,142 @@ fn desk_round4_setup_restore_waits_for_the_epub_review() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn desk_round5_singleton_read_updates_saved_epub_hash() {
+    use crate::app::{outline::DeskView, pair};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-singleton-hash", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+
+    let epub_a = data.path().join("alpha.epub");
+    write_test_epub(
+        &epub_a,
+        "Alpha Book",
+        "Author, A",
+        "",
+        &[("ch.xhtml", "<p>Alpha prose.</p>")],
+    );
+    let epub_b = data.path().join("beta.epub");
+    write_test_epub(
+        &epub_b,
+        "Beta Book",
+        "Author, B",
+        "",
+        &[("ch.xhtml", "<p>Beta prose.</p>")],
+    );
+
+    stage_test_epub_in_read(&mut desk, &epub_a, "Alpha Book", "Author, A", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Alpha prose.");
+    let hash_a = desk.app.paired_epub_hash().unwrap();
+
+    // Open Write beside Read so the layout records EPUB A, then close Write leaving Read singleton.
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(pair::Command::OpenBeside(DeskView::Write), DeskView::Read);
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_a.as_str())
+    );
+    desk.app.pair.saved.as_mut().unwrap().focus = DeskView::Write;
+    desk.app.pair.command(pair::Command::Close, DeskView::Write);
+    desk.app.pair.pending = false;
+    assert_eq!(desk.app.pair.mode, pair::Mode::Solo);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        [DeskView::Read]
+    );
+
+    // Leave EPUB A, import and open EPUB B in the remaining singleton Read view.
+    desk.key(KeyCode::Esc);
+    stage_test_epub_in_read(&mut desk, &epub_b, "Beta Book", "Author, B", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Beta prose.");
+    let hash_b = desk.app.paired_epub_hash().unwrap();
+    assert_ne!(hash_a, hash_b);
+
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_b.as_str())
+    );
+    assert!(desk.app.pair.pending);
+
+    // A temporary Solo switch over a hidden multi-view layout must not overwrite its saved book.
+    let mut hidden = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    hidden.book = Some(hash_a.clone());
+    desk.app.pair.saved = Some(hidden);
+    desk.app.pair.mode = pair::Mode::Solo;
+    desk.app.pair.pending = false;
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_a.as_str())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_setup_restore_waits_for_epub_correct_dialog() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-correct-screen-change", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    stage_test_epub_in_read(&mut desk, &epub, "Harbor", "Rao, Mira", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+
+    // Edit edition details to trigger the Correct EPUB confirmation dialog.
+    desk.key(KeyCode::Char('e'));
+    desk.typed("title=Harbor Revised");
+    desk.key(KeyCode::Enter);
+    desk.draw();
+    assert!(desk.shows("Save edition details and rename EPUBs?"));
+    assert!(desk.app.paired_epub_import_open());
+
+    let mut surfaces = crate::display::desk::Desk::default();
+    assert!(
+        !surfaces
+            .load_project(&mut desk.app, "dock:1920x1080".into())
+            .unwrap()
+    );
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.draw();
+    assert!(desk.shows("Save edition details and rename EPUBs?"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn desk_round3_setup_with_no_saved_epub_leaves_read_empty() {
     use crate::app::{outline::DeskView, pair::Layout};
     let data = tempfile::tempdir().unwrap();

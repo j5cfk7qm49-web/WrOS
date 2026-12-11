@@ -755,6 +755,9 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
         conn.command(&target(primary.id, "fullscreen enable"))?;
         let checked = conn.tree()?;
         let primary = one(&checked, PRIMARY)?;
+        if primary.fullscreen_mode == 0 {
+            return Err(failure());
+        }
         let mut outputs = Vec::new();
         collect_outputs(&checked, &mut outputs);
         if outputs.is_empty() {

@@ -370,7 +370,12 @@ impl App {
     pub(crate) fn paired_epub_import_open(&self) -> bool {
         matches!(
             self.commonplace.read.epub.dialog,
-            Some(Dialog::Destination(..) | Dialog::Review(..) | Dialog::Duplicate(..))
+            Some(
+                Dialog::Destination(..)
+                    | Dialog::Review(..)
+                    | Dialog::Duplicate(..)
+                    | Dialog::Correct(..)
+            )
         )
     }
 

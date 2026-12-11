@@ -960,17 +960,34 @@ impl App {
             _ => false,
         };
         if self.pair.check_screens_before_edit && changes_views {
+            let setup = self.pair.active_setup().to_owned();
             self.pair
                 .edits_waiting_for_screens
-                .push((command, self.desk_view));
+                .push(super::pair::PendingScreenEdit {
+                    command,
+                    view: self.desk_view,
+                    setup,
+                });
             return;
         }
         self.apply_pair_command(command);
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn apply_screen_edit(&mut self, command: super::pair::Command, view: DeskView) {
+    pub(crate) fn apply_screen_edit(
+        &mut self,
+        command: super::pair::Command,
+        view: DeskView,
+        origin_setup: &str,
+    ) {
+        if self.pair_modal() {
+            return;
+        }
         if command == super::pair::Command::Close {
+            if self.pair.active_setup() != origin_setup {
+                self.msg = "Screens changed. Try closing the view again.".into();
+                return;
+            }
             if self.pair.mode == super::pair::Mode::Solo {
                 return;
             }
@@ -984,6 +1001,15 @@ impl App {
             };
             layout.focus = view;
         } else {
+            if self
+                .pair
+                .saved
+                .as_ref()
+                .is_some_and(|layout| !layout.contains(view))
+            {
+                self.msg = "Screens changed. Focus a view here and open it again.".into();
+                return;
+            }
             self.activate_paired_view(view);
         }
         self.apply_pair_command(command);

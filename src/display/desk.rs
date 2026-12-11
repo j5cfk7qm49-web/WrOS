@@ -43,6 +43,7 @@ struct DeferredClose {
 struct Discovery {
     project: PathBuf,
     for_edit: bool,
+    for_restore: bool,
     result: Receiver<io::Result<String>>,
 }
 
@@ -325,7 +326,9 @@ impl Desk {
         app.pair.check_screens_before_edit = self.socket.is_some();
         self.restore_pending_setup(app);
         if self.pending_setup.is_none()
-            && (self.flight.is_none() || !app.pair.project_is(&app.project.root))
+            && (self.flight.is_none()
+                || !app.pair.project_is(&app.project.root)
+                || self.discovery.as_ref().is_some_and(|d| d.for_restore))
             && !self.poll_discovery(app)
         {
             return None;
@@ -475,6 +478,17 @@ impl Desk {
             if app.desk_view != DeskView::Read {
                 app.retire_paired_reader_pictures();
             }
+            if self.pending_setup.is_none()
+                && app.desk_view == DeskView::Read
+                && let Some(hash) = app.paired_epub_hash()
+                && let Some(layout) = &mut app.pair.saved
+                && !layout.is_multi()
+                && layout.contains(DeskView::Read)
+                && layout.book.as_deref() != Some(hash.as_str())
+            {
+                layout.book = Some(hash);
+                app.pair.pending = true;
+            }
             if self.close_all() || app.pair.pending {
                 let survivor = app.pair.saved.clone().filter(|layout| !layout.is_multi());
                 let _ = self.submit(app, survivor, false);
@@ -512,6 +526,7 @@ impl Desk {
             };
             if discovery.project == app.project.root
                 && (!discovery.for_edit
+                    || discovery.for_restore
                     || !app.pair.edits_waiting_for_screens.is_empty()
                     || !app.pair.project_is(&app.project.root))
             {
@@ -529,7 +544,7 @@ impl Desk {
                     if !app.pair.project_is(&app.project.root) {
                         let _ = self.load_project(app, layout::DEFAULT_SETUP.into());
                     }
-                    if discovery.for_edit {
+                    if discovery.for_edit || discovery.for_restore {
                         app.pair.edits_waiting_for_screens.clear();
                         app.msg = "Could not check the connected screens. Try again.".into();
                     }
@@ -540,29 +555,8 @@ impl Desk {
         if !for_edit && app.pair.project_is(&app.project.root) {
             return true;
         }
-        if let Some(socket) = self.socket.clone() {
-            let (send, result) = mpsc::sync_channel(1);
-            if std::thread::Builder::new()
-                .name("desk-sway-outputs".into())
-                .spawn(move || {
-                    let setup = sway::outputs(&socket).and_then(|outputs| {
-                        if outputs.is_empty() {
-                            Err(io::Error::other("sway reported no screens"))
-                        } else {
-                            Ok(layout::format_setup_key(&outputs))
-                        }
-                    });
-                    let _ = send.send(setup);
-                })
-                .is_ok()
-            {
-                self.discovery = Some(Discovery {
-                    project: app.project.root.clone(),
-                    for_edit,
-                    result,
-                });
-                return false;
-            }
+        if self.start_discovery(app, for_edit, false) {
+            return false;
         }
         if for_edit {
             app.pair.edits_waiting_for_screens.clear();
@@ -574,9 +568,39 @@ impl Desk {
         true
     }
 
+    fn start_discovery(&mut self, app: &App, for_edit: bool, for_restore: bool) -> bool {
+        let Some(socket) = self.socket.clone() else {
+            return false;
+        };
+        let (send, result) = mpsc::sync_channel(1);
+        if std::thread::Builder::new()
+            .name("desk-sway-outputs".into())
+            .spawn(move || {
+                let setup = sway::outputs(&socket).and_then(|outputs| {
+                    if outputs.is_empty() {
+                        Err(io::Error::other("sway reported no screens"))
+                    } else {
+                        Ok(layout::format_setup_key(&outputs))
+                    }
+                });
+                let _ = send.send(setup);
+            })
+            .is_ok()
+        {
+            self.discovery = Some(Discovery {
+                project: app.project.root.clone(),
+                for_edit,
+                for_restore,
+                result,
+            });
+            return true;
+        }
+        false
+    }
+
     fn replay_screen_edits(app: &mut App) {
-        for (command, view) in std::mem::take(&mut app.pair.edits_waiting_for_screens) {
-            app.apply_screen_edit(command, view);
+        for edit in std::mem::take(&mut app.pair.edits_waiting_for_screens) {
+            app.apply_screen_edit(edit.command, edit.view, &edit.setup);
         }
     }
 
@@ -590,6 +614,9 @@ impl Desk {
         if let Some((project, setup)) = self.pending_setup.take()
             && project == app.project.root
         {
+            if self.start_discovery(app, !app.pair.edits_waiting_for_screens.is_empty(), true) {
+                return;
+            }
             match self.load_project(app, setup) {
                 Ok(true) => Self::replay_screen_edits(app),
                 Ok(false) => {}
@@ -1044,12 +1071,17 @@ fn close_requested_view(app: &mut App, view: DeskView) {
     if app.pair.mode == Mode::Solo || !requested_view(app, view) {
         return;
     }
+    let setup = app.pair.active_setup().to_owned();
     if app.pair.check_screens_before_edit {
         app.pair
             .edits_waiting_for_screens
-            .push((layout::Command::Close, view));
+            .push(layout::PendingScreenEdit {
+                command: layout::Command::Close,
+                view,
+                setup,
+            });
     } else {
-        app.apply_screen_edit(layout::Command::Close, view);
+        app.apply_screen_edit(layout::Command::Close, view, &setup);
     }
 }
 
@@ -1170,7 +1202,11 @@ mod tests {
         assert_eq!(app.pair.mode, Mode::Pair);
         assert_eq!(
             app.pair.edits_waiting_for_screens,
-            [(layout::Command::Close, DeskView::Read)]
+            [layout::PendingScreenEdit {
+                command: layout::Command::Close,
+                view: DeskView::Read,
+                setup: layout::DEFAULT_SETUP.into(),
+            }]
         );
         // Discovery loaded the dock record. Apply the close to its views and its order.
         app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Outline));
@@ -1228,16 +1264,149 @@ mod tests {
         assert_eq!(app.pair.saved.as_ref(), Some(&laptop));
         assert_eq!(
             app.pair.edits_waiting_for_screens,
-            [(
-                layout::Command::OpenBelow(DeskView::Outline),
-                DeskView::Write
-            )]
+            [layout::PendingScreenEdit {
+                command: layout::Command::OpenBelow(DeskView::Outline),
+                view: DeskView::Write,
+                setup: layout::DEFAULT_SETUP.into(),
+            }]
         );
         app.pair.saved = Some(Layout::pair(DeskView::Write, DeskView::Study));
         Desk::replay_screen_edits(&mut app);
         assert_eq!(
             app.pair.saved.as_ref().unwrap().views(),
             [DeskView::Write, DeskView::Outline, DeskView::Study]
+        );
+    }
+
+    #[test]
+    fn desk_round5_close_is_discarded_when_setup_changes() {
+        let (_dir, mut app) = paired_app();
+        app.pair.setup_key = "eDP-1:1280x800".into();
+        app.pair.check_screens_before_edit = true;
+        app.desk_view = DeskView::Read;
+        app.pair_command(layout::Command::Close);
+        // Discovery reports a different setup whose layout also contains Read.
+        let dock = Layout::pair(DeskView::Read, DeskView::Outline);
+        app.pair.setup_key = "HDMI-1:1920x1080".into();
+        app.pair.saved = Some(dock.clone());
+        Desk::replay_screen_edits(&mut app);
+        assert_eq!(app.pair.saved.as_ref(), Some(&dock));
+        assert_eq!(app.pair.mode, Mode::Pair);
+        assert!(!app.msg.is_empty());
+    }
+
+    #[test]
+    fn desk_round5_replayed_close_respects_open_modal() {
+        let (_dir, mut app) = paired_app();
+        let laptop = app.pair.saved.clone().unwrap();
+        app.pair.setup_key = "eDP-1:1280x800".into();
+        app.pair.check_screens_before_edit = true;
+        app.desk_view = DeskView::Read;
+        app.pair_command(layout::Command::Close);
+        // A modal opens while screen discovery is pending.
+        app.overlay = Overlay::Find {
+            query: String::new(),
+            with: None,
+            on_with: false,
+            from: (0, 0),
+        };
+        assert!(app.pair_modal());
+        Desk::replay_screen_edits(&mut app);
+        assert_eq!(app.pair.saved.as_ref(), Some(&laptop));
+        assert_eq!(app.pair.mode, Mode::Pair);
+        assert!(app.pair_modal());
+    }
+
+    #[test]
+    fn desk_round5_absent_source_view_keeps_dock_layout() {
+        let (dir, mut app) = paired_app();
+        app.commonplace
+            .set_paths(dir.path().join("library"), dir.path().join("cache"));
+        app.pair.setup_key = "eDP-1:1280x800".into();
+        app.pair.check_screens_before_edit = true;
+        app.desk_view = DeskView::Read;
+        app.pair_command(layout::Command::OpenBelow(DeskView::Outline));
+        // Dock connects with a saved Write/Study layout (Read is absent).
+        let dock = Layout::pair(DeskView::Write, DeskView::Study);
+        app.pair.setup_key = "HDMI-1:1920x1080".into();
+        app.pair.saved = Some(dock.clone());
+        Desk::replay_screen_edits(&mut app);
+        assert_eq!(app.pair.saved.as_ref(), Some(&dock));
+        assert_eq!(app.pair.mode, Mode::Pair);
+        assert!(!app.msg.is_empty());
+    }
+
+    #[test]
+    fn desk_round5_review_close_rechecks_connected_screens() {
+        let base = tempfile::tempdir().unwrap();
+        let sock = base.path().join("sway-outputs.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (kind, _) = read_ipc(&mut stream).unwrap();
+            assert_eq!(kind, GET_TREE);
+            let payload = r#"{"id":1,"type":"output","name":"eDP-1","layout":"splith","rect":{"x":0,"y":0,"width":1280,"height":800},"nodes":[]}"#;
+            write_ipc(&mut stream, GET_TREE, payload).unwrap();
+        });
+
+        let (_dir, mut app) = paired_app();
+        app.pair
+            .use_project(&app.project.root, "eDP-1:1280x800".into());
+        app.pair
+            .command(layout::Command::PairWith(DeskView::Read), DeskView::Write);
+        let laptop = app.pair.saved.clone().unwrap();
+        let mut desk = Desk {
+            socket: Some(sock),
+            pending_setup: Some((app.project.root.clone(), "HDMI-1:1920x1080".into())),
+            confirmed: Some(laptop.clone()),
+            ..Desk::default()
+        };
+        // Review just closed; dock was unplugged while the review was open.
+        assert!(desk.tick_state(&mut app).is_none());
+        assert!(desk.checking_screens());
+        assert_eq!(app.pair.setup_key, "eDP-1:1280x800");
+        server.join().unwrap();
+        for _ in 0..20 {
+            if !desk.checking_screens() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            desk.tick_state(&mut app);
+        }
+        assert!(!desk.checking_screens());
+        assert_eq!(app.pair.setup_key, "eDP-1:1280x800");
+        assert_eq!(app.pair.saved.as_ref(), Some(&laptop));
+    }
+
+    #[test]
+    fn desk_round5_solo_rejects_tiled_primary() {
+        let base = tempfile::tempdir().unwrap();
+        let sock = base.path().join("sway-tiled.sock");
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let listener = UnixListener::bind(&sock).unwrap();
+        let pid = std::process::id();
+        let tree = format!(
+            r#"{{"id":1,"type":"output","name":"eDP-1","layout":"splith","rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[{{"id":10,"pid":{pid},"app_id":"wros.grimoire","focused":true,"fullscreen_mode":0,"rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[]}}]}}"#
+        );
+        let cmds = commands.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while let Ok((kind, payload)) = read_ipc(&mut stream) {
+                match kind {
+                    GET_TREE => write_ipc(&mut stream, GET_TREE, &tree).unwrap(),
+                    RUN_COMMAND => {
+                        cmds.lock().unwrap().push(payload);
+                        write_ipc(&mut stream, RUN_COMMAND, r#"[{"success":true}]"#).unwrap();
+                    }
+                    other => panic!("unexpected sway IPC message type {other}"),
+                }
+            }
+        });
+        let result = sway::arrange(&sock, Arrange::Solo);
+        server.join().unwrap();
+        assert!(
+            result.is_err(),
+            "expected Solo arrange to fail when fullscreen_mode stays 0"
         );
     }
 
@@ -1392,6 +1561,7 @@ mod tests {
         desk.discovery = Some(Discovery {
             project: app.project.root.clone(),
             for_edit: true,
+            for_restore: false,
             result,
         });
         desk.tick_state(&mut app);
@@ -1799,16 +1969,25 @@ mod tests {
     ) -> std::thread::JoinHandle<()> {
         let listener = UnixListener::bind(socket).unwrap();
         let pid = std::process::id();
-        let tree = format!(
-            r#"{{"id":1,"type":"output","name":"eDP-1","layout":"splith","rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[{{"id":10,"pid":{pid},"app_id":"wros.grimoire","focused":true,"fullscreen_mode":0,"rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[]}}]}}"#
-        );
         std::thread::spawn(move || {
+            let mut fullscreen = false;
             for _ in 0..connections {
                 let (mut stream, _) = listener.accept().unwrap();
                 while let Ok((kind, payload)) = read_ipc(&mut stream) {
                     match kind {
-                        GET_TREE => write_ipc(&mut stream, GET_TREE, &tree).unwrap(),
+                        GET_TREE => {
+                            let mode = u8::from(fullscreen);
+                            let tree = format!(
+                                r#"{{"id":1,"type":"output","name":"eDP-1","layout":"splith","rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[{{"id":10,"pid":{pid},"app_id":"wros.grimoire","focused":true,"fullscreen_mode":{mode},"rect":{{"x":0,"y":0,"width":1280,"height":800}},"nodes":[]}}]}}"#
+                            );
+                            write_ipc(&mut stream, GET_TREE, &tree).unwrap();
+                        }
                         RUN_COMMAND => {
+                            if payload.contains("fullscreen enable") {
+                                fullscreen = true;
+                            } else if payload.contains("fullscreen disable") {
+                                fullscreen = false;
+                            }
                             commands.lock().unwrap().push(payload);
                             write_ipc(&mut stream, RUN_COMMAND, r#"[{"success":true}]"#).unwrap();
                         }

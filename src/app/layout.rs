@@ -796,6 +796,13 @@ pub enum Mode {
     Focus,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingScreenEdit {
+    pub command: Command,
+    pub view: DeskView,
+    pub setup: String,
+}
+
 #[derive(Default)]
 pub struct State {
     pub available: bool,
@@ -805,7 +812,7 @@ pub struct State {
     pub outline_ready: bool,
     pub setup_key: String,
     pub check_screens_before_edit: bool,
-    pub edits_waiting_for_screens: Vec<(Command, DeskView)>,
+    pub edits_waiting_for_screens: Vec<PendingScreenEdit>,
     confirmed_rects: Option<(Node, Vec<(DeskView, ViewRect)>)>,
     project: PathBuf,
     persisted: Option<Layout>,
@@ -823,7 +830,7 @@ impl State {
         self.confirmed_rects = None;
     }
 
-    fn active_setup(&self) -> &str {
+    pub(crate) fn active_setup(&self) -> &str {
         if self.setup_key.is_empty() {
             DEFAULT_SETUP
         } else {
@@ -894,7 +901,7 @@ impl State {
         }
         if current != view {
             self.edits_waiting_for_screens
-                .retain(|(command, _)| *command == Command::Close);
+                .retain(|edit| edit.command == Command::Close);
         }
         if let Some(layout) = &mut self.saved
             && layout.contains(view)
@@ -1277,16 +1284,44 @@ fn legacy_pair_path(root: &Path) -> PathBuf {
         .join(format!("{}.json", project_key(root)))
 }
 
-fn read_record(path: &Path) -> io::Result<Option<Record>> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Err(io::Error::other("desk layout record is not a regular file")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+fn open_regular_no_follow(path: &Path) -> io::Result<Option<std::fs::File>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(not(unix))]
+    {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(io::Error::other("desk layout record is not a regular file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(io::Error::other("desk layout record is not a regular file"));
+        }
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("desk layout record is not a regular file"));
+    }
+    Ok(Some(file))
+}
+
+fn read_record(path: &Path) -> io::Result<Option<Record>> {
+    let Some(file) = open_regular_no_follow(path)? else {
+        return Ok(None);
+    };
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take((MAX_RECORD_BYTES + 1) as u64)
+    file.take((MAX_RECORD_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(io::Error::other("desk layout record exceeds 16 KiB"));
@@ -1315,15 +1350,9 @@ fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
 }
 
 fn load_legacy_pair(path: &Path) -> Option<Layout> {
-    if !std::fs::symlink_metadata(path).ok()?.is_file() {
-        return None;
-    }
+    let file = open_regular_no_follow(path).ok()??;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(1025)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(1025).read_to_end(&mut bytes).ok()?;
     if bytes.len() > 1024 {
         return None;
     }
@@ -1976,5 +2005,38 @@ mod tests {
         let multi_choices = state.choices(DeskView::Write);
         assert!(multi_choices.contains(&Command::Close));
         assert!(multi_choices.contains(&Command::Equalise));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desk_round5_record_readers_use_nofollow_and_reject_non_regular() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        std::fs::write(&target, r#"{"version":1,"setups":{}}"#).unwrap();
+
+        let link = dir.path().join("link.json");
+        symlink(&target, &link).unwrap();
+        assert!(open_regular_no_follow(&link).is_err());
+        assert!(read_record(&link).is_err());
+        assert!(load_legacy_pair(&link).is_none());
+
+        let subdir = dir.path().join("subdir.json");
+        std::fs::create_dir(&subdir).unwrap();
+        assert!(open_regular_no_follow(&subdir).is_err());
+        assert!(read_record(&subdir).is_err());
+        assert!(load_legacy_pair(&subdir).is_none());
+
+        let fifo = dir.path().join("fifo.json");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        assert!(open_regular_no_follow(&fifo).is_err());
+        assert!(read_record(&fifo).is_err());
+        assert!(load_legacy_pair(&fifo).is_none());
+
+        assert!(read_record(&target).unwrap().is_some());
     }
 }
