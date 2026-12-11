@@ -416,9 +416,10 @@ pkgs.testers.runNixOSTest {
         signed_out(old_sway, old_app)
         sign_in()
         wait_three_nested(VIEW_1)
-        # Close back to one view
+        # Close back to one view. Closing read hands focus to Outline, the neighbour that
+        # takes its space; closing Outline then leaves Write alone.
         find_action("Close this view")
-        wait_pair("splith", 0.50, 0)
+        wait_pair("splith", 0.50, 1)
         find_action("Close this view")
         wait_solo()
         # Re-open Write beside Outline for the sleep subtest
