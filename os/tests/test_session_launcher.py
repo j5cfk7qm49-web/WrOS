@@ -261,8 +261,41 @@ class Launcher(unittest.TestCase):
         m.run = run
         self.assertEqual(m.start(), 0)
         self.assertEqual(seen[0][0][-1], 'prepare-compositor')
-        self.assertEqual(seen[-1][0][-1], 'finish-compositor')
+        # Sign-in follows a sway session, so the console's colour table must not be applied.
+        self.assertNotIn('finish-compositor', [argv[-1] for argv, _ in seen])
         self.assertEqual(m.failures(), 0)
+
+    def test_console_and_drm_native_sessions_apply_the_console_warmth_before_starting(self):
+        import subprocess
+        for backend, session_kind in (('console', 'console'), ('drm-native', 'drm')):
+            with self.subTest(backend=backend):
+                m = self.machine(choice=None)
+                m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': backend})
+                m.exists = lambda path: path == session.DISPLAY or Path(path).exists()
+                handoffs = []
+                def run(argv, **kwargs):
+                    handoffs.append(argv[-1])
+                    self.assertEqual(m.execs, [])  # before the app starts
+                    return subprocess.CompletedProcess(argv, 0)
+                m.run = run
+                m.start()
+                self.assertEqual(handoffs, ['finish-compositor'])
+                self.assertEqual(m.execs[-1][2]['WROS_SESSION'], session_kind)
+
+    def test_failed_wayland_session_applies_the_console_warmth_once_for_the_console(self):
+        import subprocess
+        m = self.machine(choice=None, draws=False)
+        m.write(m.home / '.config/wros/session.json', {'version': 1, 'session': 'graphical', 'backend': 'wayland'})
+        m.exists = lambda path: path in (session.SWAY, session.SWAY_WRITING_CONFIG, session.DISPLAY) or Path(path).exists()
+        handoffs = []
+        def run(argv, **kwargs):
+            if argv[0] == session.PKEXEC:
+                handoffs.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0)
+        m.run = run
+        self.assertEqual(m.start(), 'exec')
+        self.assertEqual(handoffs, ['prepare-compositor', 'finish-compositor'])
+        self.assertEqual(m.execs[-1][2]['WROS_SESSION'], 'console')
 
     def test_wayland_failure_without_ready_file_falls_back_to_console_and_counts_failure(self):
         m = self.machine(choice=None, draws=False)

@@ -9986,6 +9986,7 @@ dependencies = [
  "ratatui",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "wros-graphics",
  "xkbcommon",
  "zeroize",

@@ -118,7 +118,18 @@ fn main() -> Result<()> {
     }
     #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
     if first.as_deref() == Some("--wros-reset-gamma") && args.next().is_none() {
-        return compositor_warmth::reset_gamma();
+        // Said in the journal either way, so a sign-in screen that still shows a colour table
+        // left in the hardware can be told apart from one where this never ran.
+        return match compositor_warmth::reset_gamma() {
+            Ok(outputs) => {
+                eprintln!("wros-reset-gamma: standard colours sent to {outputs} output(s)");
+                Ok(())
+            }
+            Err(error) => {
+                eprintln!("wros-reset-gamma: not done: {error:#}");
+                Err(error)
+            }
+        };
     }
 
     if let Some(want @ ("compile" | "index")) = first.as_deref() {
