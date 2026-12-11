@@ -13,6 +13,8 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Install WrOS to disk…**: only on a live USB stick.
 - **Lock** saves and locks right away. Unlock to get back to where you were writing. If saving fails, the status line tells you what happened and WrOS stays unlocked.
 - **Sleep**, **Restart…** and **Shut down…** ask first, as in Settings › System › Battery and power.
+  Once you say yes to Sleep, WrOS locks, sleeps and wakes back on your writing. If something has to
+  finish first, or sleep isn't possible, you stay in Settings and it says why.
 - **Quit** (`Ctrl-Q`): where WrOS offers it; everything is saved first.
 
 ## File

@@ -86,7 +86,8 @@
   locked, you can still unlock from the laptop screen.
 - WrOS keeps your writing session open if you ask to lock just as an idle lock
   finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
-  before requesting sleep.
+  before requesting sleep. After Sleep you wake straight back on your writing,
+  and both views of a pair answer their keys again.
 - Unlocking returns the keyboard to the writing desk, even after a display
   change. Grimoire drops stray keys typed while the lock screen opens and
   keeps typing across paired views once the desk is back.
