@@ -205,7 +205,9 @@ typed while the lock screen is opening. After you unlock, keep typing where
 you left off. Once the desk is back, switching to the other side of a pair
 keeps the keys you typed there.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
-Battery and power. On a live USB, Power also offers Install WrOS to disk….
+Battery and power. After a yes to Sleep, you wake and unlock straight back
+into your writing. If sleep has to wait or can't happen, you stay in Settings,
+which says why. On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.
 

@@ -13,6 +13,8 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Install WrOS to disk…**: only on a live USB stick.
 - **Lock** saves and locks right away. Unlock to get back to where you were writing. If saving fails, the status line tells you what happened and WrOS stays unlocked.
 - **Sleep**, **Restart…** and **Shut down…** ask first, as in Settings › System › Battery and power.
+  Once you say yes to Sleep, WrOS locks, sleeps and wakes back on your writing. If something has to
+  finish first, or sleep isn't possible, you stay in Settings and it says why.
 - **Quit** (`Ctrl-Q`): where WrOS offers it; everything is saved first.
 
 ## File
@@ -38,6 +40,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 ## View
 
 - **Pair with Write**, **Pair with read**, **Pair with Outline** and **Pair with Study** choose the companion. **Focus other view**, **Swap sides** and **Close side-by-side** manage the pair.
+  In Foot, the menu leaves out the pair commands. Switch views with the tiles or Ctrl-K.
 - **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** arrange it.
 - **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** apply in the matching orientation. **Toggle focus mode** gives the active view the screen or restores the pair. See *Side-by-side views*.
 - The W r O S tiles switch views: **Write** (`Super+1`) returns to the manuscript, **read** (`Super+2`) shows works and editions, **Outline** (`Super+3`) opens your personal outline, and **Study** (`Super+4`) opens cards. You can also use **Find anything**.

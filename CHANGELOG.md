@@ -47,6 +47,8 @@
   and Ctrl-D expands the active view and brings the pair back.
 - Keep the keyboard in the current view when opening a pair, and restore the
   project's last focused view when returning to its pair.
+- Keep the keyboard with an open box when you click the other view. Foot
+  shows one view and leaves out the pair commands.
 - Keep the current pair if another view can't open. Closing a catalogue
   search gives the other view its controls back. Typewriter scrolling works
   when Write fills the screen from a pair.
@@ -84,7 +86,8 @@
   locked, you can still unlock from the laptop screen.
 - WrOS keeps your writing session open if you ask to lock just as an idle lock
   finishes. When you choose Sleep, WrOS can recover from a slow-starting lock
-  before requesting sleep.
+  before requesting sleep. After Sleep you wake straight back on your writing,
+  and both views of a pair answer their keys again.
 - Unlocking returns the keyboard to the writing desk, even after a display
   change. Grimoire drops stray keys typed while the lock screen opens and
   keeps typing across paired views once the desk is back.
