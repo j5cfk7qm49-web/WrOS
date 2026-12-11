@@ -14575,6 +14575,10 @@ fn desk_round5_singleton_read_updates_saved_epub_hash() {
         Some(hash_b.as_str())
     );
     assert!(desk.app.pair.pending);
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert_eq!(reopened.saved.as_ref(), desk.app.pair.saved.as_ref());
 
     // A temporary Solo switch over a hidden multi-view layout must not overwrite its saved book.
     let mut hidden = pair::Layout::pair(DeskView::Write, DeskView::Read);
@@ -14594,9 +14598,10 @@ fn desk_round5_singleton_read_updates_saved_epub_hash() {
 fn desk_round5_setup_restore_waits_for_epub_correct_dialog() {
     let data = tempfile::tempdir().unwrap();
     let mut desk = Desk::open(book("epub-correct-screen-change", true), 100, 30);
+    let library = data.path().join("library");
     desk.app
         .commonplace
-        .set_paths(data.path().join("library"), data.path().join("cache"));
+        .set_paths(library.clone(), data.path().join("cache"));
     desk.app
         .commonplace
         .set_epub_data_dir(data.path().join("profile"));
@@ -14621,7 +14626,6 @@ fn desk_round5_setup_restore_waits_for_epub_correct_dialog() {
     desk.key(KeyCode::Enter);
     desk.draw();
     assert!(desk.shows("Save edition details and rename EPUBs?"));
-    assert!(desk.app.paired_epub_import_open());
 
     let mut surfaces = crate::display::desk::Desk::default();
     assert!(
@@ -14632,6 +14636,61 @@ fn desk_round5_setup_restore_waits_for_epub_correct_dialog() {
     assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
     desk.draw();
     assert!(desk.shows("Save edition details and rename EPUBs?"));
+    assert!(desk.shows("Harbor_Revised.epub"));
+    assert!(library.join("Books/Rao_Mira/Harbor.epub").is_file());
+    desk.key(KeyCode::Enter);
+    assert!(library.join("Books/Rao_Mira/Harbor_Revised.epub").is_file());
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_replayed_close_preserves_epub_search() {
+    use crate::app::{outline::DeskView, pair};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-search-screen-edit", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        None,
+        "Harbor waves.",
+    );
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(pair::Command::OpenBeside(DeskView::Write), DeskView::Read);
+    let layout = desk.app.pair.saved.clone().unwrap();
+    desk.app.pair.check_screens_before_edit = true;
+    desk.app.pair_command(pair::Command::Close);
+    let edit = desk.app.pair.edits_waiting_for_screens.pop().unwrap();
+    desk.ctrl('f');
+    assert!(desk.shows("Find in book"));
+
+    desk.app
+        .apply_screen_edit(edit.command, edit.view, &edit.setup);
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&layout));
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    desk.typed("tidegate");
+    assert!(desk.shows("tidegate"));
+    assert!(desk.app.pair_modal());
 }
 
 #[cfg(target_os = "linux")]

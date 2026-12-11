@@ -62,11 +62,15 @@
 - Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. A view
   switch cancels a split that is still checking the screens. Close requests
   for several opening views are handled together once the tiles appear.
-- Remember the open EPUB per screen setup. Closing read removes the book
-  from the saved layout and keeps your reading place.
-- Open and close views using the connected screen setup. Existing tiles keep
-  their views while new ones open. An EPUB import review stays open through a
-  screen change.
+- Remember the open EPUB per screen setup, including when read is the only
+  saved view. Closing read removes the book from the saved layout and keeps
+  your reading place.
+- Keep a newly connected screen's layout if a queued close came from another
+  setup or a queued split's source view is missing. Try the edit again from
+  the connected desk. Existing tiles keep their views while new ones open.
+- Keep EPUB import reviews and corrections open through screen changes.
+  Check the connected screens again after the review or correction ends.
+- Find *The graphical desk* in help by searching for *side-by-side views*.
 - Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
   tile with a box open keeps the insertion point.
 - Keep the keyboard with an open box when you click another view. Foot and

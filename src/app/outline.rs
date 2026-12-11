@@ -960,14 +960,7 @@ impl App {
             _ => false,
         };
         if self.pair.check_screens_before_edit && changes_views {
-            let setup = self.pair.active_setup().to_owned();
-            self.pair
-                .edits_waiting_for_screens
-                .push(super::pair::PendingScreenEdit {
-                    command,
-                    view: self.desk_view,
-                    setup,
-                });
+            self.pair.queue_screen_edit(command, self.desk_view);
             return;
         }
         self.apply_pair_command(command);
@@ -983,8 +976,9 @@ impl App {
         if self.pair_modal() {
             return;
         }
+        let setup_changed = self.pair.active_setup() != origin_setup;
         if command == super::pair::Command::Close {
-            if self.pair.active_setup() != origin_setup {
+            if setup_changed {
                 self.msg = "Screens changed. Try closing the view again.".into();
                 return;
             }
@@ -1001,11 +995,12 @@ impl App {
             };
             layout.focus = view;
         } else {
-            if self
-                .pair
-                .saved
-                .as_ref()
-                .is_some_and(|layout| !layout.contains(view))
+            if setup_changed
+                && self
+                    .pair
+                    .saved
+                    .as_ref()
+                    .is_some_and(|layout| !layout.contains(view))
             {
                 self.msg = "Screens changed. Focus a view here and open it again.".into();
                 return;

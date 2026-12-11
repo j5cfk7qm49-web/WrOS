@@ -838,6 +838,14 @@ impl State {
         }
     }
 
+    pub(crate) fn queue_screen_edit(&mut self, command: Command, view: DeskView) {
+        self.edits_waiting_for_screens.push(PendingScreenEdit {
+            command,
+            view,
+            setup: self.active_setup().to_owned(),
+        });
+    }
+
     pub fn project_is(&self, root: &Path) -> bool {
         self.project == root
     }
@@ -2011,18 +2019,32 @@ mod tests {
     #[test]
     fn desk_round5_record_readers_use_nofollow_and_reject_non_regular() {
         use std::ffi::CString;
+        use std::os::fd::AsRawFd;
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::symlink;
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target.json");
         std::fs::write(&target, r#"{"version":1,"setups":{}}"#).unwrap();
+        let legacy = dir.path().join("legacy.json");
+        std::fs::write(
+            &legacy,
+            r#"{"version":1,"pair":{"views":["write","read"],"orientation":"horizontal","ratio":500,"focus":"write"}}"#,
+        )
+        .unwrap();
+        assert!(load_legacy_pair(&legacy).is_some());
 
         let link = dir.path().join("link.json");
         symlink(&target, &link).unwrap();
-        assert!(open_regular_no_follow(&link).is_err());
-        assert!(read_record(&link).is_err());
-        assert!(load_legacy_pair(&link).is_none());
+        let legacy_link = dir.path().join("legacy-link.json");
+        symlink(&legacy, &legacy_link).unwrap();
+        assert_eq!(
+            (
+                read_record(&link).is_err(),
+                load_legacy_pair(&legacy_link).is_none(),
+            ),
+            (true, true)
+        );
 
         let subdir = dir.path().join("subdir.json");
         std::fs::create_dir(&subdir).unwrap();
@@ -2033,6 +2055,9 @@ mod tests {
         let fifo = dir.path().join("fifo.json");
         let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let file = open_regular_no_follow(&target).unwrap().unwrap();
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0 && flags & libc::O_NONBLOCK != 0);
         assert!(open_regular_no_follow(&fifo).is_err());
         assert!(read_record(&fifo).is_err());
         assert!(load_legacy_pair(&fifo).is_none());

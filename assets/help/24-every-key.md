@@ -282,7 +282,8 @@ The laptop's own play/pause, next and previous keys work anywhere, the Music vie
 | `←` | back to the topics; `h` too |
 | `F1` | close the help |
 
-Type to search every topic. `Esc` clears the search, then closes the help. In a narrow window the article has the whole box, and `Esc` steps back from it to the topics first.
+Type to search every topic. For example, *side-by-side views* finds *The graphical desk*.
+`Esc` clears the search, then closes the help. In a narrow window the article has the whole box, and `Esc` steps back from it to the topics first.
 
 ## Writing journal (WrOS)
 

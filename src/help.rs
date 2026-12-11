@@ -96,13 +96,13 @@ pub fn index(id: &str) -> usize {
     TOPICS.iter().position(|t| t.id == id).unwrap_or(0)
 }
 
-/// The topics a search finds, in order: those whose name matches first, then
-/// those that only mention it. Every word of the query must be there, in any
-/// order, ignoring case. An empty query finds everything.
 fn normalize_search(text: &str) -> String {
     text.to_lowercase().replace('-', " ")
 }
 
+/// The topics a search finds, in order: those whose name matches first, then
+/// those that only mention it. Every word of the query must be there, in any
+/// order, ignoring case and treating hyphens as spaces. An empty query finds everything.
 pub fn search(query: &str) -> Vec<usize> {
     let normalized = normalize_search(query);
     let words: Vec<&str> = normalized.split_whitespace().collect();

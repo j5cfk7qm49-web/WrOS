@@ -203,7 +203,7 @@ pkgs.testers.runNixOSTest {
 
     def pick_up_recovery(marker):
         desk.succeed(marker_in(marker, RECOVERY))
-        wait_ocr(r"were never saved|words kept")
+        wait_ocr(r"[wu]ere never saved|[wu]ords kept")
         desk.send_key("ret")  # Keep the recovered words (default).
         saved(marker)
 
@@ -291,7 +291,7 @@ pkgs.testers.runNixOSTest {
         sign_in()
         wait_pair("splitv", 0.60, 1)
         saved("Signout draft")
-        wait_ocr(r"New (?:page|note)|Save search")
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
 
     with subtest("Restart WrOS and restore the same project, pair and focused view"):
         desk.send_key("ctrl-alt-tab")
@@ -312,7 +312,7 @@ pkgs.testers.runNixOSTest {
         wait_pair("splitv", 0.60, 1)
         saved("Signout draft")
         saved("Restart draft")
-        wait_ocr(r"New (?:page|note)|Save search")
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
 
     with subtest("SIGKILL of Grimoire keeps the autosaved draft and leaves no orphan window"):
         # Autosave runs two seconds after typing stops. A kill inside that window loses

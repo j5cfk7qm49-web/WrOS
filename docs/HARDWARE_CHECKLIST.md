@@ -58,6 +58,12 @@ cursor position and that F1 opens help once the view has room.
 With three views in a row, move a divider and check that the other one
 stays in place.
 
+Save different arrangements on the laptop and on a dock. Start an EPUB import
+review or **Correct EPUB**, connect the dock, and disconnect it again before
+confirming. Check that the confirmation stays open and the laptop arrangement
+is still active afterwards. Repeat while leaving the dock connected and check
+that its saved arrangement opens after confirmation.
+
 ## 2. Lid, lock and sleep
 
 1. On battery, type a sentence in the disposable project and close the lid

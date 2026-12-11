@@ -23,7 +23,8 @@ shows captions and descriptions. WrOS remembers your place on this laptop.
 On the graphical desk, the View menu opens up to four views from Write,
 read, Outline and Study. Each project remembers its layout for the connected
 screens, including which view is left when you close the others. Use Ctrl-D
-to expand one view and bring back the layout.
+to expand one view and bring back the layout. If the screens change while
+you are closing a view, repeat the close on the connected desk.
 
 ## Startup and recovery
 
