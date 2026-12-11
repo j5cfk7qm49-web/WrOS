@@ -398,13 +398,52 @@ pub(crate) fn move_divider_shares(
     requested[right] = requested[left] + requested[right] - next_left;
     requested[left] = next_left;
     if effective_spans(total, axis, &requested, children).as_ref() != Some(&spans) {
-        let mut edge = 0;
-        let mut prefix = 0;
-        for (share, &span) in requested.iter_mut().zip(&spans) {
-            edge += u64::from(span);
-            let next = ((edge * 1000 + u64::from(total) / 2) / u64::from(total)) as u16;
+        let minimums: Vec<_> = children
+            .iter()
+            .map(|child| minimum_span(child, axis))
+            .collect();
+        let mut remaining: u32 = minimums.iter().sum();
+        if remaining > total {
+            return false;
+        }
+        let mut orig_prefix = 0u16;
+        let mut edge = 0u32;
+        let mut prefix = 0u16;
+        let last = spans.len() - 1;
+        for (i, ((share, &span), (&orig_share, minimum))) in requested
+            .iter_mut()
+            .zip(&spans)
+            .zip(shares.iter().zip(minimums))
+            .enumerate()
+        {
+            remaining -= minimum;
+            orig_prefix += orig_share;
+            let next_edge = edge + span;
+            let next = if i == last {
+                1000
+            } else {
+                let min_next = prefix.saturating_add(1);
+                let max_next = 1000u16.saturating_sub((last - i) as u16);
+                let low = u64::from(edge + minimum);
+                let high = u64::from(total - remaining);
+                let keep_untouched = i != left
+                    && orig_prefix >= min_next
+                    && orig_prefix <= max_next
+                    && low <= high
+                    && ((u64::from(total) * u64::from(orig_prefix) + 500) / 1000).clamp(low, high)
+                        == u64::from(next_edge);
+                if keep_untouched {
+                    orig_prefix
+                } else {
+                    ((u64::from(next_edge) * 1000 + u64::from(total) / 2) / u64::from(total)) as u16
+                }
+            };
+            if next <= prefix {
+                return false;
+            }
             *share = next - prefix;
             prefix = next;
+            edge = next_edge;
         }
         let Some(projected) = effective_spans(total, axis, &requested, children) else {
             return false;
@@ -2144,6 +2183,126 @@ pub(super) mod tests {
                 assert!(!commands.iter().any(|cmd| cmd.contains("resize")));
             }
         }
+    }
+
+    #[test]
+    fn desk_round9_clamped_resize_keeps_untouched_divider_shares() {
+        use crate::app::layout::ViewRect;
+
+        let make_rects = |views: &[DeskView], widths: &[u32]| {
+            let mut x = 0i64;
+            views
+                .iter()
+                .zip(widths)
+                .map(|(&view, &width)| {
+                    let rect = ViewRect {
+                        x,
+                        y: 0,
+                        width: i64::from(width),
+                        height: 800,
+                    };
+                    x += i64::from(width);
+                    (view, rect)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // 1. Clamped resize on a 312 px desk preserves the untouched first share.
+        let three = [DeskView::Write, DeskView::Outline, DeskView::Read];
+        let three_nodes: Vec<_> = three.into_iter().map(LayoutNode::leaf).collect();
+        let mut shares = [50u16, 400, 550];
+        let before = effective_spans(312, Orientation::Horizontal, &shares, &three_nodes).unwrap();
+        assert_eq!(before, [100, 100, 112]);
+        let rects = make_rects(&three, &before);
+        assert!(move_divider_shares(
+            Orientation::Horizontal,
+            &three_nodes,
+            &mut shares,
+            1,
+            450,
+            &rects,
+            true,
+        ));
+        assert_eq!(shares[0], 50);
+        assert_eq!(
+            effective_spans(312, Orientation::Horizontal, &shares, &three_nodes),
+            Some(vec![100, 112, 100])
+        );
+        assert_eq!(
+            effective_spans(1600, Orientation::Horizontal, &shares, &three_nodes).unwrap()[0],
+            100
+        );
+
+        // 2. Moving away from a clamped edge on a 640 px desk preserves the untouched first share.
+        let mut shares = [50u16, 800, 150];
+        let before = effective_spans(640, Orientation::Horizontal, &shares, &three_nodes).unwrap();
+        assert_eq!(before, [100, 440, 100]);
+        let rects = make_rects(&three, &before);
+        assert!(move_divider_shares(
+            Orientation::Horizontal,
+            &three_nodes,
+            &mut shares,
+            1,
+            750,
+            &rects,
+            true,
+        ));
+        assert_eq!(shares, [50, 744, 206]);
+        assert_eq!(
+            effective_spans(640, Orientation::Horizontal, &shares, &three_nodes),
+            Some(vec![100, 408, 132])
+        );
+        assert_eq!(
+            effective_spans(1600, Orientation::Horizontal, &shares, &three_nodes).unwrap()[0],
+            100
+        );
+
+        // 3. Untouched trailing shares are preserved in a 4-tile layout.
+        let four = [
+            DeskView::Write,
+            DeskView::Outline,
+            DeskView::Read,
+            DeskView::Study,
+        ];
+        let four_nodes: Vec<_> = four.into_iter().map(LayoutNode::leaf).collect();
+        let mut shares = [150u16, 750, 50, 50];
+        let before = effective_spans(640, Orientation::Horizontal, &shares, &four_nodes).unwrap();
+        assert_eq!(before, [100, 340, 100, 100]);
+        let rects = make_rects(&four, &before);
+        assert!(move_divider_shares(
+            Orientation::Horizontal,
+            &four_nodes,
+            &mut shares,
+            0,
+            200,
+            &rects,
+            true,
+        ));
+        assert_eq!(shares[2], 50);
+        assert_eq!(shares[3], 50);
+        assert_eq!(
+            effective_spans(640, Orientation::Horizontal, &shares, &four_nodes),
+            Some(vec![132, 308, 100, 100])
+        );
+
+        // 4. An untouched divider that un-clamps still gets updated so its edge stays fixed.
+        let mut shares = [400u16, 50, 550];
+        let before = effective_spans(640, Orientation::Horizontal, &shares, &three_nodes).unwrap();
+        assert_eq!(before, [256, 100, 284]);
+        let rects = make_rects(&three, &before);
+        assert!(move_divider_shares(
+            Orientation::Horizontal,
+            &three_nodes,
+            &mut shares,
+            0,
+            350,
+            &rects,
+            true,
+        ));
+        assert_eq!(
+            effective_spans(640, Orientation::Horizontal, &shares, &three_nodes),
+            Some(vec![224, 132, 284])
+        );
     }
 
     #[test]

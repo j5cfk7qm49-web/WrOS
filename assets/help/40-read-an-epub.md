@@ -8,7 +8,7 @@ edition to choose its EPUB. If it has none, Enter opens the import picker.
 On the graphical desk, each screen setup remembers its own open EPUB,
 even when read is the only view left in the arrangement. Opening another
 book keeps that view in place.
-If saving the arrangement fails, WrOS retries after checking the screens.
+If saving the open EPUB fails, WrOS retries after checking the screens.
 You can keep reading while it retries.
 If read is part of the saved arrangement on screen, close the book with Esc
 or close the read view to take the book out of that arrangement. Your place
