@@ -355,7 +355,9 @@ impl App {
             && let Some(sel) = selection
             && let Some(mut state) = SelectionState::enter(page, 0)
         {
-            state.source_span = Some(sel.range());
+            let range = sel.range();
+            state.source_spans = vec![range];
+            state.source_span = Some(range);
             state.rehydrate(page);
             if sel.focus < sel.anchor
                 && let Some(anchor) = state.anchor
@@ -617,6 +619,7 @@ impl App {
                             rotation: snap.rotation,
                             rects: snap.rects,
                             char_span: snap.char_span,
+                            char_spans: snap.char_spans,
                             exact_quote: snap.exact_quote,
                             prefix: snap.prefix,
                             suffix: snap.suffix,
@@ -918,16 +921,14 @@ impl Reader {
             .selection
             .as_ref()
             .filter(|sel| sel.page == page.index)?;
-        let (start, end) = sel.source_span?;
+        let (anchor, focus) = sel.range()?;
+        let spans = page.fitted.source_spans(anchor, focus);
         let mapped = page.mapped()?;
-        let (anchor, focus) = mapped.span_to_range(grimoire_brain::pdf_reference::CharSpan {
-            start,
-            end: end.checked_add(1)?,
-        })?;
-        mapped.selection_snapshot(capture::TextSelection { anchor, focus })
+        mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
     }
     fn go(&mut self, index: u32) {
-        if self.target != index {
+        let same_page = self.target == index;
+        if !same_page {
             self.page_view.on_page_change();
             self.restored_notice = None;
             self.selection = None;
@@ -940,7 +941,8 @@ impl Reader {
             if self.scan.is_none() {
                 self.busy = false;
             }
-            if let Some(sel) = &mut self.selection
+            if !same_page
+                && let Some(sel) = &mut self.selection
                 && sel.page == index
             {
                 sel.rehydrate(page);
@@ -1077,16 +1079,18 @@ impl Reader {
                             TEXT_LAYER_VERSION,
                             &chars,
                         ) {
-                            AnchorResolution::Restored {
-                                char_span: Some(span),
-                                ..
-                            }
-                            | AnchorResolution::Relocated {
-                                char_span: span, ..
-                            } => {
+                            AnchorResolution::Restored { char_spans, .. }
+                            | AnchorResolution::Relocated { char_spans, .. }
+                                if !char_spans.is_empty() =>
+                            {
                                 if let Some(mut sel) = SelectionState::enter(&page, 0) {
+                                    sel.source_spans = char_spans
+                                        .iter()
+                                        .filter(|s| s.valid())
+                                        .map(|s| (s.start, s.end.saturating_sub(1)))
+                                        .collect();
                                     sel.source_span =
-                                        Some((span.start, span.end.saturating_sub(1)));
+                                        (sel.source_spans.len() == 1).then(|| sel.source_spans[0]);
                                     sel.rehydrate(&page);
                                     self.selection = Some(sel);
                                 } else {
@@ -1095,9 +1099,8 @@ impl Reader {
                                     notice = Some(msg.into());
                                 }
                             }
-                            AnchorResolution::Restored {
-                                char_span: None, ..
-                            } => {}
+                            AnchorResolution::Restored { .. }
+                            | AnchorResolution::Relocated { .. } => {}
                             AnchorResolution::Unresolved { reason, .. } => {
                                 self.restored_notice = Some(reason.into());
                                 notice = Some(reason.into());
@@ -1709,54 +1712,28 @@ impl Reader {
                 Vec::new()
             } else {
                 page.mapped()
-                    .map(|m| {
-                        capture::mark_ranges_for_page(&m, &self.marks)
-                            .into_iter()
-                            .filter_map(|(i, j)| {
-                                page.fitted.fitted_span_for_source(
-                                    m.chars.get(i)?.offset,
-                                    m.chars.get(j.checked_sub(1)?)?.offset,
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                    .map(|m| capture::mark_ranges_for_page(&m, &page.fitted, &self.marks))
                     .unwrap_or_default()
             };
-            let mut overlays = Vec::new();
-            if show_original {
-                for (lo, hi, kind) in marks
-                    .iter()
-                    .map(|&(i, j)| (i, j, page::OverlayKind::SavedMark))
-                    .chain(
-                        self.search
-                            .active_highlight
-                            .filter(|h| h.0 == page.index)
-                            .map(|(_, i, j)| (i, j, page::OverlayKind::SearchHit)),
-                    )
-                {
-                    if let Some((start, end)) = page.fitted.source_span(lo, hi) {
-                        overlays.extend(
-                            page.layer
-                                .glyphs
-                                .iter()
-                                .filter(|g| g.offset >= start && g.offset <= end)
-                                .filter_map(|g| g.bounds.map(|rect| PageOverlay { rect, kind }))
-                                .take(4096usize.saturating_sub(overlays.len())),
-                        );
-                    }
-                }
-            }
+            let overlays = if show_original {
+                original_page_overlays(
+                    page,
+                    &marks,
+                    self.search.active_highlight,
+                    self.selection.as_ref(),
+                )
+            } else {
+                Vec::new()
+            };
             if show_original && let (Some(facts), Some(layer)) = (&page.facts, pictures) {
                 tile_to_send = self.page_view.frame(
                     page.index,
                     facts,
                     &page.layer.glyphs,
+                    None,
                     self.selection
                         .as_ref()
-                        .and_then(|s| s.source_span)
-                        .map(|(anchor, focus)| Selection { anchor, focus }),
-                    self.selection
-                        .as_ref()
+                        .filter(|s| s.page == page.index && s.range().is_none())
                         .and_then(|s| page.fitted.units.get(s.caret)?.source_offset),
                     &overlays,
                     body,
@@ -1968,6 +1945,38 @@ fn draw_choices(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+fn original_page_overlays(
+    page: &CachedPage,
+    marks: &[(usize, usize)],
+    active_highlight: Option<(u32, usize, usize)>,
+    selection: Option<&SelectionState>,
+) -> Vec<PageOverlay> {
+    let mut overlays = Vec::new();
+    for (lo, hi, kind) in marks
+        .iter()
+        .map(|&(i, j)| (i, j, page::OverlayKind::SavedMark))
+        .chain(
+            active_highlight
+                .filter(|h| h.0 == page.index)
+                .map(|(_, i, j)| (i, j, page::OverlayKind::SearchHit)),
+        )
+        .chain(
+            selection
+                .filter(|s| s.page == page.index)
+                .and_then(SelectionState::range)
+                .map(|(i, j)| (i, j, page::OverlayKind::Selection)),
+        )
+    {
+        overlays.extend(
+            page.fitted
+                .unit_bounds(&page.layer, lo, hi)
+                .map(|rect| PageOverlay { rect, kind })
+                .take(4096usize.saturating_sub(overlays.len())),
+        );
+    }
+    overlays
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -2138,5 +2147,107 @@ mod tests {
         let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
         assert!(reader.worker.is_none());
         assert!(reader.error.is_some());
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use crate::pdf_reader::{Glyph, PageFacts, Rect as PdfRect};
+
+    fn two_column_page() -> CachedPage {
+        let crop = PdfRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32, newline: bool| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(PdfRect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            if newline {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        };
+        push_line("Left one.", 50.0, 700.0, true);
+        push_line("Right one.", 350.0, 700.0, true);
+        push_line("Left two.", 50.0, 680.0, true);
+        push_line("Right two.", 350.0, 680.0, false);
+
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(80);
+        page
+    }
+
+    #[test]
+    fn two_column_original_overlays_exclude_right_column_for_selection_search_and_marks() {
+        let page = two_column_page();
+        let l1_l2_len = "Left one.\nLeft two.".chars().count();
+
+        // 1. Active selection L1..L2.
+        let mut sel = SelectionState::enter(&page, 0).expect("usable page");
+        sel.anchor = Some(0);
+        sel.caret = l1_l2_len;
+        sel.refresh_cached(&page);
+
+        // 2. Search hit spanning L1 to L2.
+        let hits = page.fitted.search("one. Left", 10);
+        assert_eq!(hits.len(), 1);
+        let active_hit = Some((0u32, hits[0].fitted_start, hits[0].fitted_end));
+
+        // 3. Saved mark on L1..L2.
+        let marks = vec![(0usize, l1_l2_len)];
+
+        let overlays = original_page_overlays(&page, &marks, active_hit, Some(&sel));
+        assert!(!overlays.is_empty());
+        assert!(
+            overlays
+                .iter()
+                .any(|o| o.kind == page::OverlayKind::SavedMark)
+        );
+        assert!(
+            overlays
+                .iter()
+                .any(|o| o.kind == page::OverlayKind::SearchHit)
+        );
+        assert!(
+            overlays
+                .iter()
+                .any(|o| o.kind == page::OverlayKind::Selection)
+        );
+        assert!(
+            overlays.iter().all(|o| o.rect.right < 200.0),
+            "right-column glyphs must never be highlighted in Original view: {overlays:?}"
+        );
     }
 }

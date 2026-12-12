@@ -15,6 +15,7 @@ pub const TEXT_LAYER_VERSION: u32 = 1;
 
 pub const MAX_RECORD_BYTES: usize = 8192;
 pub const MAX_HIGHLIGHT_RECTS: usize = 64;
+pub const MAX_CHAR_SPANS: usize = MAX_HIGHLIGHT_RECTS;
 pub const MAX_TITLE_BYTES: usize = 256;
 pub const MAX_CREDITS_BYTES: usize = 256;
 pub const MAX_LABEL_BYTES: usize = 128;
@@ -101,11 +102,26 @@ pub struct PdfHighlightAnchor {
     pub rects: Vec<PdfRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub char_span: Option<CharSpan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub char_spans: Vec<CharSpan>,
     pub exact_quote: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefix: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub suffix: String,
+}
+
+impl PdfHighlightAnchor {
+    /// Exact half-open source character spans represented by this anchor.
+    pub fn effective_char_spans(&self) -> Vec<CharSpan> {
+        if !self.char_spans.is_empty() {
+            self.char_spans.clone()
+        } else if let Some(span) = self.char_span {
+            vec![span]
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +203,11 @@ impl PdfSourceReference {
                 && !span.valid()
             {
                 return Err("Invalid PDF character span");
+            }
+            if anchor.char_spans.len() > MAX_CHAR_SPANS
+                || anchor.char_spans.iter().any(|span| !span.valid())
+            {
+                return Err("Invalid PDF character spans");
             }
             if anchor.exact_quote.len() > MAX_EXACT_QUOTE_BYTES
                 || has_disallowed_multiline_control(&anchor.exact_quote)
@@ -407,16 +428,18 @@ pub struct PageChar {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AnchorResolution {
-    /// Page geometry matched and the character span was restored directly.
+    /// Page geometry matched and the character span(s) were restored directly.
     Restored {
         rects: Vec<PdfRect>,
         char_span: Option<CharSpan>,
+        char_spans: Vec<CharSpan>,
     },
     /// Text layer version changed, and quote + context + geometry uniquely
-    /// identified the span on the same page.
+    /// identified the span(s) on the same page.
     Relocated {
         rects: Vec<PdfRect>,
         char_span: CharSpan,
+        char_spans: Vec<CharSpan>,
     },
     /// Page opened, but the saved text selection could not be restored.
     /// `rects` is non-empty when geometry still matched and highlight boxes can
@@ -444,20 +467,26 @@ pub fn resolve_anchor(
     }
 
     if anchor.text_layer_version == current_text_layer_version {
-        if let Some(span) = anchor.char_span {
-            let has_span = page_chars
-                .iter()
-                .any(|c| c.offset >= span.start && c.offset < span.end);
-            if has_span {
+        let spans = anchor.effective_char_spans();
+        if !spans.is_empty() {
+            let all_present = spans.iter().all(|span| {
+                page_chars
+                    .iter()
+                    .any(|c| c.offset >= span.start && c.offset < span.end)
+            });
+            if all_present {
+                let char_span = (spans.len() == 1).then_some(spans[0]);
                 return AnchorResolution::Restored {
                     rects: anchor.rects.clone(),
-                    char_span: Some(span),
+                    char_span,
+                    char_spans: spans,
                 };
             }
         } else {
             return AnchorResolution::Restored {
                 rects: anchor.rects.clone(),
                 char_span: None,
+                char_spans: Vec::new(),
             };
         }
     }
@@ -518,13 +547,9 @@ pub fn resolve_anchor(
                     !saw_bounds || any_intersects
                 };
                 if geom_ok {
-                    let start_offset = page_chars[si].offset;
-                    let end_offset = page_chars[ei].offset.saturating_add(1);
-                    if start_offset < end_offset {
-                        matches.push(CharSpan {
-                            start: start_offset,
-                            end: end_offset,
-                        });
+                    let spans = spans_for_page_chars(page_chars, si, ei);
+                    if !spans.is_empty() && spans.len() <= MAX_CHAR_SPANS {
+                        matches.push(spans);
                     }
                 }
             }
@@ -540,9 +565,11 @@ pub fn resolve_anchor(
     }
 
     if matches.len() == 1 {
+        let spans = matches.remove(0);
         AnchorResolution::Relocated {
             rects: anchor.rects.clone(),
-            char_span: matches[0],
+            char_span: spans[0],
+            char_spans: spans,
         }
     } else {
         AnchorResolution::Unresolved {
@@ -550,6 +577,59 @@ pub fn resolve_anchor(
             reason: "The saved text selection could not be restored on this page.",
         }
     }
+}
+
+fn spans_for_page_chars(
+    page_chars: &[PageChar],
+    start_idx: usize,
+    end_idx: usize,
+) -> Vec<CharSpan> {
+    let mut selected = Vec::new();
+    let mut unselected = Vec::new();
+    for (idx, item) in page_chars.iter().enumerate() {
+        if item.ch == '\n' && item.bounds.is_none() {
+            continue;
+        }
+        if idx >= start_idx && idx <= end_idx {
+            selected.push(item.offset);
+        } else {
+            unselected.push(item.offset);
+        }
+    }
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    unselected.sort_unstable();
+    unselected.dedup();
+
+    let mut spans = Vec::new();
+    let mut run_start = selected[0];
+    let mut run_end = selected[0];
+    for &off in &selected[1..] {
+        let pos = unselected.partition_point(|&u| u <= run_end);
+        let has_gap = unselected.get(pos).is_some_and(|&u| u < off);
+        if has_gap {
+            if let Some(end) = run_end.checked_add(1) {
+                spans.push(CharSpan {
+                    start: run_start,
+                    end,
+                });
+            }
+            run_start = off;
+            run_end = off;
+        } else {
+            run_end = off;
+        }
+    }
+    if let Some(end) = run_end.checked_add(1) {
+        spans.push(CharSpan {
+            start: run_start,
+            end,
+        });
+    }
+    spans
 }
 
 pub fn is_valid_sha256(hash: &str) -> bool {
@@ -737,6 +817,7 @@ mod tests {
                     top: 212.0,
                 }],
                 char_span: Some(CharSpan { start: 10, end: 33 }),
+                char_spans: Vec::new(),
                 exact_quote: "The tide turns quietly.".into(),
                 prefix: "before ".into(),
                 suffix: " after".into(),
@@ -843,5 +924,132 @@ mod tests {
             resolve_anchor(anchor, shifted_crop, 0, TEXT_LAYER_VERSION, &chars),
             AnchorResolution::Unresolved { rects, .. } if rects.is_empty()
         ));
+    }
+
+    #[test]
+    fn disjoint_char_spans_round_trip_and_restore_without_middle_column() {
+        let mut reference = sample_ref(true);
+        let crop = reference.anchor.as_ref().unwrap().crop;
+        let l1_rect = PdfRect {
+            left: 14.0,
+            bottom: 664.0,
+            right: 90.0,
+            top: 676.0,
+        };
+        let l2_rect = PdfRect {
+            left: 14.0,
+            bottom: 644.0,
+            right: 90.0,
+            top: 656.0,
+        };
+        reference.display.quote = Some("Left one.\nLeft two.".into());
+        reference.anchor = Some(PdfHighlightAnchor {
+            anchor_version: ANCHOR_VERSION,
+            text_layer_version: TEXT_LAYER_VERSION,
+            crop,
+            rotation: 0,
+            rects: vec![l1_rect, l2_rect],
+            char_span: None,
+            char_spans: vec![
+                CharSpan { start: 0, end: 9 },
+                CharSpan { start: 21, end: 30 },
+            ],
+            exact_quote: "Left one.\nLeft two.".into(),
+            prefix: String::new(),
+            suffix: "\n\nRight one.".into(),
+        });
+
+        let body = compose_note_body("Column note.", &reference).unwrap();
+        let ParsedNote::Valid {
+            reference: decoded, ..
+        } = parse_note_body(&body)
+        else {
+            panic!("expected valid disjoint-span PDF source note");
+        };
+        assert_eq!(*decoded, reference);
+
+        // Build fitted-order PageChars for native order L1 (0..9), R1 (10..20), L2 (21..30), R2 (31..41).
+        let mut chars = Vec::new();
+        let push_line =
+            |chars: &mut Vec<PageChar>, text: &str, start_off: u32, x0: f32, y0: f32| {
+                for (i, ch) in text.chars().enumerate() {
+                    chars.push(PageChar {
+                        offset: start_off + i as u32,
+                        ch,
+                        bounds: Some(PdfRect {
+                            left: crop.left + x0 + (i as f32) * 8.0,
+                            bottom: crop.bottom + y0,
+                            right: crop.left + x0 + (i as f32) * 8.0 + 7.0,
+                            top: crop.bottom + y0 + 12.0,
+                        }),
+                    });
+                }
+            };
+        push_line(&mut chars, "Left one.", 0, 14.0, 664.0);
+        chars.push(PageChar {
+            offset: 20,
+            ch: '\n',
+            bounds: None,
+        });
+        push_line(&mut chars, "Left two.", 21, 14.0, 644.0);
+        chars.push(PageChar {
+            offset: 9,
+            ch: '\n',
+            bounds: None,
+        });
+        chars.push(PageChar {
+            offset: 9,
+            ch: '\n',
+            bounds: None,
+        });
+        push_line(&mut chars, "Right one.", 10, 314.0, 664.0);
+        chars.push(PageChar {
+            offset: 30,
+            ch: '\n',
+            bounds: None,
+        });
+        push_line(&mut chars, "Right two.", 31, 314.0, 644.0);
+
+        let anchor = decoded.anchor.as_ref().unwrap();
+        let expected = vec![
+            CharSpan { start: 0, end: 9 },
+            CharSpan { start: 21, end: 30 },
+        ];
+        assert!(matches!(
+            resolve_anchor(anchor, crop, 0, TEXT_LAYER_VERSION, &chars),
+            AnchorResolution::Restored {
+                char_span: None,
+                char_spans,
+                ..
+            } if char_spans == expected
+        ));
+        assert!(matches!(
+            resolve_anchor(anchor, crop, 0, TEXT_LAYER_VERSION + 1, &chars),
+            AnchorResolution::Relocated {
+                char_spans,
+                ..
+            } if char_spans == expected
+        ));
+    }
+
+    #[test]
+    fn legacy_v1_record_without_char_spans_reopens_cleanly() {
+        let reference = sample_ref(true);
+        let body = compose_note_body("Legacy note.", &reference).unwrap();
+        // Contiguous selections keep v1 JSON byte-compatible (no `char_spans` key emitted).
+        assert!(!body.contains("char_spans"));
+        let ParsedNote::Valid {
+            reference: decoded, ..
+        } = parse_note_body(&body)
+        else {
+            panic!("expected legacy v1 record to parse");
+        };
+        let anchor = decoded.anchor.as_ref().unwrap();
+        assert_eq!(anchor.char_span, Some(CharSpan { start: 10, end: 33 }));
+        assert!(anchor.char_spans.is_empty());
+        assert_eq!(
+            anchor.effective_char_spans(),
+            vec![CharSpan { start: 10, end: 33 }]
+        );
     }
 }

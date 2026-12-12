@@ -38,7 +38,11 @@ pub(super) struct CachedPage {
 
 impl CachedPage {
     pub fn mapped(&self) -> Option<super::capture::MappedPage> {
-        Some(super::capture::MappedPage::from_page(self.facts.as_ref()?, &self.layer.glyphs).1)
+        Some(super::capture::MappedPage::from_fitted(
+            self.facts.as_ref()?,
+            &self.layer,
+            &self.fitted,
+        ))
     }
     pub fn from_result(index: u32, facts: PageFacts, text: Result<Vec<Glyph>, Error>) -> Self {
         let label = facts.label.clone();
@@ -367,6 +371,7 @@ pub(super) struct SelectionState {
     pub caret: usize,
     pub anchor: Option<usize>,
     pub source_span: Option<(u32, u32)>,
+    pub source_spans: Vec<(u32, u32)>,
     pub cached_copy: Option<String>,
     pub cached_anchor: Option<AnchorGeometry>,
     pub boundary_hit: bool,
@@ -387,6 +392,7 @@ impl SelectionState {
             caret,
             anchor: None,
             source_span: None,
+            source_spans: Vec::new(),
             cached_copy: None,
             cached_anchor: None,
             boundary_hit: false,
@@ -479,10 +485,12 @@ impl SelectionState {
             return;
         }
         if let Some((lo, hi)) = self.range() {
-            self.source_span = page.fitted.source_span(lo, hi);
+            self.source_spans = page.fitted.source_spans(lo, hi);
+            self.source_span = (self.source_spans.len() == 1).then(|| self.source_spans[0]);
             self.cached_copy = Some(page.fitted.copy_span(lo, hi));
             self.cached_anchor = page.fitted.anchor_geometry(&page.layer, lo, hi);
         } else {
+            self.source_spans.clear();
             self.source_span = None;
             self.cached_copy = None;
             self.cached_anchor = None;
@@ -494,11 +502,24 @@ impl SelectionState {
         if page.index != self.page {
             return;
         }
-        if let Some((src_start, src_end)) = self.source_span
-            && let Some((lo, hi)) = page.fitted.fitted_span_for_source(src_start, src_end)
+        let spans = if !self.source_spans.is_empty() {
+            self.source_spans.as_slice()
+        } else if let Some(ref span) = self.source_span {
+            std::slice::from_ref(span)
+        } else {
+            &[]
+        };
+        if !spans.is_empty()
+            && let Some((lo, hi)) = page.fitted.fitted_span_for_source_spans(spans)
         {
-            self.anchor = Some(lo);
-            self.caret = hi;
+            let reversed = self.anchor.is_some_and(|a| a > self.caret);
+            if reversed {
+                self.anchor = Some(hi);
+                self.caret = lo;
+            } else {
+                self.anchor = Some(lo);
+                self.caret = hi;
+            }
             self.refresh_cached(page);
         } else {
             let len = page.fitted.units.len();
@@ -665,4 +686,157 @@ fn wrap_units(units: &[FittedUnit], width: u16) -> Vec<WrappedLine> {
         lines.push(WrappedLine { start: 0, end: 0 });
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdf_reader::Rect;
+
+    fn two_column_page() -> CachedPage {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32, newline: bool| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(Rect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            if newline {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        };
+        // Native order: L1, R1, L2, R2.
+        push_line("Left one.", 50.0, 700.0, true);
+        push_line("Right one.", 350.0, 700.0, true);
+        push_line("Left two.", 50.0, 680.0, true);
+        push_line("Right two.", 350.0, 680.0, false);
+
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(80);
+        page
+    }
+
+    #[test]
+    fn two_column_rehydrate_keeps_left_column_selection_without_right_column() {
+        let page = two_column_page();
+        assert_eq!(
+            page.fitted.text,
+            "Left one.\nLeft two.\n\nRight one.\nRight two."
+        );
+        let l1_l2_len = "Left one.\nLeft two.".chars().count();
+        let mut sel = SelectionState::enter(&page, 0).expect("usable page");
+        sel.anchor = Some(0);
+        sel.caret = l1_l2_len;
+        sel.refresh_cached(&page);
+        assert_eq!(
+            sel.copy_text(Some(&page)).as_deref(),
+            Some("Left one.\nLeft two.")
+        );
+
+        // Rehydrating (as happens when entering the current page number) must not pull in R1.
+        sel.rehydrate(&page);
+        assert_eq!(
+            sel.copy_text(Some(&page)).as_deref(),
+            Some("Left one.\nLeft two.")
+        );
+    }
+
+    #[test]
+    fn single_column_contiguous_selection_works_as_before() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        for (line_idx, text) in ["Line one.", "Line two."].iter().enumerate() {
+            let y0 = 700.0 - (line_idx as f32) * 20.0;
+            for (i, ch) in text.chars().enumerate() {
+                let left = 50.0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(Rect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            if line_idx == 0 {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        }
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(80);
+        let mut sel = SelectionState::enter(&page, 0).expect("usable page");
+        sel.anchor = Some(0);
+        sel.caret = page.fitted.units.len();
+        sel.refresh_cached(&page);
+        assert_eq!(sel.source_span, Some((0, 18)));
+        assert_eq!(sel.source_spans, vec![(0, 18)]);
+        assert_eq!(
+            sel.copy_text(Some(&page)).as_deref(),
+            Some("Line one.\nLine two.")
+        );
+
+        sel.rehydrate(&page);
+        assert_eq!(sel.source_span, Some((0, 18)));
+        assert_eq!(
+            sel.copy_text(Some(&page)).as_deref(),
+            Some("Line one.\nLine two.")
+        );
+    }
 }

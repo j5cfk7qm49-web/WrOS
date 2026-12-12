@@ -56,6 +56,7 @@ fn sample_reference(
                 top: 212.0,
             }],
             char_span: Some(CharSpan { start: 10, end: 33 }),
+            char_spans: Vec::new(),
             exact_quote: "The tide turns quietly.".into(),
             prefix: "before ".into(),
             suffix: " after".into(),

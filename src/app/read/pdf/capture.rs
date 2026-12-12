@@ -4,10 +4,11 @@ use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::library::{Edition, EditionKey};
 use grimoire_brain::model::{NodeId, Place};
 use grimoire_brain::pdf_reference::{
-    ANCHOR_VERSION, AnchorResolution, CharSpan, IndexedPdfReference, MAX_CONTEXT_BYTES,
-    MAX_CREDITS_BYTES, MAX_EXACT_QUOTE_BYTES, MAX_HIGHLIGHT_RECTS, MAX_LABEL_BYTES,
-    MAX_QUOTE_BYTES, MAX_TITLE_BYTES, PageChar, PdfHighlightAnchor, PdfRect, PdfSourceDisplay,
-    PdfSourceReference, PdfSourceTarget, RECORD_VERSION, TEXT_LAYER_VERSION, resolve_anchor,
+    ANCHOR_VERSION, AnchorResolution, CharSpan, IndexedPdfReference, MAX_CHAR_SPANS,
+    MAX_CONTEXT_BYTES, MAX_CREDITS_BYTES, MAX_EXACT_QUOTE_BYTES, MAX_HIGHLIGHT_RECTS,
+    MAX_LABEL_BYTES, MAX_QUOTE_BYTES, MAX_TITLE_BYTES, PageChar, PdfHighlightAnchor, PdfRect,
+    PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION, TEXT_LAYER_VERSION,
+    resolve_anchor,
 };
 use grimoire_core::editor::Editor;
 use ratatui::Frame;
@@ -18,7 +19,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::outline::draw_draft;
 use crate::app::read::epub::edit;
-use crate::pdf_reader::{Glyph, PageFacts, Rect as HelperRect};
+use crate::pdf_reader::{FittedText, PageFacts, PageTextLayer, Rect as HelperRect, UnitKind};
 use crate::theme::Theme;
 
 /// One mapped character in the fitted text layer of a PDF page.
@@ -64,6 +65,7 @@ pub(crate) struct SelectionSnapshot {
     pub prefix: String,
     pub suffix: String,
     pub char_span: Option<CharSpan>,
+    pub char_spans: Vec<CharSpan>,
     pub rects: Vec<PdfRect>,
     pub crop: PdfRect,
     pub rotation: u32,
@@ -80,57 +82,37 @@ pub(crate) struct PdfQuoteContext {
 }
 
 impl MappedPage {
-    pub(super) fn from_page(facts: &PageFacts, glyphs: &[Glyph]) -> (String, Self) {
-        let crop = to_pdf_rect(facts.crop);
-        let mut text = String::new();
-        let mut chars = Vec::new();
-        let mut hyphen = false;
-        let mut carriage = false;
-        for glyph in glyphs {
-            match glyph.value {
-                '\u{2}' => {
-                    text.push('-');
-                    chars.push(MappedChar {
-                        ch: '-',
-                        offset: glyph.offset,
-                        bounds: glyph.bounds.map(to_pdf_rect),
-                        discretionary_hyphen: true,
-                    });
-                    hyphen = true;
+    pub(super) fn from_fitted(
+        facts: &PageFacts,
+        layer: &PageTextLayer,
+        fitted: &FittedText,
+    ) -> Self {
+        let crop = to_pdf_rect(layer.crop);
+        let chars = fitted
+            .units
+            .iter()
+            .map(|unit| {
+                let is_break = unit.kind == UnitKind::LineBreak;
+                let bounds = if is_break {
+                    None
+                } else {
+                    unit.glyph_index
+                        .and_then(|idx| layer.glyphs.get(idx)?.bounds)
+                        .map(to_pdf_rect)
+                };
+                MappedChar {
+                    ch: unit.ch,
+                    offset: unit.source_offset.unwrap_or(0),
+                    bounds,
+                    discretionary_hyphen: unit.kind == UnitKind::LineEndHyphen,
                 }
-                '\r' | '\n' if glyph.generated => {
-                    if !hyphen && !(glyph.value == '\n' && carriage) {
-                        text.push('\n');
-                        chars.push(MappedChar {
-                            ch: '\n',
-                            offset: glyph.offset,
-                            bounds: None,
-                            discretionary_hyphen: false,
-                        });
-                    }
-                }
-                value if glyph.bounds.is_some() || glyph.generated => {
-                    text.push(value);
-                    chars.push(MappedChar {
-                        ch: value,
-                        offset: glyph.offset,
-                        bounds: glyph.bounds.map(to_pdf_rect),
-                        discretionary_hyphen: false,
-                    });
-                    hyphen = false;
-                }
-                _ => {}
-            }
-            carriage = glyph.value == '\r';
+            })
+            .collect();
+        Self {
+            crop,
+            rotation: (facts.rotation % 4) * 90,
+            chars,
         }
-        (
-            text,
-            Self {
-                crop,
-                rotation: facts.rotation * 90,
-                chars,
-            },
-        )
     }
 
     pub(super) fn page_chars(&self) -> Vec<PageChar> {
@@ -144,7 +126,11 @@ impl MappedPage {
             .collect()
     }
 
-    pub(super) fn selection_snapshot(&self, sel: TextSelection) -> Option<SelectionSnapshot> {
+    pub(super) fn selection_snapshot(
+        &self,
+        sel: TextSelection,
+        source_spans: &[(u32, u32)],
+    ) -> Option<SelectionSnapshot> {
         let (start, end) = sel.range();
         if start >= end || end > self.chars.len() {
             return None;
@@ -169,12 +155,24 @@ impl MappedPage {
         let prefix = collect_prefix(&self.chars[..start], MAX_CONTEXT_BYTES);
         let suffix = collect_suffix(&self.chars[end..], MAX_CONTEXT_BYTES);
 
-        let start_offset = slice.first().map(|c| c.offset)?;
-        let end_offset = slice.last().map(|c| c.offset.saturating_add(1))?;
-        let char_span = (start_offset < end_offset).then_some(CharSpan {
-            start: start_offset,
-            end: end_offset,
-        });
+        let resolved_spans: Vec<CharSpan> = source_spans
+            .iter()
+            .filter_map(|&(s, e)| {
+                let end_off = e.checked_add(1)?;
+                (s < end_off).then_some(CharSpan {
+                    start: s,
+                    end: end_off,
+                })
+            })
+            .collect();
+        if resolved_spans.len() > MAX_CHAR_SPANS {
+            return None;
+        }
+        let (char_span, char_spans) = match resolved_spans.as_slice() {
+            [] => (None, Vec::new()),
+            [single] => (Some(*single), Vec::new()),
+            _ => (None, resolved_spans),
+        };
 
         let rects = build_crop_relative_rects(slice, self.crop);
 
@@ -187,38 +185,32 @@ impl MappedPage {
             prefix,
             suffix,
             char_span,
+            char_spans,
             rects,
             crop: self.crop,
             rotation: self.rotation,
         })
     }
 
-    pub(super) fn span_to_range(&self, span: CharSpan) -> Option<(usize, usize)> {
-        let start = self
-            .chars
-            .iter()
-            .position(|c| c.offset >= span.start && c.offset < span.end)?;
-        let end_inclusive = self
-            .chars
-            .iter()
-            .rposition(|c| c.offset >= span.start && c.offset < span.end)?;
-        (start <= end_inclusive).then_some((start, end_inclusive + 1))
-    }
-
-    pub(super) fn resolve_mark_range(
+    pub(super) fn resolve_mark_spans(
         &self,
         reference: &PdfSourceReference,
-    ) -> Option<(usize, usize)> {
+    ) -> Option<Vec<(u32, u32)>> {
         let anchor = reference.anchor.as_ref()?;
         let chars = self.page_chars();
         match resolve_anchor(anchor, self.crop, self.rotation, TEXT_LAYER_VERSION, &chars) {
-            AnchorResolution::Restored {
-                char_span: Some(span),
-                ..
+            AnchorResolution::Restored { char_spans, .. }
+            | AnchorResolution::Relocated { char_spans, .. }
+                if !char_spans.is_empty() =>
+            {
+                Some(
+                    char_spans
+                        .into_iter()
+                        .filter(|s| s.valid())
+                        .map(|s| (s.start, s.end.saturating_sub(1)))
+                        .collect(),
+                )
             }
-            | AnchorResolution::Relocated {
-                char_span: span, ..
-            } => self.span_to_range(span),
             _ => None,
         }
     }
@@ -354,6 +346,7 @@ impl CaptureForm {
                     rotation: snap.rotation,
                     rects: snap.rects,
                     char_span: snap.char_span,
+                    char_spans: snap.char_spans,
                     exact_quote: snap.exact_quote,
                     prefix: snap.prefix,
                     suffix: snap.suffix,
@@ -669,10 +662,256 @@ pub(super) fn edition_credits(edition: &Edition) -> String {
 
 pub(super) fn mark_ranges_for_page(
     mapped: &MappedPage,
+    fitted: &FittedText,
     marks: &[IndexedPdfReference],
 ) -> Vec<(usize, usize)> {
     marks
         .iter()
-        .filter_map(|item| mapped.resolve_mark_range(&item.reference))
+        .filter_map(|item| mapped.resolve_mark_spans(&item.reference))
+        .flat_map(|spans| fitted.fitted_ranges_for_source_spans(&spans))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+    use grimoire_brain::library::{Edition, bibliography_for_work};
+    use grimoire_brain::model::Builtin;
+    use grimoire_brain::pdf_reference::parse_note_body;
+
+    use super::*;
+    use crate::pdf_reader::{Glyph, Rect as PdfHelperRect};
+
+    fn two_column_fixture() -> (PageFacts, PageTextLayer, FittedText) {
+        let crop = PdfHelperRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32, newline: bool| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(PdfHelperRect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            if newline {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        };
+        push_line("Left one.", 50.0, 700.0, true);
+        push_line("Right one.", 350.0, 700.0, true);
+        push_line("Left two.", 50.0, 680.0, true);
+        push_line("Right two.", 350.0, 680.0, false);
+
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        (facts, layer, fitted)
+    }
+
+    #[test]
+    fn two_column_selection_quotes_saves_to_brain_and_highlights_only_left_column() {
+        let (facts, layer, fitted) = two_column_fixture();
+        assert_eq!(
+            fitted.text,
+            "Left one.\nLeft two.\n\nRight one.\nRight two."
+        );
+        let l1_l2_len = "Left one.\nLeft two.".chars().count();
+        let spans = fitted.source_spans(0, l1_l2_len);
+        assert_eq!(spans, vec![(0, 8), (21, 29)]);
+
+        let mapped = MappedPage::from_fitted(&facts, &layer, &fitted);
+        let snap = mapped
+            .selection_snapshot(
+                TextSelection {
+                    anchor: 0,
+                    focus: l1_l2_len,
+                },
+                &spans,
+            )
+            .expect("valid snapshot");
+        assert_eq!(snap.raw_quote, "Left one.\nLeft two.");
+        assert!(!snap.raw_quote.contains("Right one."));
+        assert_eq!(snap.exact_quote, "Left one.\nLeft two.");
+        assert_eq!(snap.char_span, None);
+        assert_eq!(
+            snap.char_spans,
+            vec![
+                CharSpan { start: 0, end: 9 },
+                CharSpan { start: 21, end: 30 },
+            ]
+        );
+        assert!(!snap.rects.is_empty());
+        assert!(snap.rects.iter().all(|r| r.right < 200.0));
+
+        // Save to Brain and verify persisted note and page marks exclude R1.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut brain =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .expect("open library");
+        let edition = brain
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, "Two Column Essay", &[]),
+                    1_700_000_000,
+                ),
+            )
+            .expect("create work");
+        let today = brain
+            .ensure_today(NaiveDate::from_ymd_opt(2026, 12, 11).expect("date"))
+            .expect("today");
+        let hash = "d".repeat(64);
+        let form = CaptureForm::for_new_capture(
+            PdfSourceTarget {
+                edition,
+                media_sha256: hash.clone(),
+                page_index: 0,
+            },
+            None,
+            "Two Column Essay",
+            Some(1),
+            Some("1"),
+            Some(snap),
+            true,
+        );
+        let node = form
+            .save(
+                &mut brain,
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+            )
+            .expect("save highlight");
+
+        let body = brain.note(node).expect("read note").expect("note exists");
+        let grimoire_brain::pdf_reference::ParsedNote::Valid {
+            visible_text,
+            reference,
+            ..
+        } = parse_note_body(&body)
+        else {
+            panic!("expected valid PDF source note");
+        };
+        assert_eq!(visible_text, "> Left one.\n> Left two.");
+        assert!(!visible_text.contains("Right one."));
+        assert_eq!(
+            reference.display.quote.as_deref(),
+            Some("Left one.\nLeft two.")
+        );
+        assert_eq!(
+            reference.anchor.as_ref().map(|a| a.exact_quote.as_str()),
+            Some("Left one.\nLeft two.")
+        );
+
+        let marks = brain.pdf_references_for_page(&hash, 0).expect("page marks");
+        assert_eq!(marks.len(), 1);
+        let mark_ranges = mark_ranges_for_page(&mapped, &fitted, &marks);
+        assert_eq!(mark_ranges, vec![(0, l1_l2_len)]);
+        assert_eq!(
+            fitted.copy_span(mark_ranges[0].0, mark_ranges[0].1),
+            "Left one.\nLeft two."
+        );
+    }
+
+    #[test]
+    fn contiguous_selection_and_pre_change_v1_highlight_reopen_cleanly() {
+        let (facts, layer, fitted) = two_column_fixture();
+        let mapped = MappedPage::from_fitted(&facts, &layer, &fitted);
+        let l1_len = "Left one.".chars().count();
+        let spans = fitted.source_spans(0, l1_len);
+        assert_eq!(spans, vec![(0, 8)]);
+
+        let snap = mapped
+            .selection_snapshot(
+                TextSelection {
+                    anchor: 0,
+                    focus: l1_len,
+                },
+                &spans,
+            )
+            .expect("contiguous snapshot");
+        assert_eq!(snap.char_span, Some(CharSpan { start: 0, end: 9 }));
+        assert!(snap.char_spans.is_empty());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut brain =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .expect("open library");
+        let edition = brain
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, "Legacy Highlight", &[]),
+                    1_700_000_000,
+                ),
+            )
+            .expect("create work");
+        let today = brain
+            .ensure_today(NaiveDate::from_ymd_opt(2026, 12, 11).expect("date"))
+            .expect("today");
+        let hash = "e".repeat(64);
+
+        let form = CaptureForm::for_new_capture(
+            PdfSourceTarget {
+                edition,
+                media_sha256: hash.clone(),
+                page_index: 0,
+            },
+            None,
+            "Legacy Highlight",
+            Some(1),
+            Some("1"),
+            Some(snap),
+            true,
+        );
+        let node = form
+            .save(
+                &mut brain,
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+            )
+            .expect("save legacy-format contiguous highlight");
+        let body = brain.note(node).expect("read note").expect("note exists");
+        assert!(!body.contains("char_spans"));
+        assert!(matches!(
+            parse_note_body(&body),
+            grimoire_brain::pdf_reference::ParsedNote::Valid { .. }
+        ));
+
+        let marks = brain.pdf_references_for_page(&hash, 0).expect("page marks");
+        assert_eq!(marks.len(), 1);
+        let mark_ranges = mark_ranges_for_page(&mapped, &fitted, &marks);
+        assert_eq!(mark_ranges, vec![(0, l1_len)]);
+    }
 }

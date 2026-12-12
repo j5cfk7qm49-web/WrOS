@@ -332,19 +332,76 @@ impl FittedText {
         found.then_some((min_off, max_off))
     }
 
+    /// Exact inclusive `(source_start, source_end)` PDFium character offset spans for `start..end`.
+    ///
+    /// Keeps a single span whenever no unselected non-line-break unit on the page sits between
+    /// the selected offsets, and splits into disjoint spans when reordered columns interleave
+    /// unselected text in native PDF order.
+    pub fn source_spans(&self, start: usize, end: usize) -> Vec<(u32, u32)> {
+        let end = end.min(self.units.len());
+        let start = start.min(end);
+        let mut selected = Vec::new();
+        let mut unselected = Vec::new();
+        for (idx, unit) in self.units.iter().enumerate() {
+            if unit.kind == UnitKind::LineBreak {
+                continue;
+            }
+            let Some(off) = unit.source_offset else {
+                continue;
+            };
+            if idx >= start && idx < end {
+                selected.push(off);
+            } else {
+                unselected.push(off);
+            }
+        }
+        if selected.is_empty() {
+            return Vec::new();
+        }
+        selected.sort_unstable();
+        selected.dedup();
+        unselected.sort_unstable();
+        unselected.dedup();
+
+        let mut spans = Vec::new();
+        let mut run_start = selected[0];
+        let mut run_end = selected[0];
+        for &off in &selected[1..] {
+            let pos = unselected.partition_point(|&u| u <= run_end);
+            let has_gap = unselected.get(pos).is_some_and(|&u| u < off);
+            if has_gap {
+                spans.push((run_start, run_end));
+                run_start = off;
+                run_end = off;
+            } else {
+                run_end = off;
+            }
+        }
+        spans.push((run_start, run_end));
+        spans
+    }
+
     /// Map a canonical `(source_start, source_end)` offset pair back to a fitted range.
+    #[allow(dead_code)] // Used by integration tests (tests/pdf_reader.rs).
     pub fn fitted_span_for_source(
         &self,
         source_start: u32,
         source_end: u32,
     ) -> Option<(usize, usize)> {
+        self.fitted_span_for_source_spans(&[(source_start, source_end)])
+    }
+
+    /// Map one or more inclusive `(source_start, source_end)` offset spans back to a fitted range.
+    pub fn fitted_span_for_source_spans(&self, spans: &[(u32, u32)]) -> Option<(usize, usize)> {
+        if spans.is_empty() {
+            return None;
+        }
         let mut first = None;
         let mut last = None;
         for (idx, unit) in self.units.iter().enumerate() {
             if let Some(off) = unit.source_offset
                 && unit.kind != UnitKind::LineBreak
-                && off >= source_start
-                && off <= source_end
+                && spans.iter().any(|&(s, e)| off >= s && off <= e)
             {
                 if first.is_none() {
                     first = Some(idx);
@@ -353,6 +410,56 @@ impl FittedText {
             }
         }
         first.zip(last)
+    }
+
+    /// Map one or more inclusive `(source_start, source_end)` spans to maximal contiguous fitted
+    /// ranges, bridging line breaks between adjacent matching lines without pulling in unmatched
+    /// text.
+    pub fn fitted_ranges_for_source_spans(&self, spans: &[(u32, u32)]) -> Vec<(usize, usize)> {
+        if spans.is_empty() {
+            return Vec::new();
+        }
+        let mut ranges = Vec::new();
+        let mut run_start: Option<usize> = None;
+        let mut last_match_end: Option<usize> = None;
+        for (idx, unit) in self.units.iter().enumerate() {
+            if unit.kind == UnitKind::LineBreak {
+                continue;
+            }
+            let matched = unit
+                .source_offset
+                .is_some_and(|off| spans.iter().any(|&(s, e)| off >= s && off <= e));
+            if matched {
+                if run_start.is_none() {
+                    run_start = Some(idx);
+                }
+                last_match_end = Some(idx + 1);
+            } else if let (Some(start), Some(end)) = (run_start.take(), last_match_end.take()) {
+                ranges.push((start, end));
+            }
+        }
+        if let (Some(start), Some(end)) = (run_start, last_match_end) {
+            ranges.push((start, end));
+        }
+        ranges
+    }
+
+    /// Unrotated PDF glyph rectangles for the exact fitted units in `start..end`.
+    pub fn unit_bounds<'a>(
+        &'a self,
+        layer: &'a PageTextLayer,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = Rect> + 'a {
+        let end = end.min(self.units.len());
+        let start = start.min(end);
+        self.units[start..end].iter().filter_map(move |unit| {
+            if unit.kind == UnitKind::LineBreak {
+                return None;
+            }
+            let glyph_idx = unit.glyph_index?;
+            layer.glyphs.get(glyph_idx)?.bounds
+        })
     }
 
     /// Compute bounded, unrotated crop-relative PDF anchor rectangles for `start..end`.
@@ -419,7 +526,7 @@ impl FittedText {
             return Vec::new();
         }
         let mut matches = Vec::new();
-        let mut seen_spans: HashSet<(u32, u32)> = HashSet::new();
+        let mut seen_spans: HashSet<Vec<(u32, u32)>> = HashSet::new();
         let mut pos = 0;
         while pos < self.units.len() && matches.len() < max_hits {
             // Never begin a match on a line break or a line-end hyphen marker.
@@ -431,8 +538,10 @@ impl FittedText {
                 continue;
             }
             if let Some(end) = match_from(&self.units, pos, &needle) {
-                if let Some((source_start, source_end)) = self.source_span(pos, end)
-                    && seen_spans.insert((source_start, source_end))
+                let spans = self.source_spans(pos, end);
+                if let (Some(&(source_start, _)), Some(&(_, source_end))) =
+                    (spans.first(), spans.last())
+                    && seen_spans.insert(spans)
                 {
                     matches.push(PageMatch {
                         fitted_start: pos,
@@ -912,4 +1021,151 @@ fn make_snippet(units: &[FittedUnit], start: usize, end: usize) -> String {
         out.push('…');
     }
     out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_column_layer() -> PageTextLayer {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32, newline: bool| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(Rect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            if newline {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        };
+        // Native order: L1, R1, L2, R2.
+        push_line("Left one.", 50.0, 700.0, true);
+        push_line("Right one.", 350.0, 700.0, true);
+        push_line("Left two.", 50.0, 680.0, true);
+        push_line("Right two.", 350.0, 680.0, false);
+        PageTextLayer::from_page(&facts, glyphs)
+    }
+
+    #[test]
+    fn two_column_source_spans_unit_bounds_and_search_exclude_right_column() {
+        let layer = two_column_layer();
+        let fitted = FittedText::project(&layer);
+        assert_eq!(fitted.order, LayoutOrder::Confident);
+        assert_eq!(
+            fitted.text,
+            "Left one.\nLeft two.\n\nRight one.\nRight two."
+        );
+
+        let l1_l2_len = "Left one.\nLeft two.".chars().count();
+        assert_eq!(fitted.copy_span(0, l1_l2_len), "Left one.\nLeft two.");
+
+        let spans = fitted.source_spans(0, l1_l2_len);
+        assert_eq!(spans, vec![(0, 8), (21, 29)]);
+        assert_eq!(
+            fitted.fitted_span_for_source_spans(&spans),
+            Some((0, l1_l2_len))
+        );
+        assert_eq!(
+            fitted.fitted_ranges_for_source_spans(&spans),
+            vec![(0, l1_l2_len)]
+        );
+
+        let bounds: Vec<Rect> = fitted.unit_bounds(&layer, 0, l1_l2_len).collect();
+        assert!(!bounds.is_empty());
+        assert!(bounds.iter().all(|r| r.right < 200.0));
+
+        let hits = fitted.search("one. Left", 10);
+        assert_eq!(hits.len(), 1);
+        let hit_bounds: Vec<Rect> = fitted
+            .unit_bounds(&layer, hits[0].fitted_start, hits[0].fitted_end)
+            .collect();
+        assert!(!hit_bounds.is_empty());
+        assert!(hit_bounds.iter().all(|r| r.right < 200.0));
+    }
+
+    #[test]
+    fn single_column_contiguous_source_spans_stays_single_span() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        for (line_idx, text) in ["First line.", "Second line."].iter().enumerate() {
+            let y0 = 700.0 - (line_idx as f32) * 20.0;
+            for (i, ch) in text.chars().enumerate() {
+                let left = 50.0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(Rect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            if line_idx == 0 {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        }
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        let spans = fitted.source_spans(0, fitted.units.len());
+        assert_eq!(spans.len(), 1);
+        assert_eq!(Some(spans[0]), fitted.source_span(0, fitted.units.len()));
+    }
 }
