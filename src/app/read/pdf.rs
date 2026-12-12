@@ -749,6 +749,10 @@ struct Reader {
     graphical: bool,
     view_mode: ViewMode,
     marks_page: Option<u32>,
+    pending_page: Option<u32>,
+    pending_tile: Option<Job>,
+    pending_label: Option<Job>,
+    pending_search: Option<Job>,
 }
 enum Panel {
     Jump(Editor),
@@ -798,6 +802,10 @@ impl Reader {
             graphical: false,
             view_mode,
             marks_page: None,
+            pending_page: None,
+            pending_tile: None,
+            pending_label: None,
+            pending_search: None,
         })
     }
 
@@ -818,16 +826,83 @@ impl Reader {
         sel.copy_text(self.cache.get(sel.page))
     }
 
-    fn send(&mut self, job: Job) -> bool {
-        if let Some(worker) = &self.worker
-            && worker.jobs.try_send(job).is_ok()
-        {
-            return true;
-        }
-        self.error = Some(message(Error::Exited).into());
+    fn clear_pending_jobs(&mut self) {
+        self.pending_page = None;
+        self.pending_tile = None;
+        self.pending_label = None;
+        self.pending_search = None;
+    }
+
+    fn fail_worker(&mut self, error: String) {
+        self.busy = false;
+        self.error = Some(error);
         self.worker = None;
         self.search.cancel();
-        false
+        self.page_view.retire();
+        self.clear_pending_jobs();
+    }
+
+    fn send(&mut self, job: Job) -> bool {
+        match &job {
+            Job::Page(_) => self.pending_page = None,
+            Job::Tile(..) => self.pending_tile = None,
+            Job::Label(..) => self.pending_label = None,
+            Job::Search { .. } => self.pending_search = None,
+        }
+        let Some(worker) = &self.worker else {
+            self.fail_worker(message(Error::Exited).into());
+            return false;
+        };
+        match worker.jobs.try_send(job) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(job)) => {
+                match job {
+                    Job::Page(index) => self.pending_page = Some(index),
+                    Job::Tile(..) => self.pending_tile = Some(job),
+                    Job::Label(..) => self.pending_label = Some(job),
+                    Job::Search { .. } => self.pending_search = Some(job),
+                }
+                true
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.fail_worker(message(Error::Exited).into());
+                false
+            }
+        }
+    }
+
+    fn flush_pending_jobs(&mut self) {
+        if self.worker.is_none() {
+            self.clear_pending_jobs();
+            return;
+        }
+        if let Some(index) = self.pending_page.take()
+            && index == self.target
+            && self.cache.get(index).is_none()
+            && (!self.send(Job::Page(index)) || self.pending_page.is_some())
+        {
+            return;
+        }
+        if let Some(job) = self.pending_tile.take() {
+            let cancelled =
+                matches!(&job, Job::Tile(_, _, _, skip) if skip.load(Ordering::Relaxed));
+            if !cancelled && (!self.send(job) || self.pending_tile.is_some()) {
+                return;
+            }
+        }
+        if let Some(job) = self.pending_label.take() {
+            let cancelled = matches!(&job, Job::Label(_, skip) if skip.load(Ordering::Relaxed));
+            if !cancelled && (!self.send(job) || self.pending_label.is_some()) {
+                return;
+            }
+        }
+        if let Some(job) = self.pending_search.take() {
+            let cancelled =
+                matches!(&job, Job::Search { cancel, .. } if cancel.load(Ordering::Relaxed));
+            if !cancelled {
+                let _ = self.send(job);
+            }
+        }
     }
 
     fn tile_pending(&self) -> bool {
@@ -861,6 +936,10 @@ impl Reader {
         self.top = 0;
         self.error = None;
         if let Some(page) = self.cache.get(index) {
+            self.pending_page = None;
+            if self.scan.is_none() {
+                self.busy = false;
+            }
             if let Some(sel) = &mut self.selection
                 && sel.page == index
             {
@@ -959,9 +1038,7 @@ impl Reader {
                     if let Err(error) = &result
                         && !matches!(error, Error::Pdf(_) | Error::Cancelled)
                     {
-                        self.worker = None;
-                        self.error = Some(message(*error).into());
-                        self.page_view.retire();
+                        self.fail_worker(message(*error).into());
                         return None;
                     }
                     self.page_view
@@ -976,9 +1053,7 @@ impl Reader {
                         _ => None,
                     };
                     if let Some(error) = failure {
-                        self.worker = None;
-                        self.search.cancel();
-                        self.error = Some(message(error).into());
+                        self.fail_worker(message(error).into());
                         return None;
                     }
                     let page = match result {
@@ -1104,14 +1179,12 @@ impl Reader {
                     self.search.failed_pages = failed_pages;
                 }
                 Event::Failed(error) => {
-                    self.busy = false;
-                    self.worker = None;
-                    self.search.cancel();
-                    self.error = Some(error);
+                    self.fail_worker(error);
                     break;
                 }
             }
         }
+        self.flush_pending_jobs();
         notice.or_else(|| self.flush())
     }
 
@@ -1893,4 +1966,177 @@ fn draw_choices(
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use grimoire_brain::library::{Edition, Media, MediaKind, bibliography_for_work};
+    use grimoire_brain::model::{Builtin, Place};
+
+    use super::worker::JOB_QUEUE_CAPACITY;
+    use super::*;
+    use crate::pdf_reader::{PageFacts, Rect as PdfRect};
+
+    fn dummy_facts() -> PageFacts {
+        PageFacts {
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 300.0,
+                top: 400.0,
+            },
+            width: 300.0,
+            height: 400.0,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: false,
+        }
+    }
+
+    fn reader_with_mock_worker(
+        dir: &Path,
+        edition: EditionKey,
+    ) -> (Reader, mpsc::Receiver<Job>, mpsc::SyncSender<Event>) {
+        let (jobs_tx, jobs_rx) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
+        let (events_tx, events_rx) = mpsc::sync_channel(32);
+        let media = Media {
+            kind: MediaKind::Pdf,
+            name: "Sample.pdf".into(),
+            sha256: "a".repeat(64),
+            size: 1024,
+        };
+        let path = dir.join("sample-record.json");
+        let record = Record::load(&path, media.sha256.clone());
+        let reader = Reader {
+            edition,
+            media,
+            title: "Sample.pdf".into(),
+            worker: Some(Worker::from_channels(jobs_tx, events_rx)),
+            count: None,
+            target: 0,
+            cache: PageCache::default(),
+            search: SearchState::default(),
+            selection: None,
+            pending_scroll_to: None,
+            busy: false,
+            error: None,
+            panel: None,
+            capture: None,
+            marks: Vec::new(),
+            pending_restore: None,
+            reattach: None,
+            restored_notice: None,
+            restored_quote: None,
+            scan: None,
+            top: 0,
+            max_top: 0,
+            rows: 20,
+            path,
+            record,
+            dirty: false,
+            page_view: PageView::default(),
+            graphical: false,
+            view_mode: ViewMode::Fitted,
+            marks_page: None,
+            pending_page: None,
+            pending_tile: None,
+            pending_label: None,
+            pending_search: None,
+        };
+        (reader, jobs_rx, events_tx)
+    }
+
+    #[test]
+    fn page_turns_filling_worker_queue_stay_open_and_land_on_latest_page() {
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("tempdir must succeed");
+        };
+        let Ok(mut store) =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+        else {
+            panic!("open_library must succeed");
+        };
+        let Ok(edition) = store.create_work(
+            Place::default(),
+            Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+        ) else {
+            panic!("create_work must succeed");
+        };
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+
+        assert!(events_tx.send(Event::Opened(20)).is_ok());
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.count, Some(20));
+        assert_eq!(reader.target, 0);
+
+        // Worker is busy and does not drain jobs_rx while the writer presses `]` more
+        // times than JOB_QUEUE_CAPACITY (8 slots).
+        let Ok(turns) = u32::try_from(JOB_QUEUE_CAPACITY + 4) else {
+            panic!("turn count must fit in u32");
+        };
+        let mut notice = String::new();
+        for _ in 0..turns {
+            let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        }
+
+        assert!(
+            reader.worker.is_some(),
+            "full worker channel must not tear down the PDF session: {:?}",
+            reader.error
+        );
+        assert!(
+            reader.error.is_none(),
+            "unexpected error: {:?}",
+            reader.error
+        );
+        assert_eq!(reader.target, turns);
+
+        // Worker finishes page 0 and drains the queued jobs from the channel.
+        let mut drained = 0usize;
+        while jobs_rx.try_recv().is_ok() {
+            drained += 1;
+        }
+        assert_eq!(drained, JOB_QUEUE_CAPACITY);
+
+        assert!(
+            events_tx
+                .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+                .is_ok()
+        );
+        let _ = reader.poll(&mut store);
+
+        assert!(reader.worker.is_some());
+        assert!(reader.error.is_none());
+
+        // The reader must send the latest requested page now that the channel has room.
+        let mut latest_sent = None;
+        while let Ok(job) = jobs_rx.try_recv() {
+            if let Job::Page(index) = job {
+                latest_sent = Some(index);
+            }
+        }
+        assert_eq!(latest_sent, Some(turns));
+
+        assert!(
+            events_tx
+                .send(Event::Page(turns, Ok((dummy_facts(), Ok(Vec::new())))))
+                .is_ok()
+        );
+        let _ = reader.poll(&mut store);
+
+        assert!(reader.worker.is_some());
+        assert!(reader.error.is_none());
+        assert!(!reader.busy);
+        assert_eq!(reader.target, turns);
+        assert_eq!(reader.current_page().map(|p| p.index), Some(turns));
+
+        // Actual worker disconnection must still tear down the session cleanly.
+        drop(jobs_rx);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        assert!(reader.worker.is_none());
+        assert!(reader.error.is_some());
+    }
 }

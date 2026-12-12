@@ -13,6 +13,7 @@ use crate::pdf_reader::{
 
 use super::text::{SearchHit, SearchStatus};
 
+pub(super) const JOB_QUEUE_CAPACITY: usize = 8;
 const LABEL_SCAN_LIMIT: Duration = Duration::from_secs(30);
 const SEARCH_SCAN_LIMIT: Duration = Duration::from_secs(30);
 
@@ -91,7 +92,7 @@ impl ActiveSearch {
 
 impl Worker {
     pub fn start(root: PathBuf, media: Media) -> std::io::Result<Self> {
-        let (jobs, requests) = mpsc::sync_channel(8);
+        let (jobs, requests) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
         let (replies, events) = mpsc::sync_channel(32);
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&closed);
@@ -116,6 +117,18 @@ impl Worker {
             events,
             closed,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_channels(
+        jobs: mpsc::SyncSender<Job>,
+        events: mpsc::Receiver<Event>,
+    ) -> Self {
+        Self {
+            jobs,
+            events,
+            closed: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
