@@ -1,0 +1,60 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+warning: method `advance_view` is never used
+   --> crates/grimoire-brain/src/bounded_store/placements.rs:723:8
+    |
+718 | impl PagedBrain {
+    | --------------- method in this implementation
+...
+723 |     fn advance_view(&mut self, before: &[u8], edits: &[crate::model::Edit]) -> Result<bool> {
+    |        ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `advance_graph` is never used
+   --> crates/grimoire-brain/src/bounded_store/placements.rs:757:4
+    |
+757 | fn advance_graph(
+    |    ^^^^^^^^^^^^^
+
+warning: `grimoire-brain` (lib) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.15s
+     Running tests/graph_outline.rs (target/debug/deps/graph_outline-6dd60722b95f1f4e)
+
+running 13 tests
+test a_library_without_graph_commands_keeps_its_v1_reads_and_moves ... ok
+test a_note_created_first_is_first_for_go_back ... ok
+test a_placed_item_appears_wherever_its_shared_parent_is_unfolded ... ok
+test a_stale_route_falls_back_to_its_closest_surviving_ancestor ... ok
+test a_save_while_another_connection_has_the_view_stale_keeps_the_journal ... FAILED
+test a_restart_mid_rebuild_keeps_the_journal_and_reads_the_outline ... ok
+test a_view_write_failure_after_the_save_keeps_the_journal_and_rebuilds ... ok
+test delete_everywhere_counts_placements_hides_the_item_and_restores ... ok
+test indent_outdent_and_reorder_publish_graph_moves_with_v1_mirrors ... ok
+test new_notes_after_activation_take_graph_positions_and_keep_cards ... ok
+test losing_the_view_cache_keeps_the_journal_and_rebuilds_the_outline ... ok
+test removing_one_placement_keeps_the_others_and_undo_brings_it_back ... ok
+test a_graph_command_after_a_large_history_publishes_its_delta ... FAILED
+
+failures:
+
+---- a_save_while_another_connection_has_the_view_stale_keeps_the_journal stdout ----
+
+thread 'a_save_while_another_connection_has_the_view_stale_keeps_the_journal' (19723) panicked at crates/grimoire-brain/tests/graph_outline.rs:711:5:
+assertion `left == right` failed
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_graph_command_after_a_large_history_publishes_its_delta stdout ----
+
+thread 'a_graph_command_after_a_large_history_publishes_its_delta' (19718) panicked at crates/grimoire-brain/tests/graph_outline.rs:610:5:
+assertion failed: f.brain.view_is_current().unwrap()
+
+
+failures:
+    a_graph_command_after_a_large_history_publishes_its_delta
+    a_save_while_another_connection_has_the_view_stale_keeps_the_journal
+
+test result: FAILED. 11 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+error: test failed, to rerun pass `-p grimoire-brain --test graph_outline`

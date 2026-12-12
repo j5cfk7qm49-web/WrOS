@@ -1,0 +1,26 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.59s
+     Running tests/graph_items.rs (target/debug/deps/graph_items-a14ef20ebe5b97c0)
+
+running 18 tests
+test frozen_member_v1_deletion_preserves_graph_descendants_and_restores ... ok
+test concurrent_two_and_three_node_cycles_resolve_deterministically ... ok
+test competing_moves_resolve_when_both_alternatives_are_observed ... ok
+test global_deletion_versus_edit_and_placement_and_unfiled_children ... ok
+test go_back_sees_graph_first_for_move_and_restore_alone ... ok
+test legacy_lift_and_multi_token_bodies_preserve_identities ... ok
+test pending_v1_creation_reports_pending_status ... ok
+test go_back_sees_graph_first_for_create_move_and_restore ... ok
+test local_validation_rejects_self_placement_cycles_and_self_anchor ... ok
+test order_key_allocation_and_stale_sibling_anchor ... ok
+test rollback_time_unmapped_v1_moves_preserve_graph_placements ... ok
+test removal_versus_move_and_edit_through_another_placement ... ok
+test shared_parent_child_list_routes_and_unfiled ... ok
+test two_node_cycle_falls_back_to_second_maximal_candidate ... ok
+test restore_preserves_explicit_removals_and_independent_concurrent_deletions ... ok
+test two_and_three_writer_convergence_under_reordered_and_duplicate_delivery ... ok
+test undo_and_redo_with_concurrent_edits_and_placement_replay_trait ... ok
+test undo_of_place_preserves_concurrent_move_and_undo_of_delete_restores_item ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+

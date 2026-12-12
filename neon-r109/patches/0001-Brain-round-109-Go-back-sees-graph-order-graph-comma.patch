@@ -1,0 +1,1749 @@
+From 354d3cc49472e654ac40979294d1809af5f13629 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 23:42:45 +0000
+Subject: [PATCH] Brain round 109: Go back sees graph order; graph commands
+ publish a delta
+
+Before: an item placed first through the graph appeared last when the v1
+reader (Go back) opened the library, because v1's `after: None` appends.
+Restoring a removed placement to a new place was not mirrored at all. And
+every graph command replayed the whole history twice to prepare itself,
+then threw away the placement graph and the outline view, so the next
+read reloaded the journal, replayed it again and rebuilt SQLite.
+
+After: create, move and restore add v1 members that give Go back the
+graph's order, putting a note first by placing it after the first note
+and moving that note after it. A graph create appends its canonical v1
+member, so the old forest that legacy order keys come from is never
+renumbered. Commands are prepared against the cached graph and the
+paged v1 view, and a publish applies its v1 members to the view in one
+transaction and applies the command to the cached graph as a delta
+(falling back to an in-memory replay where the delta cannot be proven
+equal). The journal save still comes first; any derived step that fails
+keeps the old stamp and the next read rebuilds from the journal.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/bounded_store/placements.rs           | 207 ++++++--
+ .../src/graph/items/commands.rs               | 493 ++++++++++++++++--
+ .../grimoire-brain/src/graph/items/replay.rs  | 165 ++++++
+ crates/grimoire-brain/tests/graph_items.rs    | 249 +++++++++
+ crates/grimoire-brain/tests/graph_outline.rs  | 254 ++++++++-
+ 5 files changed, 1285 insertions(+), 83 deletions(-)
+
+diff --git a/crates/grimoire-brain/src/bounded_store/placements.rs b/crates/grimoire-brain/src/bounded_store/placements.rs
+index 88424b6..29cc413 100644
+--- a/crates/grimoire-brain/src/bounded_store/placements.rs
++++ b/crates/grimoire-brain/src/bounded_store/placements.rs
+@@ -6,23 +6,39 @@
+ //! child lists from the session 2 placement replay, so a child placed under
+ //! a shared parent appears wherever that parent is unfolded.
+ 
+-use std::collections::BTreeSet;
++use std::cell::Cell;
++use std::collections::{BTreeMap, BTreeSet};
+ 
+-use rusqlite::OptionalExtension;
++use rusqlite::{OptionalExtension, TransactionBehavior};
+ 
+ use crate::graph::items::{
+     ItemGraph, ItemStatus, Parent, Placement, PlacementId, PreparedCommand, Route, RouteRefresh,
+-    create_item_command, delete_item_command, move_placement_command, place_existing_command,
+-    remove_placement_command, restore_item_command, undo_command,
+ };
+ use crate::graph::publication::History;
+ use crate::graph::{GraphOpId, LibraryId, Lifecycle, OperationId};
+ use crate::model::{Change, NodeId, Place};
+-use crate::projection::{OutlineRow, Result, read_children, read_note};
++use crate::projection::{
++    OutlineRow, Result, apply_paged_edit, has_stamp, read_children, read_note, stamp_view,
++};
++use crate::readable;
+ use crate::review::cards_for_text;
+ 
+ use super::PagedBrain;
+ 
++thread_local! {
++    /// How publication refreshed the derived state on this thread. Tests use
++    /// it to check that a command applies its delta.
++    static HISTORY_LOADS: Cell<u64> = const { Cell::new(0) };
++    static VIEW_ADVANCES: Cell<u64> = const { Cell::new(0) };
++    static VIEW_LEFT_STALE: Cell<u64> = const { Cell::new(0) };
++    static GRAPH_ADVANCES: Cell<u64> = const { Cell::new(0) };
++    static GRAPH_REPLAYS_IN_MEMORY: Cell<u64> = const { Cell::new(0) };
++}
++
++fn count(counter: &'static std::thread::LocalKey<Cell<u64>>) {
++    counter.with(|value| value.set(value.get() + 1));
++}
++
+ /// The replayed placement graph for one journal revision.
+ pub(super) struct GraphCache {
+     stamp: Vec<u8>,
+@@ -107,12 +123,22 @@ impl PagedBrain {
+     fn with_graph<T>(
+         &mut self,
+         read: impl FnOnce(&mut Self, &GraphCache) -> Result<T>,
++    ) -> Result<T> {
++        self.with_graph_mut(|brain, cache| read(brain, cache))
++    }
++
++    /// As [`Self::with_graph`], for a command that publishes and then
++    /// advances the cache to the new revision.
++    fn with_graph_mut<T>(
++        &mut self,
++        read: impl FnOnce(&mut Self, &mut GraphCache) -> Result<T>,
+     ) -> Result<T> {
+         self.journal.require_healthy()?;
+         let stamp = self.journal.replica().projection_stamp();
+-        let cache = match self.graph.take() {
++        let mut cache = match self.graph.take() {
+             Some(cache) if cache.stamp == stamp => cache,
+             _ => {
++                count(&HISTORY_LOADS);
+                 let history = self.journal.graph_history()?;
+                 let items = ItemGraph::replay(&history)?;
+                 GraphCache {
+@@ -122,11 +148,37 @@ impl PagedBrain {
+                 }
+             }
+         };
+-        let result = read(self, &cache);
++        let result = read(self, &mut cache);
+         self.graph = Some(cache);
+         result
+     }
+ 
++    /// How this thread's Brains refreshed after publishing, and how many full
++    /// placement replays ran. Tests only.
++    #[doc(hidden)]
++    pub fn refresh_counts() -> BTreeMap<&'static str, u64> {
++        let get = |counter: &'static std::thread::LocalKey<Cell<u64>>| counter.with(Cell::get);
++        BTreeMap::from([
++            ("history_loads", get(&HISTORY_LOADS)),
++            ("view_advances", get(&VIEW_ADVANCES)),
++            ("view_left_stale", get(&VIEW_LEFT_STALE)),
++            ("graph_advances", get(&GRAPH_ADVANCES)),
++            ("graph_replays_in_memory", get(&GRAPH_REPLAYS_IN_MEMORY)),
++            (
++                "graph_full_replays",
++                ItemGraph::full_replays_on_this_thread(),
++            ),
++        ])
++    }
++
++    /// True when the derived outline view is stamped with the journal's
++    /// current revision, so the next read needs no rebuild. Tests only.
++    #[doc(hidden)]
++    pub fn view_is_current(&mut self) -> Result<bool> {
++        let stamp = self.projection_stamp();
++        has_stamp(&self.view, &stamp)
++    }
++
+     /// The child list the Outline shows under `parent`, with the placement
+     /// of each row. With `parent` `None` this lists named pages.
+     pub fn outline_children(
+@@ -282,9 +334,10 @@ impl PagedBrain {
+         for target in &added_links {
+             self.require_visible(*target)?;
+         }
+-        self.with_graph(|brain, cache| {
+-            let mut prepared = create_item_command(
++        self.with_graph_mut(|brain, cache| {
++            let mut prepared = cache.items.prepare_create(
+                 &cache.history,
++                &brain.view,
+                 library(&cache.history),
+                 brain.device,
+                 parent.map_or(Parent::Root, Parent::Item),
+@@ -315,7 +368,7 @@ impl PagedBrain {
+                     };
+                 }
+             }
+-            brain.publish(prepared)?;
++            brain.publish(cache, prepared)?;
+             Ok((node, placement))
+         })
+     }
+@@ -329,8 +382,8 @@ impl PagedBrain {
+         after: Option<PlacementId>,
+     ) -> Result<PlacementChange> {
+         self.refresh_view()?;
+-        self.with_graph(|brain, cache| {
+-            let prepared = place_existing_command(
++        self.with_graph_mut(|brain, cache| {
++            let prepared = cache.items.prepare_place_existing(
+                 &cache.history,
+                 library(&cache.history),
+                 brain.device,
+@@ -338,7 +391,7 @@ impl PagedBrain {
+                 parent.map_or(Parent::Root, Parent::Item),
+                 after,
+             )?;
+-            brain.publish(prepared)
++            brain.publish(cache, prepared)
+         })
+     }
+ 
+@@ -365,16 +418,17 @@ impl PagedBrain {
+                 stale_anchor: false,
+             });
+         }
+-        self.with_graph(|brain, cache| {
+-            let prepared = move_placement_command(
++        self.with_graph_mut(|brain, cache| {
++            let prepared = cache.items.prepare_move(
+                 &cache.history,
++                &brain.view,
+                 library(&cache.history),
+                 brain.device,
+                 placement,
+                 parent.map_or(Parent::Root, Parent::Item),
+                 after,
+             )?;
+-            let mut change = brain.publish(prepared)?;
++            let mut change = brain.publish(cache, prepared)?;
+             change.placement = Some(placement);
+             Ok(change)
+         })
+@@ -393,8 +447,7 @@ impl PagedBrain {
+                 .children(parent.map_or(Parent::Root, Parent::Item))
+                 .into_iter()
+                 .map(|placement| placement.id)
+-                .filter(|id| *id != moving)
+-                .last())
++                .rfind(|id| *id != moving))
+         })
+     }
+ 
+@@ -478,15 +531,15 @@ impl PagedBrain {
+     /// An item left without a placement is listed in Unfiled.
+     pub fn remove_placement(&mut self, placement: PlacementId) -> Result<PlacementChange> {
+         self.refresh_view()?;
+-        self.with_graph(|brain, cache| {
++        self.with_graph_mut(|brain, cache| {
+             let item = live_placement(&cache.items, placement).map(|found| found.child);
+-            let prepared = remove_placement_command(
++            let prepared = cache.items.prepare_remove(
+                 &cache.history,
+                 library(&cache.history),
+                 brain.device,
+                 placement,
+             )?;
+-            let mut change = brain.publish(prepared)?;
++            let mut change = brain.publish(cache, prepared)?;
+             change.placement = Some(placement);
+             change.item = item;
+             Ok(change)
+@@ -517,10 +570,15 @@ impl PagedBrain {
+     /// placements; any left without one are listed in Unfiled.
+     pub fn delete_everywhere(&mut self, item: NodeId) -> Result<PlacementChange> {
+         self.refresh_view()?;
+-        self.with_graph(|brain, cache| {
+-            let prepared =
+-                delete_item_command(&cache.history, library(&cache.history), brain.device, item)?;
+-            let mut change = brain.publish(prepared)?;
++        self.with_graph_mut(|brain, cache| {
++            let prepared = cache.items.prepare_delete(
++                &cache.history,
++                &brain.view,
++                library(&cache.history),
++                brain.device,
++                item,
++            )?;
++            let mut change = brain.publish(cache, prepared)?;
+             change.item = Some(item);
+             Ok(change)
+         })
+@@ -530,21 +588,21 @@ impl PagedBrain {
+     /// another writer stays for review.
+     pub fn restore_item(&mut self, item: NodeId) -> Result<PlacementChange> {
+         self.refresh_view()?;
+-        self.with_graph(|brain, cache| {
++        self.with_graph_mut(|brain, cache| {
+             let deletion = cache
+                 .items
+                 .active_item_deletions(item)
+                 .into_iter()
+                 .max()
+                 .ok_or("This note is not deleted")?;
+-            let prepared = restore_item_command(
++            let prepared = cache.items.prepare_restore_item(
+                 &cache.history,
+                 library(&cache.history),
+                 brain.device,
+                 item,
+                 deletion,
+             )?;
+-            let mut change = brain.publish(prepared)?;
++            let mut change = brain.publish(cache, prepared)?;
+             change.item = Some(item);
+             Ok(change)
+         })
+@@ -554,14 +612,14 @@ impl PagedBrain {
+     /// a deletion. Newer edits by others stay available.
+     pub fn undo_placement_change(&mut self, command: GraphOpId) -> Result<()> {
+         self.refresh_view()?;
+-        self.with_graph(|brain, cache| {
+-            let prepared = undo_command(
++        self.with_graph_mut(|brain, cache| {
++            let prepared = cache.items.prepare_undo(
+                 &cache.history,
+                 library(&cache.history),
+                 brain.device,
+                 OperationId::Graph(command),
+             )?;
+-            brain.publish(prepared).map(|_| ())
++            brain.publish(cache, prepared).map(|_| ())
+         })
+     }
+ 
+@@ -633,13 +691,32 @@ impl PagedBrain {
+         })
+     }
+ 
+-    /// One user command, published once with its v1 members.
+-    fn publish(&mut self, prepared: PreparedCommand) -> Result<PlacementChange> {
++    /// One user command, published once with its v1 members. The journal
++    /// save comes first and alone makes the command durable. The outline view
++    /// and the placement graph then take its delta; if either cannot, it keeps
++    /// the old revision's stamp and the next read rebuilds it from the
++    /// journal, so a failure here never loses or rewrites saved data.
++    fn publish(
++        &mut self,
++        cache: &mut GraphCache,
++        prepared: PreparedCommand,
++    ) -> Result<PlacementChange> {
++        let view_before = self.projection_stamp();
+         self.journal
+             .append_graph(&prepared.command, &prepared.legacy)?;
+-        // The derived view is stamped with the previous revision, so the next
+-        // read rebuilds it from the journal, mirror members included.
+-        self.graph = None;
++        if self
++            .advance_view(&view_before, &prepared.legacy)
++            .unwrap_or(false)
++        {
++            count(&VIEW_ADVANCES);
++        } else {
++            count(&VIEW_LEFT_STALE);
++        }
++        let stamp = self.journal.replica().projection_stamp();
++        if advance_graph(cache, &prepared, stamp).is_err() {
++            // An empty stamp never matches, so the next read replays.
++            cache.stamp.clear();
++        }
+         self.wake_readable();
+         Ok(PlacementChange {
+             command: Some(prepared.command.id),
+@@ -650,6 +727,64 @@ impl PagedBrain {
+     }
+ }
+ 
++impl PagedBrain {
++    /// Apply a published command's v1 members to the outline view in one
++    /// transaction, as an ordinary v1 append does. Returns `false`, leaving
++    /// the view at its old stamp, when the view was not current or a member
++    /// needs the full rebuild.
++    fn advance_view(&mut self, before: &[u8], edits: &[crate::model::Edit]) -> Result<bool> {
++        let after = self.projection_stamp();
++        let transaction = self
++            .view
++            .transaction_with_behavior(TransactionBehavior::Immediate)?;
++        if !has_stamp(&transaction, before)? {
++            return Ok(false);
++        }
++        for edit in edits {
++            let old = if matches!(edit.change, Change::Move { .. }) {
++                readable::affected_root(&transaction, &edit.change)?
++            } else {
++                None
++            };
++            if !apply_paged_edit(&transaction, edit)? {
++                return Ok(false);
++            }
++            readable::mark_edit(
++                &transaction,
++                edit.content(),
++                NodeId::Note(edit.id),
++                old,
++                &after,
++            )?;
++        }
++        stamp_view(&transaction, &after)?;
++        transaction.commit()?;
++        Ok(true)
++    }
++}
++
++/// Move the cached graph to the revision a command just published: the same
++/// history plus the command, applied as a delta where the replay allows it
++/// and otherwise replayed in memory without reading the journal again.
++fn advance_graph(cache: &mut GraphCache, prepared: &PreparedCommand, stamp: Vec<u8>) -> Result<()> {
++    let mut legacy = std::mem::take(&mut cache.history.legacy);
++    let mut commands = std::mem::take(&mut cache.history.commands);
++    cache.stamp.clear();
++    for edit in &prepared.legacy {
++        legacy.insert(edit.id, edit.clone());
++    }
++    commands.insert(prepared.command.id, prepared.command.clone());
++    cache.history = History::new(legacy, commands)?;
++    if cache.items.advance(&cache.history, prepared.command.id)? {
++        count(&GRAPH_ADVANCES);
++    } else {
++        count(&GRAPH_REPLAYS_IN_MEMORY);
++        cache.items = ItemGraph::replay(&cache.history)?;
++    }
++    cache.stamp = stamp;
++    Ok(())
++}
++
+ fn live_placement(items: &ItemGraph, placement: PlacementId) -> Option<&Placement> {
+     let found = items.placement(placement)?;
+     items
+diff --git a/crates/grimoire-brain/src/graph/items/commands.rs b/crates/grimoire-brain/src/graph/items/commands.rs
+index 8201331..d008d8d 100644
+--- a/crates/grimoire-brain/src/graph/items/commands.rs
++++ b/crates/grimoire-brain/src/graph/items/commands.rs
+@@ -39,10 +39,34 @@ pub fn create_item_command(
+     tag: Option<NodeId>,
+ ) -> Result<PreparedCommand, ItemsError> {
+     let graph = ItemGraph::replay(history)?;
+-    ensure_live_parent(&graph, parent)?;
+-    let plan = graph.plan_position(parent, after, None);
+     let v1 = history.v1_snapshot()?;
+-    let legacy_place = v1_place_for(&v1, &plan.position, None);
++    create_item(
++        &graph, history, &v1, library, device, parent, after, text, tag,
++    )
++}
++
++#[allow(clippy::too_many_arguments)]
++fn create_item(
++    graph: &ItemGraph,
++    history: &History,
++    v1: &dyn V1Outline,
++    library: LibraryId,
++    device: u64,
++    parent: Parent,
++    after: Option<PlacementId>,
++    text: String,
++    tag: Option<NodeId>,
++) -> Result<PreparedCommand, ItemsError> {
++    ensure_live_parent(graph, parent)?;
++    let plan = graph.plan_position(parent, after, None);
++    // The canonical create appends in v1, so it never renumbers the old
++    // forest that legacy order keys come from. Compatibility-only moves then
++    // give Go back the graph's order.
++    let legacy_place = Place {
++        parent: v1_parent_for(v1, plan.position.parent)?,
++        after: None,
++    };
++    let last_shown = v1.v1_children(legacy_place.parent)?.last().copied();
+ 
+     let mut legacy_builder = LegacyBuilder::new(history, device)?;
+     let edit = legacy_builder.push(
+@@ -56,6 +80,8 @@ pub fn create_item_command(
+     )?;
+     let node = NodeId::Note(edit.id);
+     let placement_id = PlacementId::Legacy(node);
++    let target = v1_target(graph, v1, &plan.position, node, None)?;
++    push_v1_order(&mut legacy_builder, node, legacy_place, last_shown, target)?;
+     let placement = Placement {
+         id: placement_id,
+         child: node,
+@@ -90,8 +116,22 @@ pub fn place_existing_command(
+     after: Option<PlacementId>,
+ ) -> Result<PreparedCommand, ItemsError> {
+     let graph = ItemGraph::replay(history)?;
+-    ensure_live_item(&graph, child)?;
+-    ensure_live_parent(&graph, parent)?;
++    place_existing(&graph, history, library, device, child, parent, after)
++}
++
++/// v1 shows an item at its one legacy placement, so a new shared placement
++/// has no v1 member and Go back keeps showing the item where it was.
++fn place_existing(
++    graph: &ItemGraph,
++    history: &History,
++    library: LibraryId,
++    device: u64,
++    child: NodeId,
++    parent: Parent,
++    after: Option<PlacementId>,
++) -> Result<PreparedCommand, ItemsError> {
++    ensure_live_item(graph, child)?;
++    ensure_live_parent(graph, parent)?;
+     let plan = graph.plan_position(parent, after, None);
+ 
+     let (graph_id, _) = allocate_graph_id(history, device, &[])?;
+@@ -139,17 +179,32 @@ pub fn move_placement_command(
+     id: PlacementId,
+     parent: Parent,
+     after: Option<PlacementId>,
++) -> Result<PreparedCommand, ItemsError> {
++    let graph = ItemGraph::replay(history)?;
++    let v1 = history.v1_snapshot()?;
++    move_placement(&graph, history, &v1, library, device, id, parent, after)
++}
++
++#[allow(clippy::too_many_arguments)]
++fn move_placement(
++    graph: &ItemGraph,
++    history: &History,
++    v1: &dyn V1Outline,
++    library: LibraryId,
++    device: u64,
++    id: PlacementId,
++    parent: Parent,
++    after: Option<PlacementId>,
+ ) -> Result<PreparedCommand, ItemsError> {
+     if after == Some(id) {
+         return Err(ItemsError::SelfAnchor(id));
+     }
+-    let graph = ItemGraph::replay(history)?;
+     let placement = graph
+         .placement(id)
+         .filter(|p| p.lifecycle == Lifecycle::Live)
+         .ok_or(ItemsError::PlacementUnavailable(id))?;
+     let child = placement.child;
+-    ensure_live_parent(&graph, parent)?;
++    ensure_live_parent(graph, parent)?;
+     if graph.would_cycle(child, parent, Some(id)) {
+         return Err(ItemsError::WouldCycle {
+             placement: id,
+@@ -160,20 +215,7 @@ pub fn move_placement_command(
+     let plan = graph.plan_position(parent, after, Some(id));
+ 
+     let mut legacy_builder = LegacyBuilder::new(history, device)?;
+-    if let PlacementId::Legacy(node) = id {
+-        let v1 = history.v1_snapshot()?;
+-        if v1.is_visible(node) && can_move_in_v1(&v1, node, plan.position.parent) {
+-            let legacy_place = v1_place_for(&v1, &plan.position, Some(node));
+-            legacy_builder.push(
+-                Change::Move {
+-                    node,
+-                    place: legacy_place,
+-                },
+-                LegacyRole::Mirror,
+-                &[],
+-            )?;
+-        }
+-    }
++    mirror_v1_move(graph, v1, &mut legacy_builder, id, &plan.position)?;
+ 
+     let (command, legacy) = finish_command(
+         history,
+@@ -203,6 +245,16 @@ pub fn remove_placement_command(
+     id: PlacementId,
+ ) -> Result<PreparedCommand, ItemsError> {
+     let graph = ItemGraph::replay(history)?;
++    remove_placement(&graph, history, library, device, id)
++}
++
++fn remove_placement(
++    graph: &ItemGraph,
++    history: &History,
++    library: LibraryId,
++    device: u64,
++    id: PlacementId,
++) -> Result<PreparedCommand, ItemsError> {
+     if !graph
+         .placement(id)
+         .is_some_and(|p| p.lifecycle == Lifecycle::Live)
+@@ -234,12 +286,23 @@ pub fn delete_item_command(
+     node: NodeId,
+ ) -> Result<PreparedCommand, ItemsError> {
+     let graph = ItemGraph::replay(history)?;
+-    ensure_live_item(&graph, node)?;
++    let v1 = history.v1_snapshot()?;
++    delete_item(&graph, history, &v1, library, device, node)
++}
++
++fn delete_item(
++    graph: &ItemGraph,
++    history: &History,
++    v1: &dyn V1Outline,
++    library: LibraryId,
++    device: u64,
++    node: NodeId,
++) -> Result<PreparedCommand, ItemsError> {
++    ensure_live_item(graph, node)?;
+ 
+     let mut legacy_builder = LegacyBuilder::new(history, device)?;
+-    let v1 = history.v1_snapshot()?;
+-    if v1.is_visible(node) {
+-        for child in v1.children(Some(node)) {
++    if v1.v1_parent(node)?.is_some() {
++        for child in v1.v1_children(Some(node))? {
+             legacy_builder.push(
+                 Change::Move {
+                     node: child,
+@@ -285,6 +348,8 @@ pub fn restore_placement_command(
+     new_destination: Option<(Parent, Option<PlacementId>)>,
+ ) -> Result<PreparedCommand, ItemsError> {
+     let graph = ItemGraph::replay(history)?;
++    let v1 = history.v1_snapshot()?;
++    let graph = &graph;
+     if !graph.active_placement_removals(id).contains(&removal) {
+         return Err(ItemsError::RemovalNotActive {
+             placement: id,
+@@ -298,11 +363,12 @@ pub fn restore_placement_command(
+ 
+     let mut changes = vec![PlacementCommand::RestorePlacement { id, removal }];
+     let mut stale_anchor = false;
++    let mut legacy_builder = LegacyBuilder::empty();
+     if let Some((parent, after)) = new_destination {
+         if after == Some(id) {
+             return Err(ItemsError::SelfAnchor(id));
+         }
+-        ensure_live_parent(&graph, parent)?;
++        ensure_live_parent(graph, parent)?;
+         if graph.would_cycle(child, parent, Some(id)) {
+             return Err(ItemsError::WouldCycle {
+                 placement: id,
+@@ -312,14 +378,17 @@ pub fn restore_placement_command(
+         }
+         let plan = graph.plan_position(parent, after, Some(id));
+         stale_anchor = plan.stale_anchor;
++        // A removed placement stays where v1 showed it; restoring it to a new
++        // place moves the v1 note too, so Go back sees the same order.
++        legacy_builder = LegacyBuilder::new(history, device)?;
++        mirror_v1_move(graph, &v1, &mut legacy_builder, id, &plan.position)?;
+         changes.push(PlacementCommand::Move {
+             id,
+             position: plan.position,
+         });
+     }
+ 
+-    let (command, legacy) =
+-        finish_command(history, library, device, LegacyBuilder::empty(), changes)?;
++    let (command, legacy) = finish_command(history, library, device, legacy_builder, changes)?;
+     Ok(PreparedCommand {
+         command,
+         legacy,
+@@ -339,6 +408,17 @@ pub fn restore_item_command(
+     deletion: OperationId,
+ ) -> Result<PreparedCommand, ItemsError> {
+     let graph = ItemGraph::replay(history)?;
++    restore_item(&graph, history, library, device, id, deletion)
++}
++
++fn restore_item(
++    graph: &ItemGraph,
++    history: &History,
++    library: LibraryId,
++    device: u64,
++    id: NodeId,
++    deletion: OperationId,
++) -> Result<PreparedCommand, ItemsError> {
+     if !graph.active_item_deletions(id).contains(&deletion) {
+         return Err(ItemsError::DeletionNotActive { item: id, deletion });
+     }
+@@ -379,6 +459,16 @@ pub fn undo_command(
+     target: OperationId,
+ ) -> Result<PreparedCommand, ItemsError> {
+     let graph = ItemGraph::replay(history)?;
++    undo(&graph, history, library, device, target)
++}
++
++fn undo(
++    graph: &ItemGraph,
++    history: &History,
++    library: LibraryId,
++    device: u64,
++    target: OperationId,
++) -> Result<PreparedCommand, ItemsError> {
+     if graph.is_undone(target) {
+         return Err(ItemsError::InvalidUndo(target, device));
+     }
+@@ -461,36 +551,351 @@ fn ensure_live_parent(graph: &ItemGraph, parent: Parent) -> Result<(), ItemsErro
+     }
+ }
+ 
+-fn v1_place_for(v1: &Snapshot, position: &Position, moving: Option<NodeId>) -> Place {
+-    let parent = match position.parent {
++/// The commands the paged Outline publishes, prepared against a graph
++/// already replayed for this revision and the paged v1 view of the same
++/// revision, so preparing a command replays nothing.
++#[cfg(feature = "runtime")]
++impl ItemGraph {
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn prepare_create(
++        &self,
++        history: &History,
++        view: &rusqlite::Connection,
++        library: LibraryId,
++        device: u64,
++        parent: Parent,
++        after: Option<PlacementId>,
++        text: String,
++        tag: Option<NodeId>,
++    ) -> Result<PreparedCommand, ItemsError> {
++        create_item(
++            self, history, view, library, device, parent, after, text, tag,
++        )
++    }
++
++    pub(crate) fn prepare_place_existing(
++        &self,
++        history: &History,
++        library: LibraryId,
++        device: u64,
++        child: NodeId,
++        parent: Parent,
++        after: Option<PlacementId>,
++    ) -> Result<PreparedCommand, ItemsError> {
++        place_existing(self, history, library, device, child, parent, after)
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn prepare_move(
++        &self,
++        history: &History,
++        view: &rusqlite::Connection,
++        library: LibraryId,
++        device: u64,
++        id: PlacementId,
++        parent: Parent,
++        after: Option<PlacementId>,
++    ) -> Result<PreparedCommand, ItemsError> {
++        move_placement(self, history, view, library, device, id, parent, after)
++    }
++
++    pub(crate) fn prepare_remove(
++        &self,
++        history: &History,
++        library: LibraryId,
++        device: u64,
++        id: PlacementId,
++    ) -> Result<PreparedCommand, ItemsError> {
++        remove_placement(self, history, library, device, id)
++    }
++
++    pub(crate) fn prepare_delete(
++        &self,
++        history: &History,
++        view: &rusqlite::Connection,
++        library: LibraryId,
++        device: u64,
++        node: NodeId,
++    ) -> Result<PreparedCommand, ItemsError> {
++        delete_item(self, history, view, library, device, node)
++    }
++
++    pub(crate) fn prepare_restore_item(
++        &self,
++        history: &History,
++        library: LibraryId,
++        device: u64,
++        id: NodeId,
++        deletion: OperationId,
++    ) -> Result<PreparedCommand, ItemsError> {
++        restore_item(self, history, library, device, id, deletion)
++    }
++
++    pub(crate) fn prepare_undo(
++        &self,
++        history: &History,
++        library: LibraryId,
++        device: u64,
++        target: OperationId,
++    ) -> Result<PreparedCommand, ItemsError> {
++        undo(self, history, library, device, target)
++    }
++}
++
++/// The v1 outline that Go back shows, as the commands read it: the snapshot
++/// of the full history, or the paged view of the same revision.
++trait V1Outline {
++    /// The v1 parent of a note v1 shows (`Some(None)` at the outline root),
++    /// or `None` when v1 hides the note.
++    fn v1_parent(&self, node: NodeId) -> Result<Option<Option<NodeId>>, ItemsError>;
++    /// The notes v1 shows under `parent`, in order.
++    fn v1_children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>, ItemsError>;
++}
++
++impl V1Outline for Snapshot {
++    fn v1_parent(&self, node: NodeId) -> Result<Option<Option<NodeId>>, ItemsError> {
++        Ok(self.is_visible(node).then(|| self.parent(node)))
++    }
++
++    fn v1_children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>, ItemsError> {
++        Ok(self.children(parent))
++    }
++}
++
++/// The paged v1 view (`live_outline`) holds exactly the notes v1 shows, with
++/// their parent and order, at the revision it is stamped with.
++#[cfg(feature = "runtime")]
++impl V1Outline for rusqlite::Connection {
++    fn v1_parent(&self, node: NodeId) -> Result<Option<Option<NodeId>>, ItemsError> {
++        use rusqlite::OptionalExtension;
++        let parent: Option<String> = self
++            .prepare_cached("SELECT parent FROM live_outline WHERE node=?1")
++            .and_then(|mut query| {
++                query
++                    .query_row([view_key(Some(node))?], |row| row.get(0))
++                    .optional()
++            })
++            .map_err(view_error)?;
++        match parent {
++            None => Ok(None),
++            Some(parent) if parent.is_empty() => Ok(Some(None)),
++            Some(parent) => Ok(Some(Some(
++                serde_json::from_str(&parent).map_err(view_error)?,
++            ))),
++        }
++    }
++
++    fn v1_children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>, ItemsError> {
++        let keys = self
++            .prepare_cached("SELECT node FROM live_outline WHERE parent=?1 ORDER BY position")
++            .and_then(|mut query| {
++                query
++                    .query_map([view_key(parent)?], |row| row.get::<_, String>(0))?
++                    .collect::<Result<Vec<_>, _>>()
++            })
++            .map_err(view_error)?;
++        keys.iter()
++            .map(|key| serde_json::from_str(key).map_err(view_error))
++            .collect()
++    }
++}
++
++#[cfg(feature = "runtime")]
++fn view_key(node: Option<NodeId>) -> rusqlite::Result<String> {
++    node.map_or(Ok(String::new()), |node| {
++        serde_json::to_string(&node)
++            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
++    })
++}
++
++#[cfg(feature = "runtime")]
++fn view_error(error: impl std::fmt::Display) -> ItemsError {
++    ItemsError::View(error.to_string())
++}
++
++/// The v1 parent for a graph parent: v1 files under a parent it shows, and
++/// at the outline root otherwise.
++fn v1_parent_for(v1: &dyn V1Outline, parent: Parent) -> Result<Option<NodeId>, ItemsError> {
++    Ok(match parent {
+         Parent::Root => None,
+-        Parent::Item(node) if v1.is_visible(node) => Some(node),
++        Parent::Item(node) if v1.v1_parent(node)?.is_some() => Some(node),
+         Parent::Item(_) => None,
++    })
++}
++
++/// Where Go back shows a placement, so its order agrees with the graph's
++/// among the notes v1 shows.
++struct V1Target {
++    place: Place,
++    /// v1's `after: None` appends where the graph's means first. To put a
++    /// note first, v1 places it after the first note shown and then moves
++    /// that note after it.
++    displaced: Option<NodeId>,
++}
++
++/// The v1 place for `node` at a graph `position`: after the nearest earlier
++/// graph sibling that v1 shows under the same parent, or first when there is
++/// none. A parent that v1 hides files the note at the end of the root, as
++/// before.
++fn v1_target(
++    graph: &ItemGraph,
++    v1: &dyn V1Outline,
++    position: &Position,
++    node: NodeId,
++    moving: Option<PlacementId>,
++) -> Result<V1Target, ItemsError> {
++    if let Parent::Item(parent) = position.parent
++        && v1.v1_parent(parent)?.is_none()
++    {
++        return Ok(V1Target {
++            place: Place::default(),
++            displaced: None,
++        });
++    }
++    let parent = v1_parent_for(v1, position.parent)?;
++    let shown: Vec<NodeId> = v1
++        .v1_children(parent)?
++        .into_iter()
++        .filter(|child| *child != node)
++        .collect();
++    let shown_set: BTreeSet<NodeId> = shown.iter().copied().collect();
++    let siblings: Vec<PlacementId> = graph
++        .children(position.parent)
++        .into_iter()
++        .map(|placement| placement.id)
++        .filter(|id| Some(*id) != moving)
++        .collect();
++    let earlier = match position.after {
++        None => 0,
++        Some(anchor) => siblings
++            .iter()
++            .position(|id| *id == anchor)
++            .map_or(siblings.len(), |index| index + 1),
+     };
+-    let after = match position.after {
+-        Some(PlacementId::Legacy(anchor))
+-            if Some(anchor) != moving && v1.children(parent).contains(&anchor) =>
+-        {
+-            Some(anchor)
++    let anchor = siblings[..earlier].iter().rev().find_map(|id| match id {
++        PlacementId::Legacy(sibling) if *sibling != node && shown_set.contains(sibling) => {
++            Some(*sibling)
+         }
+         _ => None,
++    });
++    Ok(match (anchor, shown.first()) {
++        (Some(anchor), _) => V1Target {
++            place: Place {
++                parent,
++                after: Some(anchor),
++            },
++            displaced: None,
++        },
++        (None, None) => V1Target {
++            place: Place {
++                parent,
++                after: None,
++            },
++            displaced: None,
++        },
++        (None, Some(&first)) => V1Target {
++            place: Place {
++                parent,
++                after: Some(first),
++            },
++            displaced: Some(first),
++        },
++    })
++}
++
++/// After a canonical create appended at `created_at`, after `last_shown`,
++/// add the compatibility-only moves that give Go back the graph's order.
++/// The graph ignores them.
++fn push_v1_order(
++    builder: &mut LegacyBuilder,
++    node: NodeId,
++    created_at: Place,
++    last_shown: Option<NodeId>,
++    target: V1Target,
++) -> Result<(), GraphError> {
++    let appended = target.displaced.is_none()
++        && target.place.parent == created_at.parent
++        && target.place.after == last_shown;
++    if !appended {
++        builder.push(
++            Change::Move {
++                node,
++                place: target.place,
++            },
++            LegacyRole::CompatibilityOnly,
++            &[],
++        )?;
++    }
++    if let Some(first) = target.displaced {
++        builder.push(
++            Change::Move {
++                node: first,
++                place: Place {
++                    parent: target.place.parent,
++                    after: Some(node),
++                },
++            },
++            LegacyRole::CompatibilityOnly,
++            &[],
++        )?;
++    }
++    Ok(())
++}
++
++/// Mirror a graph move of a legacy placement into v1 when the old forest can
++/// show it, in the graph's order. Replay applies the graph move once and
++/// skips these members.
++fn mirror_v1_move(
++    graph: &ItemGraph,
++    v1: &dyn V1Outline,
++    builder: &mut LegacyBuilder,
++    id: PlacementId,
++    position: &Position,
++) -> Result<(), ItemsError> {
++    let PlacementId::Legacy(node) = id else {
++        return Ok(());
+     };
+-    Place { parent, after }
++    if v1.v1_parent(node)?.is_none() || !can_move_in_v1(v1, node, position.parent)? {
++        return Ok(());
++    }
++    let target = v1_target(graph, v1, position, node, Some(id))?;
++    builder.push(
++        Change::Move {
++            node,
++            place: target.place,
++        },
++        LegacyRole::Mirror,
++        &[],
++    )?;
++    if let Some(first) = target.displaced {
++        builder.push(
++            Change::Move {
++                node: first,
++                place: Place {
++                    parent: target.place.parent,
++                    after: Some(node),
++                },
++            },
++            LegacyRole::CompatibilityOnly,
++            &[],
++        )?;
++    }
++    Ok(())
+ }
+ 
+-fn can_move_in_v1(v1: &Snapshot, node: NodeId, parent: Parent) -> bool {
++fn can_move_in_v1(v1: &dyn V1Outline, node: NodeId, parent: Parent) -> Result<bool, ItemsError> {
+     let Parent::Item(mut ancestor) = parent else {
+-        return true;
++        return Ok(true);
+     };
+-    if !v1.is_visible(ancestor) {
+-        return false;
++    if v1.v1_parent(ancestor)?.is_none() {
++        return Ok(false);
+     }
+     loop {
+         if ancestor == node {
+-            return false;
++            return Ok(false);
+         }
+-        let Some(next) = v1.parent(ancestor) else {
+-            return true;
++        let Some(Some(next)) = v1.v1_parent(ancestor)? else {
++            return Ok(true);
+         };
+         ancestor = next;
+     }
+diff --git a/crates/grimoire-brain/src/graph/items/replay.rs b/crates/grimoire-brain/src/graph/items/replay.rs
+index c763d9a..65ef94e 100644
+--- a/crates/grimoire-brain/src/graph/items/replay.rs
++++ b/crates/grimoire-brain/src/graph/items/replay.rs
+@@ -48,6 +48,8 @@ pub enum ItemsError {
+         placement: PlacementId,
+         removal: OperationId,
+     },
++    #[error("Brain outline view error: {0}")]
++    View(String),
+ }
+ 
+ /// Why a causally maximal placement candidate could not be admitted as the
+@@ -132,9 +134,21 @@ impl From<ModelError> for ItemsError {
+     }
+ }
+ 
++thread_local! {
++    static FULL_REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
++}
++
+ impl ItemGraph {
++    /// How many full replays this thread has run. Tests use it to check that
++    /// a command applies its delta instead of replaying the whole history.
++    #[doc(hidden)]
++    pub fn full_replays_on_this_thread() -> u64 {
++        FULL_REPLAYS.with(std::cell::Cell::get)
++    }
++
+     /// Replay the full `publication::History` into a deterministic `ItemGraph`.
+     pub fn replay(history: &History) -> Result<Self, ItemsError> {
++        FULL_REPLAYS.with(|count| count.set(count.get() + 1));
+         let mut decoded_commands: BTreeMap<GraphOpId, Vec<PlacementCommand>> = BTreeMap::new();
+         for (&cmd_id, command) in &history.commands {
+             if history.graph_pending.contains(&cmd_id) {
+@@ -1181,6 +1195,157 @@ impl PlacementReplay for ItemGraph {
+     }
+ }
+ 
++impl ItemGraph {
++    /// Apply `command`, the newest operation in `history`, to a graph that was
++    /// replayed from the same history without it. Returns `false`, leaving the
++    /// graph unchanged, unless the result provably equals a full replay of
++    /// `history`; the caller then replays in full.
++    ///
++    /// The fast path covers a local create, place, move or remove that
++    /// causally follows everything already applied: its candidate is then the
++    /// only maximal one for its placement and the first admitted. A create is
++    /// covered only when its canonical v1 member appends, because v1 order
++    /// keys come from the old forest and an insert would renumber siblings.
++    pub fn advance(&mut self, history: &History, command: GraphOpId) -> Result<bool, ItemsError> {
++        if history.tips().len() != 1
++            || !history.tips().contains(&OperationId::Graph(command))
++            || !history.graph_pending.is_empty()
++            || !history.legacy_pending.is_empty()
++        {
++            return Ok(false);
++        }
++        let Some(entry) = history.commands.get(&command) else {
++            return Ok(false);
++        };
++        let mut changes = Vec::new();
++        for subchange in &entry.changes {
++            if subchange.domain != Domain::Items {
++                return Ok(false);
++            }
++            changes.push(subchange.decode::<PlacementCommand>(Domain::Items, PAYLOAD_VERSION)?);
++        }
++
++        let mut created: Option<Item> = None;
++        for member in &entry.legacy {
++            if member.role != LegacyRole::Canonical {
++                continue;
++            }
++            let Some(edit) = history.legacy.get(&member.id) else {
++                return Ok(false);
++            };
++            let (node, text, place) = match edit.content() {
++                Change::Create { node, place } => (*node, None, *place),
++                Change::CreateWithText { place, text, .. } => {
++                    (NodeId::Note(edit.id), Some(text.clone()), *place)
++                }
++                Change::CreateWork { place, edition } => (
++                    NodeId::Note(edit.id),
++                    Some(edition.title().to_owned()),
++                    *place,
++                ),
++                _ => return Ok(false),
++            };
++            if created.is_some()
++                || place.after.is_some()
++                || self.items.contains_key(&node)
++                || self.placements.contains_key(&PlacementId::Legacy(node))
++                || !changes.iter().any(|change| {
++                    matches!(change, PlacementCommand::Place(placement)
++                        if placement.id == PlacementId::Legacy(node) && placement.child == node)
++                })
++            {
++                return Ok(false);
++            }
++            created = Some(Item {
++                id: node,
++                lifecycle: Lifecycle::Live,
++                body: text.clone().unwrap_or_default(),
++                tokens: text
++                    .map(|value| {
++                        vec![TextToken {
++                            id: edit.id,
++                            present: true,
++                            alternatives: vec![Version {
++                                origin: OperationId::Legacy(edit.id),
++                                value,
++                            }],
++                        }]
++                    })
++                    .unwrap_or_default(),
++            });
++        }
++
++        let has_cycle_conflict = self
++            .placement_conflicts
++            .iter()
++            .any(|conflict| conflict.reason == PlacementConflictReason::Cycle);
++        let conflicted = |id: PlacementId| {
++            self.placement_conflicts
++                .iter()
++                .any(|conflict| conflict.placement == id)
++        };
++        let created_id = created.as_ref().map(|item| item.id);
++        let live = |node: NodeId| {
++            Some(node) == created_id
++                || self
++                    .items
++                    .get(&node)
++                    .is_some_and(|item| item.lifecycle == Lifecycle::Live)
++        };
++        let parent_ok = |child: NodeId, parent: Parent| match parent {
++            Parent::Root => true,
++            Parent::Item(parent) => {
++                parent != child && !self.active_item_deletions.contains_key(&parent) && live(parent)
++            }
++        };
++        let mut touched = BTreeSet::new();
++        for change in &changes {
++            let ok = match change {
++                PlacementCommand::Place(placement) => {
++                    touched.insert(placement.id)
++                        && placement.position.order.is_valid()
++                        && placement.position.after != Some(placement.id)
++                        && !self.placements.contains_key(&placement.id)
++                        && live(placement.child)
++                        && !self.active_item_deletions.contains_key(&placement.child)
++                        && parent_ok(placement.child, placement.position.parent)
++                        && !self.would_cycle(placement.child, placement.position.parent, None)
++                }
++                PlacementCommand::Move { id, position } => {
++                    touched.insert(*id)
++                        && !has_cycle_conflict
++                        && !conflicted(*id)
++                        && position.order.is_valid()
++                        && position.after != Some(*id)
++                        && self.admitted.contains_key(id)
++                        && self.placements.get(id).is_some_and(|placement| {
++                            parent_ok(placement.child, position.parent)
++                                && !self.would_cycle(placement.child, position.parent, Some(*id))
++                        })
++                }
++                PlacementCommand::Remove(id) => {
++                    touched.insert(*id)
++                        && !has_cycle_conflict
++                        && !conflicted(*id)
++                        && self.admitted.contains_key(id)
++                }
++                _ => false,
++            };
++            if !ok {
++                return Ok(false);
++            }
++        }
++
++        if let Some(item) = created {
++            self.items.insert(item.id, item);
++        }
++        for change in &changes {
++            self.apply_placement(OperationId::Graph(command), change)?;
++        }
++        Ok(true)
++    }
++}
++
+ impl ItemGraph {
+     fn rebuild_indices(&mut self) {
+         self.children_by_parent.clear();
+diff --git a/crates/grimoire-brain/tests/graph_items.rs b/crates/grimoire-brain/tests/graph_items.rs
+index da0424a..ff290c5 100644
+--- a/crates/grimoire-brain/tests/graph_items.rs
++++ b/crates/grimoire-brain/tests/graph_items.rs
+@@ -1045,3 +1045,252 @@ fn pending_v1_creation_reports_pending_status() {
+     assert_eq!(b.graph().status(NodeId::Note(op1)), ItemStatus::Live);
+     assert_eq!(b.graph().status(NodeId::Note(op2)), ItemStatus::Live);
+ }
++
++/// The v1 order the actual v1 reader shows under `parent`.
++fn v1_order(store: &Store, parent: NodeId) -> Vec<NodeId> {
++    store.project().unwrap().children(Some(parent))
++}
++
++/// The graph order under `parent`, as legacy note ids.
++fn graph_order(writer: &Writer, parent: NodeId) -> Vec<NodeId> {
++    writer
++        .graph()
++        .children(Parent::Item(parent))
++        .iter()
++        .map(|placement| placement.child)
++        .collect()
++}
++
++#[test]
++fn go_back_sees_graph_first_for_create_move_and_restore() {
++    // Round 109: v1 `after: None` appends where the graph means first.
++    let mut a = Writer::new(DEV_A);
++    let (op_page, _) = a.append_v1(Change::CreateWithText {
++        place: Place::default(),
++        text: "Page".into(),
++        tag: None,
++    });
++    let page = NodeId::Note(op_page);
++    let mut v1_notes = Vec::new();
++    for text in ["a", "b", "c"] {
++        let (op, _) = a.append_v1(Change::CreateWithText {
++            place: Place {
++                parent: Some(page),
++                after: v1_notes.last().copied(),
++            },
++            text: text.into(),
++            tag: None,
++        });
++        v1_notes.push(NodeId::Note(op));
++    }
++    let [na, nb, nc] = v1_notes[..] else {
++        unreachable!()
++    };
++
++    // Created first through the graph: first for Go back too.
++    let (first, _, _, _) = a.create_item(Parent::Item(page), None, "first");
++    assert_eq!(graph_order(&a, page), [first, na, nb, nc]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++
++    // Created after a sibling v1 shows: the same order.
++    let (after_a, _, _, _) =
++        a.create_item(Parent::Item(page), Some(PlacementId::Legacy(na)), "after a");
++    assert_eq!(graph_order(&a, page), [first, na, after_a, nb, nc]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++
++    // Created first under an empty parent and under a parent v1 shows.
++    let (inner, _, _, _) = a.create_item(Parent::Item(nb), None, "inner");
++    assert_eq!(v1_order(&a.store, nb), [inner]);
++
++    // Moved first.
++    a.move_placement(PlacementId::Legacy(nc), Parent::Item(page), None);
++    assert_eq!(graph_order(&a, page), [nc, first, na, after_a, nb]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++
++    // Moved first from another parent.
++    a.move_placement(PlacementId::Legacy(inner), Parent::Item(page), None);
++    assert_eq!(graph_order(&a, page), [inner, nc, first, na, after_a, nb]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++    assert!(v1_order(&a.store, nb).is_empty());
++
++    // Moved after a created sibling.
++    a.move_placement(
++        PlacementId::Legacy(nb),
++        Parent::Item(page),
++        Some(PlacementId::Legacy(first)),
++    );
++    assert_eq!(graph_order(&a, page), [inner, nc, first, nb, na, after_a]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++
++    // Removed, then restored to first.
++    let (removal, _) = a.remove_placement(PlacementId::Legacy(after_a));
++    a.restore_placement(
++        PlacementId::Legacy(after_a),
++        OperationId::Graph(removal),
++        Some((Parent::Item(page), None)),
++    );
++    assert_eq!(graph_order(&a, page), [after_a, inner, nc, first, nb, na]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++
++    // The actual v1 reader opens the library, edits and checkpoints it, and
++    // the order holds after it reopens.
++    let expected = graph_order(&a, page);
++    let Writer {
++        _dir: dir, store, ..
++    } = a;
++    drop(store);
++    let mut v1 = Store::open(dir.path(), DEV_B).unwrap();
++    assert_eq!(v1_order(&v1, page), expected);
++    let history = v1.graph_history().unwrap();
++    let (id, dependencies) = history.next_legacy(DEV_B).unwrap();
++    v1.append(Edit {
++        id,
++        dependencies,
++        change: Change::EditText {
++            token: op_page,
++            text: "Page, edited by Go back".into(),
++        },
++    })
++    .unwrap();
++    v1.checkpoint().unwrap();
++    drop(v1);
++    let reopened = Store::open(dir.path(), DEV_A).unwrap();
++    assert_eq!(v1_order(&reopened, page), expected);
++    let graph = ItemGraph::replay(&reopened.graph_history().unwrap()).unwrap();
++    assert_eq!(
++        graph
++            .children(Parent::Item(page))
++            .iter()
++            .map(|placement| placement.child)
++            .collect::<Vec<_>>(),
++        expected
++    );
++}
++
++#[test]
++fn go_back_sees_graph_first_for_move_and_restore_alone() {
++    let mut a = Writer::new(DEV_A);
++    let (op_page, _) = a.append_v1(Change::CreateWithText {
++        place: Place::default(),
++        text: "Page".into(),
++        tag: None,
++    });
++    let page = NodeId::Note(op_page);
++    let mut notes = Vec::new();
++    for text in ["a", "b", "c"] {
++        let (op, _) = a.append_v1(Change::CreateWithText {
++            place: Place {
++                parent: Some(page),
++                after: notes.last().copied(),
++            },
++            text: text.into(),
++            tag: None,
++        });
++        notes.push(NodeId::Note(op));
++    }
++    let [na, nb, nc] = notes[..] else {
++        unreachable!()
++    };
++    // Activate the graph with an append, which v1 already agreed with.
++    let (last, _, _, _) = a.create_item(Parent::Item(page), Some(PlacementId::Legacy(nc)), "last");
++    assert_eq!(v1_order(&a.store, page), [na, nb, nc, last]);
++
++    a.move_placement(PlacementId::Legacy(nc), Parent::Item(page), None);
++    assert_eq!(graph_order(&a, page), [nc, na, nb, last]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++
++    let (removal, _) = a.remove_placement(PlacementId::Legacy(nb));
++    a.restore_placement(
++        PlacementId::Legacy(nb),
++        OperationId::Graph(removal),
++        Some((Parent::Item(page), None)),
++    );
++    assert_eq!(graph_order(&a, page), [nb, nc, na, last]);
++    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
++}
++
++/// Round 109: a local command applied as a delta must give the same graph as
++/// a full replay, and the common commands must take the delta path.
++#[test]
++fn advancing_by_one_local_command_matches_a_full_replay() {
++    let mut a = Writer::new(DEV_A);
++    let (op_page, _) = a.append_v1(Change::CreateWithText {
++        place: Place::default(),
++        text: "Page".into(),
++        tag: None,
++    });
++    let page = NodeId::Note(op_page);
++    let mut notes = Vec::new();
++    for index in 0..6 {
++        let (op, _) = a.append_v1(Change::CreateWithText {
++            place: Place {
++                parent: Some(page),
++                after: notes.last().copied(),
++            },
++            text: format!("v1 note {index}"),
++            tag: None,
++        });
++        notes.push(NodeId::Note(op));
++    }
++
++    let mut fast = 0;
++    let mut graph = a.graph();
++    let mut check = |a: &Writer, graph: &mut ItemGraph, command: GraphOpId| {
++        let history = a.history();
++        let full = ItemGraph::replay(&history).unwrap();
++        let before = graph.clone();
++        if graph.advance(&history, command).unwrap() {
++            fast += 1;
++            assert_eq!(*graph, full, "delta differs from replay for {command:?}");
++        } else {
++            assert_eq!(
++                *graph, before,
++                "a refused delta must leave the graph as it was"
++            );
++            *graph = full;
++        }
++    };
++
++    let (first, p_first, cmd, _) = a.create_item(Parent::Item(page), None, "first");
++    check(&a, &mut graph, cmd);
++    let (_, p_tail, cmd, _) = a.create_item(
++        Parent::Item(page),
++        Some(PlacementId::Legacy(notes[5])),
++        "tail",
++    );
++    check(&a, &mut graph, cmd);
++    let (child, p_child, cmd, _) = a.create_item(Parent::Item(first), None, "child");
++    check(&a, &mut graph, cmd);
++    let (shared, cmd, _) = a.place_existing(child, Parent::Item(notes[2]), None);
++    check(&a, &mut graph, cmd);
++    let (cmd, _, _) = a.move_placement(PlacementId::Legacy(notes[4]), Parent::Item(page), None);
++    check(&a, &mut graph, cmd);
++    let (cmd, _, _) = a.move_placement(
++        PlacementId::Legacy(notes[1]),
++        Parent::Item(first),
++        Some(p_child),
++    );
++    check(&a, &mut graph, cmd);
++    let (cmd, _, _) = a.move_placement(p_tail, Parent::Item(page), Some(p_first));
++    check(&a, &mut graph, cmd);
++    let (cmd, _) = a.remove_placement(shared);
++    check(&a, &mut graph, cmd);
++    let (cmd, _) = a.remove_placement(PlacementId::Legacy(notes[3]));
++    check(&a, &mut graph, cmd);
++    // A create after an anchor that v1 shows still appends its canonical v1
++    // member, so the old forest is not renumbered and the delta applies.
++    let (_, _, cmd, _) = a.create_item(
++        Parent::Item(page),
++        Some(PlacementId::Legacy(notes[0])),
++        "middle",
++    );
++    check(&a, &mut graph, cmd);
++    // Deletion, restore and undo replay in full.
++    let (cmd, _) = a.delete_item(child);
++    check(&a, &mut graph, cmd);
++    let (cmd, _) = a.undo(OperationId::Graph(cmd));
++    check(&a, &mut graph, cmd);
++
++    assert_eq!(graph, a.graph());
++    assert!(fast >= 10, "only {fast} commands took the delta path");
++}
+diff --git a/crates/grimoire-brain/tests/graph_outline.rs b/crates/grimoire-brain/tests/graph_outline.rs
+index 18c09ce..a17fbbf 100644
+--- a/crates/grimoire-brain/tests/graph_outline.rs
++++ b/crates/grimoire-brain/tests/graph_outline.rs
+@@ -419,9 +419,11 @@ fn indent_outdent_and_reorder_publish_graph_moves_with_v1_mirrors() {
+         titles(&children(&mut f.brain, Some(f.today))),
+         ["Second thought", "Interview with Ana"]
+     );
+-    // v1 cannot say "first" in one move, so Go back keeps the note in its
+-    // compatible parent without promising the order.
+-    assert_eq!(f.brain.project().unwrap().parent(second), Some(f.today));
++    // Go back sees the same order: v1's mirror puts the note first.
++    assert_eq!(
++        f.brain.project().unwrap().children(Some(f.today)),
++        [second, f.interview]
++    );
+     // A move into its own child is refused.
+     assert!(
+         f.brain
+@@ -529,3 +531,249 @@ fn a_stale_route_falls_back_to_its_closest_surviving_ancestor() {
+     assert!(!refreshed.valid);
+     assert_eq!(refreshed.surviving_ancestor, [PlacementId::Legacy(f.today)]);
+ }
++
++// Round 109: Go back order and the bounded refresh after publishing.
++
++fn counts() -> std::collections::BTreeMap<&'static str, u64> {
++    PagedBrain::refresh_counts()
++}
++
++/// The titles under today and the project page, as the Outline shows them.
++fn outline(brain: &mut PagedBrain, f_today: NodeId, f_project: NodeId) -> Vec<Vec<String>> {
++    vec![
++        titles(&children(brain, Some(f_today))),
++        titles(&children(brain, Some(f_project))),
++    ]
++}
++
++/// Close the Brain, open the library as the v1 reader alone, and return the
++/// order it shows under `parent`.
++fn go_back_order(f: &mut Fixture, parent: NodeId) -> Vec<NodeId> {
++    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
++    drop(std::mem::replace(&mut f.brain, temporary));
++    let order = Journal::<PagedLoroStore>::open(&f.root, DEVICE)
++        .unwrap()
++        .project()
++        .unwrap()
++        .children(Some(parent));
++    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
++    order
++}
++
++#[test]
++fn a_note_created_first_is_first_for_go_back() {
++    let mut f = Fixture::new();
++    f.brain
++        .place_existing(f.interview, Some(f.project), None)
++        .unwrap();
++    let (node, _) = f
++        .brain
++        .create_placed_note(Some(f.today), None, "Opening line", None, BTreeSet::new())
++        .unwrap();
++    assert_eq!(
++        titles(&children(&mut f.brain, Some(f.today))),
++        ["Opening line", "Interview with Ana"]
++    );
++    let today = f.today;
++    assert_eq!(go_back_order(&mut f, today), [node, f.interview]);
++}
++
++#[test]
++fn a_graph_command_after_a_large_history_publishes_its_delta() {
++    let mut f = Fixture::new();
++    let mut last = f.interview;
++    for index in 0..400 {
++        last = f
++            .brain
++            .create_note_with_text(
++                Place {
++                    parent: Some(f.today),
++                    after: Some(last),
++                },
++                &format!("Thought {index}"),
++            )
++            .unwrap();
++    }
++    f.brain
++        .place_existing(f.interview, Some(f.project), None)
++        .unwrap();
++    // One cold read after activation loads the history once.
++    let before_rows = children(&mut f.brain, Some(f.today));
++    assert_eq!(before_rows.len(), 120);
++    let start = counts();
++
++    let (opening, opening_at) = f
++        .brain
++        .create_placed_note(Some(f.today), None, "Opening line", None, BTreeSet::new())
++        .unwrap();
++    assert!(f.brain.view_is_current().unwrap());
++    let thought = placement_of(&children(&mut f.brain, Some(f.today)), "Thought 3");
++    f.brain
++        .move_placement(thought, Some(f.today), None)
++        .unwrap();
++    assert!(f.brain.view_is_current().unwrap());
++    f.brain
++        .move_placement(opening_at, Some(f.project), None)
++        .unwrap();
++    let (node, _) = f
++        .brain
++        .create_placed_note(Some(f.project), None, "Plan", None, BTreeSet::new())
++        .unwrap();
++    f.brain
++        .place_existing(node, Some(f.today), Some(thought))
++        .unwrap();
++    f.brain.remove_placement(opening_at).unwrap();
++    assert!(f.brain.view_is_current().unwrap());
++    let shown = outline(&mut f.brain, f.today, f.project);
++    let end = counts();
++
++    // No command reloaded the history, replayed it or rebuilt the view.
++    for key in [
++        "history_loads",
++        "graph_full_replays",
++        "view_left_stale",
++        "graph_replays_in_memory",
++    ] {
++        assert_eq!(end[key], start[key], "{key} changed");
++    }
++    assert_eq!(end["view_advances"] - start["view_advances"], 6);
++    assert_eq!(end["graph_advances"] - start["graph_advances"], 6);
++    assert_eq!(end["view_left_stale"], start["view_left_stale"]);
++
++    assert_eq!(shown[0][..3], ["Thought 3", "Plan", "Interview with Ana"]);
++    assert_eq!(shown[1], ["Plan", "Interview with Ana"]);
++    assert_eq!(f.brain.item_status(opening).unwrap(), ItemStatus::Unfiled);
++    // A full rebuild from the journal shows the same outline and Go back
++    // shows the same order.
++    f.reopen();
++    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
++    let today = f.today;
++    let go_back = go_back_order(&mut f, today);
++    // The second placement of "Plan" is graph-only; v1 shows the note once,
++    // under the project.
++    assert_eq!(go_back[..2], [placement_node(thought), f.interview]);
++}
++
++fn placement_node(placement: PlacementId) -> NodeId {
++    match placement {
++        PlacementId::Legacy(node) => node,
++        PlacementId::Created(_) => panic!("expected a v1 placement"),
++    }
++}
++
++/// A Brain with the graph active and a few placement commands published.
++fn published() -> (Fixture, Vec<Vec<String>>, usize) {
++    let mut f = Fixture::new();
++    f.brain
++        .place_existing(f.interview, Some(f.project), None)
++        .unwrap();
++    f.brain
++        .create_placed_note(Some(f.today), None, "Opening line", None, BTreeSet::new())
++        .unwrap();
++    let rows = children(&mut f.brain, Some(f.today));
++    f.brain
++        .move_placement(
++            placement_of(&rows, "Interview with Ana"),
++            Some(f.today),
++            None,
++        )
++        .unwrap();
++    let shown = outline(&mut f.brain, f.today, f.project);
++    let commands = f.commands();
++    (f, shown, commands)
++}
++
++fn view_db(f: &Fixture) -> rusqlite::Connection {
++    let db = rusqlite::Connection::open(f.root.join("live.sqlite")).unwrap();
++    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
++    db
++}
++
++#[test]
++fn losing_the_view_cache_keeps_the_journal_and_rebuilds_the_outline() {
++    let (mut f, shown, commands) = published();
++    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
++    drop(std::mem::replace(&mut f.brain, temporary));
++    for name in ["live.sqlite", "live.sqlite-wal", "live.sqlite-shm"] {
++        let _ = std::fs::remove_file(f.root.join(name));
++    }
++    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
++    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
++    assert_eq!(f.commands(), commands);
++}
++
++#[test]
++fn a_save_while_another_connection_has_the_view_stale_keeps_the_journal() {
++    let (mut f, _, commands) = published();
++    // Another connection has started over on the view: its stamp is stale.
++    view_db(&f)
++        .execute("UPDATE view_state SET stamp=x'00' WHERE singleton=1", [])
++        .unwrap();
++    let start = counts();
++    f.brain
++        .create_placed_note(
++            Some(f.project),
++            None,
++            "Saved meanwhile",
++            None,
++            BTreeSet::new(),
++        )
++        .unwrap();
++    // The command first finished the view from the journal, then saved and
++    // applied its delta to the finished view.
++    assert_eq!(counts()["view_advances"], start["view_advances"] + 1);
++    assert!(f.brain.view_is_current().unwrap());
++    assert_eq!(
++        titles(&children(&mut f.brain, Some(f.project))),
++        ["Saved meanwhile", "Interview with Ana"]
++    );
++    assert_eq!(f.commands(), commands + 1);
++}
++
++#[test]
++fn a_restart_mid_rebuild_keeps_the_journal_and_reads_the_outline() {
++    let (mut f, shown, commands) = published();
++    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
++    drop(std::mem::replace(&mut f.brain, temporary));
++    // The process stopped part way through a rebuild of the view.
++    view_db(&f)
++        .execute_batch(
++            "BEGIN;
++             DELETE FROM live_outline WHERE rowid % 2 = 0;
++             UPDATE view_state SET stamp=x'00' WHERE singleton=1;
++             COMMIT;",
++        )
++        .unwrap();
++    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
++    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
++    assert_eq!(f.commands(), commands);
++}
++
++#[test]
++fn a_view_write_failure_after_the_save_keeps_the_journal_and_rebuilds() {
++    // Low space or a busy cache can stop the view transaction after the
++    // journal save. The command stays saved and the next read rebuilds.
++    let (mut f, _, commands) = published();
++    let blocker = view_db(&f);
++    blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
++    let start = counts();
++    f.brain
++        .create_placed_note(
++            Some(f.project),
++            None,
++            "Saved while blocked",
++            None,
++            BTreeSet::new(),
++        )
++        .unwrap();
++    assert_eq!(counts()["view_left_stale"], start["view_left_stale"] + 1);
++    blocker.execute_batch("ROLLBACK;").unwrap();
++    drop(blocker);
++    assert!(!f.brain.view_is_current().unwrap());
++    assert_eq!(
++        titles(&children(&mut f.brain, Some(f.project))),
++        ["Saved while blocked", "Interview with Ana"]
++    );
++    assert!(f.brain.view_is_current().unwrap());
++    assert_eq!(f.commands(), commands + 1);
++}
+-- 
+2.43.0
+

@@ -1,0 +1,33 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.45s
+     Running tests/graph_items.rs (target/debug/deps/graph_items-a14ef20ebe5b97c0)
+
+running 2 tests
+test go_back_sees_graph_first_for_create_move_and_restore ... FAILED
+test go_back_sees_graph_first_for_move_and_restore_alone ... FAILED
+
+failures:
+
+---- go_back_sees_graph_first_for_create_move_and_restore stdout ----
+
+thread 'go_back_sees_graph_first_for_create_move_and_restore' (14088) panicked at crates/grimoire-brain/tests/graph_items.rs:1093:5:
+assertion `left == right` failed
+  left: [Note(OpId { clock: 2, device: 101 }), Note(OpId { clock: 3, device: 101 }), Note(OpId { clock: 4, device: 101 }), Note(OpId { clock: 5, device: 101 })]
+ right: [Note(OpId { clock: 5, device: 101 }), Note(OpId { clock: 2, device: 101 }), Note(OpId { clock: 3, device: 101 }), Note(OpId { clock: 4, device: 101 })]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- go_back_sees_graph_first_for_move_and_restore_alone stdout ----
+
+thread 'go_back_sees_graph_first_for_move_and_restore_alone' (14089) panicked at crates/grimoire-brain/tests/graph_items.rs:1195:5:
+assertion `left == right` failed
+  left: [Note(OpId { clock: 2, device: 101 }), Note(OpId { clock: 3, device: 101 }), Note(OpId { clock: 5, device: 101 }), Note(OpId { clock: 4, device: 101 })]
+ right: [Note(OpId { clock: 4, device: 101 }), Note(OpId { clock: 2, device: 101 }), Note(OpId { clock: 3, device: 101 }), Note(OpId { clock: 5, device: 101 })]
+
+
+failures:
+    go_back_sees_graph_first_for_create_move_and_restore
+    go_back_sees_graph_first_for_move_and_restore_alone
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p grimoire-brain --test graph_items`
