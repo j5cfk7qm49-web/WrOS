@@ -48,16 +48,60 @@
   label from a citation's private note. Rc35 still reads the ordinary
   citation and Works Cited. Export checks the public text for citations after
   removing private notes in one pass.
-- Pair Write, read, Outline or Study on the graphical desk. Swap the views,
-  change orientation, or drag the divider. Each project remembers its pair,
-  and Ctrl-D expands the active view and brings the pair back.
-- Keep the keyboard in the current view when opening a pair, and restore the
-  project's last focused view when returning to its pair.
-- Keep the keyboard with an open box when you click the other view. Foot
-  shows one view and leaves out the pair commands.
-- Keep the current pair if another view can't open. Closing a catalogue
-  search gives the other view its controls back. Typewriter scrolling works
-  when Write fills the screen from a pair.
+- Arrange up to four views (Write, read, Outline and Study) on the graphical
+  desk, side by side or stacked up to one nesting level deep. Move focus with
+  Ctrl-Alt-Arrows or Ctrl-Alt-Tab. Move dividers with Ctrl-Alt-Shift-Arrows
+  or drag the divider when exactly two views are open. Swap in layout order
+  with Ctrl-Alt-S, equalise with Ctrl-Alt-E, and expand
+  or restore the layout with Ctrl-D. Your own shortcuts take precedence
+  over Ctrl-Alt-E and Ctrl-Alt-S. Both commands stay in the View menu. Moving a divider
+  keeps the other dividers in place and stops when the tiles run out of room.
+  Clicking a divider grip leaves it in place, including on an older split.
+  A narrow view pauses editing and offers Ctrl-D for room. Esc closes a box
+  that needs more room.
+- Each project remembers its graphical desk layout per screen setup under
+  `desk-layouts/`. It loads the layout for the connected screens and
+  migrates earlier two-view pairs when the new record is missing, after
+  their first successful restore.
+  Closing down to one view remembers the view that stayed open. If the close
+  fails, WrOS tries to restore the previous arrangement. When the
+  layout file fills up, WrOS makes room by dropping layouts it saved least
+  recently.
+  Going back to rc35 ignores the new layout file cleanly.
+- Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. View offers
+  split directions that fit. A view switch, click or key that moves focus
+  cancels a split that is still checking the screens. Close requests
+  for several opening views are handled together once the tiles appear.
+  Two quick Ctrl-Alt-Tab presses advance two views, and closing a blank
+  window while a view opens closes the opening view. If Study can't open
+  from a saved layout, the current view stays open.
+- Remember the open EPUB per screen setup, including when read is the only
+  saved view. Opening or closing a book keeps that view in place. Closing
+  the book with Esc keeps it closed even if WrOS has to bring back the pair.
+  Closing the book or the read view keeps your reading place.
+  WrOS rechecks the connected screens and retries a failed EPUB layout save
+  without rearranging the desk.
+- Keep a newly connected screen's layout if a queued close came from another
+  setup or a queued split's source view is missing. Try the edit again from
+  the connected desk. Existing tiles keep their views while new ones open.
+- Ask you to retry a layout edit such as Equalise if the connected screens
+  change while WrOS applies it.
+- Keep reader boxes, EPUB file choices, repair prompts, import reviews and
+  corrections open through screen changes. Retry the screen check if it
+  fails after the box closes. If the
+  original screens are back, remember any divider changes already applied.
+- Find *The graphical desk* in help by searching for *side-by-side views*.
+- Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
+  tile with a box open keeps the insertion point. Writing time pauses when
+  a narrow Write tile loses focus.
+- Keep the keyboard with an open box when you click another view. Foot and
+  the text console show one view and leave out the graphical desk commands.
+- Open a split beside the view on screen and keep its keyboard focus.
+  When a split cannot open, WrOS
+  tries the last arrangement it applied. If that also fails, one view stays
+  open. Closing a catalogue search gives
+  the other views their controls back.
+  Typewriter scrolling works when Write fills the screen from a multi-view desk.
 
 - WrOS downloads update files in parallel and shows when it is checking files,
   unpacking the update, preparing firmware, or setting up the boot entry (#198).

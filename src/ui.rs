@@ -44,6 +44,25 @@ pub fn draw_with_pictures(
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn narrow_desk_tile(width: u16, height: u16) -> bool {
+    width < crate::app::layout::MIN_VIEW_COLS || height < crate::app::layout::MIN_VIEW_ROWS
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn desk_tile_notice(
+    width: u16,
+    height: u16,
+    grip: Option<crate::app::pair::Orientation>,
+    tiled: bool,
+    modal: bool,
+) -> bool {
+    use crate::app::pair::Orientation;
+    let width = width.saturating_sub(u16::from(grip == Some(Orientation::Horizontal)));
+    let height = height.saturating_sub(u16::from(grip == Some(Orientation::Vertical)));
+    (tiled || modal) && narrow_desk_tile(width, height)
+}
+
+#[cfg(target_os = "linux")]
 pub fn draw_desk_tile(
     f: &mut Frame,
     app: &mut App,
@@ -54,6 +73,8 @@ pub fn draw_desk_tile(
 ) {
     use crate::app::pair::Orientation;
     let mut area = f.area();
+    let modal = app.pair_modal();
+    let notice = desk_tile_notice(area.width, area.height, grip, compact && !fullscreen, modal);
     if let Some(grip) = grip {
         let (divider, mark) = match grip {
             Orientation::Horizontal => {
@@ -71,6 +92,29 @@ pub fn draw_desk_tile(
                 f.buffer_mut().set_string(col, row, mark, style);
             }
         }
+    }
+    if notice {
+        app.screen = (area.width, area.height);
+        app.clear_view_rects();
+        let style = Style::default().fg(app.theme.text);
+        f.render_widget(Block::default().style(style), area);
+        let text = if !modal {
+            crate::app::layout::TOO_NARROW
+        } else if fullscreen || area.height == 1 {
+            "Esc: close"
+        } else {
+            "Esc: close\nCtrl-D then F1 for help"
+        };
+        let msg = Paragraph::new(text)
+            .style(style)
+            .alignment(ratatui::layout::Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true });
+        let offset = area.height.saturating_sub(3) / 2;
+        f.render_widget(
+            msg,
+            Rect::new(area.x, area.y + offset, area.width, area.height - offset),
+        );
+        return;
     }
     draw_surface(f, app, None, pictures, area, compact, fullscreen);
 }

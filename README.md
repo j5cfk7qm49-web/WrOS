@@ -22,8 +22,15 @@ the section. The graphical desk shows pictures, and the text console
 shows captions and descriptions. WrOS remembers your place on this laptop.
 You can also open PDF attachments in **read**, jump by file page or PDF
 label, and keep your last page and bookmarks on this laptop.
-On the graphical desk, the View menu pairs any two of Write, read, Outline
-and Study. Use Ctrl-D to expand one view and restore the pair.
+On the graphical desk, the View menu opens up to four views from Write,
+read, Outline and Study. Each project remembers its layout for the connected
+screens, including which view is left when you close the others. Use Ctrl-D
+to expand one view and bring back the layout. If the screens change while
+WrOS applies a layout edit, repeat the edit on the connected desk.
+Reader boxes, including EPUB file choices and repair prompts, stay open
+through a screen change. WrOS checks the connected screens again when the
+box closes. Close the book with Esc to take it out
+of the arrangement on screen and keep your reading place.
 
 ## Startup and recovery
 

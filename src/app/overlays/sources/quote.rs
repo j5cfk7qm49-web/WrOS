@@ -1317,7 +1317,7 @@ impl App {
                 .pair
                 .saved
                 .as_ref()
-                .is_some_and(|p| p.views.contains(&DeskView::Write))
+                .is_some_and(|layout| layout.contains(DeskView::Write))
         {
             self.pair.switch(self.desk_view, DeskView::Write);
             self.activate_paired_view(DeskView::Write);

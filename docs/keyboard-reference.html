@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="source-sha256" content="81cfc21c08f648327f2a380df2b007cef3390eb7b228bb4fe28f484456c134d6">
+<meta name="source-sha256" content="2b7ed130b8a0ceb307ec5879c61ea41605a6669fae5fe75a75bcbfe705444fc0">
 <title>WrOS — printable keyboard reference</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#edece7;color:#242923;font:14px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:28px auto;padding:32px 40px;background:#fff;border-top:8px solid #365b47}h1{font-size:32px;margin:0}header p{color:#586258;margin:6px 0 18px}.badge{font:700 11px system-ui;letter-spacing:.12em;color:#365b47}aside{padding:12px 15px;background:#edf3ee;border:1px solid #cfdbd1;margin:20px 0}.keys{columns:2;column-gap:32px}h2{font-size:16px;margin:18px 0 5px;break-after:avoid}p{margin:7px 0}table{border-collapse:collapse;width:100%;font-size:12px}tr{break-inside:avoid}td{border-bottom:1px solid #ddd;padding:4px 3px;vertical-align:top}td:first-child{width:34%}tr:first-child{font-weight:bold}kbd{font:inherit;font-weight:600}footer{border-top:1px solid #ddd;padding-top:12px;margin-top:20px;font-size:11px;color:#555}@media(max-width:680px){main{margin:0;padding:20px}.keys{columns:1}}@media print{@page{margin:12mm}body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none;border:0}h1{font-size:24pt}.keys{columns:2;column-gap:7mm}aside{background:white;margin:10px 0}table{font-size:8pt}h2{font-size:11pt}td{padding:2px}footer{font-size:8pt}header p{margin-bottom:8px}}
@@ -110,12 +110,32 @@
 <p>to add one. In Bookmarks, Enter jumps, e renames and Delete opens a</p>
 <p>confirmation. Ctrl-Z and Ctrl-Y undo and redo typing in the jump and</p>
 <p>bookmark name boxes. Esc cancels a box or goes back to the edition.</p>
-<p>In a side-by-side pair, Ctrl-Alt-Tab focuses the other view and Ctrl-Alt-S</p>
-<p>swaps the views. Ctrl-Alt-Left and Ctrl-Alt-Right move the vertical divider.</p>
-<p>Ctrl-Alt-Up and Ctrl-Alt-Down move the horizontal divider. Ctrl-D gives</p>
-<p>the active view the screen and brings the pair back on the next press.</p>
-<p>In Foot, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves the</p>
-<p>current view open, and Ctrl-D toggles Write&#x27;s focus mode.</p>
+<p>On the graphical desk with two to four views open, Ctrl-Alt-Left,</p>
+<p>Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile</p>
+<p>in that direction,</p>
+<p>and Ctrl-Alt-Tab moves to the next view. Two quick presses move two places.</p>
+<p>Ctrl-Alt-Shift with an arrow moves the nearest divider on that axis.</p>
+<p>It stops when the tile that is shrinking runs out of room. Other dividers</p>
+<p>stay in place. Ctrl-Alt-S swaps the focused view with the next in layout</p>
+<p>order, wrapping to the first</p>
+<p>view. Ctrl-Alt-E equalises all splits. If you gave either key to</p>
+<p>another action in Keyboard shortcuts, use the View menu to arrange views.</p>
+<p>If the screens change while WrOS applies a layout edit, try the edit again</p>
+<p>once the connected screens&#x27; arrangement opens.</p>
+<p>Ctrl-D gives the active view the screen and brings your views back on the</p>
+<p>next press. A narrow tile shows a notice and pauses editing there.</p>
+<p>With no box open, widen the tile with a divider or Ctrl-D, then press F1</p>
+<p>for help.</p>
+<p>If a box is open in a narrow view, press Ctrl-D for room or Esc to close it.</p>
+<p>Ctrl-D keeps your place in the box.</p>
+<p>The writing clock pauses when a narrow Write tile loses focus.</p>
+<p>With exactly two views open, you can drag the divider with the mouse.</p>
+<p>A click on the grip leaves the divider in place. The keyboard can move</p>
+<p>dividers with more views open, including nested splits.</p>
+<p>When you open a view beside or below the current one, the keyboard stays</p>
+<p>with the current view.</p>
+<p>In Foot and on the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves</p>
+<p>the current view open, and Ctrl-D toggles Write&#x27;s focus mode.</p>
 <p>Type @ at the start of a word in Outline to link a Commonplace edition, or in</p>
 <p>Write to cite it. Type @@ for a plain @. When you see “Details changed.</p>
 <p>Update?”, choose Enter to accept the preview or K to keep the details</p>
@@ -252,7 +272,8 @@
 <tr><td><kbd>←</kbd></td><td>back to the topics; <kbd>h</kbd> too</td></tr>
 <tr><td><kbd>F1</kbd></td><td>close the help</td></tr>
 </table>
-<p>Type to search every topic. <kbd>Esc</kbd> clears the search, then closes the help. In a narrow window the article has the whole box, and <kbd>Esc</kbd> steps back from it to the topics first.</p>
+<p>Type to search every topic. For example, *side-by-side views* finds *The graphical desk*.</p>
+<p><kbd>Esc</kbd> clears the search, then closes the help. In a narrow window the article has the whole box, and <kbd>Esc</kbd> steps back from it to the topics first.</p>
 <h2>Writing journal (WrOS)</h2>
 <p>Open Writing journal in Ctrl-K or Tools › Notes › Writing journal…. These are modal reader controls, never ordinary editor letter remappings.</p>
 <table>

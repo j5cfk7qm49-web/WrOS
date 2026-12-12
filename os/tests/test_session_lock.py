@@ -176,8 +176,10 @@ class SessionLock(unittest.TestCase):
         command = b'[app_id="^wros[.]grimoire$"] focus'
         get_tree = struct.pack('<6sII', b'i3-ipc', 0, 4)
         focus_request = struct.pack('<6sII', b'i3-ipc', len(command), 0) + command
-        outside_pair = b'{"nodes":[{"focused":true},{"app_id":"wros.grimoire.companion","focused":false}]}'
-        companion = b'{"nodes":[{"app_id":"wros.grimoire.companion","focused":true,"fullscreen_mode":1}]}'
+        outside_pair = b'{"nodes":[{"focused":true},{"app_id":"wros.grimoire.view-1","focused":false}]}'
+        companion = b'{"nodes":[{"app_id":"wros.grimoire.view-1","focused":true,"fullscreen_mode":1}]}'
+        third_view = b'{"nodes":[{"nodes":[{"app_id":"wros.grimoire.view-3","focused":true}]}]}'
+        old_companion = b'{"nodes":[{"app_id":"wros.grimoire.companion","focused":true}]}'
         success = b'[{"success":true}]'
         restored = 'restored writing focus after unlock'
         failed = 'could not restore writing focus after unlock:'
@@ -187,6 +189,8 @@ class SessionLock(unittest.TestCase):
             (outside_pair, None, failed),
             (b'invalid JSON', success, restored),
             (companion, None, 'kept companion focus after unlock'),
+            (third_view, None, 'kept companion focus after unlock'),
+            (old_companion, None, 'kept companion focus after unlock'),
         ):
             with self.subTest(tree=tree, reply=reply), \
                     mock.patch.object(lock.ctypes, 'CDLL') as native, \
@@ -208,7 +212,7 @@ class SessionLock(unittest.TestCase):
                         sway.sendall(struct.pack('<6sII', b'i3-ipc', len(reply), 0) + reply)
 
                     def finish_unlock(_waiters):
-                        request = get_tree if tree == companion else get_tree + focus_request
+                        request = get_tree if tree in (companion, third_view, old_companion) else get_tree + focus_request
                         with sway.makefile('rb') as stream:
                             self.assertEqual(stream.read(len(request)), request)
                             sway.setblocking(False)

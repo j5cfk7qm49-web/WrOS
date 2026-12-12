@@ -5,7 +5,7 @@ let
   };
 in
 pkgs.testers.runNixOSTest {
-  name = "wros-pair-session";
+  name = "wros-desk-session";
   enableOCR = true;
 
   nodes = {
@@ -35,7 +35,11 @@ pkgs.testers.runNixOSTest {
     MANUSCRIPT = f"{PROJECT}/manuscript"
     RECOVERY = f"{PROJECT}/.grimoire/recovery"
     PRIMARY = "wros.grimoire"
-    COMPANION = "wros.grimoire.companion"
+    VIEW_1 = "wros.grimoire.view-1"
+    VIEW_2 = "wros.grimoire.view-2"
+    VIEW_3 = "wros.grimoire.view-3"
+    COMPANION = VIEW_1
+    ALL_VIEWS = (PRIMARY, VIEW_1, VIEW_2, VIEW_3)
 
     def sway(arguments):
         # Derive the socket from the live writer sway PID. SIGKILL can leave a stale socket.
@@ -83,11 +87,36 @@ pkgs.testers.runNixOSTest {
                     return first, second
             time.sleep(0.2)
             tree = sway_tree()
+        print(desk.execute("journalctl -b -o cat | grep -F wros-desk: | tail -20")[1])
         raise AssertionError(f"no {layout} pair at {ratio} with slot {focus} focused: {tree}")
+
+    def wait_three_nested(focus_app_id):
+        """Wait for Write | (read over Outline): splith([PRIMARY, splitv([VIEW_1, VIEW_2])])."""
+        deadline = time.monotonic() + 25
+        tree = sway_tree()
+        while time.monotonic() < deadline:
+            for parent in nodes_in(tree):
+                children = parent.get("nodes", [])
+                if parent.get("layout") == "splith" and len(children) == 2:
+                    left, right = children
+                    sub = right.get("nodes", [])
+                    if (left.get("app_id") == PRIMARY
+                            and right.get("layout") == "splitv"
+                            and [c.get("app_id") for c in sub] == [VIEW_1, VIEW_2]):
+                        all_three = [left, sub[0], sub[1]]
+                        if (all(w["pid"] == left["pid"] and w["fullscreen_mode"] == 0 for w in all_three)
+                                and [w["app_id"] for w in all_three if w["focused"]] == [focus_app_id]):
+                            return left, sub[0], sub[1]
+            time.sleep(0.2)
+            tree = sway_tree()
+        print(desk.execute("journalctl -b -o cat | grep -F wros-desk: | tail -20")[1])
+        desk.screenshot("three-views-failure")
+        print("screen:", desk.get_screen_text())
+        raise AssertionError(f"no 3-view nested layout with {focus_app_id} focused: {tree}")
 
     def only_window():
         tree = sway_tree()
-        windows = [n for n in nodes_in(tree) if n.get("app_id") in (PRIMARY, COMPANION)]
+        windows = [n for n in nodes_in(tree) if n.get("app_id") in ALL_VIEWS]
         assert len(windows) == 1 and windows[0]["app_id"] == PRIMARY, tree
         assert windows[0]["fullscreen_mode"] and windows[0]["focused"], windows
         return windows[0]
@@ -109,7 +138,7 @@ pkgs.testers.runNixOSTest {
             if any(re.search(pattern, reading, re.I) for reading in readings):
                 return
             time.sleep(0.3)
-        desk.screenshot("pair-session-ocr-failure")
+        desk.screenshot("desk-session-ocr-failure")
         raise AssertionError(f"screen did not show {pattern!r}: {readings}")
 
     def find_action(text):
@@ -127,7 +156,7 @@ pkgs.testers.runNixOSTest {
         try:
             desk.wait_until_succeeds(READY, timeout=45)
         except Exception:
-            desk.screenshot("pair-session-sign-in-retry")
+            desk.screenshot("desk-session-sign-in-retry")
             if desk.execute(READY)[0] != 0 and desk.execute(GREETER)[0] == 0:
                 desk.send_chars(PASSWORD + "\n")
             desk.wait_until_succeeds(READY, timeout=90)
@@ -174,7 +203,7 @@ pkgs.testers.runNixOSTest {
 
     def pick_up_recovery(marker):
         desk.succeed(marker_in(marker, RECOVERY))
-        wait_ocr(r"were never saved|words kept")
+        wait_ocr(r"[wu]ere never saved|[wu]ords kept")
         desk.send_key("ret")  # Keep the recovered words (default).
         saved(marker)
 
@@ -203,7 +232,7 @@ pkgs.testers.runNixOSTest {
         app_ticks = after[1][0] - before[1][0]
         result = f"idle CPU {label}, 60 s: Grimoire {app_ticks / hz:.3f} s, sway {sway_ticks / hz:.3f} s (CLK_TCK={hz})"
         print(result)
-        with (desk.out_dir / "pair-idle-cpu.txt").open("a") as report:
+        with (desk.out_dir / "desk-idle-cpu.txt").open("a") as report:
             print(result, file=report)
         return app_ticks
 
@@ -236,7 +265,7 @@ pkgs.testers.runNixOSTest {
     with subtest("Sign out and restore Write above Outline at 60:40 with Outline focused"):
         disk = build_encrypted_disk(
             installer, keyboard_layout="qwerty", luks_passphrase=DISK_PASSWORD,
-            username="writer", user_password=PASSWORD, hostname="wros-pair-session",
+            username="writer", user_password=PASSWORD, hostname="wros-desk-session",
         )
         prepare_installed_disk(desk, disk)
         drain_console(desk)
@@ -247,7 +276,7 @@ pkgs.testers.runNixOSTest {
         wait_solo()
         find_action("Scene One")
         wait_ocr(r"Scene\s*One")
-        find_action("Pair with Outline")
+        find_action("Open Outline beside")
         wait_pair("splith", 0.50, 0)
         find_action("Split top-bottom")
         wait_pair("splitv", 0.50, 0)
@@ -262,7 +291,7 @@ pkgs.testers.runNixOSTest {
         sign_in()
         wait_pair("splitv", 0.60, 1)
         saved("Signout draft")
-        wait_ocr(r"New (?:page|note)|Save search")
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
 
     with subtest("Restart WrOS and restore the same project, pair and focused view"):
         desk.send_key("ctrl-alt-tab")
@@ -283,7 +312,7 @@ pkgs.testers.runNixOSTest {
         wait_pair("splitv", 0.60, 1)
         saved("Signout draft")
         saved("Restart draft")
-        wait_ocr(r"New (?:page|note)|Save search")
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
 
     with subtest("SIGKILL of Grimoire keeps the autosaved draft and leaves no orphan window"):
         # Autosave runs two seconds after typing stops. A kill inside that window loses
@@ -327,7 +356,15 @@ pkgs.testers.runNixOSTest {
         wait_pair("splitv", 0.60, 0)
 
     with subtest("Write and Study keep keyboard focus in their boxes after a click on the other tile"):
-        find_action("Pair with Study")
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 1)
+        find_action("Close this view")
+        wait_solo()
+        find_action("Open Study beside")
+        wait_pair("splith", 0.50, 0)
+        find_action("Split top-bottom")
+        wait_pair("splitv", 0.50, 0)
+        find_action("Set split to 60:40")
         _, study_window = wait_pair("splitv", 0.60, 0)
         desk.send_key("ctrl-k")
         wait_ocr(r"type to search")
@@ -343,7 +380,7 @@ pkgs.testers.runNixOSTest {
         wait_ocr(r"saved search title")
         click_inside(write_window)
         desk.send_chars("waterwheel")
-        wait_ocr(r"[wu]ater[wu]heel")  # OCR sometimes reads Unifont's w as u.
+        wait_ocr(r"[wu]ater[wu]heel")
         desk.send_key("esc")
         wait_pair("splitv", 0.60, 1)
         desk.send_key("ctrl-alt-tab")
@@ -352,17 +389,48 @@ pkgs.testers.runNixOSTest {
         desk.fail(marker_in("waterwheel"))
         desk.fail(marker_in("ziggurat"))
 
-    with subtest("Idle Write and paired Write use comparable CPU over one minute each"):
-        find_action("Close side-by-side")
+    with subtest("Three views (Write | read over Outline): directional focus, restore, close back to one, and idle CPU"):
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splitv", 0.60, 1)
+        find_action("Close this view")
         wait_solo()
+        wait_ocr(r"Compositor draft")
         time.sleep(3)
         solo = cpu_times("Write alone")
-        find_action("Pair with Outline")
+        # Build Write | (read over Outline)
+        find_action("Open read beside")
         wait_pair("splith", 0.50, 0)
+        desk.send_key("ctrl-alt-right")
+        wait_pair("splith", 0.50, 1)
+        find_action("Open Outline below")
+        wait_three_nested(VIEW_1)
+        # Directional focus across all three views
+        desk.send_key("ctrl-alt-down")
+        wait_three_nested(VIEW_2)
+        desk.send_key("ctrl-alt-left")
+        wait_three_nested(PRIMARY)
+        desk.send_key("ctrl-alt-right")
+        wait_three_nested(VIEW_1)
+        # Idle CPU with three open views must stay within twice single-view CPU
+        wait_ocr(r"Compositor draft")
         time.sleep(3)
-        paired = cpu_times("Write with Outline")
+        three_cpu = cpu_times("Write with read over Outline")
+        assert three_cpu <= 2 * solo, f"3-view Grimoire CPU {three_cpu} ticks exceeds twice single-view {solo} ticks"
+        # Sign out and restore the 3-view layout
+        old_sway, old_app = writer_pids()
+        sway_exit()
+        signed_out(old_sway, old_app)
+        sign_in()
+        wait_three_nested(VIEW_1)
+        # Close back to one view. Closing read hands focus to Outline, the neighbour that
+        # takes its space; closing Outline then leaves Write alone.
+        find_action("Close this view")
+        wait_pair("splith", 0.50, 1)
+        find_action("Close this view")
+        wait_solo()
+        # Re-open Write beside Outline for the sleep subtest
+        find_action("Open Outline beside")
         wait_pair("splith", 0.50, 0)
-        assert paired <= 2 * solo, f"paired Grimoire CPU {paired} ticks exceeds twice single-view {solo} ticks"
 
     with subtest("Power Sleep covers both views before suspend and restores the focused tile after resume"):
         find_action("Scene One")

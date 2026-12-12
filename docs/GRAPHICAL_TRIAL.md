@@ -25,6 +25,7 @@ suspend need the [hardware checks](HARDWARE_CHECKLIST.md).
 
 The [driven Rust suite](TESTING.md) uses headless sway for OpenGL. Current
 NixOS VM coverage includes [Wayland writing](../nixos/tests/wayland-session.nix),
+[multi-view graphical desk](../nixos/tests/desk-session.nix),
 [Wayland lock](../nixos/tests/wayland-lock.nix) and
 [console lock](../nixos/tests/console-lock.nix).
 

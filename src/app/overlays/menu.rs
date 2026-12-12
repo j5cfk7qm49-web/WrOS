@@ -353,8 +353,8 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "keys",
         ),
         Action::DeskPair(_) => (
-            "Arranges two views on the graphical desk.",
-            "side-by-side-views",
+            "Arranges up to four views on the graphical desk.",
+            "the-graphical-desk",
         ),
         Action::SwitchDeskView(crate::app::outline::DeskView::Write) => {
             ("Returns to your writing.", "wros")

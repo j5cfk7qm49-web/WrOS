@@ -166,7 +166,7 @@ pkgs.testers.runNixOSTest {
 
     def siblings(node):
         children = node.get("nodes", [])
-        ids = {"wros.grimoire", "wros.grimoire.companion"}
+        ids = {"wros.grimoire", "wros.grimoire.view-1"}
         if {child.get("app_id") for child in children} == ids:
             primary, companion = children
             if primary["app_id"] != "wros.grimoire":
@@ -204,7 +204,7 @@ pkgs.testers.runNixOSTest {
     def wait_solo():
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if "wros.grimoire.companion" not in sway("-t get_tree"):
+            if "wros.grimoire.view-1" not in sway("-t get_tree"):
                 return
             time.sleep(.2)
         raise AssertionError("companion stayed mapped")
@@ -213,7 +213,7 @@ pkgs.testers.runNixOSTest {
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             tree = sway("-t get_tree")
-            assert "wros.grimoire.companion" not in tree, f"companion reopened while solo: {tree}"
+            assert "wros.grimoire.view-1" not in tree, f"companion reopened while solo: {tree}"
             time.sleep(.2)
 
     with subtest("Import a local illustrated EPUB from removable USB in sway"):
@@ -271,13 +271,13 @@ pkgs.testers.runNixOSTest {
         reader.screenshot("epub-inline-picture")
 
     with subtest("Pair the book with Write, resize and swap the two views"):
-        find_action("Pair with Write")
+        find_action("Open Write beside")
         wait_pair("splith", .50, focus=0)
         wait_picture()
         reader.screenshot("epub-two-panes")
-        reader.send_key("ctrl-alt-right")
+        reader.send_key("ctrl-alt-shift-right")
         parent, first, _ = wait_pair("splith", .55)
-        reader.send_key("ctrl-alt-down")
+        reader.send_key("ctrl-alt-shift-down")
         wait_pair("splith", .55)
         rect = first["rect"]
         x = rect["x"] + rect["width"] - 4
@@ -335,8 +335,12 @@ pkgs.testers.runNixOSTest {
         reader.send_key("meta_l-2")
         wait_pair("splitv", .60, focus=1)
         wait_ocr("the waterline")
-        find_action("Close side-by-side")
+        # Close Write, so the book is the view that stays for the picture page.
+        reader.send_key("meta_l-1")
+        wait_pair("splitv", .60, focus=0)
+        find_action("Close this view")
         wait_solo()
+        wait_ocr("the waterline")
 
     with subtest("Fit the fixed picture page and retain the text alternative on a console"):
         reader.send_chars("]")

@@ -71,8 +71,10 @@ PDF attachments open from the `files/` directory by the fingerprint of
 their exact bytes. PDF page numbers and bookmarks stay in the same local
 `reader/` directory as EPUB reading places, in separate `.pdf.json` files.
 
-Side-by-side arrangements also stay on this laptop. WrOS saves them per
-project under `~/.local/share/grimoire/desk-pairs/` by default.
+Graphical desk layouts stay on this laptop. WrOS saves them per project and
+screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
+If a project's layout file fills up, WrOS makes room for the current setup by
+dropping layouts it saved least recently.
 
 ## Your settings
 
