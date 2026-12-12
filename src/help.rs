@@ -32,6 +32,7 @@ pub const TOPICS: &[Topic] = &[
     topic!("menu", "The menu bar, menu by menu", "27-the-menu.md"),
     topic!("books", "Your projects", "26-your-projects.md"),
     topic!("read-an-epub", "Read an EPUB", "40-read-an-epub.md"),
+    topic!("read-a-pdf", "Read a PDF", "42-read-a-pdf.md"),
     topic!(
         "the-graphical-desk",
         "The graphical desk",

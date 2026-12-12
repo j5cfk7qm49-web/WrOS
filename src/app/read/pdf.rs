@@ -1,0 +1,2253 @@
+//! Fitted text and physical page navigation for the Read desk.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use chrono::Local;
+use grimoire_brain::library::{Media, MediaKind};
+use grimoire_brain::model::Place;
+use grimoire_brain::pdf_reference::{
+    ANCHOR_VERSION, AnchorResolution, IndexedPdfReference, PdfHighlightAnchor, PdfSourceReference,
+    TEXT_LAYER_VERSION, resolve_anchor,
+};
+
+use super::epub::edit;
+use super::*;
+use crate::pdf_reader::{Error, MAX_QUERY_CHARS, MAX_SEARCH_HITS};
+use page::{PageOverlay, PageView, Selection, ViewMode};
+use state::{BOOKMARKS, Bookmark, NAME_CHARS, Record};
+use text::{CachedPage, PageCache, SearchState, SelectionState, render_page_lines};
+pub(super) mod library;
+mod page;
+pub(crate) mod review;
+mod text;
+use worker::{Event, Job, Worker, message};
+
+pub(in crate::app) mod capture;
+mod state;
+mod worker;
+
+#[derive(Default)]
+pub(in crate::app) struct ReadPdf {
+    chooser: Option<Attachments>,
+    book: Option<Reader>,
+    review: Option<review::PdfReview>,
+    #[cfg(test)]
+    data: Option<PathBuf>,
+}
+
+struct Attachments {
+    edition: EditionKey,
+    files: Vec<Media>,
+    selected: usize,
+}
+
+impl ReadPdf {
+    pub(super) fn active(&self) -> bool {
+        self.review.is_some() || self.book.is_some() || self.chooser.is_some()
+    }
+
+    pub(super) fn has_panel(&self) -> bool {
+        self.review.is_some()
+            || self.chooser.is_some()
+            || self
+                .book
+                .as_ref()
+                .is_some_and(|book| book.panel.is_some() || book.capture.is_some())
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        self.review.as_ref().is_some_and(review::PdfReview::editing)
+            || self.book.as_ref().is_some_and(|book| {
+                book.capture.is_some()
+                    || matches!(
+                        book.panel,
+                        Some(Panel::Jump(_) | Panel::Name(..) | Panel::Search(..))
+                    )
+            })
+    }
+
+    pub(super) fn paste(&mut self, text: &str) {
+        if let Some(review) = &mut self.review {
+            review.paste(text);
+        } else if let Some(book) = &mut self.book {
+            if let Some(form) = &mut book.capture {
+                form.paste(text);
+            } else {
+                book.edit_field(KeyCode::Null, Some(text));
+            }
+        }
+    }
+
+    pub(super) fn edit_history(&mut self, redo: bool) {
+        if let Some(review) = &mut self.review {
+            review.edit_history(redo);
+        } else if let Some(book) = &mut self.book {
+            if let Some(form) = &mut book.capture {
+                let (editor, _) = form.active_editor();
+                if redo {
+                    editor.redo();
+                } else {
+                    editor.undo();
+                }
+            } else if let Some((editor, _)) = book.field() {
+                if redo {
+                    editor.redo();
+                } else {
+                    editor.undo();
+                }
+            }
+        }
+    }
+
+    pub(super) fn scroll(&mut self, down: bool) {
+        if let Some(review) = &mut self.review {
+            review.scroll(down);
+        } else if let Some(book) = &mut self.book {
+            book.scroll(down, 1);
+        }
+    }
+
+    pub(super) fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
+        if let Some(review) = &mut self.review {
+            return review.poll(store);
+        }
+        self.book.as_mut()?.poll(store)
+    }
+
+    pub(in crate::app) fn open_at_source(
+        &mut self,
+        store: &mut PagedBrain,
+        reference: &PdfSourceReference,
+    ) -> anyhow::Result<()> {
+        let edition = store
+            .edition(reference.target.edition)
+            .map_err(anyhow::Error::msg)?
+            .context("This Library edition is no longer available")?;
+        let media = edition
+            .files
+            .into_iter()
+            .find(|file| file.sha256 == reference.target.media_sha256)
+            .context("This PDF attachment is no longer attached to the edition")?;
+        let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
+        let data = grimoire_core::paths::data_dir();
+        #[cfg(test)]
+        let data = self.data.clone().unwrap_or(data);
+        let mut reader = Reader::open(root, reference.target.edition, media, &data)?;
+        reader.pending_restore = Some(capture::PendingRestore {
+            reference: reference.clone(),
+        });
+        reader.restored_quote = reference.display.quote.clone();
+        self.chooser = None;
+        self.book = Some(reader);
+        Ok(())
+    }
+
+    pub(in crate::app) fn open_for_reattach(
+        &mut self,
+        store: &mut PagedBrain,
+        reattach: capture::ReattachPending,
+        file: &Media,
+    ) -> anyhow::Result<()> {
+        self.open(store, reattach.old_reference.target.edition, file)?;
+        if let Some(book) = &mut self.book {
+            book.reattach = Some(reattach);
+        }
+        Ok(())
+    }
+
+    pub(in crate::app) fn refresh_marks(&mut self, store: &mut PagedBrain) {
+        if let Some(book) = &mut self.book {
+            book.refresh_marks(store);
+        }
+    }
+
+    pub(in crate::app) fn quote_context(
+        &self,
+        require_selection: bool,
+    ) -> Option<capture::PdfQuoteContext> {
+        let book = self.book.as_ref()?;
+        let count = book.count?;
+        let page = book.current_page()?;
+        if page.index != book.target {
+            return None;
+        }
+        let selection = book.snapshot(page);
+        if require_selection && selection.is_none() {
+            return None;
+        }
+        Some(capture::PdfQuoteContext {
+            edition: book.edition,
+            media_hash: book.media.sha256.clone(),
+            page_index: page.index,
+            page_count: count,
+            page_label: page.label.clone(),
+            selection,
+        })
+    }
+
+    pub(in crate::app) fn clear_selection(&mut self) {
+        if let Some(book) = &mut self.book {
+            book.selection = None;
+        }
+    }
+
+    pub(super) fn title(&self) -> Option<&str> {
+        if let Some(review) = &self.review {
+            return Some(review.title());
+        }
+        self.book.as_ref().map(|book| book.title.as_str())
+    }
+
+    pub(super) fn tile_pending(&self) -> bool {
+        self.book.as_ref().is_some_and(Reader::tile_pending)
+    }
+
+    pub(super) fn retire_tiles(&mut self) {
+        if let Some(book) = &mut self.book {
+            book.page_view.retire();
+        }
+    }
+
+    pub(in crate::app) fn clear(&mut self) {
+        self.review = None;
+        self.chooser = None;
+        self.book = None;
+    }
+
+    fn open(
+        &mut self,
+        store: &mut PagedBrain,
+        edition: EditionKey,
+        file: &Media,
+    ) -> anyhow::Result<()> {
+        let edition_key = edition;
+        let edition = store.edition(edition_key).map_err(anyhow::Error::msg)?;
+        let media = edition
+            .and_then(|edition| edition.files.into_iter().find(|media| media == file))
+            .context("This PDF is no longer attached")?;
+        store
+            .ensure_media_available(edition_key, &media.sha256)
+            .map_err(anyhow::Error::msg)?;
+        let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
+        let data = grimoire_core::paths::data_dir();
+        #[cfg(test)]
+        let data = self.data.clone().unwrap_or(data);
+        self.book = Some(Reader::open(root, edition_key, media, &data)?);
+        Ok(())
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        pictures: Option<&mut crate::display::FramePictures>,
+        visible: bool,
+    ) -> bool {
+        if let Some(review) = &mut self.review {
+            review.draw(frame, area, theme);
+        } else if let Some(book) = &mut self.book {
+            book.draw(frame, area, theme, pictures, visible);
+        } else if let Some(chooser) = &self.chooser {
+            let [head, body, foot] = panel_areas(area);
+            frame.render_widget(Paragraph::new("Choose an attachment"), head);
+            draw_choices(frame, body, theme, chooser.selected, |index| {
+                chooser.files.get(index).map(|file| {
+                    let format = match file.kind {
+                        MediaKind::Pdf => "PDF",
+                        MediaKind::Epub => "EPUB",
+                        MediaKind::Audio => "Audio (unavailable in read)",
+                    };
+                    format!("{format} · {}", file.name)
+                })
+            });
+            frame.render_widget(Paragraph::new("↑↓ Choose · Enter Open · Esc Back"), foot);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+impl App {
+    pub(in crate::app) fn pdf_read_help(&self) -> bool {
+        self.commonplace.read.pdf.active() || self.commonplace.read.filing.active()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pdf_data_dir(&mut self, data: PathBuf) {
+        self.commonplace.read.pdf.data = Some(data);
+    }
+
+    pub(crate) fn on_read_pdf_pointer(&mut self, event: &wros_wayland::WindowEvent) -> bool {
+        let Some(book) = &mut self.commonplace.read.pdf.book else {
+            return false;
+        };
+        if book.capture.is_some() || book.panel.is_some() || !book.showing_original() {
+            return false;
+        }
+        let Some(page) = book.cache.get(book.target) else {
+            return false;
+        };
+        let Some(facts) = &page.facts else {
+            return false;
+        };
+
+        let mut selection =
+            book.selection
+                .as_ref()
+                .and_then(|s| s.source_span)
+                .map(|(anchor, focus)| {
+                    if book
+                        .selection
+                        .as_ref()
+                        .is_some_and(|s| s.anchor.is_some_and(|a| a > s.caret))
+                    {
+                        Selection {
+                            anchor: focus,
+                            focus: anchor,
+                        }
+                    } else {
+                        Selection { anchor, focus }
+                    }
+                });
+        let mut caret = None;
+        let handled = match event {
+            wros_wayland::WindowEvent::PointerMove { pixel, .. } => {
+                book.page_view
+                    .pointer_move(*pixel, facts, &page.layer.glyphs, &mut selection)
+            }
+            wros_wayland::WindowEvent::PointerButton {
+                button: wros_wayland::PointerButton::Left,
+                pressed,
+                cell,
+                ..
+            } => book.page_view.pointer_button(
+                *pressed,
+                (cell.column, cell.row),
+                facts,
+                &page.layer.glyphs,
+                &mut selection,
+                &mut caret,
+            ),
+            wros_wayland::WindowEvent::PointerScroll {
+                vertical,
+                horizontal,
+                ..
+            } => {
+                book.page_view.scroll_wheel(*horizontal, *vertical, facts);
+                true
+            }
+            wros_wayland::WindowEvent::PointerLeft { .. }
+            | wros_wayland::WindowEvent::FocusLost { .. } => {
+                book.page_view.cancel_drag();
+                false
+            }
+            _ => false,
+        };
+        if handled
+            && selection.is_none()
+            && matches!(event, wros_wayland::WindowEvent::PointerButton { .. })
+        {
+            book.selection = None;
+        }
+        if handled
+            && let Some(sel) = selection
+            && let Some(mut state) = SelectionState::enter(page, 0)
+        {
+            let range = sel.range();
+            state.source_spans = vec![range];
+            state.source_span = Some(range);
+            state.rehydrate(page);
+            if sel.focus < sel.anchor
+                && let Some(anchor) = state.anchor
+            {
+                state.anchor = Some(state.caret);
+                state.caret = anchor;
+            }
+            book.selection = Some(state);
+        }
+        handled
+    }
+    #[cfg(test)]
+    pub(crate) fn pdf_selected_span(&self) -> Option<(u32, u32)> {
+        self.commonplace
+            .read
+            .pdf
+            .book
+            .as_ref()?
+            .selection
+            .as_ref()?
+            .source_span
+    }
+    #[cfg(test)]
+    pub(crate) fn pdf_selected_text(&self) -> Option<String> {
+        self.pdf_selection_copy()
+    }
+    #[cfg(test)]
+    pub(crate) fn pdf_selection_copy(&self) -> Option<String> {
+        self.commonplace
+            .read
+            .pdf
+            .book
+            .as_ref()?
+            .copy_selection_text()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pdf_selection_anchor(&self) -> Option<crate::pdf_reader::AnchorGeometry> {
+        self.commonplace
+            .read
+            .pdf
+            .book
+            .as_ref()?
+            .selection
+            .as_ref()?
+            .cached_anchor
+            .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pdf_cache_len(&self) -> usize {
+        self.commonplace
+            .read
+            .pdf
+            .book
+            .as_ref()
+            .map_or(0, |book| book.cache.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pdf_evict_non_current_pages(&mut self) {
+        if let Some(book) = &mut self.commonplace.read.pdf.book {
+            book.cache.evict_non_current(book.target);
+        }
+    }
+
+    pub(in crate::app) fn pdf_book_open(&self) -> bool {
+        self.commonplace.read.pdf.book.is_some()
+    }
+
+    pub(in crate::app) fn pdf_has_selection(&self) -> bool {
+        self.commonplace.read.pdf.quote_context(true).is_some()
+    }
+
+    pub(crate) fn pdf_quote_context(
+        &self,
+        require_selection: bool,
+    ) -> Option<capture::PdfQuoteContext> {
+        self.commonplace.read.pdf.quote_context(require_selection)
+    }
+
+    pub(in crate::app) fn clear_pdf_selection(&mut self) {
+        self.commonplace.read.pdf.clear_selection();
+    }
+
+    pub(super) fn on_read_pdf_key(&mut self, key: KeyEvent) -> bool {
+        if self.commonplace.read.filing.active() {
+            return false;
+        }
+        if self.commonplace.read.pdf.review.is_some() {
+            return self.on_pdf_review_key(key);
+        }
+        // Route manual PDF/audio attach prompts through the metadata review step.
+        if key.code == KeyCode::Enter
+            && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+            && let Some((Input::Attach(edition_key), editor)) = &self.commonplace.read.prompt
+            && let Some(path) = review::reviewable_attach_path(&editor.text())
+        {
+            let target = review::MediaTarget {
+                project: self.project.root.clone(),
+                purpose: review::MediaPurpose::Add(Some(*edition_key)),
+            };
+            self.commonplace.read.prompt = None;
+            self.msg.clear();
+            self.copy_media_at_path(target, path);
+            return true;
+        }
+        if let Some(book) = &self.commonplace.read.pdf.book
+            && (key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c')
+                || key.code == KeyCode::Char('y'))
+            && book.capture.is_none()
+            && book.panel.is_none()
+        {
+            if let Some(text) = book.copy_selection_text()
+                && !text.is_empty()
+            {
+                let n = text.chars().count();
+                self.clip = text.clone();
+                if !self.background || crate::app::copy_to_clipboard(&text) {
+                    self.msg = format!("Copied {n} character{}", if n == 1 { "" } else { "s" });
+                } else {
+                    self.msg =
+                        "copied for Ctrl-V here · could not share it with the system clipboard"
+                            .into();
+                }
+            } else {
+                self.msg = "Select text with v and Shift+arrows before copying.".into();
+            }
+            return true;
+        }
+        let mut action = ReaderAction::None;
+        {
+            let read = &mut self.commonplace.read;
+            if let Some(book) = &mut read.pdf.book {
+                self.msg.clear();
+                if let Some(form) = &mut book.capture {
+                    if let Some(save) = form.handle_key(key) {
+                        if save {
+                            if let Some(store) = &mut self.commonplace.store {
+                                let today = store
+                                    .ensure_today(Local::now().date_naive())
+                                    .map_err(anyhow::Error::msg);
+                                match today.and_then(|parent| {
+                                    form.save(
+                                        store,
+                                        Place {
+                                            parent: Some(parent),
+                                            after: None,
+                                        },
+                                    )
+                                }) {
+                                    Ok(_) => {
+                                        book.capture = None;
+                                        book.selection = None;
+                                        book.refresh_marks(store);
+                                        self.msg = "Saved to Brain.".into();
+                                    }
+                                    Err(error) => {
+                                        self.msg = format!("Could not save to Brain · {error}");
+                                    }
+                                }
+                            } else {
+                                self.msg = "Commonplace is unavailable.".into();
+                            }
+                        } else {
+                            book.capture = None;
+                        }
+                    }
+                    return true;
+                }
+                if book.panel.is_none()
+                    && book.reattach.is_some()
+                    && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+                {
+                    if key.code == KeyCode::Enter {
+                        action = ReaderAction::ConfirmReattach;
+                    } else if key.code == KeyCode::Esc && book.selection.is_none() {
+                        book.reattach = None;
+                        self.msg = "Reattach cancelled. Previous source reference kept.".into();
+                        return true;
+                    }
+                }
+                if matches!(action, ReaderAction::None) {
+                    action = book.key(key, &mut self.msg);
+                }
+                if matches!(action, ReaderAction::Close) {
+                    if let Some(notice) = book.flush() {
+                        self.msg = notice;
+                    } else {
+                        read.pdf.book = None;
+                    }
+                    return true;
+                }
+            } else {
+                // Fall through to chooser / edition open below.
+                action = ReaderAction::PassThrough;
+            }
+        }
+        match action {
+            ReaderAction::None | ReaderAction::Close => return true,
+            ReaderAction::PassThrough => {}
+            ReaderAction::OpenCapture { highlight_only } => {
+                if let (Some(book), Some(store)) = (
+                    &mut self.commonplace.read.pdf.book,
+                    &mut self.commonplace.store,
+                ) && let Some(page) = book.current_page()
+                    && page.index == book.target
+                {
+                    let selection = book.snapshot(page);
+                    if highlight_only && selection.is_none() {
+                        self.msg = "Select words on this page first (v, then Shift+arrows).".into();
+                    } else {
+                        let edition = store.edition(book.edition).ok().flatten();
+                        book.capture = Some(capture::CaptureForm::for_new_capture(
+                            grimoire_brain::pdf_reference::PdfSourceTarget {
+                                edition: book.edition,
+                                media_sha256: book.media.sha256.clone(),
+                                page_index: page.index,
+                            },
+                            edition.as_ref(),
+                            &book.title,
+                            book.count,
+                            page.label.as_deref(),
+                            selection,
+                            highlight_only,
+                        ));
+                    }
+                }
+                return true;
+            }
+            ReaderAction::QuoteIntoDraft => {
+                self.open_quote_into_draft();
+                return true;
+            }
+            ReaderAction::CiteThisPage => {
+                self.open_cite_pdf_page();
+                return true;
+            }
+            ReaderAction::ConfirmReattach => {
+                if let (Some(book), Some(store)) = (
+                    &mut self.commonplace.read.pdf.book,
+                    &mut self.commonplace.store,
+                ) && let Some(reattach) = book.reattach.take()
+                    && let Some(page) = book.current_page()
+                    && page.index == book.target
+                {
+                    let selection = book.snapshot(page);
+                    let mut updated = reattach.old_reference.clone();
+                    updated.target.media_sha256 = book.media.sha256.clone();
+                    updated.target.page_index = page.index;
+                    updated.display.page_label = page.label.clone();
+                    updated.display.page_count = book.count;
+                    if let Some(snap) = selection {
+                        updated.display.quote = Some(snap.raw_quote);
+                        updated.anchor = Some(PdfHighlightAnchor {
+                            anchor_version: ANCHOR_VERSION,
+                            text_layer_version: TEXT_LAYER_VERSION,
+                            crop: snap.crop,
+                            rotation: snap.rotation,
+                            rects: snap.rects,
+                            char_span: snap.char_span,
+                            char_spans: snap.char_spans,
+                            exact_quote: snap.exact_quote,
+                            prefix: snap.prefix,
+                            suffix: snap.suffix,
+                        });
+                    } else {
+                        updated.anchor = None;
+                    }
+                    match store.update_pdf_capture(reattach.node, &reattach.user_note, &updated) {
+                        Ok(_) => {
+                            book.selection = None;
+                            book.refresh_marks(store);
+                            self.msg = "Reattached Brain note to this PDF.".into();
+                        }
+                        Err(error) => {
+                            book.reattach = Some(reattach);
+                            self.msg = format!("Could not reattach Brain note · {error}");
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        let read = &mut self.commonplace.read;
+        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+            return read.pdf.active();
+        }
+        if let Some(chooser) = &mut read.pdf.chooser {
+            self.msg.clear();
+            match key.code {
+                KeyCode::Esc => read.pdf.chooser = None,
+                KeyCode::Enter => {
+                    let media = &chooser.files[chooser.selected];
+                    if media.kind == MediaKind::Audio {
+                        self.msg = "Audio attachments cannot be opened in read.".into();
+                    } else if let Some(store) = &mut self.commonplace.store {
+                        let (edition, file) = (chooser.edition, media.clone());
+                        read.pdf.chooser = None;
+                        self.msg = match file.kind {
+                            MediaKind::Epub => {
+                                read.epub.project = self.project.root.clone();
+                                read.open_epub_from_attachments(store, edition, &file)
+                            }
+                            _ => open_notice(read.pdf.open(store, edition, &file)),
+                        };
+                    }
+                }
+                code => choose(&mut chooser.selected, chooser.files.len(), code),
+            }
+            return true;
+        }
+        if key.code != KeyCode::Enter
+            || read.epub.book.is_some()
+            || read.epub.active()
+            || read.prompt.is_some()
+            || read.import.is_some()
+        {
+            return false;
+        }
+        let Some((edition, _)) = read.editions.get(read.edition) else {
+            return false;
+        };
+        let Some(store) = &mut self.commonplace.store else {
+            return false;
+        };
+        self.msg.clear();
+        match store.edition(*edition) {
+            Ok(Some(current))
+                if current.files.len() == 1 && current.files[0].kind == MediaKind::Pdf =>
+            {
+                self.msg = open_notice(read.pdf.open(store, *edition, &current.files[0]));
+            }
+            Ok(Some(current)) if current.files.iter().any(|file| file.kind == MediaKind::Pdf) => {
+                read.pdf.chooser = Some(Attachments {
+                    edition: *edition,
+                    files: current.files,
+                    selected: 0,
+                });
+            }
+            Ok(_) => return false,
+            Err(error) => self.msg = format!("Could not open the edition · {error}"),
+        }
+        true
+    }
+}
+
+fn open_notice(result: anyhow::Result<()>) -> String {
+    result
+        .err()
+        .map_or_else(String::new, |error| format!("Could not open PDF · {error}"))
+}
+
+enum ReaderAction {
+    None,
+    PassThrough,
+    Close,
+    OpenCapture { highlight_only: bool },
+    QuoteIntoDraft,
+    CiteThisPage,
+    ConfirmReattach,
+}
+
+struct Reader {
+    edition: EditionKey,
+    media: Media,
+    title: String,
+    worker: Option<Worker>,
+    count: Option<u32>,
+    target: u32,
+    cache: PageCache,
+    search: SearchState,
+    selection: Option<SelectionState>,
+    pending_scroll_to: Option<(u32, usize)>,
+    busy: bool,
+    error: Option<String>,
+    panel: Option<Panel>,
+    capture: Option<capture::CaptureForm>,
+    marks: Vec<IndexedPdfReference>,
+    pending_restore: Option<capture::PendingRestore>,
+    reattach: Option<capture::ReattachPending>,
+    restored_notice: Option<String>,
+    restored_quote: Option<String>,
+    scan: Option<Arc<AtomicBool>>,
+    top: usize,
+    max_top: usize,
+    rows: usize,
+    path: PathBuf,
+    record: Record,
+    dirty: bool,
+    page_view: PageView,
+    graphical: bool,
+    view_mode: ViewMode,
+    marks_page: Option<u32>,
+    pending_page: Option<u32>,
+    pending_tile: Option<Job>,
+    pending_label: Option<Job>,
+    pending_search: Option<Job>,
+}
+enum Panel {
+    Jump(Editor),
+    Finding(String),
+    Matches(String, Vec<u32>, usize),
+    Search(Editor, usize),
+    Bookmarks(usize),
+    Name(Editor, Option<usize>, u32),
+    Remove(usize),
+}
+
+impl Reader {
+    fn open(root: PathBuf, edition: EditionKey, media: Media, data: &Path) -> anyhow::Result<Self> {
+        let path = Record::path(data, &media.sha256).context("Invalid stored PDF identity")?;
+        let record = Record::load(&path, media.sha256.clone());
+        let title = media.name.clone();
+        let worker = Some(Worker::start(root, media.clone())?);
+        let view_mode = record.graphical_view.unwrap_or(ViewMode::Original);
+        Ok(Self {
+            edition,
+            media,
+            title,
+            worker,
+            count: None,
+            target: 0,
+            cache: PageCache::default(),
+            search: SearchState::default(),
+            selection: None,
+            pending_scroll_to: None,
+            busy: false,
+            error: None,
+            panel: None,
+            capture: None,
+            marks: Vec::new(),
+            pending_restore: None,
+            reattach: None,
+            restored_notice: None,
+            restored_quote: None,
+            scan: None,
+            top: 0,
+            max_top: 0,
+            rows: 1,
+            path,
+            record,
+            dirty: false,
+            page_view: PageView::default(),
+            graphical: false,
+            view_mode,
+            marks_page: None,
+            pending_page: None,
+            pending_tile: None,
+            pending_label: None,
+            pending_search: None,
+        })
+    }
+
+    fn refresh_marks(&mut self, store: &mut PagedBrain) {
+        let page_index = self.target;
+        self.marks_page = Some(page_index);
+        self.marks = store
+            .pdf_references_for_page(&self.media.sha256, page_index)
+            .unwrap_or_default();
+    }
+
+    fn current_page(&self) -> Option<&CachedPage> {
+        self.cache.get(self.target)
+    }
+
+    fn copy_selection_text(&self) -> Option<String> {
+        let sel = self.selection.as_ref()?;
+        sel.copy_text(self.cache.get(sel.page))
+    }
+
+    fn clear_pending_jobs(&mut self) {
+        self.pending_page = None;
+        self.pending_tile = None;
+        self.pending_label = None;
+        self.pending_search = None;
+    }
+
+    fn fail_worker(&mut self, error: String) {
+        self.busy = false;
+        self.error = Some(error);
+        self.worker = None;
+        self.search.cancel();
+        self.page_view.retire();
+        self.clear_pending_jobs();
+    }
+
+    fn send(&mut self, job: Job) -> bool {
+        match &job {
+            Job::Page(_) => self.pending_page = None,
+            Job::Tile(..) => self.pending_tile = None,
+            Job::Label(..) => self.pending_label = None,
+            Job::Search { .. } => self.pending_search = None,
+        }
+        let Some(worker) = &self.worker else {
+            self.fail_worker(message(Error::Exited).into());
+            return false;
+        };
+        match worker.jobs.try_send(job) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(job)) => {
+                match job {
+                    Job::Page(index) => self.pending_page = Some(index),
+                    Job::Tile(..) => self.pending_tile = Some(job),
+                    Job::Label(..) => self.pending_label = Some(job),
+                    Job::Search { .. } => self.pending_search = Some(job),
+                }
+                true
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.fail_worker(message(Error::Exited).into());
+                false
+            }
+        }
+    }
+
+    fn flush_pending_jobs(&mut self) {
+        if self.worker.is_none() {
+            self.clear_pending_jobs();
+            return;
+        }
+        if let Some(index) = self.pending_page.take()
+            && index == self.target
+            && self.cache.get(index).is_none()
+            && (!self.send(Job::Page(index)) || self.pending_page.is_some())
+        {
+            return;
+        }
+        if let Some(job) = self.pending_tile.take() {
+            let cancelled =
+                matches!(&job, Job::Tile(_, _, _, skip) if skip.load(Ordering::Relaxed));
+            if !cancelled && (!self.send(job) || self.pending_tile.is_some()) {
+                return;
+            }
+        }
+        if let Some(job) = self.pending_label.take() {
+            let cancelled = matches!(&job, Job::Label(_, skip) if skip.load(Ordering::Relaxed));
+            if !cancelled && (!self.send(job) || self.pending_label.is_some()) {
+                return;
+            }
+        }
+        if let Some(job) = self.pending_search.take() {
+            let cancelled =
+                matches!(&job, Job::Search { cancel, .. } if cancel.load(Ordering::Relaxed));
+            if !cancelled {
+                let _ = self.send(job);
+            }
+        }
+    }
+
+    fn tile_pending(&self) -> bool {
+        self.page_view.tile_pending()
+    }
+
+    fn showing_original(&self) -> bool {
+        self.graphical && self.view_mode == ViewMode::Original
+    }
+
+    fn snapshot(&self, page: &CachedPage) -> Option<capture::SelectionSnapshot> {
+        let sel = self
+            .selection
+            .as_ref()
+            .filter(|sel| sel.page == page.index)?;
+        let (anchor, focus) = sel.range()?;
+        let spans = page.fitted.source_spans(anchor, focus);
+        let mapped = page.mapped()?;
+        mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
+    }
+    fn go(&mut self, index: u32) {
+        let same_page = self.target == index;
+        if !same_page {
+            self.page_view.on_page_change();
+            self.restored_notice = None;
+            self.selection = None;
+        }
+        self.target = index;
+        self.top = 0;
+        self.error = None;
+        if let Some(page) = self.cache.get(index) {
+            self.pending_page = None;
+            if self.scan.is_none() {
+                self.busy = false;
+            }
+            if !same_page
+                && let Some(sel) = &mut self.selection
+                && sel.page == index
+            {
+                sel.rehydrate(page);
+            }
+            self.cache.enforce_budget(index, self.search.approx_bytes());
+            if self.record.last != Some(index) {
+                self.record.last = Some(index);
+                self.dirty = true;
+            }
+            return;
+        }
+        self.busy = true;
+        self.send(Job::Page(index));
+    }
+
+    fn start_search(&mut self, query: String) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let id = self.search.start(query.clone(), Arc::clone(&cancel));
+        let start_page = self.target;
+        self.send(Job::Search {
+            id,
+            query,
+            start_page,
+            cancel,
+        });
+    }
+
+    fn jump_to_hit(&mut self, index: usize) {
+        let Some(hit) = self.search.hits.get(index).cloned() else {
+            return;
+        };
+        self.search.current = Some(index);
+        self.search.active_highlight = Some((hit.page, hit.fitted_start, hit.fitted_end));
+        self.pending_scroll_to = Some((hit.page, hit.fitted_start));
+        self.panel = None;
+        if hit.page != self.target || self.cache.get(hit.page).is_none() {
+            self.go(hit.page);
+        }
+    }
+
+    fn step_hit(&mut self, forward: bool, notice: &mut String) {
+        if self.search.hits.is_empty() {
+            *notice = if self.search.is_running() {
+                "Still searching…".into()
+            } else {
+                "No search matches yet. Press Ctrl-F to search.".into()
+            };
+            return;
+        }
+        let len = self.search.hits.len();
+        let next = match self.search.current {
+            Some(cur) if forward => (cur + 1) % len,
+            Some(cur) => (cur + len - 1) % len,
+            None if forward => 0,
+            None => len - 1,
+        };
+        self.jump_to_hit(next);
+    }
+
+    fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
+        if self.marks_page != Some(self.target) && self.count.is_some() {
+            self.refresh_marks(store);
+        }
+        let mut notice = None;
+        loop {
+            let event = match self.worker.as_ref()?.events.try_recv() {
+                Ok(event) => event,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Event::Failed(message(Error::Exited).into())
+                }
+            };
+            match event {
+                Event::Opened(count) => {
+                    self.count = Some(count);
+                    self.record
+                        .bookmarks
+                        .retain(|bookmark| bookmark.page < count);
+                    if let Some(pending) = &self.pending_restore {
+                        let target = pending.reference.target.page_index;
+                        if target < count {
+                            self.go(target);
+                        } else {
+                            self.pending_restore = None;
+                            self.error = Some(format!(
+                                "Unresolved source: file page {} does not exist in this PDF ({count} pages).",
+                                target + 1
+                            ));
+                        }
+                    } else {
+                        self.go(self.record.last.filter(|page| *page < count).unwrap_or(0));
+                    }
+                }
+                Event::Tile(index, tile, generation, result) => {
+                    if let Err(error) = &result
+                        && !matches!(error, Error::Pdf(_) | Error::Cancelled)
+                    {
+                        self.fail_worker(message(*error).into());
+                        return None;
+                    }
+                    self.page_view
+                        .complete_tile(index, tile, generation, result);
+                }
+                Event::Page(index, result) => {
+                    self.busy = false;
+                    let failure = match &result {
+                        Err(error) | Ok((_, Err(error))) if !matches!(error, Error::Pdf(_)) => {
+                            Some(*error)
+                        }
+                        _ => None,
+                    };
+                    if let Some(error) = failure {
+                        self.fail_worker(message(error).into());
+                        return None;
+                    }
+                    let page = match result {
+                        Ok((facts, text)) => CachedPage::from_result(index, facts, text),
+                        Err(error) => CachedPage::from_error(index, error),
+                    };
+                    if self
+                        .pending_restore
+                        .as_ref()
+                        .is_some_and(|p| p.reference.target.page_index == index)
+                        && let Some(mapped) = page.mapped()
+                        && let Some(pending) = self.pending_restore.take()
+                        && pending.reference.target.page_index == index
+                        && let Some(anchor) = &pending.reference.anchor
+                    {
+                        let chars = mapped.page_chars();
+                        match resolve_anchor(
+                            anchor,
+                            mapped.crop,
+                            mapped.rotation,
+                            TEXT_LAYER_VERSION,
+                            &chars,
+                        ) {
+                            AnchorResolution::Restored { char_spans, .. }
+                            | AnchorResolution::Relocated { char_spans, .. }
+                                if !char_spans.is_empty() =>
+                            {
+                                if let Some(mut sel) = SelectionState::enter(&page, 0) {
+                                    sel.source_spans = char_spans
+                                        .iter()
+                                        .filter(|s| s.valid())
+                                        .map(|s| (s.start, s.end.saturating_sub(1)))
+                                        .collect();
+                                    sel.source_span =
+                                        (sel.source_spans.len() == 1).then(|| sel.source_spans[0]);
+                                    sel.rehydrate(&page);
+                                    self.selection = Some(sel);
+                                } else {
+                                    let msg = "The saved text selection could not be restored on this page.";
+                                    self.restored_notice = Some(msg.into());
+                                    notice = Some(msg.into());
+                                }
+                            }
+                            AnchorResolution::Restored { .. }
+                            | AnchorResolution::Relocated { .. } => {}
+                            AnchorResolution::Unresolved { reason, .. } => {
+                                self.restored_notice = Some(reason.into());
+                                notice = Some(reason.into());
+                            }
+                        }
+                    }
+                    if index == self.target {
+                        self.refresh_marks(store);
+                    }
+                    self.cache
+                        .insert(page, self.target, self.search.approx_bytes());
+                    if index != self.target {
+                        if self.cache.get(self.target).is_none() {
+                            self.busy = true;
+                            self.send(Job::Page(self.target));
+                        }
+                        continue;
+                    }
+                    if let Some(sel) = &mut self.selection
+                        && sel.page == index
+                        && let Some(loaded) = self.cache.get(index)
+                    {
+                        sel.rehydrate(loaded);
+                    }
+                    if self.record.last != Some(index) {
+                        self.record.last = Some(index);
+                        self.dirty = true;
+                        if let Some(err) = self.flush() {
+                            notice = Some(err);
+                        }
+                    }
+                }
+                Event::Labels(result) => {
+                    self.busy = false;
+                    self.scan = None;
+                    if let Some(Panel::Finding(label)) = &self.panel {
+                        let label = label.clone();
+                        self.panel = None;
+                        match result {
+                            Ok(pages) if pages.is_empty() => {
+                                notice = Some("No such PDF page label.".into());
+                            }
+                            Ok(pages) if pages.len() == 1 => self.go(pages[0]),
+                            Ok(pages) => self.panel = Some(Panel::Matches(label, pages, 0)),
+                            Err(error) => notice = Some(error),
+                        }
+                    } else if self.cache.get(self.target).is_none() {
+                        self.go(self.target);
+                    }
+                }
+                Event::SearchHits {
+                    id,
+                    hits,
+                    skipped_no_text,
+                    failed_pages,
+                } => {
+                    if id != self.search.id {
+                        continue;
+                    }
+                    let room = MAX_SEARCH_HITS.saturating_sub(self.search.hits.len());
+                    self.search.hits.extend(hits.into_iter().take(room));
+                    self.search.skipped_no_text = skipped_no_text;
+                    self.search.failed_pages = failed_pages;
+                    self.cache
+                        .enforce_budget(self.target, self.search.approx_bytes());
+                }
+                Event::SearchDone {
+                    id,
+                    status,
+                    skipped_no_text,
+                    failed_pages,
+                } => {
+                    if id != self.search.id {
+                        continue;
+                    }
+                    self.search.running = None;
+                    self.search.status = status;
+                    self.search.skipped_no_text = skipped_no_text;
+                    self.search.failed_pages = failed_pages;
+                }
+                Event::Failed(error) => {
+                    self.fail_worker(error);
+                    break;
+                }
+            }
+        }
+        self.flush_pending_jobs();
+        notice.or_else(|| self.flush())
+    }
+
+    fn flush(&mut self) -> Option<String> {
+        if self.dirty {
+            if let Err(error) = self.record.save(&self.path) {
+                return Some(format!("Could not save PDF reading places · {error}"));
+            }
+            self.dirty = false;
+        }
+        None
+    }
+
+    fn scroll(&mut self, down: bool, step: usize) {
+        if self.showing_original() {
+            if let Some(facts) = self
+                .cache
+                .get(self.target)
+                .and_then(|page| page.facts.as_ref())
+            {
+                let dy = if down { 1 } else { -1 } * i32::try_from(step).unwrap_or(i32::MAX).max(1);
+                self.page_view.scroll_wheel(0, dy, facts);
+            }
+            return;
+        }
+        if self.panel.is_none() && !self.busy {
+            self.top = if down {
+                self.top.saturating_add(step).min(self.max_top)
+            } else {
+                self.top.saturating_sub(step)
+            };
+        }
+    }
+
+    fn field(&mut self) -> Option<(&mut Editor, usize)> {
+        match self.panel.as_mut()? {
+            Panel::Jump(editor) => Some((editor, 1024 + "label:".len())),
+            Panel::Name(editor, _, _) => Some((editor, NAME_CHARS)),
+            Panel::Search(editor, _) => Some((editor, MAX_QUERY_CHARS)),
+            _ => None,
+        }
+    }
+
+    fn edit_field(&mut self, key: KeyCode, paste: Option<&str>) {
+        if let Some((editor, limit)) = self.field() {
+            let room = limit.saturating_sub(editor.lines[0].chars().count());
+            if let Some(paste) = paste {
+                let text: String = paste
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(room)
+                    .collect();
+                editor.insert_str(&text);
+            } else if room > 0 || !matches!(key, KeyCode::Char(_)) {
+                edit(editor, key);
+            }
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent, notice: &mut String) -> ReaderAction {
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('f') {
+            if matches!(self.panel, Some(Panel::Search(..))) {
+                self.panel = None;
+            } else if self.count.is_some() {
+                let mut editor = Editor::from_text(&self.search.query);
+                editor.scene_end();
+                self.panel = Some(Panel::Search(editor, self.search.current.unwrap_or(0)));
+            }
+            return ReaderAction::None;
+        }
+        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+            return ReaderAction::None;
+        }
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let code = key.code;
+        if self.panel.is_some() {
+            self.panel_key(code, notice);
+            return ReaderAction::None;
+        }
+        if shift
+            && self.selection.is_none()
+            && matches!(
+                code,
+                KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
+            )
+            && let Some(page) = self.current_page()
+        {
+            self.selection = SelectionState::enter(page, self.top);
+        }
+        if let Some(mut sel) = self.selection.take() {
+            if code == KeyCode::Esc {
+                return ReaderAction::None;
+            }
+            if matches!(
+                code,
+                KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Home
+                    | KeyCode::End
+            ) {
+                if let Some(page) = self.cache.get(self.target)
+                    && sel.page == page.index
+                {
+                    sel.move_caret(page, code, shift);
+                    let row = page.row_for_unit(sel.caret);
+                    if row < self.top {
+                        self.top = row;
+                    } else if row >= self.top + self.rows {
+                        self.top = row.saturating_add(1).saturating_sub(self.rows);
+                    }
+                    if sel.boundary_hit {
+                        *notice = "Selection is limited to one page.".into();
+                    }
+                    self.selection = Some(sel);
+                    return ReaderAction::None;
+                }
+                self.selection = Some(sel);
+                return ReaderAction::None;
+            }
+            self.selection = Some(sel);
+        }
+        if code == KeyCode::Esc {
+            if self.search.is_running() {
+                self.search.cancel();
+                *notice = "Search cancelled.".into();
+                return ReaderAction::None;
+            }
+            return ReaderAction::Close;
+        }
+        let Some(count) = self.count else {
+            return ReaderAction::None;
+        };
+        let key = code;
+        if key == KeyCode::Char('o') {
+            if !self.graphical {
+                *notice = "Original page is available on the graphical desk.".into();
+                return ReaderAction::None;
+            }
+            self.view_mode = match self.view_mode {
+                ViewMode::Original => {
+                    self.page_view.retire();
+                    ViewMode::Fitted
+                }
+                ViewMode::Fitted => ViewMode::Original,
+            };
+            self.record.graphical_view = Some(self.view_mode);
+            self.dirty = true;
+            if let Some(error) = self.flush() {
+                *notice = error;
+            }
+            return ReaderAction::None;
+        }
+        if self.showing_original() {
+            let facts = self
+                .cache
+                .get(self.target)
+                .and_then(|page| page.facts.as_ref());
+            match key {
+                KeyCode::Char('+') | KeyCode::Char('=') => {
+                    if let Some(facts) = facts {
+                        self.page_view.zoom_in(facts);
+                    }
+                    return ReaderAction::None;
+                }
+                KeyCode::Char('-') => {
+                    if let Some(facts) = facts {
+                        self.page_view.zoom_out(facts);
+                    }
+                    return ReaderAction::None;
+                }
+                KeyCode::Char('0') => {
+                    self.page_view.zoom_reset();
+                    return ReaderAction::None;
+                }
+                KeyCode::Left if self.page_view.can_pan_horizontal() => {
+                    if let Some(facts) = facts {
+                        let (dx, _) = self.page_view.pan_step();
+                        self.page_view.pan_by(-dx, 0, facts);
+                    }
+                    return ReaderAction::None;
+                }
+                KeyCode::Right if self.page_view.can_pan_horizontal() => {
+                    if let Some(facts) = facts {
+                        let (dx, _) = self.page_view.pan_step();
+                        self.page_view.pan_by(dx, 0, facts);
+                    }
+                    return ReaderAction::None;
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    if let Some(facts) = facts {
+                        let (_, dy) = self.page_view.pan_step();
+                        self.page_view.pan_by(
+                            0,
+                            if key == KeyCode::Down { dy } else { -dy },
+                            facts,
+                        );
+                    }
+                    return ReaderAction::None;
+                }
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    if self.page_view.can_pan_vertical() {
+                        if let Some(facts) = facts {
+                            let dy = self.page_view.page_pan_step();
+                            self.page_view.pan_by(
+                                0,
+                                if key == KeyCode::PageDown { dy } else { -dy },
+                                facts,
+                            );
+                        }
+                    } else if key == KeyCode::PageUp && self.target > 0 {
+                        self.go(self.target - 1);
+                    } else if key == KeyCode::PageDown && self.target + 1 < count {
+                        self.go(self.target + 1);
+                    }
+                    return ReaderAction::None;
+                }
+                KeyCode::Home | KeyCode::End => {
+                    if let Some(facts) = facts {
+                        self.page_view.pan_to_edge(key == KeyCode::End, facts);
+                    }
+                    return ReaderAction::None;
+                }
+                _ => {}
+            }
+        }
+        match code {
+            KeyCode::Left | KeyCode::Char('[') if self.target > 0 => self.go(self.target - 1),
+            KeyCode::Right | KeyCode::Char(']') if self.target + 1 < count => {
+                self.go(self.target + 1)
+            }
+            KeyCode::Up | KeyCode::Down => self.scroll(code == KeyCode::Down, 1),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                self.scroll(code == KeyCode::PageDown, self.rows)
+            }
+            KeyCode::Home => self.top = 0,
+            KeyCode::End => self.top = self.max_top,
+            KeyCode::Char('v') if self.selection.is_some() => self.selection = None,
+            KeyCode::Char('v') => {
+                if let Some(page) = self.current_page() {
+                    if let Some(sel) = SelectionState::enter(page, self.top) {
+                        self.selection = Some(sel);
+                    } else {
+                        *notice = "No usable text on this page to select.".into();
+                    }
+                }
+            }
+            KeyCode::Char('N') => self.step_hit(false, notice),
+            KeyCode::Char('n') if shift => {
+                self.step_hit(false, notice);
+            }
+            KeyCode::Char('n') if !self.search.hits.is_empty() && self.selection.is_none() => {
+                self.step_hit(true, notice)
+            }
+            KeyCode::Char('h') if !self.busy => {
+                return ReaderAction::OpenCapture {
+                    highlight_only: true,
+                };
+            }
+            KeyCode::Char('n' | 'a') if !self.busy => {
+                return ReaderAction::OpenCapture {
+                    highlight_only: false,
+                };
+            }
+            KeyCode::Char('q') if !self.busy => {
+                return ReaderAction::QuoteIntoDraft;
+            }
+            KeyCode::Char('c') if !self.busy => {
+                return ReaderAction::CiteThisPage;
+            }
+            KeyCode::Char('g') => self.panel = Some(Panel::Jump(Editor::from_text(""))),
+            KeyCode::Char('b') => self.panel = Some(Panel::Bookmarks(0)),
+            KeyCode::Char('B') if self.record.bookmarks.len() == BOOKMARKS => {
+                *notice = format!("This PDF already has {BOOKMARKS} bookmarks.");
+            }
+            KeyCode::Char('B') if !self.busy => {
+                if let Some(page) = self.current_page() {
+                    let mut editor = Editor::from_text(&format!("Page {}", page.index + 1));
+                    editor.scene_end();
+                    self.panel = Some(Panel::Name(editor, None, page.index));
+                }
+            }
+            _ => {}
+        }
+        ReaderAction::None
+    }
+
+    fn panel_key(&mut self, key: KeyCode, notice: &mut String) {
+        let count = self.count.unwrap_or(1);
+        let Some(panel) = self.panel.take() else {
+            return;
+        };
+        self.panel = match (panel, key) {
+            (Panel::Finding(_), KeyCode::Esc) => {
+                if let Some(scan) = &self.scan {
+                    scan.store(true, Ordering::Relaxed);
+                }
+                None
+            }
+            (Panel::Search(..), KeyCode::Esc) => {
+                self.search.cancel();
+                None
+            }
+            (Panel::Name(_, Some(index), _) | Panel::Remove(index), KeyCode::Esc) => {
+                Some(Panel::Bookmarks(index))
+            }
+            (_, KeyCode::Esc) => None,
+            (Panel::Search(editor, selected), KeyCode::Enter) => {
+                let query = editor.text().trim().to_owned();
+                if query.is_empty() {
+                    *notice = "Enter text to search for.".into();
+                    Some(Panel::Search(editor, selected))
+                } else if query == self.search.query && !self.search.hits.is_empty() {
+                    let index = selected.min(self.search.hits.len().saturating_sub(1));
+                    self.jump_to_hit(index);
+                    None
+                } else {
+                    self.start_search(query);
+                    Some(Panel::Search(editor, 0))
+                }
+            }
+            (Panel::Search(editor, mut selected), key)
+                if matches!(
+                    key,
+                    KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+                ) =>
+            {
+                let len = self.search.hits.len();
+                if len > 0 {
+                    match key {
+                        KeyCode::PageUp => selected = selected.saturating_sub(self.rows),
+                        KeyCode::PageDown => {
+                            selected = (selected + self.rows).min(len.saturating_sub(1));
+                        }
+                        _ => choose(&mut selected, len, key),
+                    }
+                }
+                Some(Panel::Search(editor, selected))
+            }
+            (Panel::Jump(editor), KeyCode::Enter) => {
+                let text = editor.text();
+                let input = text.trim();
+                if !input.is_empty() && input.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(page) = input.parse::<u32>()
+                        && (1..=count).contains(&page)
+                    {
+                        self.go(page - 1);
+                        None
+                    } else {
+                        *notice = format!("Enter a file page from 1 to {count}.");
+                        Some(Panel::Jump(editor))
+                    }
+                } else {
+                    let label = text.strip_prefix("label:").unwrap_or(input);
+                    if label.is_empty() {
+                        *notice = "Enter a file page or PDF page label.".into();
+                        Some(Panel::Jump(editor))
+                    } else if self.busy {
+                        *notice = "Wait for the PDF request to finish.".into();
+                        Some(Panel::Jump(editor))
+                    } else {
+                        let stop = Arc::new(AtomicBool::new(false));
+                        self.busy = true;
+                        if self.send(Job::Label(label.into(), Arc::clone(&stop))) {
+                            self.scan = Some(stop);
+                            Some(Panel::Finding(label.into()))
+                        } else {
+                            self.busy = false;
+                            None
+                        }
+                    }
+                }
+            }
+            (Panel::Matches(_, pages, index), KeyCode::Enter) => {
+                self.go(pages[index]);
+                None
+            }
+            (Panel::Matches(label, pages, mut index), key) => {
+                choose(&mut index, pages.len(), key);
+                Some(Panel::Matches(label, pages, index))
+            }
+            (Panel::Bookmarks(index), key)
+                if index < self.record.bookmarks.len()
+                    && matches!(key, KeyCode::Enter | KeyCode::Char('e') | KeyCode::Delete) =>
+            {
+                let bookmark = &self.record.bookmarks[index];
+                match key {
+                    KeyCode::Enter => {
+                        self.go(bookmark.page);
+                        None
+                    }
+                    KeyCode::Char('e') => {
+                        let mut editor = Editor::from_text(&bookmark.name);
+                        editor.scene_end();
+                        Some(Panel::Name(editor, Some(index), bookmark.page))
+                    }
+                    _ => Some(Panel::Remove(index)),
+                }
+            }
+            (Panel::Bookmarks(mut index), key) => {
+                choose(&mut index, self.record.bookmarks.len(), key);
+                Some(Panel::Bookmarks(index))
+            }
+            (Panel::Name(editor, index, page), KeyCode::Enter) => {
+                let text = editor.text();
+                let name = text.trim();
+                if name.is_empty() {
+                    *notice = "Enter a bookmark name.".into();
+                    Some(Panel::Name(editor, index, page))
+                } else {
+                    if let Some(index) = index {
+                        self.record.bookmarks[index].name = name.into();
+                    } else {
+                        self.record.bookmarks.push(Bookmark {
+                            name: name.into(),
+                            page,
+                        });
+                    }
+                    self.dirty = true;
+                    *notice = self.flush().unwrap_or_else(|| "PDF bookmark saved.".into());
+                    index.map(Panel::Bookmarks)
+                }
+            }
+            (Panel::Remove(index), KeyCode::Enter) => {
+                self.record.bookmarks.remove(index);
+                self.dirty = true;
+                *notice = self
+                    .flush()
+                    .unwrap_or_else(|| "PDF bookmark removed.".into());
+                Some(Panel::Bookmarks(
+                    index.min(self.record.bookmarks.len().saturating_sub(1)),
+                ))
+            }
+            (panel, _) => {
+                self.panel = Some(panel);
+                self.edit_field(key, None);
+                return;
+            }
+        };
+    }
+
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        pictures: Option<&mut crate::display::FramePictures>,
+        visible: bool,
+    ) {
+        if area.is_empty() {
+            self.page_view.retire();
+            return;
+        }
+        self.graphical = pictures.is_some();
+        if !visible || !self.graphical {
+            self.page_view.retire();
+        }
+        let [head, position, label, rest] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(area);
+        frame.render_widget(
+            Paragraph::new(self.title.as_str()).style(Style::default().fg(theme.accent)),
+            head,
+        );
+        if let Some(count) = self.count {
+            frame.render_widget(Paragraph::new(file_page(self.target, count)), position);
+        }
+        if let Some(page) = self.cache.get(self.target)
+            && let Some(text) = &page.label
+        {
+            frame.render_widget(Paragraph::new(format!("PDF page label · {text}")), label);
+        }
+        if let Some(form) = &mut self.capture {
+            self.page_view.retire();
+            form.draw(frame, rest, theme);
+            return;
+        }
+        if self.panel.is_some() {
+            self.page_view.retire();
+            self.draw_panel(frame, rest, theme);
+            return;
+        }
+        let show_original = visible && self.showing_original();
+        let control_text = if self.reattach.is_some() {
+            "Reattach Brain note · ←→ Page · v Select · Enter Confirm reattach · Esc Cancel"
+        } else if show_original {
+            "[] Page · +-0 Zoom · o Fitted text · Ctrl-F Find · v Select · a Note · c Cite · Esc Back"
+        } else if self.selection.is_some() {
+            "Shift+arrows Select · Ctrl-C Copy · h Highlight · a Note · q Quote · Esc Clear"
+        } else {
+            "←→ Page · Ctrl-F Find · v Select · a Note · c Cite · g Go to page · b Bookmarks · Esc Back · F1 Help"
+        };
+        let controls = Paragraph::new(control_text)
+            .wrap(Wrap { trim: true })
+            .style(Style::default().fg(theme.dim));
+        let foot_rows = to_u16(controls.line_count(rest.width)).min(rest.height.saturating_sub(2));
+        let [status, body, foot] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(foot_rows),
+        ])
+        .areas(rest);
+        frame.render_widget(controls, foot);
+        self.rows = usize::from(body.height).max(1);
+        let mut tile_to_send = None;
+        let detail;
+        let notice = if let Some(error) = &self.error {
+            error.as_str()
+        } else if self.count.is_none() {
+            "Opening PDF…"
+        } else if self.busy && self.scan.is_none() {
+            "Loading PDF page…"
+        } else if let Some(page) = self.cache.get_mut(self.target) {
+            page.ensure_wrapped(body.width);
+
+            let marks = if self.marks.is_empty() || self.marks_page != Some(page.index) {
+                Vec::new()
+            } else {
+                page.mapped()
+                    .map(|m| capture::mark_ranges_for_page(&m, &page.fitted, &self.marks))
+                    .unwrap_or_default()
+            };
+            let overlays = if show_original {
+                original_page_overlays(
+                    page,
+                    &marks,
+                    self.search.active_highlight,
+                    self.selection.as_ref(),
+                )
+            } else {
+                Vec::new()
+            };
+            if show_original && let (Some(facts), Some(layer)) = (&page.facts, pictures) {
+                tile_to_send = self.page_view.frame(
+                    page.index,
+                    facts,
+                    &page.layer.glyphs,
+                    None,
+                    self.selection
+                        .as_ref()
+                        .filter(|s| s.page == page.index && s.range().is_none())
+                        .and_then(|s| page.fitted.units.get(s.caret)?.source_offset),
+                    &overlays,
+                    body,
+                    layer,
+                    self.busy,
+                );
+                let zoom = self.page_view.zoom_label();
+                detail = if let Some(err) = &self.page_view.render_error {
+                    format!("Original page · {zoom} · {err}")
+                } else if self.page_view.budget_full {
+                    format!("Original page · {zoom} · Image memory limit reached")
+                } else if self.page_view.tile_pending() {
+                    format!("Original page · {zoom} · Drawing…")
+                } else {
+                    format!("Original page · {zoom}")
+                };
+                detail.as_str()
+            } else {
+                if let Some((scroll_page, unit_idx)) = self.pending_scroll_to
+                    && scroll_page == page.index
+                {
+                    self.pending_scroll_to = None;
+                    let row = page.row_for_unit(unit_idx);
+                    self.top = row.saturating_sub(self.rows / 3);
+                }
+                let total_rows = page.wrapped_lines().len();
+                self.max_top = total_rows.saturating_sub(self.rows);
+                self.top = self.top.min(self.max_top);
+                let lines = render_page_lines(
+                    page,
+                    self.selection.as_ref(),
+                    self.search.active_highlight,
+                    &marks,
+                    theme,
+                );
+                frame.render_widget(Paragraph::new(lines).scroll((to_u16(self.top), 0)), body);
+                if let Some(restored) = &self.restored_notice {
+                    restored.as_str()
+                } else if !self.marks.is_empty() {
+                    detail = format!("{} · {} Brain marks", page.notice, self.marks.len());
+                    detail.as_str()
+                } else {
+                    page.notice
+                }
+            }
+        } else {
+            "Loading PDF page…"
+        };
+        if self.error.is_some() {
+            frame.render_widget(Paragraph::new(notice).wrap(Wrap { trim: true }), body);
+        } else {
+            frame.render_widget(Paragraph::new(notice), status);
+        }
+        if let Some(req) = tile_to_send {
+            self.send(Job::Tile(req.page, req.tile, req.generation, req.cancel));
+        }
+    }
+
+    fn draw_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let count = self.count.unwrap_or(1);
+        let [head, body, foot] = panel_areas(area);
+        let style = Style::default().fg(theme.text);
+        let Some(panel) = self.panel.as_mut() else {
+            return;
+        };
+        let (title, hint) = match panel {
+            Panel::Search(editor, selected) => {
+                let [input, summary, results] = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                ])
+                .areas(body);
+                self.rows = usize::from(results.height).max(1);
+                draw_draft(frame, editor, input, style, true);
+                frame.render_widget(
+                    Paragraph::new(self.search.summary_line())
+                        .style(Style::default().fg(theme.dim)),
+                    summary,
+                );
+                let chosen = (*selected).min(self.search.hits.len().saturating_sub(1));
+                draw_choices(frame, results, theme, chosen, |i| {
+                    self.search.row_label(i, count)
+                });
+                (
+                    "Find in book…",
+                    "Enter Search or jump · ↑↓ Choose · Esc Cancel",
+                )
+            }
+            Panel::Jump(editor) => {
+                draw_draft(frame, editor, body, style, true);
+                (
+                    "Go to page…",
+                    "Enter file page or PDF label (label:12 for a numeric label) · Esc Cancel",
+                )
+            }
+            Panel::Finding(label) => {
+                frame.render_widget(Paragraph::new(label.as_str()), body);
+                ("Looking for PDF page label…", "Esc Cancel")
+            }
+            Panel::Matches(label, pages, index) => {
+                draw_choices(frame, body, theme, *index, |i| {
+                    Some(format!(
+                        "{} · PDF page label {label}",
+                        file_page(*pages.get(i)?, count)
+                    ))
+                });
+                (
+                    "Choose a file page with this PDF label",
+                    "↑↓ Choose · Enter Jump · Esc Cancel",
+                )
+            }
+            Panel::Bookmarks(index) => {
+                if self.record.bookmarks.is_empty() {
+                    frame.render_widget(
+                        Paragraph::new("No PDF bookmarks yet. Press Shift-B on a page to add one."),
+                        body,
+                    );
+                } else {
+                    draw_choices(frame, body, theme, *index, |i| {
+                        let bookmark = self.record.bookmarks.get(i)?;
+                        Some(format!(
+                            "{} · {}",
+                            file_page(bookmark.page, count),
+                            bookmark.name
+                        ))
+                    });
+                }
+                (
+                    "Bookmarks",
+                    "↑↓ Choose · Enter Jump · e Rename · Delete Remove · Esc Back",
+                )
+            }
+            Panel::Name(editor, index, _) => {
+                draw_draft(frame, editor, body, style, true);
+                (
+                    if index.is_some() {
+                        "Rename bookmark…"
+                    } else {
+                        "Add bookmark…"
+                    },
+                    "Enter Save · Esc Cancel",
+                )
+            }
+            Panel::Remove(index) => {
+                frame.render_widget(
+                    Paragraph::new(self.record.bookmarks[*index].name.as_str()),
+                    body,
+                );
+                ("Remove bookmark?", "Enter Remove · Esc Cancel")
+            }
+        };
+        frame.render_widget(
+            Paragraph::new(title).style(Style::default().fg(theme.accent)),
+            head,
+        );
+        frame.render_widget(
+            Paragraph::new(hint)
+                .style(Style::default().fg(theme.dim))
+                .wrap(Wrap { trim: true }),
+            foot,
+        );
+    }
+}
+
+fn file_page(index: u32, count: u32) -> String {
+    format!("File page {} of {count}", index + 1)
+}
+
+fn panel_areas(area: Rect) -> [Rect; 3] {
+    Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(2),
+    ])
+    .areas(area)
+}
+
+fn choose(selected: &mut usize, len: usize, key: KeyCode) {
+    let last = len.saturating_sub(1);
+    match key {
+        KeyCode::Down => *selected = (*selected + 1).min(last),
+        KeyCode::Up => *selected = selected.saturating_sub(1),
+        KeyCode::Home => *selected = 0,
+        KeyCode::End => *selected = last,
+        _ => {}
+    }
+}
+
+fn draw_choices(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    selected: usize,
+    choice: impl Fn(usize) -> Option<String>,
+) {
+    let visible = usize::from(area.height);
+    let first = selected.saturating_add(1).saturating_sub(visible);
+    let lines: Vec<_> = (first..first + visible)
+        .map_while(|index| choice(index).map(|text| (index, text)))
+        .map(|(index, text)| {
+            let mark = if index == selected { '›' } else { ' ' };
+            Line::styled(
+                format!("{mark} {text}"),
+                row_style(theme, index == selected),
+            )
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn original_page_overlays(
+    page: &CachedPage,
+    marks: &[(usize, usize)],
+    active_highlight: Option<(u32, usize, usize)>,
+    selection: Option<&SelectionState>,
+) -> Vec<PageOverlay> {
+    let mut overlays = Vec::new();
+    for (lo, hi, kind) in marks
+        .iter()
+        .map(|&(i, j)| (i, j, page::OverlayKind::SavedMark))
+        .chain(
+            active_highlight
+                .filter(|h| h.0 == page.index)
+                .map(|(_, i, j)| (i, j, page::OverlayKind::SearchHit)),
+        )
+        .chain(
+            selection
+                .filter(|s| s.page == page.index)
+                .and_then(SelectionState::range)
+                .map(|(i, j)| (i, j, page::OverlayKind::Selection)),
+        )
+    {
+        overlays.extend(
+            page.fitted
+                .unit_bounds(&page.layer, lo, hi)
+                .map(|rect| PageOverlay { rect, kind })
+                .take(4096usize.saturating_sub(overlays.len())),
+        );
+    }
+    overlays
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use grimoire_brain::library::{Edition, Media, MediaKind, bibliography_for_work};
+    use grimoire_brain::model::{Builtin, Place};
+
+    use super::worker::JOB_QUEUE_CAPACITY;
+    use super::*;
+    use crate::pdf_reader::{PageFacts, Rect as PdfRect};
+
+    fn dummy_facts() -> PageFacts {
+        PageFacts {
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 300.0,
+                top: 400.0,
+            },
+            width: 300.0,
+            height: 400.0,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: false,
+        }
+    }
+
+    fn reader_with_mock_worker(
+        dir: &Path,
+        edition: EditionKey,
+    ) -> (Reader, mpsc::Receiver<Job>, mpsc::SyncSender<Event>) {
+        let (jobs_tx, jobs_rx) = mpsc::sync_channel(JOB_QUEUE_CAPACITY);
+        let (events_tx, events_rx) = mpsc::sync_channel(32);
+        let media = Media {
+            kind: MediaKind::Pdf,
+            name: "Sample.pdf".into(),
+            sha256: "a".repeat(64),
+            size: 1024,
+        };
+        let path = dir.join("sample-record.json");
+        let record = Record::load(&path, media.sha256.clone());
+        let reader = Reader {
+            edition,
+            media,
+            title: "Sample.pdf".into(),
+            worker: Some(Worker::from_channels(jobs_tx, events_rx)),
+            count: None,
+            target: 0,
+            cache: PageCache::default(),
+            search: SearchState::default(),
+            selection: None,
+            pending_scroll_to: None,
+            busy: false,
+            error: None,
+            panel: None,
+            capture: None,
+            marks: Vec::new(),
+            pending_restore: None,
+            reattach: None,
+            restored_notice: None,
+            restored_quote: None,
+            scan: None,
+            top: 0,
+            max_top: 0,
+            rows: 20,
+            path,
+            record,
+            dirty: false,
+            page_view: PageView::default(),
+            graphical: false,
+            view_mode: ViewMode::Fitted,
+            marks_page: None,
+            pending_page: None,
+            pending_tile: None,
+            pending_label: None,
+            pending_search: None,
+        };
+        (reader, jobs_rx, events_tx)
+    }
+
+    #[test]
+    fn page_turns_filling_worker_queue_stay_open_and_land_on_latest_page() {
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("tempdir must succeed");
+        };
+        let Ok(mut store) =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+        else {
+            panic!("open_library must succeed");
+        };
+        let Ok(edition) = store.create_work(
+            Place::default(),
+            Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+        ) else {
+            panic!("create_work must succeed");
+        };
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+
+        assert!(events_tx.send(Event::Opened(20)).is_ok());
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.count, Some(20));
+        assert_eq!(reader.target, 0);
+
+        // Worker is busy and does not drain jobs_rx while the writer presses `]` more
+        // times than JOB_QUEUE_CAPACITY (8 slots).
+        let Ok(turns) = u32::try_from(JOB_QUEUE_CAPACITY + 4) else {
+            panic!("turn count must fit in u32");
+        };
+        let mut notice = String::new();
+        for _ in 0..turns {
+            let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        }
+
+        assert!(
+            reader.worker.is_some(),
+            "full worker channel must not tear down the PDF session: {:?}",
+            reader.error
+        );
+        assert!(
+            reader.error.is_none(),
+            "unexpected error: {:?}",
+            reader.error
+        );
+        assert_eq!(reader.target, turns);
+
+        // Worker finishes page 0 and drains the queued jobs from the channel.
+        let mut drained = 0usize;
+        while jobs_rx.try_recv().is_ok() {
+            drained += 1;
+        }
+        assert_eq!(drained, JOB_QUEUE_CAPACITY);
+
+        assert!(
+            events_tx
+                .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+                .is_ok()
+        );
+        let _ = reader.poll(&mut store);
+
+        assert!(reader.worker.is_some());
+        assert!(reader.error.is_none());
+
+        // The reader must send the latest requested page now that the channel has room.
+        let mut latest_sent = None;
+        while let Ok(job) = jobs_rx.try_recv() {
+            if let Job::Page(index) = job {
+                latest_sent = Some(index);
+            }
+        }
+        assert_eq!(latest_sent, Some(turns));
+
+        assert!(
+            events_tx
+                .send(Event::Page(turns, Ok((dummy_facts(), Ok(Vec::new())))))
+                .is_ok()
+        );
+        let _ = reader.poll(&mut store);
+
+        assert!(reader.worker.is_some());
+        assert!(reader.error.is_none());
+        assert!(!reader.busy);
+        assert_eq!(reader.target, turns);
+        assert_eq!(reader.current_page().map(|p| p.index), Some(turns));
+
+        // Actual worker disconnection must still tear down the session cleanly.
+        drop(jobs_rx);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        assert!(reader.worker.is_none());
+        assert!(reader.error.is_some());
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use crate::pdf_reader::{Glyph, PageFacts, Rect as PdfRect};
+
+    fn two_column_page() -> CachedPage {
+        let crop = PdfRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32, newline: bool| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(PdfRect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            if newline {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        };
+        push_line("Left one.", 50.0, 700.0, true);
+        push_line("Right one.", 350.0, 700.0, true);
+        push_line("Left two.", 50.0, 680.0, true);
+        push_line("Right two.", 350.0, 680.0, false);
+
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(80);
+        page
+    }
+
+    #[test]
+    fn two_column_original_overlays_exclude_right_column_for_selection_search_and_marks() {
+        let page = two_column_page();
+        let l1_l2_len = "Left one.\nLeft two.".chars().count();
+
+        // 1. Active selection L1..L2.
+        let mut sel = SelectionState::enter(&page, 0).expect("usable page");
+        sel.anchor = Some(0);
+        sel.caret = l1_l2_len;
+        sel.refresh_cached(&page);
+
+        // 2. Search hit spanning L1 to L2.
+        let hits = page.fitted.search("one. Left", 10);
+        assert_eq!(hits.len(), 1);
+        let active_hit = Some((0u32, hits[0].fitted_start, hits[0].fitted_end));
+
+        // 3. Saved mark on L1..L2.
+        let marks = vec![(0usize, l1_l2_len)];
+
+        let overlays = original_page_overlays(&page, &marks, active_hit, Some(&sel));
+        assert!(!overlays.is_empty());
+        assert!(
+            overlays
+                .iter()
+                .any(|o| o.kind == page::OverlayKind::SavedMark)
+        );
+        assert!(
+            overlays
+                .iter()
+                .any(|o| o.kind == page::OverlayKind::SearchHit)
+        );
+        assert!(
+            overlays
+                .iter()
+                .any(|o| o.kind == page::OverlayKind::Selection)
+        );
+        assert!(
+            overlays.iter().all(|o| o.rect.right < 200.0),
+            "right-column glyphs must never be highlighted in Original view: {overlays:?}"
+        );
+    }
+}

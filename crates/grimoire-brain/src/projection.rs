@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::library::EditionKey;
 use crate::library_projection;
 use crate::model::{Change, Edit, EditFrontier, NodeId, OpId, Place, Snapshot};
+use crate::pdf_reference;
 use crate::readable;
 use crate::review::looks_like_card;
 use crate::review_projection;
@@ -57,6 +58,7 @@ pub(crate) fn create_view(db: &Connection) -> Result<()> {
     search::create_tables(db)?;
     review_projection::create_tables(db)?;
     library_projection::create_tables(db)?;
+    pdf_reference::projection::create_tables(db)?;
     readable::create_tables(db)
 }
 
@@ -171,6 +173,7 @@ pub(crate) fn replace_view(db: &mut Connection, stamp: &[u8], snapshot: &Snapsho
     )?;
     search::reset(&transaction)?;
     review_projection::reset(&transaction)?;
+    pdf_reference::projection::reset(&transaction)?;
     let mut known = transaction.prepare("INSERT INTO known_nodes VALUES (?1)")?;
     for node in snapshot.known_nodes() {
         known.execute([serde_json::to_string(&node)?])?;
@@ -203,6 +206,7 @@ pub(crate) fn replace_view(db: &mut Connection, stamp: &[u8], snapshot: &Snapsho
             ])?;
             search::populate_note(&transaction, snapshot, node)?;
             review_projection::populate_note(&transaction, snapshot, node, &body)?;
+            pdf_reference::projection::sync_note(&transaction, node, &body)?;
             parents.push(Some(node));
         }
     }
@@ -423,15 +427,16 @@ fn move_node(db: &Connection, node: NodeId, place: Place) -> Result<bool> {
 }
 
 fn insert_first_text(db: &Connection, node: NodeId, id: OpId, text: &str) -> Result<bool> {
-    let node = serde_json::to_string(&node)?;
+    let key = serde_json::to_string(&node)?;
     let count = db
         .prepare_cached("UPDATE live_outline SET blank=0 WHERE node=?1 AND blank=1")?
-        .execute([&node])?;
+        .execute([&key])?;
     if count == 0 {
         return Ok(false);
     }
     db.prepare_cached("UPDATE live_notes SET body=?1, token=?2, tip=?2 WHERE node=?3")?
-        .execute(params![text, op_key(id), node])?;
+        .execute(params![text, op_key(id), key])?;
+    pdf_reference::projection::sync_note(db, node, text)?;
     Ok(true)
 }
 
@@ -440,16 +445,21 @@ pub(crate) fn apply_text(db: &Connection, edit: &Edit) -> Result<bool> {
         return Ok(false);
     };
     let token = op_key(*token);
-    let tip: Option<Vec<u8>> = db
-        .prepare_cached("SELECT tip FROM live_notes WHERE token=?1")?
-        .query_row([token], |row| row.get(0))
+    let found: Option<(String, Option<Vec<u8>>)> = db
+        .prepare_cached("SELECT node, tip FROM live_notes WHERE token=?1")?
+        .query_row([token], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    let known_tip = tip.is_some_and(|tip| edit.dependencies.iter().any(|id| tip == op_key(*id)));
+    let Some((node_key, Some(tip))) = found else {
+        return Ok(false);
+    };
+    let known_tip = edit.dependencies.iter().any(|id| tip == op_key(*id));
     if !known_tip {
         return Ok(false);
     }
     db.prepare_cached("UPDATE live_notes SET body=?1, tip=?2 WHERE token=?3")?
         .execute(params![text, op_key(edit.id), token])?;
+    let node: NodeId = serde_json::from_str(&node_key)?;
+    pdf_reference::projection::sync_note(db, node, text)?;
     Ok(true)
 }
 

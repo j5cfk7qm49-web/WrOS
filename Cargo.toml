@@ -52,6 +52,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_7881", "thread_safe"] }
 wros-input = { path = "crates/wros-input" }
 wros-wayland = { path = "crates/wros-wayland" }
 ratatui-wgpu = { version = "0.6.0", default-features = false, optional = true }

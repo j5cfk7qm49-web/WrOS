@@ -414,6 +414,7 @@
           pkgs.libGL
         ];
         WROS_TOOLS_PYTHON = wrosPkgs.paths.toolPaths.toolsPython;
+        WROS_PDFIUM_LIB = wrosPkgs.grimoire.WROS_PDFIUM_LIB;
       } // wrosPkgs.paths.rustPathEnv);
     };
 }

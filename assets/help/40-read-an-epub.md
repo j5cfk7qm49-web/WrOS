@@ -3,7 +3,9 @@
 Open **read** with the r tile or Ctrl-K. On the graphical desk, Super+2
 opens it too. Press F1 for this topic from the works or editions list.
 Choose a work and press Enter to see its editions. Press Enter on an
-edition to choose its EPUB. If it has none, Enter opens the import picker.
+edition to open its EPUB or to choose among its attachments. If it has
+no EPUB or PDF, Enter opens the EPUB import picker. See *Read a PDF*
+for page navigation in a PDF attachment.
 
 On the graphical desk, each screen setup remembers its own open EPUB,
 even when read is the only view left in the arrangement. Opening another

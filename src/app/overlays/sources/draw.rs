@@ -178,6 +178,7 @@ impl Widget for ProjectSources<'_> {
             } => "Edit source",
             Page::Form { .. } => "Add a source",
             Page::Import { .. } => "Import sources",
+            Page::Quote(quote) if quote.is_cite_only() => "Cite this page…",
             Page::Quote(_) => "Quote into draft…",
         };
         let block = pane_block(title, true, t);

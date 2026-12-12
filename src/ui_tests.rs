@@ -14,6 +14,13 @@ use ratatui::backend::TestBackend;
 use ratatui::style::Modifier;
 use std::fs;
 
+#[cfg(target_os = "linux")]
+mod pdf;
+#[cfg(target_os = "linux")]
+mod pdf_capture;
+#[cfg(target_os = "linux")]
+mod pdf_review;
+
 struct Desk {
     app: App,
     term: Terminal<TestBackend>,

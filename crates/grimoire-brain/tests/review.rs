@@ -208,7 +208,7 @@ fn an_rc25_cache_gets_cards_without_replaying_the_outline() {
     let mut stamp: Vec<u8> = cache
         .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
         .unwrap();
-    assert!(stamp.starts_with(b"paged-outline-v7\0"));
+    assert!(stamp.starts_with(b"paged-outline-v8\0"));
     stamp[b"paged-outline-v".len()] = b'4';
     cache
         .execute("UPDATE view_state SET stamp=?1", [&stamp])
@@ -325,7 +325,7 @@ fn an_rc35_v6_cache_rebuilds_schedules_with_fsrs7_on_open() {
     let mut stamp: Vec<u8> = cache
         .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
         .unwrap();
-    assert!(stamp.starts_with(b"paged-outline-v7\0"));
+    assert!(stamp.starts_with(b"paged-outline-v8\0"));
     stamp[b"paged-outline-v".len()] = b'6';
     cache
         .execute("UPDATE view_state SET stamp=?1", [&stamp])
@@ -346,7 +346,7 @@ fn an_rc35_v6_cache_rebuilds_schedules_with_fsrs7_on_open() {
         .unwrap();
     drop(cache);
 
-    // Reopening on rc36 detects v6 != v7 and rebuilds schedules from the review log with FSRS-7.
+    // Reopening on rc36 detects v6 != v8 and rebuilds schedules from the review log with FSRS-7.
     let mut reopened = PagedBrain::open(tmp.path(), 5).unwrap();
     // FSRS-7 first Good interval is ~5 days, so at +1 day the card is NOT due yet.
     assert_eq!(reopened.due_cards(old_due, None).unwrap().count, 0);

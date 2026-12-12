@@ -50,8 +50,18 @@ impl App {
             Overlay::Bar { .. } => self
                 .bar_description()
                 .map_or("getting-started", |(_, topic)| topic),
+            #[cfg(target_os = "linux")]
+            Overlay::Import(_) if self.reviewing_drops() => "read-a-pdf",
             Overlay::Import(_) if self.importing_epub() => "read-an-epub",
+            Overlay::Import(_) if self.importing_media() => "read-a-pdf",
             Overlay::ProjectSources(dialog) if dialog.is_quote() => "read-an-epub",
+            #[cfg(target_os = "linux")]
+            Overlay::None
+                if self.desk_view == crate::app::outline::DeskView::Read
+                    && self.pdf_read_help() =>
+            {
+                "read-a-pdf"
+            }
             #[cfg(target_os = "linux")]
             Overlay::None
                 if self.desk_view == crate::app::outline::DeskView::Read

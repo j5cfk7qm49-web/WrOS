@@ -484,7 +484,7 @@ impl App {
         next.books_home = self.books_home.clone();
         next.commonplace = std::mem::take(&mut self.commonplace);
         #[cfg(target_os = "linux")]
-        next.commonplace.read.cancel_epub_review();
+        next.commonplace.read.close_readers();
         next.commonplace.close_project_pane();
         if let (Some(next), Some(previous)) = (&mut next.timeline, &self.timeline) {
             next.carry_notice(previous);

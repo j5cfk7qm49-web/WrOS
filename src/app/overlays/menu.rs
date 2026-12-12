@@ -244,6 +244,11 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "read-an-epub",
         ),
         #[cfg(target_os = "linux")]
+        Action::ReviewDrops => (
+            "Review files in your laptop and Google Drive Library Drop inboxes.",
+            "read-a-pdf",
+        ),
+        #[cfg(target_os = "linux")]
         Action::QuoteIntoDraft => (
             "Preview the selected EPUB passage and insert it into Write with its citation.",
             "read-an-epub",

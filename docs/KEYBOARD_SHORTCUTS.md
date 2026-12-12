@@ -29,6 +29,15 @@ If a box is too large for a narrow tile, Ctrl-D gives it room and Esc closes
 it. Your own shortcuts take precedence over Ctrl-Alt-S and Ctrl-Alt-E.
 The View menu also offers Swap with next view and Equalise views.
 
+In a PDF, Left/Right or [ and ] turn file pages. Up/Down and Page Up/Page
+Down scroll within the page. Press g for **Go to page…**, b for **Bookmarks**,
+or Shift-B to save the current page. F1 opens the PDF help.
+On the graphical desk, o switches views, + and - zoom, and 0 fits the page.
+Use [ and ] at any zoom. Ctrl-F searches and n and Shift-N step through
+results. Press v then Shift with an arrow to select, or drag on the original
+page. Ctrl-C copies, h highlights, a adds a Brain note, q quotes and c cites.
+In Outline, Shift-O opens the source, Shift-E edits and Shift-R reattaches.
+
 ## Custom aliases
 
 Settings › Look and keyboard › Keyboard › Keyboard shortcuts selects an action, then Enter captures a new alias. Choose Ctrl+Alt+A–Z or F10–F12. Plain letters, legacy Ctrl bindings, Tab, Esc and F1–F9 are protected. Duplicate aliases are replaced explicitly in the capture UI; invalid/reserved keys are rejected. This is an **additive compatibility strategy**, not arbitrary rebinding/removal of all legacy shortcuts.

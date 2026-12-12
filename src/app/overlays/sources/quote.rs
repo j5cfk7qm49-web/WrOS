@@ -166,6 +166,24 @@ impl SourceAction {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuoteOrigin {
+    Epub {
+        spine_index: usize,
+        selection: (LogicalPosition, LogicalPosition),
+    },
+    Pdf {
+        page_index: u32,
+        page_count: u32,
+        page_label: Option<String>,
+        selection_range: Option<(usize, usize)>,
+        cite_only: bool,
+        raw_quote: Option<String>,
+        dehyphenated_quote: Option<String>,
+        strip_discretionary_hyphens: bool,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct QuotePreview {
     pub target: Target,
@@ -173,8 +191,7 @@ pub(super) struct QuotePreview {
     pub document_name: String,
     pub edition: EditionKey,
     pub media_hash: String,
-    pub spine_index: usize,
-    pub selection: (LogicalPosition, LogicalPosition),
+    pub origin: QuoteOrigin,
     pub source: SourceAction,
     pub source_line: String,
     pub extracted: ExtractedQuote,
@@ -188,6 +205,36 @@ pub(super) struct QuotePreview {
 }
 
 impl QuotePreview {
+    pub(crate) fn is_cite_only(&self) -> bool {
+        matches!(
+            self.origin,
+            QuoteOrigin::Pdf {
+                cite_only: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn toggle_discretionary_hyphens(&mut self) -> bool {
+        let QuoteOrigin::Pdf {
+            raw_quote: Some(raw),
+            dehyphenated_quote: Some(dehyph),
+            strip_discretionary_hyphens,
+            ..
+        } = &mut self.origin
+        else {
+            return false;
+        };
+        *strip_discretionary_hyphens = !*strip_discretionary_hyphens;
+        let next = if *strip_discretionary_hyphens {
+            dehyph.clone()
+        } else {
+            raw.clone()
+        };
+        self.extracted = extract_pdf_plain_quote(&next);
+        true
+    }
+
     pub(crate) fn formatted_marker(&self) -> Result<String, &'static str> {
         let locator = self.locator_kind.to_cite_locator(&self.locator_value)?;
         citations::format_citation_with_locator(
@@ -199,6 +246,44 @@ impl QuotePreview {
 
     pub(crate) fn preview_lines(&self, width: usize) -> Vec<String> {
         wrap_plain(&self.extracted.plain, width.max(12))
+    }
+}
+
+pub(crate) fn extract_pdf_plain_quote(raw: &str) -> ExtractedQuote {
+    let cleaned = sanitize_quote_text(raw);
+    let trimmed = cleaned.trim();
+    let mut blocks = Vec::new();
+    let mut plain_lines = Vec::new();
+    for para in trimmed.split(
+        "
+
+",
+    ) {
+        let mut lines = Vec::new();
+        for line in para.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            lines.push(vec![QuoteRun {
+                text: line.to_owned(),
+                style: RunStyle::default(),
+            }]);
+            plain_lines.push(line.to_owned());
+        }
+        if !lines.is_empty() {
+            blocks.push(QuoteBlock { lines });
+        }
+    }
+    let plain = plain_lines.join(
+        "
+",
+    );
+    let word_count = plain.split_whitespace().count();
+    ExtractedQuote {
+        blocks,
+        plain,
+        word_count,
     }
 }
 
@@ -850,19 +935,48 @@ pub(super) fn draw_quote<'a>(
         width,
     )));
 
-    let style_label = if quote.block_quote {
-        "Style: [Block quote]"
-    } else {
-        "Style: [Inline quotation]"
-    };
-    lines.push(Line::styled(
-        truncate(style_label, width),
-        if quote.field == 0 {
-            active
+    if let QuoteOrigin::Pdf {
+        page_index,
+        page_count,
+        page_label,
+        raw_quote,
+        strip_discretionary_hyphens,
+        ..
+    } = &quote.origin
+    {
+        let page_ctx = match page_label.as_deref() {
+            Some(lbl) => format!(
+                "PDF: File page {} of {page_count} · PDF page label: {lbl}",
+                page_index + 1
+            ),
+            None => format!("PDF: File page {} of {page_count}", page_index + 1),
+        };
+        lines.push(Line::styled(truncate(&page_ctx, width), dim));
+        if raw_quote.is_some() {
+            let hyph_status = if *strip_discretionary_hyphens {
+                "Line-end hyphens: removed (H to keep)"
+            } else {
+                "Line-end hyphens: kept (H to remove)"
+            };
+            lines.push(Line::styled(truncate(hyph_status, width), dim));
+        }
+    }
+
+    if !quote.is_cite_only() {
+        let style_label = if quote.block_quote {
+            "Style: [Block quote]"
         } else {
-            Style::default()
-        },
-    ));
+            "Style: [Inline quotation]"
+        };
+        lines.push(Line::styled(
+            truncate(style_label, width),
+            if quote.field == 0 {
+                active
+            } else {
+                Style::default()
+            },
+        ));
+    }
 
     lines.push(Line::styled(
         truncate(&format!("Locator: [{}]", quote.locator_kind.label()), width),
@@ -943,10 +1057,15 @@ pub(super) fn append_locator(
 pub(super) fn on_quote_key(quote: &mut QuotePreview, key: Key, notice: &mut String) -> bool {
     match key {
         Key::Tab => {
-            quote.field = next_field(quote.field, quote.locator_kind, true);
+            quote.field = next_field(quote.field, quote.locator_kind, quote.is_cite_only(), true);
         }
         Key::BackTab => {
-            quote.field = next_field(quote.field, quote.locator_kind, false);
+            quote.field = next_field(quote.field, quote.locator_kind, quote.is_cite_only(), false);
+        }
+        Key::Char('h' | 'H') if quote.field != 2 => {
+            if quote.toggle_discretionary_hyphens() {
+                notice.clear();
+            }
         }
         Key::Up => {
             let limit = quote.max_scroll.get();
@@ -1005,14 +1124,21 @@ pub(super) fn on_quote_key(quote: &mut QuotePreview, key: Key, notice: &mut Stri
     false
 }
 
-fn next_field(current: usize, kind: LocatorKind, forward: bool) -> usize {
-    let mut next = if forward {
-        (current + 1) % 4
-    } else {
-        (current + 3) % 4
-    };
-    if next == 2 && kind == LocatorKind::None {
-        next = if forward { 3 } else { 1 };
+fn next_field(current: usize, kind: LocatorKind, cite_only: bool, forward: bool) -> usize {
+    let mut next = current;
+    for _ in 0..4 {
+        next = if forward {
+            (next + 1) % 4
+        } else {
+            (next + 3) % 4
+        };
+        if next == 0 && cite_only {
+            continue;
+        }
+        if next == 2 && kind == LocatorKind::None {
+            continue;
+        }
+        return next;
     }
     next
 }
@@ -1073,6 +1199,10 @@ impl App {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn open_quote_into_draft(&mut self) {
+        if self.pdf_book_open() {
+            self.open_pdf_quote_preview(false);
+            return;
+        }
         if self.defer_epub_quote() {
             return;
         }
@@ -1171,8 +1301,10 @@ impl App {
                 document_name,
                 edition,
                 media_hash,
-                spine_index,
-                selection: (start, end),
+                origin: QuoteOrigin::Epub {
+                    spine_index,
+                    selection: (start, end),
+                },
                 source,
                 source_line: source_preview,
                 extracted,
@@ -1187,21 +1319,218 @@ impl App {
         ))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_cite_pdf_page(&mut self) {
+        self.open_pdf_quote_preview(true);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_pdf_quote_preview(&mut self, cite_only: bool) {
+        match self.build_pdf_quote_preview(cite_only) {
+            Ok((snapshot, preview)) => {
+                self.msg.clear();
+                self.overlay = Overlay::ProjectSources(Box::new(SourceDialog {
+                    book: self.project.root.clone(),
+                    snapshot: Some(snapshot),
+                    page: Page::Quote(Box::new(preview)),
+                    query: String::new(),
+                    selected: 0,
+                    notice: String::new(),
+                    library: Vec::new(),
+                    staged: Default::default(),
+                    catalogue: None,
+                    catalogue_view: None,
+                    editing_citation: None,
+                }));
+            }
+            Err(error) => {
+                self.msg = format!("{error:#}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn build_pdf_quote_preview(
+        &mut self,
+        cite_only: bool,
+    ) -> Result<(sources::Snapshot, QuotePreview)> {
+        let ctx = self.pdf_quote_context(!cite_only).with_context(|| {
+            if cite_only {
+                "Open a PDF page first."
+            } else {
+                "Select words on this PDF page first (v, then Shift+arrows)."
+            }
+        })?;
+        let (extracted, selection_range, raw_quote, dehyphenated_quote) = if cite_only {
+            (
+                ExtractedQuote {
+                    blocks: Vec::new(),
+                    plain: String::new(),
+                    word_count: 0,
+                },
+                None,
+                None,
+                None,
+            )
+        } else {
+            let snap = ctx
+                .selection
+                .as_ref()
+                .context("Select words on this PDF page first (v, then Shift+arrows).")?;
+            anyhow::ensure!(
+                snap.raw_quote.len() <= MAX_QUOTE_BYTES,
+                "Selection is too long to quote at once (4 KiB limit)."
+            );
+            let extracted = extract_pdf_plain_quote(&snap.raw_quote);
+            anyhow::ensure!(
+                !extracted.plain.is_empty(),
+                "Select words on this PDF page first (v, then Shift+arrows)."
+            );
+            let raw = snap
+                .has_discretionary_hyphen
+                .then(|| snap.raw_quote.clone());
+            let dehyph = snap
+                .has_discretionary_hyphen
+                .then(|| snap.dehyphenated_quote.clone());
+            (extracted, Some(snap.range), raw, dehyph)
+        };
+
+        let (target, project_name, document_name) = self.quote_write_target()?;
+        let snapshot = sources::Snapshot::open(&self.project.root)?;
+        let store = self
+            .commonplace_store_if_present()?
+            .context("Commonplace is unavailable.")?;
+        let current = store
+            .edition(ctx.edition)
+            .map_err(anyhow::Error::msg)?
+            .context("The Commonplace edition is unavailable.")?;
+        let bibliography = current.source_bibliography();
+        let fingerprint = sources::library_fingerprint(&bibliography)?;
+        let identity = library_identity(ctx.edition);
+
+        let existing = snapshot.sources.iter().find_map(|(key, record)| {
+            let link = sources::library_provenance(record)?;
+            (link.identity == identity).then(|| (key.to_owned(), record.clone()))
+        });
+
+        let source = if let Some((key, record)) = existing {
+            if let Some(proposed) = sources::proposed_library_update(&record, &bibliography)? {
+                SourceAction::Update {
+                    key,
+                    before: record,
+                    proposed,
+                    fingerprint,
+                }
+            } else {
+                SourceAction::Existing {
+                    key,
+                    record,
+                    fingerprint,
+                }
+            }
+        } else {
+            let pick = library_pick(
+                Some(&snapshot.sources),
+                ctx.edition,
+                identity,
+                &bibliography,
+            )?;
+            SourceAction::Add { pick, fingerprint }
+        };
+
+        let source_preview = source_line(source.record());
+        let suggested_label = ctx
+            .page_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        // On a labelled PDF, suggest the PDF page label as PrintedPage.
+        // On an unlabelled PDF, leave the citation locator blank while allowing
+        // the writer to type a printed page directly in the Value field.
+        let (locator_kind, locator_value) = match suggested_label {
+            Some(label) => (LocatorKind::PrintedPage, label),
+            None => (LocatorKind::PrintedPage, String::new()),
+        };
+        let block_quote = !cite_only
+            && (extracted.blocks.len() > 1
+                || extracted.blocks.iter().any(|b| b.lines.len() > 1)
+                || extracted.word_count >= 40);
+
+        Ok((
+            snapshot,
+            QuotePreview {
+                target,
+                project_name,
+                document_name,
+                edition: ctx.edition,
+                media_hash: ctx.media_hash,
+                origin: QuoteOrigin::Pdf {
+                    page_index: ctx.page_index,
+                    page_count: ctx.page_count,
+                    page_label: ctx.page_label,
+                    selection_range,
+                    cite_only,
+                    raw_quote,
+                    dehyphenated_quote,
+                    strip_discretionary_hyphens: false,
+                },
+                source,
+                source_line: source_preview,
+                extracted,
+                block_quote,
+                locator_kind,
+                locator_value,
+                suppress_author: false,
+                field: if cite_only { 2 } else { 0 },
+                scroll: 0,
+                max_scroll: Cell::new(usize::MAX),
+            },
+        ))
+    }
+
     pub(super) fn insert_quote(&mut self, quote: &QuotePreview, from: &SourceDialog) -> Result<()> {
         // 1. Revalidate selected book and edition in the reader.
         #[cfg(target_os = "linux")]
-        {
-            let (edition, media_hash, _, _, spine_index, start, end) = self
-                .epub_quote_context()
-                .context("The selection changed. Open Quote into draft again.")?;
-            anyhow::ensure!(
-                edition == quote.edition && media_hash == quote.media_hash,
-                "The open book or edition changed. Open Quote into draft again."
-            );
-            anyhow::ensure!(
-                spine_index == quote.spine_index && (start, end) == quote.selection,
-                "The selection changed. Open Quote into draft again."
-            );
+        match &quote.origin {
+            QuoteOrigin::Epub {
+                spine_index: expected_spine,
+                selection: expected_selection,
+            } => {
+                let (edition, media_hash, _, _, spine_index, start, end) = self
+                    .epub_quote_context()
+                    .context("The selection changed. Open Quote into draft again.")?;
+                anyhow::ensure!(
+                    edition == quote.edition && media_hash == quote.media_hash,
+                    "The open book or edition changed. Open Quote into draft again."
+                );
+                anyhow::ensure!(
+                    spine_index == *expected_spine && (start, end) == *expected_selection,
+                    "The selection changed. Open Quote into draft again."
+                );
+            }
+            QuoteOrigin::Pdf {
+                page_index: expected_page,
+                selection_range: expected_range,
+                cite_only,
+                ..
+            } => {
+                let ctx = self
+                    .pdf_quote_context(!cite_only)
+                    .context("The open PDF or selection changed. Open Quote into draft again.")?;
+                anyhow::ensure!(
+                    ctx.edition == quote.edition
+                        && ctx.media_hash == quote.media_hash
+                        && ctx.page_index == *expected_page,
+                    "The open PDF or page changed. Open Quote into draft again."
+                );
+                if !cite_only {
+                    anyhow::ensure!(
+                        ctx.selection.as_ref().map(|s| s.range) == *expected_range,
+                        "The selection changed. Open Quote into draft again."
+                    );
+                }
+            }
         }
 
         // 2. Revalidate Write target, document claims, read-only, and disk fingerprint.
@@ -1280,13 +1609,25 @@ impl App {
         // 5. Compute the formatted quote + marker using cursor context and verify the marker
         //    will be recognized by the citation scanner (not trapped inside code) BEFORE saving.
         let (before_cursor, after_cursor) = text_around_cursor(&self.editor);
-        let inserted = format_quote_markdown(
-            &quote.extracted,
-            quote.block_quote,
-            &marker,
-            &before_cursor,
-            &after_cursor,
-        );
+        let inserted = if quote.is_cite_only() {
+            let needs_space = before_cursor
+                .chars()
+                .last()
+                .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '['));
+            if needs_space {
+                format!(" {marker}")
+            } else {
+                marker.clone()
+            }
+        } else {
+            format_quote_markdown(
+                &quote.extracted,
+                quote.block_quote,
+                &marker,
+                &before_cursor,
+                &after_cursor,
+            )
+        };
         validate_quote_insertion(&before_cursor, &inserted, &after_cursor, &marker)?;
 
         // 6. Persist the accepted source record FIRST. On failure, leave draft untouched.
@@ -1328,7 +1669,10 @@ impl App {
         self.flush();
 
         #[cfg(target_os = "linux")]
-        self.clear_epub_selection();
+        match quote.origin {
+            QuoteOrigin::Epub { .. } => self.clear_epub_selection(),
+            QuoteOrigin::Pdf { .. } => self.clear_pdf_selection(),
+        }
         Ok(())
     }
 }

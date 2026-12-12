@@ -2,6 +2,14 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- Read PDFs offline, zoom in on the original page or fit the words beside
+  your draft. Find a passage, bookmark it, save a highlight or note to Brain,
+  or quote and cite it in Write. Review PDFs, audio and EPUBs from Library
+  Drop on this laptop or Drive. Check details before filing a local copy.
+  Going back to rc35 keeps attachment bytes and ordinary note text. It
+  cannot open PDF pages or interpret the source record at the end of a
+  PDF note. Leave that record in place to reopen the source in rc36.
+
 - Add the **Daylight Slate** day theme in *Settings › Look and keyboard › Look › Themes…* (`F9`) while keeping start-up, sign-in and the lock screen dark, and brighten Lost Forest's dim colour to `#7c9980` for WCAG AA contrast.
 
 - The Foot writing session is dropped; writers whose saved session was `foot`

@@ -12,6 +12,7 @@ use crate::library::{Edition, EditionKey, Filter, Media, Work, import_media};
 use crate::library_projection;
 use crate::loro_store::PagedLoroStore;
 use crate::model::{Change, Edit, FieldId, NodeId, OpId, Place, Snapshot};
+use crate::pdf_reference::{self, IndexedPdfReference, PdfSourceReference};
 use crate::projection::{
     Result, TextTarget, apply_paged_edit, create_view, edit_target, flush_wal, has_stamp,
     open_database, read_children, read_frontier, read_note, replace_view, stamp_view,
@@ -25,10 +26,15 @@ use crate::storage::{Journal, sync_directory};
 
 #[cfg(target_os = "linux")]
 mod epub;
+#[cfg(target_os = "linux")]
+mod filing;
 
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
+#[cfg(target_os = "linux")]
+pub use filing::{FiledAttachment, FilingPaths, MediaDestination, MediaImport};
 
+pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
 pub use crate::search::NoteDetails;
@@ -38,7 +44,7 @@ pub use crate::sqlite_ledger::SqliteLedger;
 
 const LIVE_DB: &str = "live.sqlite";
 const DEVICE_FILE: &str = "device-id";
-const LIVE_VIEW: &[u8] = b"paged-outline-v7\0";
+const LIVE_VIEW: &[u8] = b"paged-outline-v8\0";
 const PRE_REVIEW_VIEW: &[u8] = b"paged-outline-v4\0";
 
 pub struct PagedBrain {
@@ -69,6 +75,8 @@ impl PagedBrain {
         brain.library_root = Some(library.to_owned());
         #[cfg(target_os = "linux")]
         brain.recover_epub_publication()?;
+        #[cfg(target_os = "linux")]
+        brain.recover_media_publication()?;
         brain.readable = Some(ReadableWorker::start(db, library.join("readable"))?);
         Ok(brain)
     }
@@ -211,6 +219,13 @@ impl PagedBrain {
         self.refresh_view()?;
         let current = library_projection::edition(&self.view, key)?
             .ok_or("This Library edition is no longer available")?;
+        #[cfg(target_os = "linux")]
+        if current
+            .bibliography
+            .contains_key(crate::library::MEDIA_FILING_FIELD)
+        {
+            return self.save_edition_filing(key, current, edition, None);
+        }
         #[cfg(target_os = "linux")]
         if current
             .bibliography
@@ -475,6 +490,64 @@ impl PagedBrain {
 
     /// Save ordinary line edits from the version displayed by the local store.
     /// The token-level interface preserves multi-token and conflicting notes.
+    pub fn save_pdf_capture(
+        &mut self,
+        place: Place,
+        user_note: &str,
+        reference: &PdfSourceReference,
+    ) -> Result<NodeId> {
+        let body = pdf_reference::compose_note_body(user_note, reference)?;
+        let links = BTreeSet::from([reference.target.edition.work]);
+        self.create_tagged_note_with_links(place, &body, None, links)
+    }
+
+    pub fn update_pdf_capture(
+        &mut self,
+        node: NodeId,
+        user_note: &str,
+        reference: &PdfSourceReference,
+    ) -> Result<bool> {
+        let body = pdf_reference::compose_note_body(user_note, reference)?;
+        let links = BTreeSet::from([reference.target.edition.work]);
+        self.set_note_with_links(node, &body, links)
+    }
+
+    pub fn pdf_references_for_page(
+        &mut self,
+        media_sha256: &str,
+        page_index: u32,
+    ) -> Result<Vec<IndexedPdfReference>> {
+        self.refresh_view()?;
+        pdf_reference::projection::for_page(&self.view, media_sha256, page_index)
+    }
+
+    pub fn pdf_references_for_media(
+        &mut self,
+        media_sha256: &str,
+    ) -> Result<Vec<IndexedPdfReference>> {
+        self.refresh_view()?;
+        pdf_reference::projection::for_media(&self.view, media_sha256)
+    }
+
+    pub fn delete_note(&mut self, node: NodeId) -> Result<OpId> {
+        self.refresh_view()?;
+        self.require_visible(node)?;
+        let change = self
+            .project()?
+            .delete_subtree(node)
+            .ok_or("This Brain note is hidden or missing")?;
+        let edit = self.local_edit(change)?;
+        let deletion = edit.id;
+        self.append(edit)?;
+        Ok(deletion)
+    }
+
+    pub fn restore_deletion(&mut self, deletion: OpId) -> Result<()> {
+        let edit = self.local_edit(Change::Restore { deletion })?;
+        self.append(edit)?;
+        Ok(())
+    }
+
     pub fn set_note(&mut self, node: NodeId, text: &str) -> Result<bool> {
         self.set_note_with_links(node, text, BTreeSet::new())
     }

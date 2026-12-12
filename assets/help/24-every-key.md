@@ -64,6 +64,10 @@ and Shift-Up or Shift-Down to change its order. Press I to see a note's fields a
 links. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
 set a field's type, or `book / ISBN -> Book number = text` to rename it.
 
+On a note captured from a PDF, press Shift-O for **Open source**, Shift-E to
+edit the saved source details, or Shift-R to reattach after the PDF bytes
+change. See *Read a PDF*.
+
 ## read
 
 Open read with Super+2 or Find anything. Use the arrow keys to choose
@@ -77,8 +81,8 @@ From a work, B adds an edition, E edits its details, and M attaches a file
 to the selected edition. Enter the full file path.
 
 Press lowercase `a` in the works or editions list to open **Add an EPUB…**.
-Enter on an edition opens its EPUB, asks
-which one to open, or opens the import picker. In the picker, use the arrows
+Enter on an edition opens its PDF or EPUB, asks which attachment to open,
+or opens the EPUB import picker. In the picker, use the arrows
 to choose a source or folder and Enter to continue. Esc cancels the copy
 or goes back. During new edition review, E edits a field and Enter applies
 it. Enter confirms a reviewed import, reference or filename correction.
@@ -105,6 +109,33 @@ from a jump or leaves the book.
 
 The same scrolling keys move through pictures and fixed pages. The text
 console shows the caption or description in the reading flow.
+
+In a PDF, Left and Right or [ and ] turn file pages. Up and Down scroll
+within a page. Page Up and Page Down scroll a screen, and Home and End
+go to the first and last lines. Press g for **Go to page…**, then enter a
+file page number or a PDF page label. Use the arrows and Enter to choose
+between pages that share a label. Press b for **Bookmarks** and Shift-B
+to add one. In Bookmarks, Enter jumps, e renames and Delete opens a
+confirmation. Ctrl-Z and Ctrl-Y undo and redo typing in the jump and
+bookmark name boxes. Esc cancels a box or goes back to the edition.
+
+On the graphical desk, a PDF opens in **Original page**. Press o to switch
+between **Original page** and **Fitted text**. Press + or = to zoom in, - to
+zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,
+Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the
+pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
+and Esc to clear a selection before leaving the PDF.
+
+Press Ctrl-F for **Find in book…** and Enter to search or open a result.
+With no selection, n and Shift-N step through results. Press h to save a
+highlight, a to add a Brain note, q to quote or c to cite a page. With no
+results or with a selection, n also adds a note. Ctrl-H toggles line-end
+hyphens in a capture. Use Shift-H in a quote preview.
+
+In **File › Review drops…**, r refreshes, n and p change pages and Enter
+reviews a copy. When reviewing a new work, e edits a field, Tab changes
+its source, l previews a lookup and c shows candidates. Press k to keep
+a blocked PDF. Enter or s saves the review. See *Read a PDF*.
 
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile

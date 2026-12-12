@@ -10,3 +10,6 @@ os/licenses/upstream/*.txt -whitespace
 # The terminal-library audit checks every file and reverse-patch recovery.
 crates/crossterm-upstream/** -text -whitespace
 os/config/terminal/crossterm-mio-readiness.patch -text -whitespace
+
+# Keep the encrypted PDF and its fixed-width cross-reference records byte-for-byte.
+tests/fixtures/pdf-password.pdf -text -diff

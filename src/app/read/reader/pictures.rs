@@ -224,14 +224,14 @@ impl Pictures {
                 let Some(entry) = self.cache.remove(index) else {
                     continue;
                 };
-                layer.push(Placement {
-                    column: clip.x,
-                    row: i32::from(body.y) + i32::from(to_u16(figure.start_line))
+                layer.push(Placement::centered(
+                    clip.x,
+                    i32::from(body.y) + i32::from(to_u16(figure.start_line))
                         - i32::from(to_u16(*top)),
-                    columns: clip.width,
+                    clip.width,
                     clip,
-                    bitmap: Arc::clone(&entry.bitmap),
-                });
+                    Arc::clone(&entry.bitmap),
+                ));
                 self.cache.push_back(entry);
             } else if missing.is_none()
                 && !self.probes.iter().any(|p| {
@@ -275,9 +275,11 @@ impl Pictures {
         let bytes = w.saturating_mul(h).min(MAX_OUTPUT_PIXELS) as usize * 4;
         while Bitmap::available() < bytes {
             let Some(index) = self.cache.iter().position(|entry| {
-                !layer
-                    .iter()
-                    .any(|placement| Arc::ptr_eq(&entry.bitmap, &placement.bitmap))
+                !layer.iter().any(|placement| {
+                    placement
+                        .bitmap()
+                        .is_some_and(|bitmap| Arc::ptr_eq(&entry.bitmap, bitmap))
+                })
             }) else {
                 return false;
             };

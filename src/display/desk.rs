@@ -1109,6 +1109,13 @@ impl Desk {
             return None;
         }
         let Some(layout) = self.confirmed.clone() else {
+            if is_primary
+                && app.desk_view == DeskView::Read
+                && !app.pair_modal()
+                && app.on_read_pdf_pointer(&event)
+            {
+                return None;
+            }
             return is_primary
                 .then(|| wros_wayland::to_crossterm_event(&event))
                 .flatten();
@@ -1198,7 +1205,12 @@ impl Desk {
                 return None;
             }
             match event {
-                WindowEvent::PointerScroll { cell, vertical, .. } if vertical != 0 => {
+                WindowEvent::PointerScroll {
+                    cell,
+                    vertical,
+                    horizontal,
+                    ..
+                } if vertical != 0 || horizontal != 0 => {
                     let (target, grip) = if is_primary {
                         (Some(primary), primary_grip)
                     } else {
@@ -1208,7 +1220,11 @@ impl Desk {
                         draw_view(target, app, (view, grip), true, false).ok()?;
                         let active = app.desk_view;
                         app.desk_view = view;
-                        app.on_scroll(cell.column, cell.row, vertical > 0);
+                        if !(view == DeskView::Read && app.on_read_pdf_pointer(&event))
+                            && vertical != 0
+                        {
+                            app.on_scroll(cell.column, cell.row, vertical > 0);
+                        }
                         app.desk_view = active;
                     }
                     return None;
@@ -1232,6 +1248,9 @@ impl Desk {
                     }
                 }
             }
+        }
+        if view == DeskView::Read && !modal && app.on_read_pdf_pointer(&event) {
+            return None;
         }
         wros_wayland::to_crossterm_event(&event)
     }

@@ -7,8 +7,11 @@ use crate::model::{Builtin, FieldId, NodeId, OpId};
 
 #[cfg(all(feature = "runtime", target_os = "linux"))]
 pub mod epub;
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub mod filing;
 
 pub const EPUB_FILING_FIELD: &str = "x-wros-epub-filing-v1";
+pub const MEDIA_FILING_FIELD: &str = "x-wros-media-filing-v1";
 
 pub const SOURCE_TAGS: [Builtin; 6] = [
     Builtin::Book,
@@ -144,6 +147,7 @@ impl Edition {
     pub fn source_bibliography(&self) -> Bibliography {
         let mut record = self.bibliography.clone();
         record.remove(EPUB_FILING_FIELD);
+        record.remove(MEDIA_FILING_FIELD);
         if let Some(authors) = record.get_mut("author").and_then(Value::as_array_mut) {
             for author in authors.iter_mut().filter_map(Value::as_object_mut) {
                 author.remove("x-wros-sort-name");
@@ -328,13 +332,25 @@ pub fn import_media(
 #[cfg(feature = "runtime")]
 fn hash_media(
     source: &mut impl std::io::Read,
+    destination: impl std::io::Write,
+) -> std::io::Result<(String, u64)> {
+    hash_media_until(source, destination, || false)
+}
+
+#[cfg(feature = "runtime")]
+fn hash_media_until(
+    source: &mut impl std::io::Read,
     mut destination: impl std::io::Write,
+    cancelled: impl Fn() -> bool,
 ) -> std::io::Result<(String, u64)> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     let mut size = 0;
     loop {
+        if cancelled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         let count = source.read(&mut buffer)?;
         if count == 0 {
             break;
@@ -344,6 +360,46 @@ fn hash_media(
         size += count as u64;
     }
     Ok((format!("{:x}", hasher.finalize()), size))
+}
+
+/// Open the hash-stored copy and verify the same descriptor the reader will use.
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub fn open_hashed_media(
+    library: &std::path::Path,
+    media: &Media,
+    max_bytes: u64,
+    cancelled: impl Fn() -> bool,
+) -> crate::projection::Result<std::fs::File> {
+    use std::ffi::OsStr;
+    use std::io::{self, Read, Seek};
+    use std::os::unix::fs::MetadataExt;
+
+    if !media.is_valid() || media.size > max_bytes {
+        return Err("The attachment exceeds the reader limit or has an invalid fingerprint".into());
+    }
+    let root = epub::Directory::open(library)?;
+    let files = root.child(OsStr::new("files"), false)?;
+    let mut file = files.open_file(OsStr::new(&media.sha256))?;
+    let before = file.metadata()?;
+    let differs = "The stored attachment differs from its fingerprint";
+    if before.len() != media.size {
+        return Err(differs.into());
+    }
+    let (digest, size) = hash_media_until(
+        &mut (&mut file).take(media.size.saturating_add(1)),
+        io::sink(),
+        cancelled,
+    )?;
+    let after = file.metadata()?;
+    if digest != media.sha256
+        || size != media.size
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(differs.into());
+    }
+    file.rewind()?;
+    Ok(file)
 }
 
 #[cfg(feature = "runtime")]

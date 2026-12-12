@@ -1,6 +1,7 @@
 { pkgs, lib, version, src, rustPlatform, rustToolchain, paths }:
 let
   defaultVersion = version;
+  pdfiumLibrary = "${lib.getLib pkgs.pdfium}/lib/libpdfium.so";
   rustSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
@@ -71,7 +72,7 @@ let
   '';
 
   mkWrosRustPkg = { pname, cargoBuildFlags, buildFeatures ? [], pathEnv, postFixup ? "", doCheck ? false,
-                    version ? defaultVersion, src ? rustSrc, postPatch ? "" }:
+                    version ? defaultVersion, src ? rustSrc, postPatch ? "", installCheckPhase ? null }:
     rustPlatform.buildRustPackage ({
       inherit pname version doCheck postFixup src postPatch;
       # Keep the Cargo-selected native libraries, including the bundled SQLite in Brain.
@@ -83,6 +84,9 @@ let
       buildInputs = commonBuildInputs;
       buildNoDefaultFeatures = buildFeatures != [];
       inherit buildFeatures cargoBuildFlags;
+    } // lib.optionalAttrs (installCheckPhase != null) {
+      doInstallCheck = true;
+      inherit installCheckPhase;
     } // pathEnv);
 
   # Release features from docs/RELEASE_CHECKLIST.md: gui-drm,gui-wgpu,audio (never test-driver).
@@ -91,7 +95,7 @@ let
   grimoire = mkWrosRustPkg {
     pname = "grimoire";
     buildFeatures = [ "gui-drm" "gui-wgpu" "audio" ];
-    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" ];
+    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" "--bin" "wros-pdf-reader" ];
     postPatch = ''
       # Harper's blanket macro emits trait impls in HashSet order, changing their Rust symbols.
       substituteInPlace "$cargoDepsCopy/blanket-0.4.0/src/lib.rs" --replace-fail HashSet BTreeSet
@@ -103,12 +107,21 @@ let
       CONST_RANDOM_SEED = "wros-grimoire";
       WROS_TYPST = lib.getExe pkgs.typst;
       WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
+      WROS_PDFIUM_LIB = pdfiumLibrary;
     };
     postFixup = ''
       patchelf --add-rpath "${wgpuRuntimeLibs}" "$out/bin/grimoire"
       install -Dm644 assets/csl/README.md "$out/share/doc/grimoire/csl/README.md"
       install -Dm644 assets/csl/modern-language-association.csl "$out/share/doc/grimoire/csl/modern-language-association.csl"
       install -Dm644 assets/csl/locales-en-US.xml "$out/share/doc/grimoire/csl/locales-en-US.xml"
+    '';
+    installCheckPhase = ''
+      runHook preInstallCheck
+      ${lib.getExe pkgs.python3} -I tests/pdf_reader_smoke.py \
+        "$out/bin/wros-pdf-reader" "$WROS_PDFIUM_LIB" \
+        ${src + "/docs/superpowers/specs/pdf-fixtures/06-rotated-90.pdf"} \
+        tests/fixtures/pdf-password.pdf
+      runHook postInstallCheck
     '';
   };
 
@@ -190,6 +203,7 @@ let
       export LD_PRELOAD="${pkgs.libeatmydata}/lib/libeatmydata.so"
       # The pinned prose engine runtime the app itself uses.
       export WROS_TOOLS_PYTHON="${paths.toolPaths.toolsPython}"
+      export WROS_PDFIUM_LIB="${pdfiumLibrary}"
       # Debug info dominates target/ on disk; Rust still prints "panicked at file:line" from
       # the binary itself, and the checks don't print backtraces.
       export CARGO_PROFILE_DEV_DEBUG=0
