@@ -31,6 +31,12 @@ MAX_BYTES = 5 * 1024**3
 MAX_JSON = 2 * 1024**2
 EPUB_MAX_BYTES = 128 * 1024**2
 EPUB_FREE_BYTES = 512 * 1024**2
+PDF_MAX_BYTES = 256 * 1024**2
+AUDIO_MAX_BYTES = 256 * 1024**2
+MEDIA_FREE_BYTES = 512 * 1024**2
+LIBRARY_DROP_FOLDER = 'WrOS/Library Drop'
+LIBRARY_DROP_PAGE_MAX = 200
+AUDIO_EXTENSIONS = ('.mp3', '.m4a', '.m4b', '.aac', '.flac', '.ogg', '.opus', '.wav')
 MANIFEST = '.wros-backup-manifest.json'
 # Phone linking (os/scripts/wros-link.py): its module, and WrOS's own Google clients, which a
 # release build puts into the package from a file kept out of the repository.
@@ -490,6 +496,39 @@ def revoke_google(refresh_token):
             return response.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         return False
+
+
+def library_media_kind(name):
+    lower = name.lower()
+    if lower.endswith('.pdf'):
+        return 'pdf'
+    if lower.endswith('.epub'):
+        return 'epub'
+    if lower.endswith('.acsm'):
+        return 'ticket'
+    if lower.endswith(AUDIO_EXTENSIONS):
+        return 'audio'
+    return ''
+
+
+def library_media_max_bytes(kind):
+    if kind == 'epub':
+        return EPUB_MAX_BYTES
+    if kind == 'pdf':
+        return PDF_MAX_BYTES
+    if kind == 'audio':
+        return AUDIO_MAX_BYTES
+    return 0
+
+
+def _drive_md5(row):
+    hashes = row.get('Hashes') or {}
+    if not isinstance(hashes, dict):
+        return ''
+    digest = next((value for kind, value in hashes.items() if str(kind).lower() == 'md5'), '')
+    if isinstance(digest, str) and re.fullmatch(r'[0-9a-fA-F]{32}', digest):
+        return digest.lower()
+    return ''
 
 
 class Service:
@@ -1746,6 +1785,309 @@ class Service:
             os.link(staging.name, target)
         return {'size': received}
 
+    def _drive_lsjson_rows(self, folder, only=None, allow_missing=False):
+        arguments = ['lsjson', '--hash', '--hash-type', 'MD5', '--drive-skip-gdocs',
+                     '--drive-skip-shortcuts']
+        if only is not None:
+            escaped = re.sub(r'([\\*?\[\]{}])', r'\\\1', only)
+            arguments += ['--dirs-only', '--include', '/' + escaped + '/']
+        arguments.append('wros-google:' + folder)
+        with tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(['/usr/bin/rclone', *arguments], env=self.env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=errors) as process:
+                timer = threading.Timer(60, process.kill)
+                timer.start()
+                try:
+                    payload = process.stdout.read(MAX_JSON + 1)
+                    require(len(payload) <= MAX_JSON, 'Google Drive folder response is too large.')
+                    status = process.wait()
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+            if status != 0:
+                errors.seek(0)
+                kind = 'not-found' if status in (3, 4) else rclone_failure_kind(
+                    errors.read(65536).decode('utf-8', errors='replace'))
+                if allow_missing and kind == 'not-found':
+                    return None
+                self._record_google_failure(kind)
+        rows = json.loads(payload)
+        require(isinstance(rows, list), 'Invalid Google Drive entry metadata.')
+        if only is not None:
+            rows = [row for row in rows if isinstance(row, dict) and row.get('Name') == only]
+        require(len(rows) <= 1000, 'Google Drive folder exceeds 1,000 supported entries.')
+        return rows
+
+    def _resolve_drive_folder_exact(self, sub, allow_missing=False):
+        folder = ''
+        for name in sub.split('/'):
+            rows = self._drive_lsjson_rows(folder, only=name, allow_missing=allow_missing)
+            if rows is None:
+                return False
+            matches = [row for row in rows if row.get('Name') == name]
+            if not matches:
+                if allow_missing:
+                    return False
+                raise ValueError('The selected Google Drive folder is missing.')
+            require(len(matches) == 1, 'Google Drive has duplicate folder names. Rename one of the folders first.')
+            entry = matches[0]
+            if entry.get('IsDir') is not True:
+                if allow_missing:
+                    return False
+                raise ValueError('The selected Google Drive folder is missing.')
+            folder = f'{folder}/{name}' if folder else name
+        return True
+
+    def drive_library_drop(self, offset=0, limit=50):
+        require(type(offset) is int and offset >= 0, 'Invalid Library Drop offset.')
+        require(type(limit) is int and 1 <= limit <= LIBRARY_DROP_PAGE_MAX, 'Invalid Library Drop page size.')
+        require(self.google.exists() or self.google.is_symlink(), 'Connect Google Drive first.')
+        private_file(self.google)
+        exists = self._resolve_drive_folder_exact(LIBRARY_DROP_FOLDER, allow_missing=True)
+        if not exists:
+            return {
+                'folder': 'drive:' + LIBRARY_DROP_FOLDER,
+                'missing_folder': True,
+                'entries': [],
+                'total': 0,
+                'offset': 0,
+                'has_more': False,
+            }
+        rows = self._drive_lsjson_rows(LIBRARY_DROP_FOLDER, allow_missing=True)
+        if rows is None:
+            return {
+                'folder': 'drive:' + LIBRARY_DROP_FOLDER,
+                'missing_folder': True,
+                'entries': [],
+                'total': 0,
+                'offset': 0,
+                'has_more': False,
+            }
+        name_counts = {}
+        valid_rows = []
+        invalid_entries = []
+        for row in rows:
+            require(isinstance(row, dict), 'Invalid Google Drive entry metadata.')
+            name = row.get('Name')
+            if isinstance(name, str) and name.startswith('.'):
+                continue
+            name_ok = (isinstance(name, str) and name not in ('', '.', '..')
+                       and row.get('Path') == name and len(name.encode('utf-8')) <= 255
+                       and not any(c in '/\\' or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name))
+            if not name_ok:
+                invalid_entries.append({
+                    'name': '(unreadable name)',
+                    'path': '',
+                    'id': str(row.get('ID') or '')[:128],
+                    'size': 0,
+                    'modified': str(row.get('ModTime') or '')[:64],
+                    'md5': '',
+                    'kind': 'unsupported',
+                    'status': 'unreadable',
+                    'reason': 'Unsupported filename on Google Drive.',
+                })
+                continue
+            name_counts[name] = name_counts.get(name, 0) + 1
+            valid_rows.append((name, row))
+        entries = list(invalid_entries)
+        for name, row in valid_rows:
+            is_dir = row.get('IsDir') is True
+            row_id = str(row.get('ID') or '')[:128]
+            modified = str(row.get('ModTime') or '')[:64]
+            md5 = _drive_md5(row)
+            raw_size = row.get('Size')
+            size = raw_size if type(raw_size) is int and raw_size >= 0 else 0
+            path = f'drive:{LIBRARY_DROP_FOLDER}/{name}'
+            if name_counts[name] > 1:
+                kind = 'folder' if is_dir else (library_media_kind(name) or 'unsupported')
+                entries.append({
+                    'name': name,
+                    'path': path,
+                    'id': row_id,
+                    'size': size,
+                    'modified': modified,
+                    'md5': md5,
+                    'kind': kind,
+                    'status': 'ambiguous',
+                    'reason': 'More than one Drive item has this name. Rename one in Google Drive before importing.',
+                })
+                continue
+            if is_dir:
+                entries.append({
+                    'name': name,
+                    'path': path,
+                    'id': row_id,
+                    'size': 0,
+                    'modified': modified,
+                    'md5': '',
+                    'kind': 'folder',
+                    'status': 'unsupported',
+                    'reason': 'Folder (only direct files in Library Drop are scanned).',
+                })
+                continue
+            kind = library_media_kind(name)
+            if kind == 'ticket':
+                status, reason = 'unsupported', 'DRM download ticket. Drop the DRM-free EPUB instead.'
+            elif not kind:
+                kind, status, reason = 'unsupported', 'unsupported', 'Unsupported file type. Drop a PDF, EPUB, or audio file.'
+            elif type(raw_size) is not int or raw_size < 0:
+                status, reason = 'unreadable', 'Google Drive did not report a readable file size.'
+            elif raw_size == 0:
+                status, reason = 'unreadable', 'Empty file (still uploading or empty). Refresh when finished.'
+            elif raw_size > library_media_max_bytes(kind):
+                limit_mib = library_media_max_bytes(kind) // (1024**2)
+                status, reason = 'oversized', f'File exceeds the {limit_mib} MiB limit.'
+            else:
+                status, reason = 'ready', ''
+            entries.append({
+                'name': name,
+                'path': path,
+                'id': row_id,
+                'size': size,
+                'modified': modified,
+                'md5': md5,
+                'kind': kind,
+                'status': status,
+                'reason': reason,
+            })
+        entries.sort(key=lambda e: (e['name'].casefold(), e['id'], e['modified'], e['size']))
+        total = len(entries)
+        page = entries[offset:offset + limit]
+        return {
+            'folder': 'drive:' + LIBRARY_DROP_FOLDER,
+            'missing_folder': False,
+            'entries': page,
+            'total': total,
+            'offset': offset,
+            'has_more': offset + len(page) < total,
+        }
+
+    def drive_library_media(self, folder):
+        sub = self._epub_remote(folder)
+        entries = [
+            {
+                'name': name,
+                'path': f'drive:{sub}/{name}',
+                'is_dir': row.get('IsDir') is True,
+                'kind': 'folder' if row.get('IsDir') is True else library_media_kind(name),
+                'id': str(row.get('ID') or '')[:128],
+                'size': row.get('Size') if type(row.get('Size')) is int and row.get('Size') >= 0 else 0,
+                'modified': str(row.get('ModTime') or '')[:64],
+                'md5': _drive_md5(row),
+            }
+            for name, row in self._epub_folder_listing(sub).items()
+            if row.get('IsDir') is True or library_media_kind(name)
+        ]
+        return {'entries': sorted(entries, key=lambda row: (not row['is_dir'], row['name'].casefold()))}
+
+    def _find_unique_drive_file(self, folder, name):
+        rows = self._drive_lsjson_rows(folder)
+        matches = [row for row in rows if isinstance(row, dict) and row.get('Name') == name]
+        if not matches:
+            raise ValueError('That file could not be found on Google Drive. Refresh and try again.')
+        if len(matches) > 1:
+            raise ValueError('More than one Drive item has this name. Rename one in Google Drive before importing.')
+        row = matches[0]
+        require(row.get('Path') == name and row.get('IsDir') is False,
+                'Choose a PDF, EPUB, or audio file in the WrOS folder.')
+        return row
+
+    def drive_library_download(self, remote, destination, expected_id='', expected_size=None,
+                               expected_modified='', expected_md5=''):
+        sub = self._epub_remote(remote)
+        require('/' in sub, 'Choose one file in Google Drive.')
+        folder, name = sub.rsplit('/', 1)
+        kind = library_media_kind(name)
+        require(kind != 'ticket',
+                'This is a DRM download ticket. WrOS needs the actual DRM-free EPUB.')
+        require(kind in ('pdf', 'epub', 'audio'),
+                'Choose a PDF, EPUB, or audio file in the WrOS folder.')
+        self._resolve_drive_folder_exact(folder)
+        row = self._find_unique_drive_file(folder, name)
+        max_bytes = library_media_max_bytes(kind)
+        size = row.get('Size')
+        require(type(size) is int and 0 < size <= max_bytes,
+                f'File size is empty or exceeds the {max_bytes // (1024**2)} MiB limit.')
+        row_id = str(row.get('ID') or '')[:128]
+        modified = str(row.get('ModTime') or '')[:64]
+        digest = _drive_md5(row)
+        changed = 'This Drive file changed since the list was loaded. Refresh and review it again.'
+        if expected_id and row_id != expected_id:
+            raise ValueError(changed)
+        if expected_size is not None and size != expected_size:
+            raise ValueError(changed)
+        if expected_modified and modified != expected_modified:
+            raise ValueError(changed)
+        if expected_md5 and digest and digest != expected_md5.lower():
+            raise ValueError(changed)
+        if expected_md5 and not digest:
+            raise ValueError(changed)
+        target = safe_new_path(destination)
+        require(not target.is_relative_to(self.state.resolve()),
+                'Choose a destination outside backup state and credentials.')
+        require(shutil.disk_usage(target.parent).free >= MEDIA_FREE_BYTES + size,
+                'Keep at least 512 MiB free in Commonplace to add a file.')
+        received = 0
+        hashed_md5 = hashlib.md5()
+        hashed_sha256 = hashlib.sha256()
+        arguments = ['cat', '--count', str(max_bytes + 1), '--drive-skip-gdocs',
+                     '--drive-skip-shortcuts', 'wros-google:' + sub]
+        with tempfile.TemporaryFile() as errors, tempfile.NamedTemporaryFile(dir=target.parent) as staging:
+            with subprocess.Popen(['/usr/bin/rclone', *arguments], env=self.env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=errors) as process:
+                timer = threading.Timer(1800, process.kill)
+                timer.start()
+                try:
+                    while chunk := process.stdout.read(64 * 1024):
+                        received += len(chunk)
+                        require(received <= max_bytes,
+                                f'File exceeds the {max_bytes // (1024**2)} MiB limit.')
+                        require(received <= size,
+                                'This Drive file changed while it was being downloaded. Refresh and review it again.')
+                        require(shutil.disk_usage(target.parent).free >= MEDIA_FREE_BYTES + len(chunk),
+                                'Keep at least 512 MiB free in Commonplace to add a file.')
+                        staging.write(chunk)
+                        hashed_md5.update(chunk)
+                        hashed_sha256.update(chunk)
+                        progress('Copying from Google Drive', received / max(size, 1))
+                    status = process.wait()
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+            if status != 0:
+                errors.seek(0)
+                self._record_google_failure(rclone_failure_kind(errors.read(65536).decode('utf-8', errors='replace')))
+            require(received == size and (not digest or hashed_md5.hexdigest() == digest),
+                    'This Drive file changed while it was being downloaded. Refresh and review it again.')
+            # Post-transfer source check: confirm the remote entry did not change or vanish mid-copy.
+            try:
+                after = self._find_unique_drive_file(folder, name)
+            except ValueError as err:
+                raise ValueError('This Drive file changed while it was being downloaded. Refresh and review it again.') from err
+            after_id = str(after.get('ID') or '')[:128]
+            after_size = after.get('Size')
+            after_modified = str(after.get('ModTime') or '')[:64]
+            after_digest = _drive_md5(after)
+            require(after_id == row_id and after_size == size
+                    and after_modified == modified and after_digest == digest,
+                    'This Drive file changed while it was being downloaded. Refresh and review it again.')
+            staging.flush()
+            os.fsync(staging.fileno())
+            os.link(staging.name, target)
+        return {
+            'size': received,
+            'sha256': hashed_sha256.hexdigest(),
+            'md5': hashed_md5.hexdigest(),
+            'id': row_id,
+            'modified': modified,
+        }
+
     def _check_copy(self, sub, payload_path):
         """The staged copy matches Google Drive, or nothing is kept."""
         if payload_path.is_dir():
@@ -1927,6 +2269,19 @@ def dispatch(service, request):
         return service.drive_epubs(request['folder'])
     if operation == 'drive-epub-download':
         return service.drive_epub_download(request['remote'], request['destination'])
+    if operation == 'drive-library-drop':
+        return service.drive_library_drop(request.get('offset', 0), request.get('limit', 50))
+    if operation == 'drive-library-media':
+        return service.drive_library_media(request['folder'])
+    if operation == 'drive-library-download':
+        return service.drive_library_download(
+            request['remote'],
+            request['destination'],
+            expected_id=request.get('expected_id', ''),
+            expected_size=request.get('expected_size'),
+            expected_modified=request.get('expected_modified', ''),
+            expected_md5=request.get('expected_md5', ''),
+        )
     raise ValueError('Unsupported backup operation.')
 
 

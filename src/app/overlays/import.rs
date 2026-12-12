@@ -13,6 +13,7 @@ use wros_sys::{ImportStick, Request as SystemRequest};
 mod epub;
 #[cfg(target_os = "linux")]
 mod media;
+mod inbox;
 
 const HISTORY_PROGRESS: &str = "Bringing in the project's history…";
 const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
@@ -131,6 +132,7 @@ pub(crate) enum ImportStage {
         job: Job<crate::catalogue::review::StagedMedia>,
         name: String,
     },
+    DropInbox(Box<inbox::DropInboxState>),
     Done(String),
 }
 
@@ -498,6 +500,11 @@ impl App {
     }
 
     pub(super) fn on_import_key(&mut self, key: Key) {
+        #[cfg(target_os = "linux")]
+        if self.reviewing_drops() {
+            self.on_drop_inbox_key(key);
+            return;
+        }
         let adding_epub = self.importing_epub();
         let Overlay::Import(state) = &mut self.overlay else {
             return;
@@ -656,6 +663,8 @@ impl App {
                     _ => {}
                 }
             }
+            #[cfg(target_os = "linux")]
+            ImportStage::DropInbox(_) => {}
             #[cfg(target_os = "linux")]
             ImportStage::CopyingEpub { job, .. } => {
                 if key == Key::Esc {
@@ -1081,6 +1090,11 @@ impl App {
             return;
         };
         #[cfg(target_os = "linux")]
+        if matches!(state.stage, ImportStage::DropInbox(_)) {
+            self.tick_drop_inbox();
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if matches!(
             state.stage,
             ImportStage::ReadingEpubDrive { .. } | ImportStage::CopyingEpub { .. }
@@ -1203,6 +1217,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let Overlay::Import(state) = &app.overlay else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    if let ImportStage::DropInbox(inbox) = &state.stage {
+        inbox::draw_drop_inbox(f, inbox, state.sel, area, t);
+        return;
+    }
     let box_area = centred(area, 92.min(area.width.saturating_sub(4)), 20);
     f.render_widget(Clear, box_area);
     let epub = app.importing_epub();
@@ -1361,6 +1380,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 hint = " please wait for cleanup";
             }
         }
+        ImportStage::DropInbox(_) => {}
         ImportStage::Done(text) => {
             say(text.clone());
             hint = if epub {

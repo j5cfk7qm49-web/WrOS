@@ -50,6 +50,8 @@ impl App {
             Overlay::Bar { .. } => self
                 .bar_description()
                 .map_or("getting-started", |(_, topic)| topic),
+            #[cfg(target_os = "linux")]
+            Overlay::Import(_) if self.reviewing_drops() => "read-a-pdf",
             Overlay::Import(_) if self.importing_epub() => "read-an-epub",
             Overlay::Import(_) if self.importing_media() => "read-a-pdf",
             Overlay::ProjectSources(dialog) if dialog.is_quote() => "read-an-epub",

@@ -2881,6 +2881,8 @@ impl App {
             #[cfg(target_os = "linux")]
             Action::AddEpub => self.add_an_epub(),
             #[cfg(target_os = "linux")]
+            Action::ReviewDrops => self.open_library_drops(),
+            #[cfg(target_os = "linux")]
             Action::QuoteIntoDraft => self.open_quote_into_draft(),
             Action::MlaPaperDetails => self.open_paper_details(None),
             Action::Conflicts => self.open_conflicts(),

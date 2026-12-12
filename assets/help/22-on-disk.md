@@ -78,6 +78,7 @@ author, title, year, or label previews the updated filenames before saving.
 Earlier hash-only PDF and audio attachments still open as before and can be
 filed readably when you edit the edition or add the file again. Any damaged
 backup copy moved aside during repair is kept in `.wros-damaged-media/`.
+Library drop inboxes live at `~/Documents/Library Drop` on this laptop and `WrOS/Library Drop` on Google Drive. WrOS leaves source files untouched there and records confirmed drop receipts in Commonplace so matching drops show as Already in Library.
 
 Graphical desk layouts stay on this laptop. WrOS saves them per project and
 screen setup under `~/.local/share/grimoire/desk-layouts/` by default.

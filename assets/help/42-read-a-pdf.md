@@ -137,3 +137,21 @@ preview suggests it as **PDF page label**. On an unlabelled PDF, the locator
 starts blank so you can type a printed page or leave it empty. Press H
 in a quote preview to remove or keep line-end discretionary hyphens. Saving
 the preview is one undoable edit in Write.
+## Review drops
+
+Drop a PDF, EPUB or supported audio file directly into `~/Documents/Library Drop`
+on this laptop or `WrOS/Library Drop` on Google Drive. While in read, choose
+**File › Review drops…** (or search for **Review drops…** in `Ctrl-K`) to scan
+both inboxes.
+
+Only files directly inside each drop folder are listed. Press `r` to refresh the
+list, or `n` and `p` to move between pages. Rows that are missing, unreadable,
+too large or share a duplicate Drive name stay visible with a reason. Files you
+already confirmed show as **Already in Library** while their source version
+matches.
+
+Select a row and press Enter to stage and review that one file. Confirm to add
+it as a new work or attach it to the selected edition, or press Esc to cancel.
+The source file stays untouched in the drop folder, and your confirmed copy in
+Commonplace stays available even if the drop file is later removed or Drive is
+offline.

@@ -20,6 +20,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 ## File
 
 - **Add an EPUB…** opens the laptop, USB and Google Drive picker while in read. See *Read an EPUB*.
+- **Review drops…** checks `~/Documents/Library Drop` and `WrOS/Library Drop` on Google Drive while in read. See *Read a PDF*.
 - **Settle conflicts…**: only there when a sync service has left two copies of a scene that disagree. See *Sync & conflicts*.
 - **New project…** and **Open another project…**: see *Your projects*. On the shelf, *Import a project…* brings in a project from Google Drive, a USB stick or this laptop. Choose *A draft (Word, Markdown, text)* there for a draft file, or *Open a copy…* on the shelf for a project ZIP.
 - **MLA 9 paper details…**: set up the details for an MLA paper before export.
