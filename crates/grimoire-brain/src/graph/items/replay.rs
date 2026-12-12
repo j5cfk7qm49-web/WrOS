@@ -48,6 +48,8 @@ pub enum ItemsError {
         placement: PlacementId,
         removal: OperationId,
     },
+    #[error("Brain outline view error: {0}")]
+    View(String),
 }
 
 /// Why a causally maximal placement candidate could not be admitted as the
@@ -132,9 +134,21 @@ impl From<ModelError> for ItemsError {
     }
 }
 
+thread_local! {
+    static FULL_REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl ItemGraph {
+    /// How many full replays this thread has run. Tests use it to check that
+    /// a command applies its delta instead of replaying the whole history.
+    #[doc(hidden)]
+    pub fn full_replays_on_this_thread() -> u64 {
+        FULL_REPLAYS.with(std::cell::Cell::get)
+    }
+
     /// Replay the full `publication::History` into a deterministic `ItemGraph`.
     pub fn replay(history: &History) -> Result<Self, ItemsError> {
+        FULL_REPLAYS.with(|count| count.set(count.get() + 1));
         let mut decoded_commands: BTreeMap<GraphOpId, Vec<PlacementCommand>> = BTreeMap::new();
         for (&cmd_id, command) in &history.commands {
             if history.graph_pending.contains(&cmd_id) {
@@ -1178,6 +1192,157 @@ impl PlacementReplay for ItemGraph {
                 Ok(())
             }
         }
+    }
+}
+
+impl ItemGraph {
+    /// Apply `command`, the newest operation in `history`, to a graph that was
+    /// replayed from the same history without it. Returns `false`, leaving the
+    /// graph unchanged, unless the result provably equals a full replay of
+    /// `history`; the caller then replays in full.
+    ///
+    /// The fast path covers a local create, place, move or remove that
+    /// causally follows everything already applied: its candidate is then the
+    /// only maximal one for its placement and the first admitted. A create is
+    /// covered only when its canonical v1 member appends, because v1 order
+    /// keys come from the old forest and an insert would renumber siblings.
+    pub fn advance(&mut self, history: &History, command: GraphOpId) -> Result<bool, ItemsError> {
+        if history.tips().len() != 1
+            || !history.tips().contains(&OperationId::Graph(command))
+            || !history.graph_pending.is_empty()
+            || !history.legacy_pending.is_empty()
+        {
+            return Ok(false);
+        }
+        let Some(entry) = history.commands.get(&command) else {
+            return Ok(false);
+        };
+        let mut changes = Vec::new();
+        for subchange in &entry.changes {
+            if subchange.domain != Domain::Items {
+                return Ok(false);
+            }
+            changes.push(subchange.decode::<PlacementCommand>(Domain::Items, PAYLOAD_VERSION)?);
+        }
+
+        let mut created: Option<Item> = None;
+        for member in &entry.legacy {
+            if member.role != LegacyRole::Canonical {
+                continue;
+            }
+            let Some(edit) = history.legacy.get(&member.id) else {
+                return Ok(false);
+            };
+            let (node, text, place) = match edit.content() {
+                Change::Create { node, place } => (*node, None, *place),
+                Change::CreateWithText { place, text, .. } => {
+                    (NodeId::Note(edit.id), Some(text.clone()), *place)
+                }
+                Change::CreateWork { place, edition } => (
+                    NodeId::Note(edit.id),
+                    Some(edition.title().to_owned()),
+                    *place,
+                ),
+                _ => return Ok(false),
+            };
+            if created.is_some()
+                || place.after.is_some()
+                || self.items.contains_key(&node)
+                || self.placements.contains_key(&PlacementId::Legacy(node))
+                || !changes.iter().any(|change| {
+                    matches!(change, PlacementCommand::Place(placement)
+                        if placement.id == PlacementId::Legacy(node) && placement.child == node)
+                })
+            {
+                return Ok(false);
+            }
+            created = Some(Item {
+                id: node,
+                lifecycle: Lifecycle::Live,
+                body: text.clone().unwrap_or_default(),
+                tokens: text
+                    .map(|value| {
+                        vec![TextToken {
+                            id: edit.id,
+                            present: true,
+                            alternatives: vec![Version {
+                                origin: OperationId::Legacy(edit.id),
+                                value,
+                            }],
+                        }]
+                    })
+                    .unwrap_or_default(),
+            });
+        }
+
+        let has_cycle_conflict = self
+            .placement_conflicts
+            .iter()
+            .any(|conflict| conflict.reason == PlacementConflictReason::Cycle);
+        let conflicted = |id: PlacementId| {
+            self.placement_conflicts
+                .iter()
+                .any(|conflict| conflict.placement == id)
+        };
+        let created_id = created.as_ref().map(|item| item.id);
+        let live = |node: NodeId| {
+            Some(node) == created_id
+                || self
+                    .items
+                    .get(&node)
+                    .is_some_and(|item| item.lifecycle == Lifecycle::Live)
+        };
+        let parent_ok = |child: NodeId, parent: Parent| match parent {
+            Parent::Root => true,
+            Parent::Item(parent) => {
+                parent != child && !self.active_item_deletions.contains_key(&parent) && live(parent)
+            }
+        };
+        let mut touched = BTreeSet::new();
+        for change in &changes {
+            let ok = match change {
+                PlacementCommand::Place(placement) => {
+                    touched.insert(placement.id)
+                        && placement.position.order.is_valid()
+                        && placement.position.after != Some(placement.id)
+                        && !self.placements.contains_key(&placement.id)
+                        && live(placement.child)
+                        && !self.active_item_deletions.contains_key(&placement.child)
+                        && parent_ok(placement.child, placement.position.parent)
+                        && !self.would_cycle(placement.child, placement.position.parent, None)
+                }
+                PlacementCommand::Move { id, position } => {
+                    touched.insert(*id)
+                        && !has_cycle_conflict
+                        && !conflicted(*id)
+                        && position.order.is_valid()
+                        && position.after != Some(*id)
+                        && self.admitted.contains_key(id)
+                        && self.placements.get(id).is_some_and(|placement| {
+                            parent_ok(placement.child, position.parent)
+                                && !self.would_cycle(placement.child, position.parent, Some(*id))
+                        })
+                }
+                PlacementCommand::Remove(id) => {
+                    touched.insert(*id)
+                        && !has_cycle_conflict
+                        && !conflicted(*id)
+                        && self.admitted.contains_key(id)
+                }
+                _ => false,
+            };
+            if !ok {
+                return Ok(false);
+            }
+        }
+
+        if let Some(item) = created {
+            self.items.insert(item.id, item);
+        }
+        for change in &changes {
+            self.apply_placement(OperationId::Graph(command), change)?;
+        }
+        Ok(true)
     }
 }
 

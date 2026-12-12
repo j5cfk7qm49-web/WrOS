@@ -419,9 +419,11 @@ fn indent_outdent_and_reorder_publish_graph_moves_with_v1_mirrors() {
         titles(&children(&mut f.brain, Some(f.today))),
         ["Second thought", "Interview with Ana"]
     );
-    // v1 cannot say "first" in one move, so Go back keeps the note in its
-    // compatible parent without promising the order.
-    assert_eq!(f.brain.project().unwrap().parent(second), Some(f.today));
+    // Go back sees the same order: v1's mirror puts the note first.
+    assert_eq!(
+        f.brain.project().unwrap().children(Some(f.today)),
+        [second, f.interview]
+    );
     // A move into its own child is refused.
     assert!(
         f.brain
@@ -528,4 +530,250 @@ fn a_stale_route_falls_back_to_its_closest_surviving_ancestor() {
     let refreshed = f.brain.refresh_route(&route, quote).unwrap();
     assert!(!refreshed.valid);
     assert_eq!(refreshed.surviving_ancestor, [PlacementId::Legacy(f.today)]);
+}
+
+// Round 109: Go back order and the bounded refresh after publishing.
+
+fn counts() -> std::collections::BTreeMap<&'static str, u64> {
+    PagedBrain::refresh_counts()
+}
+
+/// The titles under today and the project page, as the Outline shows them.
+fn outline(brain: &mut PagedBrain, f_today: NodeId, f_project: NodeId) -> Vec<Vec<String>> {
+    vec![
+        titles(&children(brain, Some(f_today))),
+        titles(&children(brain, Some(f_project))),
+    ]
+}
+
+/// Close the Brain, open the library as the v1 reader alone, and return the
+/// order it shows under `parent`.
+fn go_back_order(f: &mut Fixture, parent: NodeId) -> Vec<NodeId> {
+    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
+    drop(std::mem::replace(&mut f.brain, temporary));
+    let order = Journal::<PagedLoroStore>::open(&f.root, DEVICE)
+        .unwrap()
+        .project()
+        .unwrap()
+        .children(Some(parent));
+    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
+    order
+}
+
+#[test]
+fn a_note_created_first_is_first_for_go_back() {
+    let mut f = Fixture::new();
+    f.brain
+        .place_existing(f.interview, Some(f.project), None)
+        .unwrap();
+    let (node, _) = f
+        .brain
+        .create_placed_note(Some(f.today), None, "Opening line", None, BTreeSet::new())
+        .unwrap();
+    assert_eq!(
+        titles(&children(&mut f.brain, Some(f.today))),
+        ["Opening line", "Interview with Ana"]
+    );
+    let today = f.today;
+    assert_eq!(go_back_order(&mut f, today), [node, f.interview]);
+}
+
+#[test]
+fn a_graph_command_after_a_large_history_publishes_its_delta() {
+    let mut f = Fixture::new();
+    let mut last = f.interview;
+    for index in 0..400 {
+        last = f
+            .brain
+            .create_note_with_text(
+                Place {
+                    parent: Some(f.today),
+                    after: Some(last),
+                },
+                &format!("Thought {index}"),
+            )
+            .unwrap();
+    }
+    f.brain
+        .place_existing(f.interview, Some(f.project), None)
+        .unwrap();
+    // One cold read after activation loads the history once.
+    let before_rows = children(&mut f.brain, Some(f.today));
+    assert_eq!(before_rows.len(), 120);
+    let start = counts();
+
+    let (opening, opening_at) = f
+        .brain
+        .create_placed_note(Some(f.today), None, "Opening line", None, BTreeSet::new())
+        .unwrap();
+    assert!(f.brain.view_is_current().unwrap());
+    let thought = placement_of(&children(&mut f.brain, Some(f.today)), "Thought 3");
+    f.brain
+        .move_placement(thought, Some(f.today), None)
+        .unwrap();
+    assert!(f.brain.view_is_current().unwrap());
+    f.brain
+        .move_placement(opening_at, Some(f.project), None)
+        .unwrap();
+    let (node, _) = f
+        .brain
+        .create_placed_note(Some(f.project), None, "Plan", None, BTreeSet::new())
+        .unwrap();
+    f.brain
+        .place_existing(node, Some(f.today), Some(thought))
+        .unwrap();
+    f.brain.remove_placement(opening_at).unwrap();
+    assert!(f.brain.view_is_current().unwrap());
+    let shown = outline(&mut f.brain, f.today, f.project);
+    let end = counts();
+
+    // No command reloaded the history, replayed it or rebuilt the view.
+    for key in [
+        "history_loads",
+        "graph_full_replays",
+        "view_left_stale",
+        "graph_replays_in_memory",
+    ] {
+        assert_eq!(end[key], start[key], "{key} changed");
+    }
+    assert_eq!(end["view_advances"] - start["view_advances"], 6);
+    assert_eq!(end["graph_advances"] - start["graph_advances"], 6);
+    assert_eq!(end["view_left_stale"], start["view_left_stale"]);
+
+    assert_eq!(shown[0][..3], ["Thought 3", "Plan", "Interview with Ana"]);
+    assert_eq!(shown[1], ["Plan", "Interview with Ana"]);
+    assert_eq!(f.brain.item_status(opening).unwrap(), ItemStatus::Unfiled);
+    // A full rebuild from the journal shows the same outline and Go back
+    // shows the same order.
+    f.reopen();
+    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
+    let today = f.today;
+    let go_back = go_back_order(&mut f, today);
+    // The second placement of "Plan" is graph-only; v1 shows the note once,
+    // under the project.
+    assert_eq!(go_back[..2], [placement_node(thought), f.interview]);
+}
+
+fn placement_node(placement: PlacementId) -> NodeId {
+    match placement {
+        PlacementId::Legacy(node) => node,
+        PlacementId::Created(_) => panic!("expected a v1 placement"),
+    }
+}
+
+/// A Brain with the graph active and a few placement commands published.
+fn published() -> (Fixture, Vec<Vec<String>>, usize) {
+    let mut f = Fixture::new();
+    f.brain
+        .place_existing(f.interview, Some(f.project), None)
+        .unwrap();
+    f.brain
+        .create_placed_note(Some(f.today), None, "Opening line", None, BTreeSet::new())
+        .unwrap();
+    let rows = children(&mut f.brain, Some(f.today));
+    f.brain
+        .move_placement(
+            placement_of(&rows, "Interview with Ana"),
+            Some(f.today),
+            None,
+        )
+        .unwrap();
+    let shown = outline(&mut f.brain, f.today, f.project);
+    let commands = f.commands();
+    (f, shown, commands)
+}
+
+fn view_db(f: &Fixture) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(f.root.join("live.sqlite")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db
+}
+
+#[test]
+fn losing_the_view_cache_keeps_the_journal_and_rebuilds_the_outline() {
+    let (mut f, shown, commands) = published();
+    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
+    drop(std::mem::replace(&mut f.brain, temporary));
+    for name in ["live.sqlite", "live.sqlite-wal", "live.sqlite-shm"] {
+        let _ = std::fs::remove_file(f.root.join(name));
+    }
+    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
+    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
+    assert_eq!(f.commands(), commands);
+}
+
+#[test]
+fn a_save_while_another_connection_has_the_view_stale_keeps_the_journal() {
+    let (mut f, _, commands) = published();
+    // Another connection has started over on the view: its stamp is stale.
+    view_db(&f)
+        .execute("UPDATE view_state SET stamp=x'00' WHERE singleton=1", [])
+        .unwrap();
+    let start = counts();
+    f.brain
+        .create_placed_note(
+            Some(f.project),
+            None,
+            "Saved meanwhile",
+            None,
+            BTreeSet::new(),
+        )
+        .unwrap();
+    // The command first finished the view from the journal, then saved and
+    // applied its delta to the finished view.
+    assert_eq!(counts()["view_advances"], start["view_advances"] + 1);
+    assert!(f.brain.view_is_current().unwrap());
+    assert_eq!(
+        titles(&children(&mut f.brain, Some(f.project))),
+        ["Saved meanwhile", "Interview with Ana"]
+    );
+    assert_eq!(f.commands(), commands + 1);
+}
+
+#[test]
+fn a_restart_mid_rebuild_keeps_the_journal_and_reads_the_outline() {
+    let (mut f, shown, commands) = published();
+    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
+    drop(std::mem::replace(&mut f.brain, temporary));
+    // The process stopped part way through a rebuild of the view.
+    view_db(&f)
+        .execute_batch(
+            "BEGIN;
+             DELETE FROM live_outline WHERE rowid % 2 = 0;
+             UPDATE view_state SET stamp=x'00' WHERE singleton=1;
+             COMMIT;",
+        )
+        .unwrap();
+    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
+    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
+    assert_eq!(f.commands(), commands);
+}
+
+#[test]
+fn a_view_write_failure_after_the_save_keeps_the_journal_and_rebuilds() {
+    // Low space or a busy cache can stop the view transaction after the
+    // journal save. The command stays saved and the next read rebuilds.
+    let (mut f, _, commands) = published();
+    let blocker = view_db(&f);
+    blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let start = counts();
+    f.brain
+        .create_placed_note(
+            Some(f.project),
+            None,
+            "Saved while blocked",
+            None,
+            BTreeSet::new(),
+        )
+        .unwrap();
+    assert_eq!(counts()["view_left_stale"], start["view_left_stale"] + 1);
+    blocker.execute_batch("ROLLBACK;").unwrap();
+    drop(blocker);
+    assert!(!f.brain.view_is_current().unwrap());
+    assert_eq!(
+        titles(&children(&mut f.brain, Some(f.project))),
+        ["Saved while blocked", "Interview with Ana"]
+    );
+    assert!(f.brain.view_is_current().unwrap());
+    assert_eq!(f.commands(), commands + 1);
 }
