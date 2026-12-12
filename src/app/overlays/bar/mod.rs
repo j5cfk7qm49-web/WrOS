@@ -200,10 +200,12 @@ impl App {
                     ));
                 }
                 #[cfg(target_os = "linux")]
-                if self.desk_view == DeskView::Read && self.epub_book_open() {
+                if self.desk_view == DeskView::Read
+                    && (self.epub_book_open() || self.pdf_book_open())
+                {
                     rows.push(
                         BarRow::new("Quote into draft…", "q", Action::QuoteIntoDraft).dim_unless(
-                            self.epub_has_selection(),
+                            self.epub_has_selection() || self.pdf_has_selection(),
                             "Select words in the book first (v, then Shift+arrows).",
                         ),
                     );

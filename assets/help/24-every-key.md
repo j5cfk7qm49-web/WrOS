@@ -64,6 +64,10 @@ and Shift-Up or Shift-Down to change its order. Press I to see a note's fields a
 links. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
 set a field's type, or `book / ISBN -> Book number = text` to rename it.
 
+On a note captured from a PDF, press Shift-O for **Open source**, Shift-E to
+edit the saved source details, or Shift-R to reattach after the PDF bytes
+change. See *Read a PDF*.
+
 ## read
 
 Open read with Super+2 or Find anything. Use the arrow keys to choose
@@ -126,6 +130,11 @@ chosen match, and n and Shift-N step through matches. Press v to place
 the reading caret, move with the arrows, hold Shift with an arrow to
 select within the page, and press Ctrl-C to copy. Esc cancels a running
 search or clears the selection.
+In a PDF, press v to place the caret and Shift with an arrow to select words
+on the current page. Press h for **Save highlight to Brain**, n for **Add
+note to Brain…**, q for **Quote into draft…** and c for **Cite this page…**.
+Ctrl-H removes or keeps line-end discretionary hyphens in the capture and
+quote previews. See *Read a PDF*.
 
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile

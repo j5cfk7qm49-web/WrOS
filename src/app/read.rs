@@ -159,7 +159,7 @@ pub(super) struct ReadDesk {
     #[cfg(target_os = "linux")]
     epub: epub::ReadEpub,
     #[cfg(target_os = "linux")]
-    pdf: pdf::ReadPdf,
+    pub(in crate::app) pdf: pdf::ReadPdf,
     #[cfg(target_os = "linux")]
     filing: pdf::library::ReadFiling,
 }

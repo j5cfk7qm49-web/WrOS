@@ -109,3 +109,31 @@ Library for ISBNs or title searches) and the exact query before making
 any network request. It never sends the file, its path or its hash.
 Press **Enter** to run the lookup, and **C** to pick from matching
 candidates or editions. Your typed fields are never overwritten.
+## Save highlights and notes to Brain
+
+Press v to place the reading caret on the current page. Use the arrows to
+move it and Shift with an arrow to select words within the page. Press Esc
+to clear the selection.
+
+With text selected, press h for **Save highlight to Brain**. Press n for
+**Add note to Brain…** with a selection or on the current page without one.
+Review the note, quote, title, author and PDF page label, then press Tab to
+move between fields and Enter or Ctrl-S to save. If a word broke across a
+line with a discretionary hyphen, press Ctrl-H to remove or keep it.
+
+Saved notes keep a normal Brain link to the work and show as marks on the
+page. In Outline, press Shift-O for **Open source** to jump back to the page
+and selection, or Shift-E to edit the displayed details without moving the
+link. If the file is missing or its bytes changed, your note and quote stay
+readable. When bytes changed, press Shift-R in Outline to choose a new page
+and confirm reattach.
+
+## Quote and cite a page
+
+With text selected, press q for **Quote into draft…**. On any page, press c
+for **Cite this page…** to insert a citation alone. The preview shows your
+draft target, edition and file page. When the PDF has a page label, the
+preview suggests it as **PDF page label**. On an unlabelled PDF, the locator
+starts blank so you can type a printed page or leave it empty. Press H
+in a quote preview to remove or keep line-end discretionary hyphens. Saving
+the preview is one undoable edit in Write.
