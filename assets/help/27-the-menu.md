@@ -39,10 +39,10 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 
 ## View
 
-- **Open Write beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**, and the matching **Open … below** rows open up to four views on the graphical desk. **Close this view**, **Equalise views**, **Focus next view**, **Focus view left/right/up/down**, and **Swap with next view** arrange them.
-  In Foot and on the text console, the menu leaves out these commands. Switch views with the tiles or Ctrl-K.
-- **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40** and **Set split to 70:30** adjust a two-view split.
-- **Move divider left**, **Move divider right**, **Move divider up** and **Move divider down** resize the focused split. **Toggle focus mode** gives the active view the screen or restores the layout. See *The graphical desk*.
+- **Open a view ›** (on the graphical desk, while fewer than four views are open): **Open Write beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**, **Open Write below**, **Open read below**, **Open Outline below**, and **Open Study below** open views that are not open yet.
+- **Arrange views ›** (on the graphical desk, with two or more views open): **Focus next view** (`Ctrl-Alt-Tab`), **Swap with next view** (`Ctrl-Alt-S`), **Equalise views** (`Ctrl-Alt-E`), **Split left-right**, **Split top-bottom**, **Set split to 50:50**, **Set split to 60:40**, **Set split to 70:30** (when the focused split can take a preset), and **Close this view**.
+- **Toggle focus mode** (`Ctrl-D`, when two or more views are open) gives the active view the screen or restores the layout. The four directional focus moves (`Ctrl-Alt-Arrows`: **Focus view left/right/up/down**) and four divider moves (`Ctrl-Alt-Shift-Arrows`: **Move divider left/right/up/down**) stay on their keys and in **Find anything** (`Ctrl-K`).
+  On the text console, the menu leaves out these commands. Switch views with the tiles or Ctrl-K. See *The graphical desk*.
 - The W r O S tiles switch views: **Write** (`Super+1`) returns to the manuscript, **read** (`Super+2`) shows works and editions, **Outline** (`Super+3`) opens your personal outline, and **Study** (`Super+4`) opens cards. You can also use **Find anything**.
 - In read, press `F` to edit the active filter. An empty filter shows all works. Use `Page Up` and `Page Down` when the list spans several pages.
 - **Quote into draft…** (`q`): while reading an EPUB with text selected, preview the quote and citation before inserting into Write. See *Read an EPUB*.

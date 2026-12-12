@@ -8,10 +8,9 @@ The other writing renderers are packaged for diagnostics.
 | Wayland under sway | `wayland` or leave the file absent |
 | Console | `console` |
 | Native DRM and libinput | `drm-native` |
-| Single terminal through Foot under sway | `foot` |
 | OpenGL window under sway | `wgpu` |
 
-The old stock value `drm` now selects Wayland. The choice takes effect at the
+The old values `drm` and `foot` now select Wayland. The choice takes effect at the
 next sign-in. **Console session** at sign-in applies for one login. The launcher
 keeps a first-frame marker and failure state for each compositor-backed
 selection. If startup fails twice, turn **Graphical session** on in Display

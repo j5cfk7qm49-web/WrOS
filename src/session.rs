@@ -12,7 +12,7 @@ pub fn graphical() -> bool {
     std::env::var_os("WROS_SESSION").is_some_and(|kind| {
         matches!(
             kind.to_str(),
-            Some("foot" | "drm" | "drm-native" | "wgpu" | "wayland")
+            Some("drm" | "drm-native" | "wgpu" | "wayland")
         )
     })
 }
@@ -25,14 +25,14 @@ pub fn native() -> bool {
 pub fn wayland() -> bool {
     std::env::var_os("WROS_SESSION").is_some_and(|kind| {
         kind == "wayland"
-            || (matches!(kind.to_str(), Some("foot" | "wgpu"))
+            || (kind == "wgpu"
                 && std::env::var_os("WROS_SWAY_SESSION").is_some_and(|value| value == "1"))
     })
 }
 
 pub fn composited() -> bool {
     std::env::var_os("WROS_SESSION")
-        .is_some_and(|kind| matches!(kind.to_str(), Some("foot" | "wgpu" | "wayland")))
+        .is_some_and(|kind| matches!(kind.to_str(), Some("wgpu" | "wayland")))
 }
 
 /// The packaged sway session is available to try at the next login.
@@ -60,7 +60,8 @@ pub fn graphical_chosen(settings: &Path) -> bool {
         .is_some_and(|value| {
             value.is_object()
                 && value["backend"] != "console"
-                && (value["session"] == "graphical" || value.get("session").is_none())
+                && (matches!(value["session"].as_str(), Some("graphical" | "foot"))
+                    || value.get("session").is_none())
         })
 }
 
@@ -170,5 +171,27 @@ mod tests {
             fs::write(&settings, bad).unwrap();
             assert!(!graphical_chosen(&settings), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn saved_foot_session_starts_the_graphical_desk() {
+        let home = scratch("foot");
+        let settings = home.join(".config/wros/session.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        for saved in [
+            r#"{"version":1,"session":"graphical","backend":"foot"}"#,
+            r#"{"version":1,"backend":"foot"}"#,
+            r#"{"version":1,"session":"foot"}"#,
+        ] {
+            fs::write(&settings, saved).unwrap();
+            assert!(graphical_chosen(&settings), "{saved:?}");
+        }
+        choose(&settings, true).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({ "version": 1, "session": "graphical" })
+        );
     }
 }

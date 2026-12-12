@@ -179,15 +179,26 @@ impl App {
                     "",
                     Action::OutlineBeside,
                 )];
-                rows.extend(
-                    self.pair
-                        .choices(self.desk_view)
-                        .into_iter()
-                        .map(|command| {
-                            let (name, keys) = command.text();
-                            BarRow::new(name, keys, Action::DeskPair(command))
-                        }),
-                );
+                if !self.pair.open_choices(self.desk_view).is_empty() {
+                    rows.push(BarRow::new(
+                        Side::OpenView.label(),
+                        "›",
+                        Action::Side(Side::OpenView),
+                    ));
+                }
+                if !self.pair.arrange_choices().is_empty() {
+                    rows.push(BarRow::new(
+                        Side::ArrangeViews.label(),
+                        "›",
+                        Action::Side(Side::ArrangeViews),
+                    ));
+                    let (name, keys) = crate::app::pair::Command::Focus.text();
+                    rows.push(BarRow::new(
+                        name,
+                        keys,
+                        Action::DeskPair(crate::app::pair::Command::Focus),
+                    ));
+                }
                 #[cfg(target_os = "linux")]
                 if self.desk_view == DeskView::Read && self.epub_book_open() {
                     rows.push(
@@ -424,6 +435,24 @@ impl App {
         let m = self.mod_label();
         let writing = self.open.is_some();
         let rows = match side {
+            Side::OpenView => self
+                .pair
+                .open_choices(self.desk_view)
+                .into_iter()
+                .map(|command| {
+                    let (name, keys) = command.text();
+                    BarRow::new(name, keys, Action::DeskPair(command))
+                })
+                .collect(),
+            Side::ArrangeViews => self
+                .pair
+                .arrange_choices()
+                .into_iter()
+                .map(|command| {
+                    let (name, keys) = command.text();
+                    BarRow::new(name, keys, Action::DeskPair(command))
+                })
+                .collect(),
             Side::ThisProject => vec![
                 BarRow::new("Where this project is kept…", "", Action::WhereKept),
                 BarRow::new("Save a copy (one file)", "", Action::SaveCopy),
@@ -508,6 +537,12 @@ impl App {
                 BarRow::new("Story Spark…", "", Action::StorySpark),
             ],
         };
+        debug_assert!(
+            rows.len() <= MAX_ROWS,
+            "{} submenu has {} rows (most {MAX_ROWS})",
+            side.label(),
+            rows.len()
+        );
         self.scope_rows(rows)
     }
 
@@ -563,12 +598,12 @@ impl App {
         self.observe_deck(grimoire_core::tutorial::Event::MenuBarOpened);
     }
 
-    /// Tools, with one of its side groups open beside it.
+    /// Open a menu with one of its side groups open beside it.
     pub fn open_side(&mut self, side: Side) {
-        let title = if side == Side::ThisProject {
-            Title::Book
-        } else {
-            Title::Tools
+        let title = match side {
+            Side::OpenView | Side::ArrangeViews => Title::View,
+            Side::ThisProject => Title::Book,
+            Side::Revision | Side::Notes | Side::Practice => Title::Tools,
         };
         let sel = self
             .bar_rows(title)
