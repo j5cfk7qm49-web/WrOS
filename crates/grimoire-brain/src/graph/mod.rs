@@ -17,6 +17,7 @@ pub mod markdown;
 pub mod projection;
 pub mod publication;
 pub mod query;
+pub mod study;
 pub mod taxonomy;
 
 pub use crate::model::legacy;
