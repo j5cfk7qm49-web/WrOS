@@ -3,6 +3,15 @@
 New branch `neon/pdf-page` from `neon/base-pdf` (fetch first; it is at `d18092c3`). Deliver a zip named
 `WrOS-Neon-result-r87`.
 
+## Disk and sandbox (read first)
+
+An earlier attempt at this round lost its sandbox: the disk filled up while several rounds ran at
+once. Keep disk use low: shallow-clone only `neon/base-pdf` (`git clone --depth 1 --branch
+neon/base-pdf`), set `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`, build with
+`-j2`, test only the crates you change (`-p grimoire-tui`, `-p grimoire-brain`), and run
+`cargo clean -p <crate>` or delete `target/debug/incremental` if space runs low. Check `df -h`
+before big builds.
+
 ## Context
 
 WrOS is in a development sprint: build the reading, writing and study features, fix only major
