@@ -59,6 +59,8 @@ impl App {
             {
                 "read-an-epub"
             }
+            // The Outline's own topic while it has the keyboard.
+            Overlay::None if self.outline_actions_available() => "outline-notes",
             Overlay::NewBook { .. }
             | Overlay::Books { .. }
             | Overlay::Import(_)

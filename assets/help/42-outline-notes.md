@@ -1,0 +1,52 @@
+# Outline notes and their places
+
+Outline is your own notebook of notes, separate from the manuscript. It opens
+to **Today**. Press `P` for your named pages and `T` to come back to Today.
+
+## Moving around
+
+Use `↑` and `↓` to choose a note. `→` opens its children and `←` goes back.
+`N` starts a new note below the one you chose, and `Enter` edits it. While you
+edit, `Enter` or `Ctrl-S` saves and `Esc` cancels.
+
+Tab tucks a note under the one above it. Shift-Tab lifts it out a level.
+Shift-Up and Shift-Down change its order. **Edit › New child…** starts a note
+at the end of the chosen note's children.
+
+## One note, more than one place
+
+A note can sit in more than one place. It's still one note, so its words and
+its children are the same everywhere. Fix a typo in one place and every place
+shows the fix.
+
+- **Edit › Place existing item…** (or `Ctrl-K`, then type *Place existing*)
+  asks for a note by its title or ID. Leave it empty to use the note you
+  chose. Then move to the spot with the arrows and press `Enter`. The note
+  goes below the row you picked.
+- `I` shows a note's details and every place it sits, with the way back to
+  each. Press `1` to `9` to jump to that place.
+- If a page sits in two places, a change to its children shows in both. The
+  Outline tells you when that happens.
+
+## Taking a note away
+
+- `Delete` takes the note out of this one place, straight away. Its other
+  places stay. If it has no other place, it goes to **Unfiled**. `Ctrl-Z`
+  puts it back.
+- `Shift-Delete` opens **Delete item everywhere…**. It names the note and
+  says how many places it sits in before anything goes. `Enter` deletes it
+  and `Esc` keeps it. `Ctrl-Z` brings it back afterwards.
+- **Edit › Unfiled** lists notes with no place yet, so nothing gets lost.
+  **Edit › Item locations** and **Edit › Remove this placement** do what `I`
+  and `Delete` do.
+
+## Your draft is safe
+
+A draft remembers the note and the place you started it in. Switch views and
+come back, and it's still there. If saving fails, the draft stays open so you
+can try again.
+
+If the note changed, moved or was deleted while you were writing, the Outline
+asks before it writes. Press `Enter` to save anyway or `Esc` to keep editing.
+If the page you were on went away, you land on the closest page that's still
+there.

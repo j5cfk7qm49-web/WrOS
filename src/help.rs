@@ -38,6 +38,11 @@ pub const TOPICS: &[Topic] = &[
         "41-the-graphical-desk.md"
     ),
     topic!("outline", "The outline", "02-the-outline.md"),
+    topic!(
+        "outline-notes",
+        "Outline notes and their places",
+        "42-outline-notes.md"
+    ),
     topic!("writing", "Writing", "03-writing.md"),
     topic!("focus", "Focus mode & typewriter", "04-focus-mode.md"),
     topic!("notes", "Notes & TKs", "05-notes-and-tks.md"),

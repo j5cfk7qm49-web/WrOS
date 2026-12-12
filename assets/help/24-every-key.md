@@ -58,10 +58,14 @@ On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) 
 | `→` `←` | open a note's children or go back |
 | `p` | open Pages |
 | `t` | open Today |
+| `i` | show a note's details and every place it sits |
+| `Delete` | take the note out of this place |
+| `Shift-Delete` | delete the note everywhere, after asking |
+| `Ctrl-Z` | undo the last place change |
 
 Use Tab to indent a note under the previous note, Shift-Tab to lift it a level,
-and Shift-Up or Shift-Down to change its order. Press I to see a note's fields and
-links. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
+and Shift-Up or Shift-Down to change its order. Press I to see a note's fields,
+links and places. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
 set a field's type, or `book / ISBN -> Book number = text` to rename it.
 
 ## read

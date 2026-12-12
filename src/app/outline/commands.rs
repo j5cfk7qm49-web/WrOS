@@ -12,6 +12,8 @@ pub(super) enum Command {
     Tag(NodeId),
     Field(NodeId),
     Schema,
+    /// Place existing item…: a title or ID, then a spot.
+    Place,
 }
 
 impl Command {
@@ -24,6 +26,7 @@ impl Command {
             Self::Tag(_) => "Add a tag by name or page title · use -tag to remove",
             Self::Field(_) => "Field name = value · leave the value empty to clear",
             Self::Schema => "Tag / field = type · rename with old name -> new name",
+            Self::Place => "Place which note? Title or ID · leave empty for the selected one",
         }
     }
 
@@ -75,6 +78,8 @@ impl Command {
                     .map_err(anyhow::Error::msg)?;
                 Ok(None)
             }
+            // The Outline handles Place before apply.
+            Self::Place => Ok(None),
             Self::Schema => {
                 let (tag, change) = input
                     .split_once('/')

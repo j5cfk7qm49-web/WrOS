@@ -5213,6 +5213,10 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Outline", "←", &["→"]),
     ("Outline", "p", &[]),
     ("Outline", "t", &["p"]),
+    ("Outline", "i", &[]),
+    ("Outline", "Delete", &[]),
+    ("Outline", "Shift-Delete", &[]),
+    ("Outline", "Ctrl-Z", &["Delete"]),
     ("Study", "Enter", &[]),
     ("Study", "Space", &[]),
     ("Study", "0", &["Enter"]),
@@ -13279,6 +13283,9 @@ fn wros_productivity_empty_collection_and_subjective_challenge_do_not_complete_l
 
 #[path = "spark_ui_tests.rs"]
 mod spark_ui_tests;
+
+#[path = "outline_placement_ui_tests.rs"]
+mod outline_placement_ui_tests;
 
 #[path = "shell_ui_tests.rs"]
 mod shell_ui_tests;

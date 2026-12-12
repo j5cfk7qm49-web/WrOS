@@ -1330,7 +1330,10 @@ fn every_path_in_help_and_the_tutorial_is_a_real_menu_path() {
             seen += 1;
             if let Err(e) = resolves(&d.app, Title::ALL[title], &path) {
                 d.app.desk_view = crate::app::outline::DeskView::Read;
-                if resolves(&d.app, Title::ALL[title], &path).is_err() {
+                let read = resolves(&d.app, Title::ALL[title], &path);
+                // The Outline's own rows show while Outline has the keys.
+                d.app.desk_view = crate::app::outline::DeskView::Outline;
+                if read.is_err() && resolves(&d.app, Title::ALL[title], &path).is_err() {
                     wrong.push(format!(
                         "{name}: {} › {}: {e}",
                         titles[title],

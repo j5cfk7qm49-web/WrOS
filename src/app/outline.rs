@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use chrono::{Local, NaiveDate};
 use grimoire_brain::bounded_store::{OutlineRow, PagedBrain};
+use grimoire_brain::graph::items::PlacementId;
 use grimoire_brain::library::EditionKey;
 use grimoire_brain::model::{NodeId, Place};
 use grimoire_brain::review::looks_like_card;
@@ -31,7 +32,10 @@ use crate::geometry::to_u16;
 use crate::theme::Theme;
 
 pub(super) mod commands;
+mod placements;
 use commands::Command;
+pub use placements::OutlineAction;
+use placements::{Confirm, DraftWarning, Placing};
 
 const PAGE_SIZE: u16 = 32;
 
@@ -77,6 +81,8 @@ pub struct CommonplaceDesk {
     pub(super) backup_attempted: Option<std::time::Instant>,
     paths: Option<(PathBuf, PathBuf)>,
     note_hits: Vec<(Rect, usize)>,
+    /// A message from the last Outline action for the status line.
+    notice: Option<String>,
 }
 
 struct Outline {
@@ -84,12 +90,21 @@ struct Outline {
     location: Location,
     ancestors: Vec<Location>,
     rows: Vec<OutlineRow>,
+    /// The placement each row is shown through. Search results and
+    /// Unfiled rows have none, so they offer no placement actions.
+    placements: Vec<Option<PlacementId>>,
     has_more: bool,
     backlinks: Option<u64>,
     draft: Option<Draft>,
     prompt: Option<Prompt>,
     details: Option<Vec<String>>,
     details_scroll: usize,
+    /// The routes `i` listed, which `1` to `9` open.
+    routes: Vec<Vec<grimoire_brain::bounded_store::RouteStep>>,
+    confirm: Option<Confirm>,
+    placing: Option<Placing>,
+    /// The last placement command, which Ctrl-Z undoes.
+    last_change: Option<(grimoire_brain::graph::GraphOpId, String)>,
 }
 
 #[derive(Clone)]
@@ -100,6 +115,9 @@ struct Location {
     selected: usize,
     query: Option<SavedQuery>,
     create_tag: Option<NodeId>,
+    /// The placement this page was opened through, for its route.
+    via: Option<PlacementId>,
+    unfiled: bool,
 }
 
 struct Prompt {
@@ -110,6 +128,43 @@ struct Draft {
     node: Option<NodeId>,
     editor: Editor,
     work_links: Vec<(String, NodeId)>,
+    /// Where the draft was started: the placement it edits, or for a new
+    /// note its parent and the sibling it goes after. Focus changes and
+    /// graph changes leave these alone.
+    placement: Option<PlacementId>,
+    parent: Option<NodeId>,
+    after: Option<PlacementId>,
+    /// Started from search results: goes after `after_row`, as before.
+    from_search: bool,
+    after_row: Option<NodeId>,
+    /// New child…: the end of the parent's children when saved.
+    append: bool,
+    create_tag: Option<NodeId>,
+    /// The words the draft started from.
+    base: Option<String>,
+    /// What changed since, shown before writing.
+    warning: Option<DraftWarning>,
+    label: Option<String>,
+}
+
+impl Draft {
+    fn blank(editor: Editor) -> Self {
+        Self {
+            node: None,
+            editor,
+            work_links: Vec::new(),
+            placement: None,
+            parent: None,
+            after: None,
+            from_search: false,
+            after_row: None,
+            append: false,
+            create_tag: None,
+            base: None,
+            warning: None,
+            label: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +184,20 @@ impl Location {
             selected: 0,
             query: None,
             create_tag: None,
+            via: None,
+            unfiled: false,
         }
+    }
+
+    fn today(date: NaiveDate) -> Self {
+        let mut location = Self::new(Some(NodeId::Today(date)), "Today".into());
+        location.via = Some(PlacementId::Legacy(NodeId::Today(date)));
+        location
+    }
+
+    /// A list of a parent's children, where placement actions apply.
+    fn is_outline(&self) -> bool {
+        self.query.is_none() && !self.unfiled
     }
 }
 
@@ -260,27 +328,25 @@ impl CommonplaceDesk {
             && (outline.date == date || outline.draft.is_some())
         {
             if let Some(store) = &mut self.store {
+                // Another pane may have changed the graph. A draft or a box
+                // keeps its place; the list and a stale route catch up.
+                if outline.draft.is_none() && outline.prompt.is_none() && outline.confirm.is_none()
+                {
+                    self.notice = outline.revalidate(store)?;
+                }
                 outline.refresh_backlinks(store);
             }
             return Ok(());
         }
         let store = self.open_store()?;
         let today = store.ensure_today(date).map_err(anyhow::Error::msg)?;
-        let location = Location::new(Some(today), "Today".into());
-        let (rows, has_more) = page(store, &location)?;
         let backlinks = store.backlink_count(today).ok();
-        self.outline = Some(Outline {
+        self.outline = Some(Outline::open(
+            store,
             date,
-            location,
-            ancestors: Vec::new(),
-            rows,
-            has_more,
+            Location::today(date),
             backlinks,
-            draft: None,
-            prompt: None,
-            details: None,
-            details_scroll: 0,
-        });
+        )?);
         Ok(())
     }
 
@@ -320,14 +386,29 @@ impl CommonplaceDesk {
             } else {
                 editor.undo();
             }
+        } else if !redo && let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) {
+            // In the list, Undo takes back the last placement change.
+            self.notice = Some(match outline.undo_change(store) {
+                Ok(message) => message,
+                Err(error) => format!("Could not undo · {error}"),
+            });
         }
     }
 
     fn save(&mut self) -> anyhow::Result<bool> {
+        if self.store.is_none()
+            && self
+                .outline
+                .as_ref()
+                .is_some_and(|outline| outline.draft.is_some())
+        {
+            // A failed save let the store go; open it again from disk.
+            self.open_store()?;
+        }
         let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
             return Ok(false);
         };
-        let Some(draft) = &outline.draft else {
+        let Some(draft) = &mut outline.draft else {
             return Ok(false);
         };
         let body = draft.editor.text();
@@ -348,31 +429,32 @@ impl CommonplaceDesk {
             outline.draft = None;
             return Ok(false);
         }
-        let node = match draft.node {
-            Some(node) => {
-                store
-                    .set_note_with_links(node, &body, links)
-                    .map_err(anyhow::Error::msg)?;
-                node
+        // A moved, changed or deleted target asks once before writing.
+        let warning = placements::draft_warning(store, draft)?;
+        if let Some(warning) = warning
+            && draft.warning != Some(warning)
+        {
+            draft.warning = Some(warning);
+            self.notice = Some(warning.message().into());
+            return Ok(false);
+        }
+        let here = !draft.append && draft.parent == outline.location.parent;
+        let node = match placements::write_draft(store, draft, &body, links, outline.date) {
+            Ok(node) => node,
+            Err(error) => {
+                // The draft stays open. A store that failed to write wants
+                // reopening, so the next try starts again from what's on disk.
+                self.store = None;
+                return Err(error);
             }
-            None => store
-                .create_tagged_note_with_links(
-                    Place {
-                        parent: outline.location.parent,
-                        after: outline.selected().map(|row| row.id),
-                    },
-                    &body,
-                    outline.location.create_tag,
-                    links,
-                )
-                .map_err(anyhow::Error::msg)?,
         };
         outline.draft = None;
         let location = outline.location.clone();
         outline.load(store, location)?;
+        self.notice = outline.revalidate(store)?;
         if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
             outline.location.selected = index;
-        } else if outline.has_more {
+        } else if here && outline.has_more {
             outline.step(store, true)?;
         }
         if affects_study {
@@ -383,9 +465,16 @@ impl CommonplaceDesk {
     }
 
     fn browse(&mut self, code: KeyCode, shift: bool) -> anyhow::Result<()> {
+        if self.store.is_none() && self.outline.is_some() {
+            self.open_store()?;
+        }
         let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
             return Ok(());
         };
+        if outline.placing.is_some() {
+            self.notice = outline.placing_key(store, code)?;
+            return Ok(());
+        }
         let selected = outline.selected().map(|row| row.id);
         let command = match code {
             KeyCode::Char('/') => Some(Command::Find),
@@ -412,15 +501,28 @@ impl CommonplaceDesk {
             }
             return Ok(());
         }
+        if outline.details.is_some()
+            && let KeyCode::Char(digit @ '1'..='9') = code
+        {
+            let index = digit as usize - '1' as usize;
+            if let Some(route) = outline.routes.get(index).cloned() {
+                self.notice = outline.open_route(store, &route)?;
+            }
+            return Ok(());
+        }
         match code {
             KeyCode::Char('i') => {
                 if outline.details.take().is_none()
                     && let Some(node) = selected
                 {
-                    outline.details = Some(commands::describe(store, node)?);
+                    let (lines, routes) = placements::describe_with_locations(store, node)?;
+                    outline.details = Some(lines);
+                    outline.routes = routes;
                     outline.details_scroll = 0;
                 }
             }
+            KeyCode::Delete if shift => outline.confirm_delete(store)?,
+            KeyCode::Delete => self.notice = Some(outline.remove_selected(store)?),
             KeyCode::Char('b') if selected.is_some() => {
                 outline.show_query(
                     store,
@@ -445,62 +547,45 @@ impl CommonplaceDesk {
                 }
             }
             KeyCode::Tab | KeyCode::BackTab => {
-                outline.move_selection(store, code)?;
+                self.notice = outline.move_selection(store, code)?;
             }
             KeyCode::Up | KeyCode::Down if shift => {
-                outline.move_selection(store, code)?;
+                self.notice = outline.move_selection(store, code)?;
             }
-            KeyCode::Char('p') | KeyCode::Char('t') => {
-                let (date, location) = if code == KeyCode::Char('p') {
-                    (outline.date, Location::new(None, "Pages".into()))
-                } else {
-                    let date = Local::now().date_naive();
-                    let today = store.ensure_today(date).map_err(anyhow::Error::msg)?;
-                    (date, Location::new(Some(today), "Today".into()))
-                };
-                outline.load(store, location)?;
-                outline.date = date;
-                outline.ancestors.clear();
-            }
+            KeyCode::Char('p') | KeyCode::Char('t') => outline.open_root(store, code)?,
             KeyCode::Char('n') => {
-                if outline.location.query.is_some() && outline.location.create_tag.is_none() {
+                if !outline.location.is_outline() && outline.location.create_tag.is_none() {
                     anyhow::bail!("Open a page to add a note");
                 }
                 outline.details = None;
-                outline.draft = Some(Draft {
-                    node: None,
-                    editor: Editor::from_text(""),
-                    work_links: Vec::new(),
-                });
+                let mut draft = Draft::blank(Editor::from_text(""));
+                draft.parent = outline.location.parent;
+                draft.create_tag = outline.location.create_tag;
+                if outline.location.is_outline() {
+                    draft.after = outline.selected_placement();
+                } else {
+                    draft.from_search = true;
+                    draft.after_row = selected;
+                }
+                outline.draft = Some(draft);
             }
             KeyCode::Enter => {
                 if let Some(row) = outline.selected() {
                     let mut editor = Editor::from_text(&row.body);
                     editor.scene_end();
-                    outline.draft = Some(Draft {
-                        node: Some(row.id),
-                        editor,
-                        work_links: Vec::new(),
-                    });
+                    let mut draft = Draft::blank(editor);
+                    draft.node = Some(row.id);
+                    draft.base = Some(row.body.clone());
+                    draft.placement = outline.selected_placement();
+                    draft.parent = outline.location.parent;
+                    outline.draft = Some(draft);
                     outline.details = None;
                 }
             }
             KeyCode::Up => outline.step(store, false)?,
             KeyCode::Down => outline.step(store, true)?,
-            KeyCode::Right => {
-                if let Some(row) = outline.selected() {
-                    let previous = outline.location.clone();
-                    let next = Location::new(Some(row.id), note_title(&row.body).to_owned());
-                    outline.load(store, next)?;
-                    outline.ancestors.push(previous);
-                }
-            }
-            KeyCode::Left => {
-                if let Some(previous) = outline.ancestors.last().cloned() {
-                    outline.load(store, previous)?;
-                    outline.ancestors.pop();
-                }
-            }
+            KeyCode::Right => outline.open_selected(store)?,
+            KeyCode::Left => outline.go_back(store)?,
             _ => {}
         }
         Ok(())
@@ -522,12 +607,19 @@ impl CommonplaceDesk {
                 let input = prompt.editor.text();
                 let command = prompt.command;
                 let selected = outline.selected().map(|row| row.id);
+                if matches!(command, Command::Place) {
+                    self.notice = Some(outline.start_placing(store, &input)?);
+                    outline.prompt = None;
+                    return Ok(true);
+                }
                 if let Some(query) = command.apply(store, &input, selected)? {
                     outline.show_query(store, "Search results", query)?;
                 } else if outline.details.is_some()
                     && let Some(node) = selected
                 {
-                    outline.details = Some(commands::describe(store, node)?);
+                    let (lines, routes) = placements::describe_with_locations(store, node)?;
+                    outline.details = Some(lines);
+                    outline.routes = routes;
                 }
                 outline.refresh_backlinks(store);
                 outline.prompt = None;
@@ -551,6 +643,7 @@ impl CommonplaceDesk {
         if outline.draft.is_none()
             && outline.details.is_none()
             && outline.prompt.is_none()
+            && outline.confirm.is_none()
             && let Some((_, index)) = self
                 .note_hits
                 .iter()
@@ -561,11 +654,9 @@ impl CommonplaceDesk {
     }
 
     pub(super) fn scroll(&mut self, down: bool) -> anyhow::Result<()> {
-        if self
-            .outline
-            .as_ref()
-            .is_some_and(|outline| outline.draft.is_none() && outline.prompt.is_none())
-        {
+        if self.outline.as_ref().is_some_and(|outline| {
+            outline.draft.is_none() && outline.prompt.is_none() && outline.confirm.is_none()
+        }) {
             self.browse(if down { KeyCode::Down } else { KeyCode::Up }, false)?;
         }
         Ok(())
@@ -575,6 +666,39 @@ impl CommonplaceDesk {
 impl Outline {
     fn selected(&self) -> Option<&OutlineRow> {
         self.rows.get(self.location.selected)
+    }
+
+    fn selected_placement(&self) -> Option<PlacementId> {
+        self.placements
+            .get(self.location.selected)
+            .copied()
+            .flatten()
+    }
+
+    fn open(
+        store: &mut PagedBrain,
+        date: NaiveDate,
+        location: Location,
+        backlinks: Option<u64>,
+    ) -> anyhow::Result<Self> {
+        let (rows, placements, has_more) = page(store, &location)?;
+        Ok(Self {
+            date,
+            location,
+            ancestors: Vec::new(),
+            rows,
+            placements,
+            has_more,
+            backlinks,
+            draft: None,
+            prompt: None,
+            details: None,
+            details_scroll: 0,
+            routes: Vec::new(),
+            confirm: None,
+            placing: None,
+            last_change: None,
+        })
     }
 
     fn refresh_backlinks(&mut self, store: &mut PagedBrain) {
@@ -602,10 +726,11 @@ impl Outline {
     }
 
     fn load(&mut self, store: &mut PagedBrain, mut location: Location) -> anyhow::Result<()> {
-        let (rows, has_more) = page(store, &location)?;
+        let (rows, placements, has_more) = page(store, &location)?;
         location.selected = location.selected.min(rows.len().saturating_sub(1));
         self.location = location;
         self.rows = rows;
+        self.placements = placements;
         self.has_more = has_more;
         self.refresh_backlinks(store);
         self.details = None;
@@ -623,105 +748,6 @@ impl Outline {
         let previous = self.location.clone();
         self.load(store, next)?;
         self.ancestors.push(previous);
-        Ok(())
-    }
-
-    fn move_selection(&mut self, store: &mut PagedBrain, code: KeyCode) -> anyhow::Result<()> {
-        let Some(node) = self.selected().map(|row| row.id) else {
-            return Ok(());
-        };
-        if self.location.query.is_some() {
-            anyhow::bail!("Open the note's page to change its place");
-        }
-        let parent = self.location.parent;
-        let current = self
-            .location
-            .offset
-            .saturating_add(u32::try_from(self.location.selected).unwrap_or(u32::MAX));
-        let sibling = |store: &mut PagedBrain, offset| -> anyhow::Result<Option<NodeId>> {
-            let page = if parent.is_some() {
-                store.children(parent, offset, 1)
-            } else {
-                store.named_pages(offset, 1)
-            };
-            Ok(page.map_err(anyhow::Error::msg)?.first().map(|row| row.id))
-        };
-        let (moving, place, next) = match code {
-            KeyCode::Tab if current > 0 => {
-                let Some(previous) = sibling(store, current - 1)? else {
-                    return Ok(());
-                };
-                (
-                    node,
-                    Place {
-                        parent: Some(previous),
-                        after: None,
-                    },
-                    None,
-                )
-            }
-            KeyCode::BackTab => {
-                let Some(parent) = parent else {
-                    return Ok(());
-                };
-                let Some(above) = self.ancestors.last().cloned() else {
-                    return Ok(());
-                };
-                if above.query.is_some() {
-                    return Ok(());
-                }
-                (
-                    node,
-                    Place {
-                        parent: above.parent,
-                        after: Some(parent),
-                    },
-                    Some(above),
-                )
-            }
-            KeyCode::Up if current > 0 => {
-                let Some(previous) = sibling(store, current - 1)? else {
-                    return Ok(());
-                };
-                (
-                    previous,
-                    Place {
-                        parent,
-                        after: Some(node),
-                    },
-                    None,
-                )
-            }
-            KeyCode::Down => {
-                let Some(following) = sibling(store, current + 1)? else {
-                    return Ok(());
-                };
-                (
-                    node,
-                    Place {
-                        parent,
-                        after: Some(following),
-                    },
-                    None,
-                )
-            }
-            _ => return Ok(()),
-        };
-        store.move_note(moving, place).map_err(anyhow::Error::msg)?;
-        let changing_parent = next.is_some();
-        let mut location = next.unwrap_or_else(|| self.location.clone());
-        if code == KeyCode::Up && current < location.offset + 1 {
-            location.offset = location.offset.saturating_sub(u32::from(PAGE_SIZE));
-        } else if code == KeyCode::Down && self.location.selected + 1 == usize::from(PAGE_SIZE) {
-            location.offset += u32::from(PAGE_SIZE);
-        }
-        self.load(store, location)?;
-        if changing_parent {
-            self.ancestors.pop();
-        }
-        if let Some(index) = self.rows.iter().position(|row| row.id == node) {
-            self.location.selected = index;
-        }
         Ok(())
     }
 
@@ -746,18 +772,33 @@ impl Outline {
     }
 }
 
-fn page(store: &mut PagedBrain, location: &Location) -> anyhow::Result<(Vec<OutlineRow>, bool)> {
-    let mut rows = if let Some(query) = &location.query {
-        store.search(query, location.offset, PAGE_SIZE + 1)
-    } else if location.parent.is_some() {
-        store.children(location.parent, location.offset, PAGE_SIZE + 1)
+type Page = (Vec<OutlineRow>, Vec<Option<PlacementId>>, bool);
+
+fn page(store: &mut PagedBrain, location: &Location) -> anyhow::Result<Page> {
+    let (mut rows, mut placements) = if let Some(query) = &location.query {
+        let rows = store
+            .search(query, location.offset, PAGE_SIZE + 1)
+            .map_err(anyhow::Error::msg)?;
+        let placements = vec![None; rows.len()];
+        (rows, placements)
+    } else if location.unfiled {
+        let rows = store
+            .unfiled(location.offset, PAGE_SIZE + 1)
+            .map_err(anyhow::Error::msg)?;
+        let placements = vec![None; rows.len()];
+        (rows, placements)
     } else {
-        store.named_pages(location.offset, PAGE_SIZE + 1)
-    }
-    .map_err(anyhow::Error::msg)?;
+        store
+            .outline_children(location.parent, location.offset, PAGE_SIZE + 1)
+            .map_err(anyhow::Error::msg)?
+            .into_iter()
+            .map(|entry| (entry.row, Some(entry.placement)))
+            .unzip()
+    };
     let has_more = rows.len() > usize::from(PAGE_SIZE);
     rows.truncate(usize::from(PAGE_SIZE));
-    Ok((rows, has_more))
+    placements.truncate(usize::from(PAGE_SIZE));
+    Ok((rows, placements, has_more))
 }
 
 fn note_title(body: &str) -> &str {
@@ -844,19 +885,7 @@ impl App {
             let mut location = Location::new(Some(parent), "Project notes".into());
             location.query = Some(SavedQuery::Tagged(tag));
             location.create_tag = Some(tag);
-            let (rows, has_more) = page(store, &location)?;
-            self.commonplace.other_outline = Some(Outline {
-                date,
-                location,
-                rows,
-                has_more,
-                backlinks: None,
-                ancestors: Vec::new(),
-                draft: None,
-                prompt: None,
-                details: None,
-                details_scroll: 0,
-            });
+            self.commonplace.other_outline = Some(Outline::open(store, date, location, None)?);
         }
         Ok(())
     }
@@ -913,6 +942,10 @@ impl App {
         self.tree_drag = None;
         self.desk_view = view;
         self.msg.clear();
+        // Outline caught up with a change made elsewhere.
+        if let Some(notice) = self.commonplace.notice.take() {
+            self.msg = notice;
+        }
         #[cfg(target_os = "linux")]
         if let Some(notice) = reader_notice {
             self.msg = notice;
@@ -1182,7 +1215,12 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.edit_history(redo),
             DeskView::Study => self.commonplace.study.edit_history(redo),
-            _ => self.commonplace.edit_history(redo),
+            _ => {
+                self.commonplace.edit_history(redo);
+                if let Some(notice) = self.commonplace.notice.take() {
+                    self.msg = notice;
+                }
+            }
         }
     }
 
@@ -1201,10 +1239,17 @@ impl App {
     pub fn save_outline_note(&mut self) -> bool {
         match self.commonplace.save() {
             Ok(saved) => {
+                let notice = self.commonplace.notice.take();
                 if saved {
-                    self.msg = "Outline note saved".into();
+                    self.msg = notice.unwrap_or_else(|| "Outline note saved".into());
+                    true
+                } else if let Some(notice) = notice {
+                    // A warning before writing: the draft stays open.
+                    self.msg = notice;
+                    false
+                } else {
+                    true
                 }
-                true
             }
             Err(error) => {
                 self.msg = format!("Could not save Outline note · {error}");
@@ -1253,9 +1298,25 @@ impl App {
             .is_some_and(|outline| outline.prompt.is_some())
         {
             if let Err(error) = self.commonplace.prompt_key(key) {
+                self.commonplace.notice = None;
                 self.msg = error.to_string();
+            } else if let Some(notice) = self.commonplace.notice.take() {
+                self.msg = notice;
             } else {
                 self.msg.clear();
+            }
+            return;
+        }
+        if self
+            .commonplace
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.confirm.is_some())
+        {
+            match self.commonplace.confirm_key(key.code) {
+                Ok(Some(notice)) => self.msg = notice,
+                Ok(None) => {}
+                Err(error) => self.msg = format!("Could not delete · {error}"),
             }
             return;
         }
@@ -1286,6 +1347,11 @@ impl App {
                 KeyCode::Enter => {
                     self.save_outline_note();
                 }
+                KeyCode::Esc if draft.warning.is_some() => {
+                    // The first Esc after a warning keeps the words.
+                    draft.warning = None;
+                    self.msg = "Still editing. Esc again discards the draft.".into();
+                }
                 KeyCode::Esc => {
                     if let Some(outline) = &mut self.commonplace.outline {
                         outline.draft = None;
@@ -1309,6 +1375,11 @@ impl App {
                 }
                 _ => {}
             }
+        } else if key.code == KeyCode::Esc
+            && let Some(outline) = self.commonplace.outline.as_mut()
+            && outline.placing.take().is_some()
+        {
+            self.msg = "Placing cancelled. Nothing changed.".into();
         } else if key.code == KeyCode::Esc {
             if self
                 .commonplace
@@ -1326,7 +1397,10 @@ impl App {
             .commonplace
             .browse(key.code, key.modifiers.contains(KeyModifiers::SHIFT))
         {
+            self.commonplace.notice = None;
             self.msg = format!("Could not open Outline notes · {error}");
+        } else if let Some(notice) = self.commonplace.notice.take() {
+            self.msg = notice;
         }
     }
 }
@@ -1386,6 +1460,25 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
             focused && app.overlay == Overlay::None,
         );
         f.render_widget(Line::styled(" Enter Apply   Esc Cancel", dim), keys);
+    } else if let Some(confirm) = &outline.confirm {
+        let inner = Block::new()
+            .padding(ratatui::widgets::Padding::horizontal(1))
+            .inner(body);
+        f.render_widget(
+            Paragraph::new(
+                confirm
+                    .lines()
+                    .into_iter()
+                    .map(|line| Line::styled(line, text))
+                    .collect::<Vec<_>>(),
+            )
+            .wrap(ratatui::widgets::Wrap { trim: true }),
+            inner,
+        );
+        f.render_widget(
+            Line::styled(" Enter Delete everywhere   Esc Cancel", dim),
+            keys,
+        );
     } else if let Some(draft) = &mut outline.draft {
         draw_draft(
             f,
@@ -1394,7 +1487,18 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
             text,
             focused && app.overlay == Overlay::None,
         );
-        f.render_widget(Line::styled(" Enter Save   Esc Cancel", dim), keys);
+        let hint = match (&draft.warning, &draft.label) {
+            (Some(warning), _) => vec![
+                Line::styled(format!(" {}", warning.short()), accent),
+                Line::styled(" Enter Save anyway   Esc Keep editing", dim),
+            ],
+            (None, Some(label)) => vec![Line::styled(
+                format!(" New child of {label} · Enter Save   Esc Cancel"),
+                dim,
+            )],
+            (None, None) => vec![Line::styled(" Enter Save   Esc Cancel", dim)],
+        };
+        f.render_widget(Paragraph::new(hint), keys);
     } else if let Some(lines) = &outline.details {
         f.render_widget(
             Paragraph::new(
@@ -1407,13 +1511,12 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
             ),
             body,
         );
-        f.render_widget(
-            Line::styled(
-                " ↑↓ Scroll   # Tag   F Field   G Schema   O Links   B Backlinks   Esc Back",
-                dim,
-            ),
-            keys,
-        );
+        let hint = if outline.routes.is_empty() {
+            " ↑↓ Scroll   # Tag   F Field   G Schema   O Links   B Backlinks   Esc Back"
+        } else {
+            " ↑↓ Scroll   1-9 Open a location   # Tag   F Field   O Links   Esc Back"
+        };
+        f.render_widget(Line::styled(hint, dim), keys);
     } else {
         let inner = Block::new()
             .padding(ratatui::widgets::Padding::horizontal(1))
@@ -1421,6 +1524,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
         if outline.rows.is_empty() {
             let empty = if outline.location.query.is_some() {
                 "No matching notes."
+            } else if outline.location.unfiled {
+                "Nothing is unfiled. Every note has a place."
             } else if outline.location.parent.is_none() {
                 "No pages yet."
             } else {
@@ -1454,19 +1559,27 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
         } else {
             "N New note"
         };
-        f.render_widget(
-            Paragraph::new(vec![
+        let lines = if let Some(placing) = &outline.placing {
+            vec![
+                Line::styled(
+                    format!(" Placing {} · Enter places it below", placing.title),
+                    accent,
+                ),
+                Line::styled(" ←↑↓→ Choose a spot   P Pages   T Today   Esc Cancel", dim),
+            ]
+        } else {
+            vec![
                 Line::styled(
                     format!(" {create}   Enter Edit   ←↑↓→ Navigate   P Pages   T Today"),
                     dim,
                 ),
                 Line::styled(
-                    " / Search   S Save search   R Run   I Details   # Tag   @ Link",
+                    " / Search   S Save search   R Run   I Details   # Tag   @ Link   Del Remove",
                     dim,
                 ),
-            ]),
-            keys,
-        );
+            ]
+        };
+        f.render_widget(Paragraph::new(lines), keys);
     }
 }
 
