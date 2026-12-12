@@ -21,6 +21,8 @@ use crate::schema::SavedQuery;
 
 pub mod check;
 pub mod parser;
+pub mod rules;
+pub mod runner;
 pub mod sql;
 
 pub use check::{
