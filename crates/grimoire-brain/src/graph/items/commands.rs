@@ -39,10 +39,34 @@ pub fn create_item_command(
     tag: Option<NodeId>,
 ) -> Result<PreparedCommand, ItemsError> {
     let graph = ItemGraph::replay(history)?;
-    ensure_live_parent(&graph, parent)?;
-    let plan = graph.plan_position(parent, after, None);
     let v1 = history.v1_snapshot()?;
-    let legacy_place = v1_place_for(&v1, &plan.position, None);
+    create_item(
+        &graph, history, &v1, library, device, parent, after, text, tag,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_item(
+    graph: &ItemGraph,
+    history: &History,
+    v1: &dyn V1Outline,
+    library: LibraryId,
+    device: u64,
+    parent: Parent,
+    after: Option<PlacementId>,
+    text: String,
+    tag: Option<NodeId>,
+) -> Result<PreparedCommand, ItemsError> {
+    ensure_live_parent(graph, parent)?;
+    let plan = graph.plan_position(parent, after, None);
+    // The canonical create appends in v1, so it never renumbers the old
+    // forest that legacy order keys come from. Compatibility-only moves then
+    // give Go back the graph's order.
+    let legacy_place = Place {
+        parent: v1_parent_for(v1, plan.position.parent)?,
+        after: None,
+    };
+    let last_shown = v1.v1_children(legacy_place.parent)?.last().copied();
 
     let mut legacy_builder = LegacyBuilder::new(history, device)?;
     let edit = legacy_builder.push(
@@ -56,6 +80,8 @@ pub fn create_item_command(
     )?;
     let node = NodeId::Note(edit.id);
     let placement_id = PlacementId::Legacy(node);
+    let target = v1_target(graph, v1, &plan.position, node, None)?;
+    push_v1_order(&mut legacy_builder, node, legacy_place, last_shown, target)?;
     let placement = Placement {
         id: placement_id,
         child: node,
@@ -90,8 +116,22 @@ pub fn place_existing_command(
     after: Option<PlacementId>,
 ) -> Result<PreparedCommand, ItemsError> {
     let graph = ItemGraph::replay(history)?;
-    ensure_live_item(&graph, child)?;
-    ensure_live_parent(&graph, parent)?;
+    place_existing(&graph, history, library, device, child, parent, after)
+}
+
+/// v1 shows an item at its one legacy placement, so a new shared placement
+/// has no v1 member and Go back keeps showing the item where it was.
+fn place_existing(
+    graph: &ItemGraph,
+    history: &History,
+    library: LibraryId,
+    device: u64,
+    child: NodeId,
+    parent: Parent,
+    after: Option<PlacementId>,
+) -> Result<PreparedCommand, ItemsError> {
+    ensure_live_item(graph, child)?;
+    ensure_live_parent(graph, parent)?;
     let plan = graph.plan_position(parent, after, None);
 
     let (graph_id, _) = allocate_graph_id(history, device, &[])?;
@@ -140,16 +180,31 @@ pub fn move_placement_command(
     parent: Parent,
     after: Option<PlacementId>,
 ) -> Result<PreparedCommand, ItemsError> {
+    let graph = ItemGraph::replay(history)?;
+    let v1 = history.v1_snapshot()?;
+    move_placement(&graph, history, &v1, library, device, id, parent, after)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn move_placement(
+    graph: &ItemGraph,
+    history: &History,
+    v1: &dyn V1Outline,
+    library: LibraryId,
+    device: u64,
+    id: PlacementId,
+    parent: Parent,
+    after: Option<PlacementId>,
+) -> Result<PreparedCommand, ItemsError> {
     if after == Some(id) {
         return Err(ItemsError::SelfAnchor(id));
     }
-    let graph = ItemGraph::replay(history)?;
     let placement = graph
         .placement(id)
         .filter(|p| p.lifecycle == Lifecycle::Live)
         .ok_or(ItemsError::PlacementUnavailable(id))?;
     let child = placement.child;
-    ensure_live_parent(&graph, parent)?;
+    ensure_live_parent(graph, parent)?;
     if graph.would_cycle(child, parent, Some(id)) {
         return Err(ItemsError::WouldCycle {
             placement: id,
@@ -160,20 +215,7 @@ pub fn move_placement_command(
     let plan = graph.plan_position(parent, after, Some(id));
 
     let mut legacy_builder = LegacyBuilder::new(history, device)?;
-    if let PlacementId::Legacy(node) = id {
-        let v1 = history.v1_snapshot()?;
-        if v1.is_visible(node) && can_move_in_v1(&v1, node, plan.position.parent) {
-            let legacy_place = v1_place_for(&v1, &plan.position, Some(node));
-            legacy_builder.push(
-                Change::Move {
-                    node,
-                    place: legacy_place,
-                },
-                LegacyRole::Mirror,
-                &[],
-            )?;
-        }
-    }
+    mirror_v1_move(graph, v1, &mut legacy_builder, id, &plan.position)?;
 
     let (command, legacy) = finish_command(
         history,
@@ -203,6 +245,16 @@ pub fn remove_placement_command(
     id: PlacementId,
 ) -> Result<PreparedCommand, ItemsError> {
     let graph = ItemGraph::replay(history)?;
+    remove_placement(&graph, history, library, device, id)
+}
+
+fn remove_placement(
+    graph: &ItemGraph,
+    history: &History,
+    library: LibraryId,
+    device: u64,
+    id: PlacementId,
+) -> Result<PreparedCommand, ItemsError> {
     if !graph
         .placement(id)
         .is_some_and(|p| p.lifecycle == Lifecycle::Live)
@@ -234,12 +286,23 @@ pub fn delete_item_command(
     node: NodeId,
 ) -> Result<PreparedCommand, ItemsError> {
     let graph = ItemGraph::replay(history)?;
-    ensure_live_item(&graph, node)?;
+    let v1 = history.v1_snapshot()?;
+    delete_item(&graph, history, &v1, library, device, node)
+}
+
+fn delete_item(
+    graph: &ItemGraph,
+    history: &History,
+    v1: &dyn V1Outline,
+    library: LibraryId,
+    device: u64,
+    node: NodeId,
+) -> Result<PreparedCommand, ItemsError> {
+    ensure_live_item(graph, node)?;
 
     let mut legacy_builder = LegacyBuilder::new(history, device)?;
-    let v1 = history.v1_snapshot()?;
-    if v1.is_visible(node) {
-        for child in v1.children(Some(node)) {
+    if v1.v1_parent(node)?.is_some() {
+        for child in v1.v1_children(Some(node))? {
             legacy_builder.push(
                 Change::Move {
                     node: child,
@@ -285,6 +348,8 @@ pub fn restore_placement_command(
     new_destination: Option<(Parent, Option<PlacementId>)>,
 ) -> Result<PreparedCommand, ItemsError> {
     let graph = ItemGraph::replay(history)?;
+    let v1 = history.v1_snapshot()?;
+    let graph = &graph;
     if !graph.active_placement_removals(id).contains(&removal) {
         return Err(ItemsError::RemovalNotActive {
             placement: id,
@@ -298,11 +363,12 @@ pub fn restore_placement_command(
 
     let mut changes = vec![PlacementCommand::RestorePlacement { id, removal }];
     let mut stale_anchor = false;
+    let mut legacy_builder = LegacyBuilder::empty();
     if let Some((parent, after)) = new_destination {
         if after == Some(id) {
             return Err(ItemsError::SelfAnchor(id));
         }
-        ensure_live_parent(&graph, parent)?;
+        ensure_live_parent(graph, parent)?;
         if graph.would_cycle(child, parent, Some(id)) {
             return Err(ItemsError::WouldCycle {
                 placement: id,
@@ -312,14 +378,17 @@ pub fn restore_placement_command(
         }
         let plan = graph.plan_position(parent, after, Some(id));
         stale_anchor = plan.stale_anchor;
+        // A removed placement stays where v1 showed it; restoring it to a new
+        // place moves the v1 note too, so Go back sees the same order.
+        legacy_builder = LegacyBuilder::new(history, device)?;
+        mirror_v1_move(graph, &v1, &mut legacy_builder, id, &plan.position)?;
         changes.push(PlacementCommand::Move {
             id,
             position: plan.position,
         });
     }
 
-    let (command, legacy) =
-        finish_command(history, library, device, LegacyBuilder::empty(), changes)?;
+    let (command, legacy) = finish_command(history, library, device, legacy_builder, changes)?;
     Ok(PreparedCommand {
         command,
         legacy,
@@ -339,6 +408,17 @@ pub fn restore_item_command(
     deletion: OperationId,
 ) -> Result<PreparedCommand, ItemsError> {
     let graph = ItemGraph::replay(history)?;
+    restore_item(&graph, history, library, device, id, deletion)
+}
+
+fn restore_item(
+    graph: &ItemGraph,
+    history: &History,
+    library: LibraryId,
+    device: u64,
+    id: NodeId,
+    deletion: OperationId,
+) -> Result<PreparedCommand, ItemsError> {
     if !graph.active_item_deletions(id).contains(&deletion) {
         return Err(ItemsError::DeletionNotActive { item: id, deletion });
     }
@@ -379,6 +459,16 @@ pub fn undo_command(
     target: OperationId,
 ) -> Result<PreparedCommand, ItemsError> {
     let graph = ItemGraph::replay(history)?;
+    undo(&graph, history, library, device, target)
+}
+
+fn undo(
+    graph: &ItemGraph,
+    history: &History,
+    library: LibraryId,
+    device: u64,
+    target: OperationId,
+) -> Result<PreparedCommand, ItemsError> {
     if graph.is_undone(target) {
         return Err(ItemsError::InvalidUndo(target, device));
     }
@@ -461,36 +551,351 @@ fn ensure_live_parent(graph: &ItemGraph, parent: Parent) -> Result<(), ItemsErro
     }
 }
 
-fn v1_place_for(v1: &Snapshot, position: &Position, moving: Option<NodeId>) -> Place {
-    let parent = match position.parent {
-        Parent::Root => None,
-        Parent::Item(node) if v1.is_visible(node) => Some(node),
-        Parent::Item(_) => None,
-    };
-    let after = match position.after {
-        Some(PlacementId::Legacy(anchor))
-            if Some(anchor) != moving && v1.children(parent).contains(&anchor) =>
-        {
-            Some(anchor)
-        }
-        _ => None,
-    };
-    Place { parent, after }
+/// The commands the paged Outline publishes, prepared against a graph
+/// already replayed for this revision and the paged v1 view of the same
+/// revision, so preparing a command replays nothing.
+#[cfg(feature = "runtime")]
+impl ItemGraph {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_create(
+        &self,
+        history: &History,
+        view: &rusqlite::Connection,
+        library: LibraryId,
+        device: u64,
+        parent: Parent,
+        after: Option<PlacementId>,
+        text: String,
+        tag: Option<NodeId>,
+    ) -> Result<PreparedCommand, ItemsError> {
+        create_item(
+            self, history, view, library, device, parent, after, text, tag,
+        )
+    }
+
+    pub(crate) fn prepare_place_existing(
+        &self,
+        history: &History,
+        library: LibraryId,
+        device: u64,
+        child: NodeId,
+        parent: Parent,
+        after: Option<PlacementId>,
+    ) -> Result<PreparedCommand, ItemsError> {
+        place_existing(self, history, library, device, child, parent, after)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_move(
+        &self,
+        history: &History,
+        view: &rusqlite::Connection,
+        library: LibraryId,
+        device: u64,
+        id: PlacementId,
+        parent: Parent,
+        after: Option<PlacementId>,
+    ) -> Result<PreparedCommand, ItemsError> {
+        move_placement(self, history, view, library, device, id, parent, after)
+    }
+
+    pub(crate) fn prepare_remove(
+        &self,
+        history: &History,
+        library: LibraryId,
+        device: u64,
+        id: PlacementId,
+    ) -> Result<PreparedCommand, ItemsError> {
+        remove_placement(self, history, library, device, id)
+    }
+
+    pub(crate) fn prepare_delete(
+        &self,
+        history: &History,
+        view: &rusqlite::Connection,
+        library: LibraryId,
+        device: u64,
+        node: NodeId,
+    ) -> Result<PreparedCommand, ItemsError> {
+        delete_item(self, history, view, library, device, node)
+    }
+
+    pub(crate) fn prepare_restore_item(
+        &self,
+        history: &History,
+        library: LibraryId,
+        device: u64,
+        id: NodeId,
+        deletion: OperationId,
+    ) -> Result<PreparedCommand, ItemsError> {
+        restore_item(self, history, library, device, id, deletion)
+    }
+
+    pub(crate) fn prepare_undo(
+        &self,
+        history: &History,
+        library: LibraryId,
+        device: u64,
+        target: OperationId,
+    ) -> Result<PreparedCommand, ItemsError> {
+        undo(self, history, library, device, target)
+    }
 }
 
-fn can_move_in_v1(v1: &Snapshot, node: NodeId, parent: Parent) -> bool {
-    let Parent::Item(mut ancestor) = parent else {
-        return true;
+/// The v1 outline that Go back shows, as the commands read it: the snapshot
+/// of the full history, or the paged view of the same revision.
+trait V1Outline {
+    /// The v1 parent of a note v1 shows (`Some(None)` at the outline root),
+    /// or `None` when v1 hides the note.
+    fn v1_parent(&self, node: NodeId) -> Result<Option<Option<NodeId>>, ItemsError>;
+    /// The notes v1 shows under `parent`, in order.
+    fn v1_children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>, ItemsError>;
+}
+
+impl V1Outline for Snapshot {
+    fn v1_parent(&self, node: NodeId) -> Result<Option<Option<NodeId>>, ItemsError> {
+        Ok(self.is_visible(node).then(|| self.parent(node)))
+    }
+
+    fn v1_children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>, ItemsError> {
+        Ok(self.children(parent))
+    }
+}
+
+/// The paged v1 view (`live_outline`) holds exactly the notes v1 shows, with
+/// their parent and order, at the revision it is stamped with.
+#[cfg(feature = "runtime")]
+impl V1Outline for rusqlite::Connection {
+    fn v1_parent(&self, node: NodeId) -> Result<Option<Option<NodeId>>, ItemsError> {
+        use rusqlite::OptionalExtension;
+        let parent: Option<String> = self
+            .prepare_cached("SELECT parent FROM live_outline WHERE node=?1")
+            .and_then(|mut query| {
+                query
+                    .query_row([view_key(Some(node))?], |row| row.get(0))
+                    .optional()
+            })
+            .map_err(view_error)?;
+        match parent {
+            None => Ok(None),
+            Some(parent) if parent.is_empty() => Ok(Some(None)),
+            Some(parent) => Ok(Some(Some(
+                serde_json::from_str(&parent).map_err(view_error)?,
+            ))),
+        }
+    }
+
+    fn v1_children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>, ItemsError> {
+        let keys = self
+            .prepare_cached("SELECT node FROM live_outline WHERE parent=?1 ORDER BY position")
+            .and_then(|mut query| {
+                query
+                    .query_map([view_key(parent)?], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(view_error)?;
+        keys.iter()
+            .map(|key| serde_json::from_str(key).map_err(view_error))
+            .collect()
+    }
+}
+
+#[cfg(feature = "runtime")]
+fn view_key(node: Option<NodeId>) -> rusqlite::Result<String> {
+    node.map_or(Ok(String::new()), |node| {
+        serde_json::to_string(&node)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+    })
+}
+
+#[cfg(feature = "runtime")]
+fn view_error(error: impl std::fmt::Display) -> ItemsError {
+    ItemsError::View(error.to_string())
+}
+
+/// The v1 parent for a graph parent: v1 files under a parent it shows, and
+/// at the outline root otherwise.
+fn v1_parent_for(v1: &dyn V1Outline, parent: Parent) -> Result<Option<NodeId>, ItemsError> {
+    Ok(match parent {
+        Parent::Root => None,
+        Parent::Item(node) if v1.v1_parent(node)?.is_some() => Some(node),
+        Parent::Item(_) => None,
+    })
+}
+
+/// Where Go back shows a placement, so its order agrees with the graph's
+/// among the notes v1 shows.
+struct V1Target {
+    place: Place,
+    /// v1's `after: None` appends where the graph's means first. To put a
+    /// note first, v1 places it after the first note shown and then moves
+    /// that note after it.
+    displaced: Option<NodeId>,
+}
+
+/// The v1 place for `node` at a graph `position`: after the nearest earlier
+/// graph sibling that v1 shows under the same parent, or first when there is
+/// none. A parent that v1 hides files the note at the end of the root, as
+/// before.
+fn v1_target(
+    graph: &ItemGraph,
+    v1: &dyn V1Outline,
+    position: &Position,
+    node: NodeId,
+    moving: Option<PlacementId>,
+) -> Result<V1Target, ItemsError> {
+    if let Parent::Item(parent) = position.parent
+        && v1.v1_parent(parent)?.is_none()
+    {
+        return Ok(V1Target {
+            place: Place::default(),
+            displaced: None,
+        });
+    }
+    let parent = v1_parent_for(v1, position.parent)?;
+    let shown: Vec<NodeId> = v1
+        .v1_children(parent)?
+        .into_iter()
+        .filter(|child| *child != node)
+        .collect();
+    let shown_set: BTreeSet<NodeId> = shown.iter().copied().collect();
+    let siblings: Vec<PlacementId> = graph
+        .children(position.parent)
+        .into_iter()
+        .map(|placement| placement.id)
+        .filter(|id| Some(*id) != moving)
+        .collect();
+    let earlier = match position.after {
+        None => 0,
+        Some(anchor) => siblings
+            .iter()
+            .position(|id| *id == anchor)
+            .map_or(siblings.len(), |index| index + 1),
     };
-    if !v1.is_visible(ancestor) {
-        return false;
+    let anchor = siblings[..earlier].iter().rev().find_map(|id| match id {
+        PlacementId::Legacy(sibling) if *sibling != node && shown_set.contains(sibling) => {
+            Some(*sibling)
+        }
+        _ => None,
+    });
+    Ok(match (anchor, shown.first()) {
+        (Some(anchor), _) => V1Target {
+            place: Place {
+                parent,
+                after: Some(anchor),
+            },
+            displaced: None,
+        },
+        (None, None) => V1Target {
+            place: Place {
+                parent,
+                after: None,
+            },
+            displaced: None,
+        },
+        (None, Some(&first)) => V1Target {
+            place: Place {
+                parent,
+                after: Some(first),
+            },
+            displaced: Some(first),
+        },
+    })
+}
+
+/// After a canonical create appended at `created_at`, after `last_shown`,
+/// add the compatibility-only moves that give Go back the graph's order.
+/// The graph ignores them.
+fn push_v1_order(
+    builder: &mut LegacyBuilder,
+    node: NodeId,
+    created_at: Place,
+    last_shown: Option<NodeId>,
+    target: V1Target,
+) -> Result<(), GraphError> {
+    let appended = target.displaced.is_none()
+        && target.place.parent == created_at.parent
+        && target.place.after == last_shown;
+    if !appended {
+        builder.push(
+            Change::Move {
+                node,
+                place: target.place,
+            },
+            LegacyRole::CompatibilityOnly,
+            &[],
+        )?;
+    }
+    if let Some(first) = target.displaced {
+        builder.push(
+            Change::Move {
+                node: first,
+                place: Place {
+                    parent: target.place.parent,
+                    after: Some(node),
+                },
+            },
+            LegacyRole::CompatibilityOnly,
+            &[],
+        )?;
+    }
+    Ok(())
+}
+
+/// Mirror a graph move of a legacy placement into v1 when the old forest can
+/// show it, in the graph's order. Replay applies the graph move once and
+/// skips these members.
+fn mirror_v1_move(
+    graph: &ItemGraph,
+    v1: &dyn V1Outline,
+    builder: &mut LegacyBuilder,
+    id: PlacementId,
+    position: &Position,
+) -> Result<(), ItemsError> {
+    let PlacementId::Legacy(node) = id else {
+        return Ok(());
+    };
+    if v1.v1_parent(node)?.is_none() || !can_move_in_v1(v1, node, position.parent)? {
+        return Ok(());
+    }
+    let target = v1_target(graph, v1, position, node, Some(id))?;
+    builder.push(
+        Change::Move {
+            node,
+            place: target.place,
+        },
+        LegacyRole::Mirror,
+        &[],
+    )?;
+    if let Some(first) = target.displaced {
+        builder.push(
+            Change::Move {
+                node: first,
+                place: Place {
+                    parent: target.place.parent,
+                    after: Some(node),
+                },
+            },
+            LegacyRole::CompatibilityOnly,
+            &[],
+        )?;
+    }
+    Ok(())
+}
+
+fn can_move_in_v1(v1: &dyn V1Outline, node: NodeId, parent: Parent) -> Result<bool, ItemsError> {
+    let Parent::Item(mut ancestor) = parent else {
+        return Ok(true);
+    };
+    if v1.v1_parent(ancestor)?.is_none() {
+        return Ok(false);
     }
     loop {
         if ancestor == node {
-            return false;
+            return Ok(false);
         }
-        let Some(next) = v1.parent(ancestor) else {
-            return true;
+        let Some(Some(next)) = v1.v1_parent(ancestor)? else {
+            return Ok(true);
         };
         ancestor = next;
     }

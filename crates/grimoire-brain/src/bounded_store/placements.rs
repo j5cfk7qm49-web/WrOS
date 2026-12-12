@@ -6,22 +6,38 @@
 //! child lists from the session 2 placement replay, so a child placed under
 //! a shared parent appears wherever that parent is unfolded.
 
-use std::collections::BTreeSet;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, TransactionBehavior};
 
 use crate::graph::items::{
     ItemGraph, ItemStatus, Parent, Placement, PlacementId, PreparedCommand, Route, RouteRefresh,
-    create_item_command, delete_item_command, move_placement_command, place_existing_command,
-    remove_placement_command, restore_item_command, undo_command,
 };
 use crate::graph::publication::History;
 use crate::graph::{GraphOpId, LibraryId, Lifecycle, OperationId};
 use crate::model::{Change, NodeId, Place};
-use crate::projection::{OutlineRow, Result, read_children, read_note};
+use crate::projection::{
+    OutlineRow, Result, apply_paged_edit, has_stamp, read_children, read_note, stamp_view,
+};
+use crate::readable;
 use crate::review::cards_for_text;
 
 use super::PagedBrain;
+
+thread_local! {
+    /// How publication refreshed the derived state on this thread. Tests use
+    /// it to check that a command applies its delta.
+    static HISTORY_LOADS: Cell<u64> = const { Cell::new(0) };
+    static VIEW_ADVANCES: Cell<u64> = const { Cell::new(0) };
+    static VIEW_LEFT_STALE: Cell<u64> = const { Cell::new(0) };
+    static GRAPH_ADVANCES: Cell<u64> = const { Cell::new(0) };
+    static GRAPH_REPLAYS_IN_MEMORY: Cell<u64> = const { Cell::new(0) };
+}
+
+fn count(counter: &'static std::thread::LocalKey<Cell<u64>>) {
+    counter.with(|value| value.set(value.get() + 1));
+}
 
 /// The replayed placement graph for one journal revision.
 pub(super) struct GraphCache {
@@ -108,11 +124,21 @@ impl PagedBrain {
         &mut self,
         read: impl FnOnce(&mut Self, &GraphCache) -> Result<T>,
     ) -> Result<T> {
+        self.with_graph_mut(|brain, cache| read(brain, cache))
+    }
+
+    /// As [`Self::with_graph`], for a command that publishes and then
+    /// advances the cache to the new revision.
+    fn with_graph_mut<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self, &mut GraphCache) -> Result<T>,
+    ) -> Result<T> {
         self.journal.require_healthy()?;
         let stamp = self.journal.replica().projection_stamp();
-        let cache = match self.graph.take() {
+        let mut cache = match self.graph.take() {
             Some(cache) if cache.stamp == stamp => cache,
             _ => {
+                count(&HISTORY_LOADS);
                 let history = self.journal.graph_history()?;
                 let items = ItemGraph::replay(&history)?;
                 GraphCache {
@@ -122,9 +148,35 @@ impl PagedBrain {
                 }
             }
         };
-        let result = read(self, &cache);
+        let result = read(self, &mut cache);
         self.graph = Some(cache);
         result
+    }
+
+    /// How this thread's Brains refreshed after publishing, and how many full
+    /// placement replays ran. Tests only.
+    #[doc(hidden)]
+    pub fn refresh_counts() -> BTreeMap<&'static str, u64> {
+        let get = |counter: &'static std::thread::LocalKey<Cell<u64>>| counter.with(Cell::get);
+        BTreeMap::from([
+            ("history_loads", get(&HISTORY_LOADS)),
+            ("view_advances", get(&VIEW_ADVANCES)),
+            ("view_left_stale", get(&VIEW_LEFT_STALE)),
+            ("graph_advances", get(&GRAPH_ADVANCES)),
+            ("graph_replays_in_memory", get(&GRAPH_REPLAYS_IN_MEMORY)),
+            (
+                "graph_full_replays",
+                ItemGraph::full_replays_on_this_thread(),
+            ),
+        ])
+    }
+
+    /// True when the derived outline view is stamped with the journal's
+    /// current revision, so the next read needs no rebuild. Tests only.
+    #[doc(hidden)]
+    pub fn view_is_current(&mut self) -> Result<bool> {
+        let stamp = self.projection_stamp();
+        has_stamp(&self.view, &stamp)
     }
 
     /// The child list the Outline shows under `parent`, with the placement
@@ -282,9 +334,10 @@ impl PagedBrain {
         for target in &added_links {
             self.require_visible(*target)?;
         }
-        self.with_graph(|brain, cache| {
-            let mut prepared = create_item_command(
+        self.with_graph_mut(|brain, cache| {
+            let mut prepared = cache.items.prepare_create(
                 &cache.history,
+                &brain.view,
                 library(&cache.history),
                 brain.device,
                 parent.map_or(Parent::Root, Parent::Item),
@@ -315,7 +368,7 @@ impl PagedBrain {
                     };
                 }
             }
-            brain.publish(prepared)?;
+            brain.publish(cache, prepared)?;
             Ok((node, placement))
         })
     }
@@ -329,8 +382,8 @@ impl PagedBrain {
         after: Option<PlacementId>,
     ) -> Result<PlacementChange> {
         self.refresh_view()?;
-        self.with_graph(|brain, cache| {
-            let prepared = place_existing_command(
+        self.with_graph_mut(|brain, cache| {
+            let prepared = cache.items.prepare_place_existing(
                 &cache.history,
                 library(&cache.history),
                 brain.device,
@@ -338,7 +391,7 @@ impl PagedBrain {
                 parent.map_or(Parent::Root, Parent::Item),
                 after,
             )?;
-            brain.publish(prepared)
+            brain.publish(cache, prepared)
         })
     }
 
@@ -365,16 +418,17 @@ impl PagedBrain {
                 stale_anchor: false,
             });
         }
-        self.with_graph(|brain, cache| {
-            let prepared = move_placement_command(
+        self.with_graph_mut(|brain, cache| {
+            let prepared = cache.items.prepare_move(
                 &cache.history,
+                &brain.view,
                 library(&cache.history),
                 brain.device,
                 placement,
                 parent.map_or(Parent::Root, Parent::Item),
                 after,
             )?;
-            let mut change = brain.publish(prepared)?;
+            let mut change = brain.publish(cache, prepared)?;
             change.placement = Some(placement);
             Ok(change)
         })
@@ -393,8 +447,7 @@ impl PagedBrain {
                 .children(parent.map_or(Parent::Root, Parent::Item))
                 .into_iter()
                 .map(|placement| placement.id)
-                .filter(|id| *id != moving)
-                .last())
+                .rfind(|id| *id != moving))
         })
     }
 
@@ -478,15 +531,15 @@ impl PagedBrain {
     /// An item left without a placement is listed in Unfiled.
     pub fn remove_placement(&mut self, placement: PlacementId) -> Result<PlacementChange> {
         self.refresh_view()?;
-        self.with_graph(|brain, cache| {
+        self.with_graph_mut(|brain, cache| {
             let item = live_placement(&cache.items, placement).map(|found| found.child);
-            let prepared = remove_placement_command(
+            let prepared = cache.items.prepare_remove(
                 &cache.history,
                 library(&cache.history),
                 brain.device,
                 placement,
             )?;
-            let mut change = brain.publish(prepared)?;
+            let mut change = brain.publish(cache, prepared)?;
             change.placement = Some(placement);
             change.item = item;
             Ok(change)
@@ -517,10 +570,15 @@ impl PagedBrain {
     /// placements; any left without one are listed in Unfiled.
     pub fn delete_everywhere(&mut self, item: NodeId) -> Result<PlacementChange> {
         self.refresh_view()?;
-        self.with_graph(|brain, cache| {
-            let prepared =
-                delete_item_command(&cache.history, library(&cache.history), brain.device, item)?;
-            let mut change = brain.publish(prepared)?;
+        self.with_graph_mut(|brain, cache| {
+            let prepared = cache.items.prepare_delete(
+                &cache.history,
+                &brain.view,
+                library(&cache.history),
+                brain.device,
+                item,
+            )?;
+            let mut change = brain.publish(cache, prepared)?;
             change.item = Some(item);
             Ok(change)
         })
@@ -530,21 +588,21 @@ impl PagedBrain {
     /// another writer stays for review.
     pub fn restore_item(&mut self, item: NodeId) -> Result<PlacementChange> {
         self.refresh_view()?;
-        self.with_graph(|brain, cache| {
+        self.with_graph_mut(|brain, cache| {
             let deletion = cache
                 .items
                 .active_item_deletions(item)
                 .into_iter()
                 .max()
                 .ok_or("This note is not deleted")?;
-            let prepared = restore_item_command(
+            let prepared = cache.items.prepare_restore_item(
                 &cache.history,
                 library(&cache.history),
                 brain.device,
                 item,
                 deletion,
             )?;
-            let mut change = brain.publish(prepared)?;
+            let mut change = brain.publish(cache, prepared)?;
             change.item = Some(item);
             Ok(change)
         })
@@ -554,14 +612,14 @@ impl PagedBrain {
     /// a deletion. Newer edits by others stay available.
     pub fn undo_placement_change(&mut self, command: GraphOpId) -> Result<()> {
         self.refresh_view()?;
-        self.with_graph(|brain, cache| {
-            let prepared = undo_command(
+        self.with_graph_mut(|brain, cache| {
+            let prepared = cache.items.prepare_undo(
                 &cache.history,
                 library(&cache.history),
                 brain.device,
                 OperationId::Graph(command),
             )?;
-            brain.publish(prepared).map(|_| ())
+            brain.publish(cache, prepared).map(|_| ())
         })
     }
 
@@ -633,13 +691,32 @@ impl PagedBrain {
         })
     }
 
-    /// One user command, published once with its v1 members.
-    fn publish(&mut self, prepared: PreparedCommand) -> Result<PlacementChange> {
+    /// One user command, published once with its v1 members. The journal
+    /// save comes first and alone makes the command durable. The outline view
+    /// and the placement graph then take its delta; if either cannot, it keeps
+    /// the old revision's stamp and the next read rebuilds it from the
+    /// journal, so a failure here never loses or rewrites saved data.
+    fn publish(
+        &mut self,
+        cache: &mut GraphCache,
+        prepared: PreparedCommand,
+    ) -> Result<PlacementChange> {
+        let view_before = self.projection_stamp();
         self.journal
             .append_graph(&prepared.command, &prepared.legacy)?;
-        // The derived view is stamped with the previous revision, so the next
-        // read rebuilds it from the journal, mirror members included.
-        self.graph = None;
+        if self
+            .advance_view(&view_before, &prepared.legacy)
+            .unwrap_or(false)
+        {
+            count(&VIEW_ADVANCES);
+        } else {
+            count(&VIEW_LEFT_STALE);
+        }
+        let stamp = self.journal.replica().projection_stamp();
+        if advance_graph(cache, &prepared, stamp).is_err() {
+            // An empty stamp never matches, so the next read replays.
+            cache.stamp.clear();
+        }
         self.wake_readable();
         Ok(PlacementChange {
             command: Some(prepared.command.id),
@@ -648,6 +725,64 @@ impl PagedBrain {
             stale_anchor: prepared.stale_anchor,
         })
     }
+}
+
+impl PagedBrain {
+    /// Apply a published command's v1 members to the outline view in one
+    /// transaction, as an ordinary v1 append does. Returns `false`, leaving
+    /// the view at its old stamp, when the view was not current or a member
+    /// needs the full rebuild.
+    fn advance_view(&mut self, before: &[u8], edits: &[crate::model::Edit]) -> Result<bool> {
+        let after = self.projection_stamp();
+        let transaction = self
+            .view
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !has_stamp(&transaction, before)? {
+            return Ok(false);
+        }
+        for edit in edits {
+            let old = if matches!(edit.change, Change::Move { .. }) {
+                readable::affected_root(&transaction, &edit.change)?
+            } else {
+                None
+            };
+            if !apply_paged_edit(&transaction, edit)? {
+                return Ok(false);
+            }
+            readable::mark_edit(
+                &transaction,
+                edit.content(),
+                NodeId::Note(edit.id),
+                old,
+                &after,
+            )?;
+        }
+        stamp_view(&transaction, &after)?;
+        transaction.commit()?;
+        Ok(true)
+    }
+}
+
+/// Move the cached graph to the revision a command just published: the same
+/// history plus the command, applied as a delta where the replay allows it
+/// and otherwise replayed in memory without reading the journal again.
+fn advance_graph(cache: &mut GraphCache, prepared: &PreparedCommand, stamp: Vec<u8>) -> Result<()> {
+    let mut legacy = std::mem::take(&mut cache.history.legacy);
+    let mut commands = std::mem::take(&mut cache.history.commands);
+    cache.stamp.clear();
+    for edit in &prepared.legacy {
+        legacy.insert(edit.id, edit.clone());
+    }
+    commands.insert(prepared.command.id, prepared.command.clone());
+    cache.history = History::new(legacy, commands)?;
+    if cache.items.advance(&cache.history, prepared.command.id)? {
+        count(&GRAPH_ADVANCES);
+    } else {
+        count(&GRAPH_REPLAYS_IN_MEMORY);
+        cache.items = ItemGraph::replay(&cache.history)?;
+    }
+    cache.stamp = stamp;
+    Ok(())
 }
 
 fn live_placement(items: &ItemGraph, placement: PlacementId) -> Option<&Placement> {

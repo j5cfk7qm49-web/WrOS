@@ -1045,3 +1045,252 @@ fn pending_v1_creation_reports_pending_status() {
     assert_eq!(b.graph().status(NodeId::Note(op1)), ItemStatus::Live);
     assert_eq!(b.graph().status(NodeId::Note(op2)), ItemStatus::Live);
 }
+
+/// The v1 order the actual v1 reader shows under `parent`.
+fn v1_order(store: &Store, parent: NodeId) -> Vec<NodeId> {
+    store.project().unwrap().children(Some(parent))
+}
+
+/// The graph order under `parent`, as legacy note ids.
+fn graph_order(writer: &Writer, parent: NodeId) -> Vec<NodeId> {
+    writer
+        .graph()
+        .children(Parent::Item(parent))
+        .iter()
+        .map(|placement| placement.child)
+        .collect()
+}
+
+#[test]
+fn go_back_sees_graph_first_for_create_move_and_restore() {
+    // Round 109: v1 `after: None` appends where the graph means first.
+    let mut a = Writer::new(DEV_A);
+    let (op_page, _) = a.append_v1(Change::CreateWithText {
+        place: Place::default(),
+        text: "Page".into(),
+        tag: None,
+    });
+    let page = NodeId::Note(op_page);
+    let mut v1_notes = Vec::new();
+    for text in ["a", "b", "c"] {
+        let (op, _) = a.append_v1(Change::CreateWithText {
+            place: Place {
+                parent: Some(page),
+                after: v1_notes.last().copied(),
+            },
+            text: text.into(),
+            tag: None,
+        });
+        v1_notes.push(NodeId::Note(op));
+    }
+    let [na, nb, nc] = v1_notes[..] else {
+        unreachable!()
+    };
+
+    // Created first through the graph: first for Go back too.
+    let (first, _, _, _) = a.create_item(Parent::Item(page), None, "first");
+    assert_eq!(graph_order(&a, page), [first, na, nb, nc]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+
+    // Created after a sibling v1 shows: the same order.
+    let (after_a, _, _, _) =
+        a.create_item(Parent::Item(page), Some(PlacementId::Legacy(na)), "after a");
+    assert_eq!(graph_order(&a, page), [first, na, after_a, nb, nc]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+
+    // Created first under an empty parent and under a parent v1 shows.
+    let (inner, _, _, _) = a.create_item(Parent::Item(nb), None, "inner");
+    assert_eq!(v1_order(&a.store, nb), [inner]);
+
+    // Moved first.
+    a.move_placement(PlacementId::Legacy(nc), Parent::Item(page), None);
+    assert_eq!(graph_order(&a, page), [nc, first, na, after_a, nb]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+
+    // Moved first from another parent.
+    a.move_placement(PlacementId::Legacy(inner), Parent::Item(page), None);
+    assert_eq!(graph_order(&a, page), [inner, nc, first, na, after_a, nb]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+    assert!(v1_order(&a.store, nb).is_empty());
+
+    // Moved after a created sibling.
+    a.move_placement(
+        PlacementId::Legacy(nb),
+        Parent::Item(page),
+        Some(PlacementId::Legacy(first)),
+    );
+    assert_eq!(graph_order(&a, page), [inner, nc, first, nb, na, after_a]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+
+    // Removed, then restored to first.
+    let (removal, _) = a.remove_placement(PlacementId::Legacy(after_a));
+    a.restore_placement(
+        PlacementId::Legacy(after_a),
+        OperationId::Graph(removal),
+        Some((Parent::Item(page), None)),
+    );
+    assert_eq!(graph_order(&a, page), [after_a, inner, nc, first, nb, na]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+
+    // The actual v1 reader opens the library, edits and checkpoints it, and
+    // the order holds after it reopens.
+    let expected = graph_order(&a, page);
+    let Writer {
+        _dir: dir, store, ..
+    } = a;
+    drop(store);
+    let mut v1 = Store::open(dir.path(), DEV_B).unwrap();
+    assert_eq!(v1_order(&v1, page), expected);
+    let history = v1.graph_history().unwrap();
+    let (id, dependencies) = history.next_legacy(DEV_B).unwrap();
+    v1.append(Edit {
+        id,
+        dependencies,
+        change: Change::EditText {
+            token: op_page,
+            text: "Page, edited by Go back".into(),
+        },
+    })
+    .unwrap();
+    v1.checkpoint().unwrap();
+    drop(v1);
+    let reopened = Store::open(dir.path(), DEV_A).unwrap();
+    assert_eq!(v1_order(&reopened, page), expected);
+    let graph = ItemGraph::replay(&reopened.graph_history().unwrap()).unwrap();
+    assert_eq!(
+        graph
+            .children(Parent::Item(page))
+            .iter()
+            .map(|placement| placement.child)
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn go_back_sees_graph_first_for_move_and_restore_alone() {
+    let mut a = Writer::new(DEV_A);
+    let (op_page, _) = a.append_v1(Change::CreateWithText {
+        place: Place::default(),
+        text: "Page".into(),
+        tag: None,
+    });
+    let page = NodeId::Note(op_page);
+    let mut notes = Vec::new();
+    for text in ["a", "b", "c"] {
+        let (op, _) = a.append_v1(Change::CreateWithText {
+            place: Place {
+                parent: Some(page),
+                after: notes.last().copied(),
+            },
+            text: text.into(),
+            tag: None,
+        });
+        notes.push(NodeId::Note(op));
+    }
+    let [na, nb, nc] = notes[..] else {
+        unreachable!()
+    };
+    // Activate the graph with an append, which v1 already agreed with.
+    let (last, _, _, _) = a.create_item(Parent::Item(page), Some(PlacementId::Legacy(nc)), "last");
+    assert_eq!(v1_order(&a.store, page), [na, nb, nc, last]);
+
+    a.move_placement(PlacementId::Legacy(nc), Parent::Item(page), None);
+    assert_eq!(graph_order(&a, page), [nc, na, nb, last]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+
+    let (removal, _) = a.remove_placement(PlacementId::Legacy(nb));
+    a.restore_placement(
+        PlacementId::Legacy(nb),
+        OperationId::Graph(removal),
+        Some((Parent::Item(page), None)),
+    );
+    assert_eq!(graph_order(&a, page), [nb, nc, na, last]);
+    assert_eq!(v1_order(&a.store, page), graph_order(&a, page));
+}
+
+/// Round 109: a local command applied as a delta must give the same graph as
+/// a full replay, and the common commands must take the delta path.
+#[test]
+fn advancing_by_one_local_command_matches_a_full_replay() {
+    let mut a = Writer::new(DEV_A);
+    let (op_page, _) = a.append_v1(Change::CreateWithText {
+        place: Place::default(),
+        text: "Page".into(),
+        tag: None,
+    });
+    let page = NodeId::Note(op_page);
+    let mut notes = Vec::new();
+    for index in 0..6 {
+        let (op, _) = a.append_v1(Change::CreateWithText {
+            place: Place {
+                parent: Some(page),
+                after: notes.last().copied(),
+            },
+            text: format!("v1 note {index}"),
+            tag: None,
+        });
+        notes.push(NodeId::Note(op));
+    }
+
+    let mut fast = 0;
+    let mut graph = a.graph();
+    let mut check = |a: &Writer, graph: &mut ItemGraph, command: GraphOpId| {
+        let history = a.history();
+        let full = ItemGraph::replay(&history).unwrap();
+        let before = graph.clone();
+        if graph.advance(&history, command).unwrap() {
+            fast += 1;
+            assert_eq!(*graph, full, "delta differs from replay for {command:?}");
+        } else {
+            assert_eq!(
+                *graph, before,
+                "a refused delta must leave the graph as it was"
+            );
+            *graph = full;
+        }
+    };
+
+    let (first, p_first, cmd, _) = a.create_item(Parent::Item(page), None, "first");
+    check(&a, &mut graph, cmd);
+    let (_, p_tail, cmd, _) = a.create_item(
+        Parent::Item(page),
+        Some(PlacementId::Legacy(notes[5])),
+        "tail",
+    );
+    check(&a, &mut graph, cmd);
+    let (child, p_child, cmd, _) = a.create_item(Parent::Item(first), None, "child");
+    check(&a, &mut graph, cmd);
+    let (shared, cmd, _) = a.place_existing(child, Parent::Item(notes[2]), None);
+    check(&a, &mut graph, cmd);
+    let (cmd, _, _) = a.move_placement(PlacementId::Legacy(notes[4]), Parent::Item(page), None);
+    check(&a, &mut graph, cmd);
+    let (cmd, _, _) = a.move_placement(
+        PlacementId::Legacy(notes[1]),
+        Parent::Item(first),
+        Some(p_child),
+    );
+    check(&a, &mut graph, cmd);
+    let (cmd, _, _) = a.move_placement(p_tail, Parent::Item(page), Some(p_first));
+    check(&a, &mut graph, cmd);
+    let (cmd, _) = a.remove_placement(shared);
+    check(&a, &mut graph, cmd);
+    let (cmd, _) = a.remove_placement(PlacementId::Legacy(notes[3]));
+    check(&a, &mut graph, cmd);
+    // A create after an anchor that v1 shows still appends its canonical v1
+    // member, so the old forest is not renumbered and the delta applies.
+    let (_, _, cmd, _) = a.create_item(
+        Parent::Item(page),
+        Some(PlacementId::Legacy(notes[0])),
+        "middle",
+    );
+    check(&a, &mut graph, cmd);
+    // Deletion, restore and undo replay in full.
+    let (cmd, _) = a.delete_item(child);
+    check(&a, &mut graph, cmd);
+    let (cmd, _) = a.undo(OperationId::Graph(cmd));
+    check(&a, &mut graph, cmd);
+
+    assert_eq!(graph, a.graph());
+    assert!(fast >= 10, "only {fast} commands took the delta path");
+}
