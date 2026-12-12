@@ -375,6 +375,11 @@ pub(super) struct SelectionState {
     pub cached_copy: Option<String>,
     pub cached_anchor: Option<AnchorGeometry>,
     pub boundary_hit: bool,
+    /// Native source offsets (anchor, focus) of a pointer drag in Original
+    /// view. The fitted selection can split into several source spans, so the
+    /// next pointer event continues from these instead of `source_span`.
+    /// Any keyboard edit or refresh of the fitted range clears it.
+    pub pointer_drag: Option<(u32, u32)>,
 }
 
 impl SelectionState {
@@ -396,6 +401,7 @@ impl SelectionState {
             cached_copy: None,
             cached_anchor: None,
             boundary_hit: false,
+            pointer_drag: None,
         })
     }
 
@@ -484,6 +490,7 @@ impl SelectionState {
         if page.index != self.page {
             return;
         }
+        self.pointer_drag = None;
         if let Some((lo, hi)) = self.range() {
             self.source_spans = page.fitted.source_spans(lo, hi);
             self.source_span = (self.source_spans.len() == 1).then(|| self.source_spans[0]);

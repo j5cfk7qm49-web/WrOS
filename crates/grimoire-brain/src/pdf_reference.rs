@@ -508,7 +508,11 @@ pub fn resolve_anchor(
         byte_to_char_idx.push((start_byte, idx));
     }
 
-    let mut matches = Vec::new();
+    // Keep only the fitted indices of the first viable occurrence. A second
+    // viable occurrence makes the quote ambiguous, so stop there rather than
+    // scanning (and building spans for) every repeat on a dense page.
+    let mut found: Option<(usize, usize)> = None;
+    let mut ambiguous = false;
     let mut search_from = 0usize;
     while let Some(rel) = page_text[search_from..].find(&anchor.exact_quote) {
         let match_start = search_from + rel;
@@ -525,8 +529,8 @@ pub fn resolve_anchor(
                 .ok()
                 .map(|pos| byte_to_char_idx[pos].1);
             let end_idx = byte_to_char_idx
-                .iter()
-                .rposition(|(b, _)| *b < match_end)
+                .partition_point(|(b, _)| *b < match_end)
+                .checked_sub(1)
                 .map(|pos| byte_to_char_idx[pos].1);
             if let (Some(si), Some(ei)) = (start_idx, end_idx) {
                 let geom_ok = if anchor.rects.is_empty() {
@@ -547,10 +551,11 @@ pub fn resolve_anchor(
                     !saw_bounds || any_intersects
                 };
                 if geom_ok {
-                    let spans = spans_for_page_chars(page_chars, si, ei);
-                    if !spans.is_empty() && spans.len() <= MAX_CHAR_SPANS {
-                        matches.push(spans);
+                    if found.is_some() {
+                        ambiguous = true;
+                        break;
                     }
+                    found = Some((si, ei));
                 }
             }
         }
@@ -564,18 +569,20 @@ pub fn resolve_anchor(
         }
     }
 
-    if matches.len() == 1 {
-        let spans = matches.remove(0);
-        AnchorResolution::Relocated {
+    let unique = if ambiguous { None } else { found };
+    let spans = unique
+        .map(|(si, ei)| spans_for_page_chars(page_chars, si, ei))
+        .filter(|spans| !spans.is_empty() && spans.len() <= MAX_CHAR_SPANS);
+    match spans {
+        Some(spans) => AnchorResolution::Relocated {
             rects: anchor.rects.clone(),
             char_span: spans[0],
             char_spans: spans,
-        }
-    } else {
-        AnchorResolution::Unresolved {
+        },
+        None => AnchorResolution::Unresolved {
             rects: anchor.rects.clone(),
             reason: "The saved text selection could not be restored on this page.",
-        }
+        },
     }
 }
 
@@ -923,6 +930,67 @@ mod tests {
         assert!(matches!(
             resolve_anchor(anchor, shifted_crop, 0, TEXT_LAYER_VERSION, &chars),
             AnchorResolution::Unresolved { rects, .. } if rects.is_empty()
+        ));
+    }
+
+    #[test]
+    fn relocation_stops_at_the_second_match_on_a_dense_page() {
+        let reference = sample_ref(true);
+        let mut anchor = reference.anchor.clone().unwrap();
+        anchor.exact_quote = "a".into();
+        anchor.prefix.clear();
+        anchor.suffix.clear();
+        anchor.char_span = Some(CharSpan { start: 0, end: 1 });
+        anchor.char_spans.clear();
+        let crop = anchor.crop;
+        let chars: Vec<PageChar> = (0..65_536u32)
+            .map(|offset| PageChar {
+                offset,
+                ch: 'a',
+                bounds: None,
+            })
+            .collect();
+
+        let started = std::time::Instant::now();
+        let resolution = resolve_anchor(&anchor, crop, 0, TEXT_LAYER_VERSION + 1, &chars);
+        let elapsed = started.elapsed();
+
+        assert!(matches!(resolution, AnchorResolution::Unresolved { .. }));
+        // Building spans for every repeat took billions of steps; the search
+        // must now give up as soon as the quote is known to be ambiguous.
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "ambiguous relocation took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn relocation_still_finds_a_single_match_among_unrelated_text() {
+        let reference = sample_ref(true);
+        let mut anchor = reference.anchor.clone().unwrap();
+        anchor.exact_quote = "b".into();
+        anchor.prefix.clear();
+        anchor.suffix.clear();
+        anchor.char_span = Some(CharSpan { start: 0, end: 1 });
+        anchor.char_spans.clear();
+        let crop = anchor.crop;
+        let chars: Vec<PageChar> = (0..4_096u32)
+            .map(|offset| PageChar {
+                offset,
+                ch: if offset == 4_000 { 'b' } else { 'a' },
+                bounds: None,
+            })
+            .collect();
+
+        assert!(matches!(
+            resolve_anchor(&anchor, crop, 0, TEXT_LAYER_VERSION + 1, &chars),
+            AnchorResolution::Relocated {
+                char_span: CharSpan {
+                    start: 4_000,
+                    end: 4_001
+                },
+                ..
+            }
         ));
     }
 

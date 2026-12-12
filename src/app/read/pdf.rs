@@ -293,24 +293,7 @@ impl App {
             return false;
         };
 
-        let mut selection =
-            book.selection
-                .as_ref()
-                .and_then(|s| s.source_span)
-                .map(|(anchor, focus)| {
-                    if book
-                        .selection
-                        .as_ref()
-                        .is_some_and(|s| s.anchor.is_some_and(|a| a > s.caret))
-                    {
-                        Selection {
-                            anchor: focus,
-                            focus: anchor,
-                        }
-                    } else {
-                        Selection { anchor, focus }
-                    }
-                });
+        let mut selection = pointer_start_selection(book.selection.as_ref());
         let mut caret = None;
         let handled = match event {
             wros_wayland::WindowEvent::PointerMove { pixel, .. } => {
@@ -353,18 +336,8 @@ impl App {
         }
         if handled
             && let Some(sel) = selection
-            && let Some(mut state) = SelectionState::enter(page, 0)
+            && let Some(state) = selection_from_pointer(page, sel)
         {
-            let range = sel.range();
-            state.source_spans = vec![range];
-            state.source_span = Some(range);
-            state.rehydrate(page);
-            if sel.focus < sel.anchor
-                && let Some(anchor) = state.anchor
-            {
-                state.anchor = Some(state.caret);
-                state.caret = anchor;
-            }
             book.selection = Some(state);
         }
         handled
@@ -604,7 +577,11 @@ impl App {
                     && let Some(page) = book.current_page()
                     && page.index == book.target
                 {
-                    let selection = book.snapshot(page);
+                    let Ok(selection) = reattach_selection(book.selection.as_ref(), page) else {
+                        book.reattach = Some(reattach);
+                        self.msg = "This selection can't be saved as a highlight. Select a shorter passage, or press Esc to clear it and reattach to the page only.".into();
+                        return true;
+                    };
                     let mut updated = reattach.old_reference.clone();
                     updated.target.media_sha256 = book.media.sha256.clone();
                     updated.target.page_index = page.index;
@@ -917,14 +894,7 @@ impl Reader {
     }
 
     fn snapshot(&self, page: &CachedPage) -> Option<capture::SelectionSnapshot> {
-        let sel = self
-            .selection
-            .as_ref()
-            .filter(|sel| sel.page == page.index)?;
-        let (anchor, focus) = sel.range()?;
-        let spans = page.fitted.source_spans(anchor, focus);
-        let mapped = page.mapped()?;
-        mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
+        selection_snapshot(self.selection.as_ref(), page)
     }
     fn go(&mut self, index: u32) {
         let same_page = self.target == index;
@@ -1977,6 +1947,70 @@ fn original_page_overlays(
     overlays
 }
 
+/// Where the next pointer event starts from: the native drag in progress if
+/// there is one, otherwise the selection's single source span.
+fn pointer_start_selection(selection: Option<&SelectionState>) -> Option<Selection> {
+    let state = selection?;
+    if let Some((anchor, focus)) = state.pointer_drag {
+        return Some(Selection { anchor, focus });
+    }
+    let (anchor, focus) = state.source_span?;
+    if state.anchor.is_some_and(|a| a > state.caret) {
+        Some(Selection {
+            anchor: focus,
+            focus: anchor,
+        })
+    } else {
+        Some(Selection { anchor, focus })
+    }
+}
+
+/// Turn a native pointer selection into the reader's fitted selection, keeping
+/// the native anchor and focus so the drag survives a split into several
+/// source spans.
+fn selection_from_pointer(page: &CachedPage, sel: Selection) -> Option<SelectionState> {
+    let mut state = SelectionState::enter(page, 0)?;
+    let range = sel.range();
+    state.source_spans = vec![range];
+    state.source_span = Some(range);
+    state.rehydrate(page);
+    if sel.focus < sel.anchor
+        && let Some(anchor) = state.anchor
+    {
+        state.anchor = Some(state.caret);
+        state.caret = anchor;
+    }
+    state.pointer_drag = Some((sel.anchor, sel.focus));
+    Some(state)
+}
+
+fn selection_snapshot(
+    selection: Option<&SelectionState>,
+    page: &CachedPage,
+) -> Option<capture::SelectionSnapshot> {
+    let sel = selection.filter(|sel| sel.page == page.index)?;
+    let (anchor, focus) = sel.range()?;
+    let spans = page.fitted.source_spans(anchor, focus);
+    let mapped = page.mapped()?;
+    mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
+}
+
+/// The highlight a reattach would save. `Ok(None)` means nothing is selected
+/// on this page, so the note is deliberately reattached to the page alone.
+/// `Err(())` means a passage is selected but cannot be saved as a highlight
+/// (for example too many separate runs), so the reattach must not go ahead.
+fn reattach_selection(
+    selection: Option<&SelectionState>,
+    page: &CachedPage,
+) -> Result<Option<capture::SelectionSnapshot>, ()> {
+    let selected = selection.is_some_and(|sel| sel.page == page.index && sel.range().is_some());
+    match selection_snapshot(selection, page) {
+        Some(snapshot) => Ok(Some(snapshot)),
+        None if selected => Err(()),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -2207,6 +2241,82 @@ mod overlay_tests {
         let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
         page.ensure_wrapped(80);
         page
+    }
+
+    #[test]
+    fn pointer_drag_across_columns_keeps_its_native_anchor_for_the_next_event() {
+        let page = two_column_page();
+        // Native order is L1, R1, L2, R2. "Left one.\n" takes offsets 0..=9,
+        // so offset 14 is inside "Right one.". Reading order puts L2 between
+        // them, which splits the fitted selection into several source spans.
+        let drag = Selection {
+            anchor: 0,
+            focus: 14,
+        };
+        let state = selection_from_pointer(&page, drag).expect("usable page");
+        assert!(state.range().is_some());
+        assert!(
+            state.source_span.is_none(),
+            "this drag must split into several source spans: {:?}",
+            state.source_spans
+        );
+        assert_eq!(pointer_start_selection(Some(&state)), Some(drag));
+
+        // Dragging back the other way keeps the direction too.
+        let back = Selection {
+            anchor: 14,
+            focus: 0,
+        };
+        let state = selection_from_pointer(&page, back).expect("usable page");
+        assert_eq!(pointer_start_selection(Some(&state)), Some(back));
+
+        // A keyboard edit ends the drag; the next pointer event then starts
+        // from the single source span, as before.
+        let mut keyed = selection_from_pointer(
+            &page,
+            Selection {
+                anchor: 0,
+                focus: 3,
+            },
+        )
+        .expect("usable page");
+        assert!(keyed.move_caret(&page, KeyCode::Right, true));
+        assert!(keyed.pointer_drag.is_none());
+        let span = keyed.source_span.expect("one source span");
+        assert_eq!(
+            pointer_start_selection(Some(&keyed)),
+            Some(Selection {
+                anchor: span.0,
+                focus: span.1,
+            })
+        );
+    }
+
+    #[test]
+    fn reattach_refuses_a_selection_that_cannot_be_saved_but_allows_page_only() {
+        let page = two_column_page();
+
+        // Nothing selected: a deliberate page-only reattach.
+        assert!(matches!(reattach_selection(None, &page), Ok(None)));
+
+        // A savable passage becomes the new highlight.
+        let mut sel = SelectionState::enter(&page, 0).expect("usable page");
+        sel.anchor = Some(0);
+        sel.caret = "Left one.".chars().count();
+        sel.refresh_cached(&page);
+        assert!(matches!(
+            reattach_selection(Some(&sel), &page),
+            Ok(Some(snapshot)) if snapshot.raw_quote == "Left one."
+        ));
+
+        // A selection that capture refuses (here only the space in "Left one.")
+        // must stop the reattach instead of silently dropping the highlight.
+        let mut blank = SelectionState::enter(&page, 0).expect("usable page");
+        blank.anchor = Some(4);
+        blank.caret = 5;
+        blank.refresh_cached(&page);
+        assert!(blank.range().is_some());
+        assert!(reattach_selection(Some(&blank), &page).is_err());
     }
 
     #[test]
