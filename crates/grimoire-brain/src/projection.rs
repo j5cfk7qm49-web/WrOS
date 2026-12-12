@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::epub_reference;
 use crate::library::EditionKey;
 use crate::library_projection;
 use crate::model::{Change, Edit, EditFrontier, NodeId, OpId, Place, Snapshot};
@@ -59,6 +60,7 @@ pub(crate) fn create_view(db: &Connection) -> Result<()> {
     review_projection::create_tables(db)?;
     library_projection::create_tables(db)?;
     pdf_reference::projection::create_tables(db)?;
+    epub_reference::projection::create_tables(db)?;
     readable::create_tables(db)
 }
 
@@ -174,6 +176,7 @@ pub(crate) fn replace_view(db: &mut Connection, stamp: &[u8], snapshot: &Snapsho
     search::reset(&transaction)?;
     review_projection::reset(&transaction)?;
     pdf_reference::projection::reset(&transaction)?;
+    epub_reference::projection::reset(&transaction)?;
     let mut known = transaction.prepare("INSERT INTO known_nodes VALUES (?1)")?;
     for node in snapshot.known_nodes() {
         known.execute([serde_json::to_string(&node)?])?;
@@ -207,6 +210,7 @@ pub(crate) fn replace_view(db: &mut Connection, stamp: &[u8], snapshot: &Snapsho
             search::populate_note(&transaction, snapshot, node)?;
             review_projection::populate_note(&transaction, snapshot, node, &body)?;
             pdf_reference::projection::sync_note(&transaction, node, &body)?;
+            epub_reference::projection::sync_note(&transaction, node, &body)?;
             parents.push(Some(node));
         }
     }
@@ -437,6 +441,7 @@ fn insert_first_text(db: &Connection, node: NodeId, id: OpId, text: &str) -> Res
     db.prepare_cached("UPDATE live_notes SET body=?1, token=?2, tip=?2 WHERE node=?3")?
         .execute(params![text, op_key(id), key])?;
     pdf_reference::projection::sync_note(db, node, text)?;
+    epub_reference::projection::sync_note(db, node, text)?;
     Ok(true)
 }
 
@@ -460,6 +465,7 @@ pub(crate) fn apply_text(db: &Connection, edit: &Edit) -> Result<bool> {
         .execute(params![text, op_key(edit.id), token])?;
     let node: NodeId = serde_json::from_str(&node_key)?;
     pdf_reference::projection::sync_note(db, node, text)?;
+    epub_reference::projection::sync_note(db, node, text)?;
     Ok(true)
 }
 
