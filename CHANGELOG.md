@@ -96,8 +96,8 @@
 - Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
   tile with a box open keeps the insertion point. Writing time pauses when
   a narrow Write tile loses focus.
-- Keep the keyboard with an open box when you click another view. Foot and
-  the text console show one view and leave out the graphical desk commands.
+- Keep the keyboard with an open box when you click another view. The text
+  console shows one view and leaves out the graphical desk commands.
 - Open a split beside the view on screen and keep its keyboard focus.
   When a split cannot open, WrOS
   tries the last arrangement it applied. If that also fails, one view stays
