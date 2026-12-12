@@ -19,6 +19,21 @@ use crate::library::EditionKey;
 use crate::model::{FieldId, NodeId};
 use crate::schema::SavedQuery;
 
+pub mod check;
+pub mod parser;
+pub mod sql;
+
+pub use check::{
+    CheckedLegacyQuery, CheckedQuery, ColumnKind, ExecutionKind, Stratum, check_definition,
+};
+pub use parser::{
+    BindingTarget, NameCatalog, parse_and_bind, parse_query, render_query, render_stable_query,
+};
+pub use sql::{
+    CompiledSql, QUERY_SCHEMA_SQL, ReferenceStore, SqlCompileError, SqlParam, compile_simple,
+    eval_reference, literal_phrase,
+};
+
 pub const QUERY_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,5 +219,21 @@ pub trait QueryCompiler {
             return Err(QueryError::UnsupportedVersion(query.version));
         }
         Err(NotBuiltYet.into())
+    }
+}
+
+/// Default implementation of [`QueryCompiler`] for Brain queries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StandardQueryCompiler;
+
+impl QueryCompiler for StandardQueryCompiler {
+    type Checked = CheckedQuery;
+
+    fn parse(&self, text: &str, limits: Limits) -> Result<Query, QueryError> {
+        parser::parse_query(text, limits)
+    }
+
+    fn check(&self, query: &SavedDefinition, limits: Limits) -> Result<Self::Checked, QueryError> {
+        check::check_definition(query, limits)
     }
 }
