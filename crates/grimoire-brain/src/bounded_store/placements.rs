@@ -392,9 +392,9 @@ impl PagedBrain {
                 .items
                 .children(parent.map_or(Parent::Root, Parent::Item))
                 .into_iter()
+                .rev()
                 .map(|placement| placement.id)
-                .filter(|id| *id != moving)
-                .last())
+                .find(|id| *id != moving))
         })
     }
 
