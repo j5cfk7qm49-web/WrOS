@@ -20,6 +20,8 @@ pub(super) struct Record {
     version: u32,
     hash: String,
     pub last: Option<u32>,
+    #[serde(default)]
+    pub graphical_view: Option<super::page::ViewMode>,
     pub bookmarks: Vec<Bookmark>,
 }
 
@@ -53,6 +55,7 @@ impl Record {
                 version: VERSION,
                 hash,
                 last: None,
+                graphical_view: None,
                 bookmarks: Vec::new(),
             })
     }

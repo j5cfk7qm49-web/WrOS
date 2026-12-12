@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use grimoire_brain::library::{Media, open_hashed_media};
 
 use crate::pdf_reader::{
-    Error, Failure, Glyph, MAX_FILE_BYTES, PageFacts, Reply, Request, Session,
+    Error, Failure, Glyph, MAX_FILE_BYTES, PageFacts, Reply, Request, Session, Tile,
 };
 
 const LABEL_SCAN_LIMIT: Duration = Duration::from_secs(30);
@@ -14,12 +14,14 @@ const LABEL_SCAN_LIMIT: Duration = Duration::from_secs(30);
 pub(super) enum Job {
     Page(u32),
     Label(String, Arc<AtomicBool>),
+    Tile(u32, Tile, u64, Arc<AtomicBool>),
 }
 
 pub(super) enum Event {
     Opened(u32),
     Page(u32, Result<PageData, Error>),
     Labels(Result<Vec<u32>, String>),
+    Tile(u32, Tile, u64, Result<Vec<u8>, Error>),
     Failed(String),
 }
 
@@ -61,6 +63,19 @@ impl Worker {
                             Event::Labels(labels(&mut session, &label, cancelled, || {
                                 skip.load(Ordering::Relaxed)
                             }))
+                        }
+                        Job::Tile(index, tile, generation, skip) => {
+                            let result = if skip.load(Ordering::Relaxed) {
+                                Err(Error::Cancelled)
+                            } else {
+                                session
+                                    .request(Request::Tile(index, tile), cancelled)
+                                    .and_then(|reply| match reply {
+                                        Reply::Tile(bytes) => Ok(bytes),
+                                        _ => Err(Error::InvalidReply),
+                                    })
+                            };
+                            Event::Tile(index, tile, generation, result)
                         }
                     };
                     if replies.send(event).is_err() {

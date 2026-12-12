@@ -115,6 +115,13 @@ to add one. In Bookmarks, Enter jumps, e renames and Delete opens a
 confirmation. Ctrl-Z and Ctrl-Y undo and redo typing in the jump and
 bookmark name boxes. Esc cancels a box or goes back to the edition.
 
+On the graphical desk, a PDF opens in **Original page**. Press o to switch
+between **Original page** and **Fitted text**. Press + or = to zoom in, - to
+zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,
+Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the
+pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
+and Esc to clear a selection before leaving the PDF.
+
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
 in that direction,

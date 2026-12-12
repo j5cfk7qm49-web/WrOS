@@ -268,3 +268,238 @@ fn pdf_library_opens_navigates_and_resumes_in_the_terminal() {
         "The stored attachment differs from its fingerprint",
     );
 }
+
+fn rotated_cropped_pdf() -> Vec<u8> {
+    use std::fmt::Write;
+
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 480] /CropBox [20 40 220 440] /Rotate 90 \
+         /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            .to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        stream(
+            "0.2 0.4 0.8 rg 30 340 80 40 re f\n0 0 0 rg BT /F1 16 Tf 40 260 Td (Rotated estuary text.) Tj ET",
+            "",
+        ),
+    ];
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let xref = pdf.len();
+    let count = offsets.len() + 1;
+    writeln!(pdf, "xref\n0 {count}\n0000000000 65535 f ").unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        pdf,
+        "trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    pdf.into_bytes()
+}
+
+fn draw_graphical(desk: &mut Desk) -> crate::display::FramePictures {
+    let mut pictures = crate::display::FramePictures::new();
+    desk.term
+        .draw(|f| {
+            crate::ui::draw_with_pictures(f, &mut desk.app, None, Some(&mut pictures));
+        })
+        .unwrap();
+    pictures
+}
+
+fn key_graphical(desk: &mut Desk, code: KeyCode) -> crate::display::FramePictures {
+    if on_key(
+        &mut desk.app,
+        KeyEvent::new(code, KeyModifiers::NONE),
+        &mut desk.armed,
+    ) {
+        desk.left = true;
+    }
+    draw_graphical(desk)
+}
+
+fn wait_for_tile(desk: &mut Desk) -> crate::display::FramePictures {
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        desk.app.tick_deck();
+        let pictures = draw_graphical(desk);
+        if pictures
+            .iter()
+            .any(|p| matches!(p.kind, wros_wayland::image::PlacementKind::Tile { .. }))
+        {
+            return pictures;
+        }
+        assert!(
+            Instant::now() < until,
+            "Timed out waiting for PDF tile: {:?}",
+            desk.rows()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn pdf_original_page_renders_rotated_tile_selects_and_switches_views() {
+    if option_env!("WROS_PDFIUM_LIB").is_none() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let cache = data.path().join("cache");
+    let profile = data.path().join("profile");
+    let pdf_path = data.path().join("Rotated.pdf");
+    fs::write(&pdf_path, rotated_cropped_pdf()).unwrap();
+
+    let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+    let key = store
+        .create_work(
+            Place::default(),
+            Edition::new(
+                bibliography_for_work(Builtin::Book, "Rotated sample", &[]),
+                0,
+            ),
+        )
+        .unwrap();
+    store.attach_media(key, &pdf_path).unwrap();
+    drop(store);
+
+    let open = || {
+        let mut desk = Desk::open(book("pdf-original", true), 100, 30);
+        desk.app
+            .commonplace
+            .set_paths(library.clone(), cache.clone());
+        desk.app.commonplace.set_epub_data_dir(profile.clone());
+        desk.app.set_pdf_data_dir(profile.clone());
+        desk.press(key_named("Super+2"));
+        desk.keys(&[KeyCode::Enter, KeyCode::Enter]);
+        desk
+    };
+
+    let mut desk = open();
+    let pictures = wait_for_tile(&mut desk);
+    assert!(desk.shows("Original page · Fit"));
+    let Some((tile_x, tile_y, tile_w, tile_h)) = pictures.iter().find_map(|p| match &p.kind {
+        wros_wayland::image::PlacementKind::Tile { x, y, bitmap } => {
+            let (w, h) = bitmap.size();
+            Some((*x, *y, w as i32, h as i32))
+        }
+        _ => None,
+    }) else {
+        panic!("expected a rendered PDF tile");
+    };
+    assert!(
+        tile_w > tile_h,
+        "90-degree rotated page should be landscape"
+    );
+
+    // Drag across the rotated tile to select text by pointer.
+    let mut table = wros_wayland::surface::SurfaceTable::new();
+    let window = table
+        .open_window(
+            wros_wayland::WindowConfig::new("wros.grimoire", "Grimoire"),
+            wros_wayland::PixelSize {
+                width: 800,
+                height: 480,
+            },
+        )
+        .unwrap();
+    let start_px = (tile_x + tile_w / 3, tile_y + tile_h / 4);
+    let end_px = (tile_x + tile_w * 2 / 3, tile_y + tile_h * 3 / 4);
+    let cell = wros_wayland::CellPos {
+        column: 10,
+        row: 10,
+    };
+    desk.app
+        .on_read_pdf_pointer(&wros_wayland::WindowEvent::PointerMove {
+            window,
+            cell,
+            pixel: start_px,
+        });
+    assert!(
+        desk.app
+            .on_read_pdf_pointer(&wros_wayland::WindowEvent::PointerButton {
+                window,
+                button: wros_wayland::PointerButton::Left,
+                pressed: true,
+                cell,
+            })
+    );
+    desk.app
+        .on_read_pdf_pointer(&wros_wayland::WindowEvent::PointerMove {
+            window,
+            cell,
+            pixel: end_px,
+        });
+    assert!(
+        desk.app
+            .on_read_pdf_pointer(&wros_wayland::WindowEvent::PointerButton {
+                window,
+                button: wros_wayland::PointerButton::Left,
+                pressed: false,
+                cell,
+            })
+    );
+    let span = desk.app.pdf_selected_span();
+    assert!(
+        span.is_some(),
+        "pointer drag should select a source glyph span"
+    );
+    let selected = desk.app.pdf_selected_text().unwrap_or_default();
+    assert!(!selected.is_empty());
+
+    // Selection overlay tint appears on Original page.
+    let pictures = draw_graphical(&mut desk);
+    assert!(
+        pictures
+            .iter()
+            .any(|p| matches!(p.kind, wros_wayland::image::PlacementKind::Tint { .. }))
+    );
+
+    // Zoom in and reset.
+    let _ = key_graphical(&mut desk, KeyCode::Char('+'));
+    assert!(desk.shows("Original page · 125%"));
+    let _ = key_graphical(&mut desk, KeyCode::Char('0'));
+    assert!(desk.shows("Original page · Fit"));
+
+    // Copy preserves selected text.
+    let _ = key_graphical(&mut desk, KeyCode::Char('y'));
+    assert_eq!(desk.app.clip, selected);
+
+    // Switch to Fitted text: preserves exact same source span and retires tiles.
+    let pictures = key_graphical(&mut desk, KeyCode::Char('o'));
+    assert!(pictures.is_empty());
+    assert!(desk.shows("Fitted text"));
+    assert_eq!(desk.app.pdf_selected_span(), span);
+    assert_eq!(
+        desk.app.pdf_selected_text().as_deref(),
+        Some(selected.as_str())
+    );
+
+    // Esc clears selection before leaving the PDF.
+    let _ = key_graphical(&mut desk, KeyCode::Esc);
+    assert!(desk.app.pdf_selected_span().is_none());
+    assert!(desk.shows("File page 1 of 1"));
+    let _ = key_graphical(&mut desk, KeyCode::Esc);
+    drop(desk);
+
+    // Reopen in graphical mode: remembers Fitted text preference.
+    let mut desk = open();
+    wait_for(&mut desk, "Rotated estuary text.");
+    let pictures = draw_graphical(&mut desk);
+    assert!(pictures.is_empty());
+    assert!(desk.shows("Fitted text"));
+
+    // Switch back to Original page and verify retirement clears tiles.
+    let _ = key_graphical(&mut desk, KeyCode::Char('o'));
+    let pictures = wait_for_tile(&mut desk);
+    assert!(!pictures.is_empty());
+    desk.app.retire_paired_reader_pictures();
+    let _ = key_graphical(&mut desk, KeyCode::Esc);
+}

@@ -1070,13 +1070,14 @@ pub(crate) fn epub_picture_pending(app: &App) -> bool {
                 .saved
                 .as_ref()
                 .is_some_and(|layout| layout.contains(super::outline::DeskView::Read)))
-        && app
+        && (app
             .commonplace
             .read
             .epub
             .book
             .as_ref()
-            .is_some_and(reader::Reader::picture_pending);
+            .is_some_and(reader::Reader::picture_pending)
+            || app.commonplace.read.pdf.tile_pending());
     #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
@@ -1098,6 +1099,12 @@ pub(crate) fn draw(
         || desk.pdf.draw(frame, area, theme)
         || desk.epub.draw(frame, area, theme, pictures, visible)
     {
+    if desk.pdf.active() {
+        desk.pdf.draw(frame, area, theme, pictures, visible);
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if desk.epub.draw(frame, area, theme, pictures, visible) {
         return;
     }
     #[cfg(not(target_os = "linux"))]

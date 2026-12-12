@@ -48,3 +48,19 @@ When you attach a PDF in Library, WrOS files a readable copy under
 `Books/<Author>/<Title>.pdf` alongside the backup link in `files/`. If you
 edit the edition details later, Library shows the new filename before saving
 so you can confirm or cancel.
+## Original page on the graphical desk
+
+On the graphical desk, a PDF opens in **Original page**, fitted to the pane.
+In Foot and on the text console, it opens in **Fitted text**. Press o to switch
+between **Original page** and **Fitted text**. WrOS remembers your graphical
+choice per PDF on this laptop, and a terminal visit leaves it alone.
+
+In **Original page**, press + or = to zoom in, - to zoom out, and 0 to fit the
+page back to the pane. When zoomed in, the arrow keys, Page Up, Page Down, Home,
+End and the scroll wheel pan across the page. Press [ and ] to turn file pages
+at any zoom level.
+
+Drag with the pointer on **Original page** to select text, or press v and hold
+Shift with an arrow key to select by keyboard in either view. Press y or Ctrl-C
+to copy the selection. Switching views keeps your page and selection, and Esc
+clears a selection before leaving the PDF.

@@ -7,10 +7,12 @@ use grimoire_brain::library::{Media, MediaKind};
 use super::epub::edit;
 use super::*;
 use crate::pdf_reader::{Error, Glyph, PageFacts};
+use page::{PageOverlay, PageView, Selection, ViewMode, selected_text};
 use state::{BOOKMARKS, Bookmark, NAME_CHARS, Record};
 use worker::{Event, Job, Worker, message};
 
 pub(super) mod library;
+mod page;
 mod state;
 mod worker;
 
@@ -75,6 +77,16 @@ impl ReadPdf {
         self.book.as_ref().map(|book| book.title.as_str())
     }
 
+    pub(super) fn tile_pending(&self) -> bool {
+        self.book.as_ref().is_some_and(Reader::tile_pending)
+    }
+
+    pub(super) fn retire_tiles(&mut self) {
+        if let Some(book) = &mut self.book {
+            book.page_view.retire();
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.chooser = None;
         self.book = None;
@@ -102,9 +114,16 @@ impl ReadPdf {
         Ok(())
     }
 
-    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) -> bool {
+    pub(super) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        pictures: Option<&mut crate::display::FramePictures>,
+        visible: bool,
+    ) -> bool {
         if let Some(book) = &mut self.book {
-            book.draw(frame, area, theme);
+            book.draw(frame, area, theme, pictures, visible);
         } else if let Some(chooser) = &self.chooser {
             let [head, body, foot] = panel_areas(area);
             frame.render_widget(Paragraph::new("Choose an attachment"), head);
@@ -136,10 +155,97 @@ impl App {
         self.commonplace.read.pdf.data = Some(data);
     }
 
+    pub(crate) fn on_read_pdf_pointer(&mut self, event: &wros_wayland::WindowEvent) -> bool {
+        let Some(book) = &mut self.commonplace.read.pdf.book else {
+            return false;
+        };
+        if book.panel.is_some() || !book.showing_original() {
+            return false;
+        }
+        let Some(page) = &book.page else {
+            return false;
+        };
+        let Some(facts) = &page.facts else {
+            return false;
+        };
+        match event {
+            wros_wayland::WindowEvent::PointerMove { pixel, .. } => {
+                book.page_view
+                    .pointer_move(*pixel, facts, &page.glyphs, &mut book.selection)
+            }
+            wros_wayland::WindowEvent::PointerButton {
+                button: wros_wayland::PointerButton::Left,
+                pressed,
+                cell,
+                ..
+            } => book.page_view.pointer_button(
+                *pressed,
+                (cell.column, cell.row),
+                facts,
+                &page.glyphs,
+                &mut book.selection,
+                &mut book.caret,
+            ),
+            wros_wayland::WindowEvent::PointerScroll {
+                vertical,
+                horizontal,
+                ..
+            } => {
+                book.page_view.scroll_wheel(*horizontal, *vertical, facts);
+                true
+            }
+            wros_wayland::WindowEvent::PointerLeft { .. }
+            | wros_wayland::WindowEvent::FocusLost { .. } => {
+                book.page_view.cancel_drag();
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pdf_selected_span(&self) -> Option<(u32, u32)> {
+        self.commonplace
+            .read
+            .pdf
+            .book
+            .as_ref()
+            .and_then(|book| book.selection.map(Selection::range))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pdf_selected_text(&self) -> Option<String> {
+        let book = self.commonplace.read.pdf.book.as_ref()?;
+        let (start, end) = book.selection?.range();
+        let page = book.page.as_ref()?;
+        Some(selected_text(&page.glyphs, start, end))
+    }
+
     pub(super) fn on_read_pdf_key(&mut self, key: KeyEvent) -> bool {
         let read = &mut self.commonplace.read;
         if let Some(book) = &mut read.pdf.book {
             self.msg.clear();
+            let copy_key = book.panel.is_none()
+                && ((key.code == KeyCode::Char('y') && key.modifiers.is_empty())
+                    || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL));
+            if copy_key {
+                if let Some(text) = book.copied_selection() {
+                    let count = text.chars().count();
+                    self.clip = text.clone();
+                    if !self.background || crate::app::copy_to_clipboard(&text) {
+                        self.msg = format!(
+                            "Copied {count} character{}",
+                            if count == 1 { "" } else { "s" }
+                        );
+                    } else {
+                        self.msg =
+                            "Copied for Ctrl-V here · could not reach the system clipboard".into();
+                    }
+                } else {
+                    self.msg = "Nothing selected.".into();
+                }
+                return true;
+            }
             if book.key(key, &mut self.msg) {
                 if let Some(notice) = book.flush() {
                     self.msg = notice;
@@ -233,20 +339,29 @@ struct Reader {
     path: PathBuf,
     record: Record,
     dirty: bool,
+    page_view: PageView,
+    graphical: bool,
+    view_mode: ViewMode,
+    selection: Option<Selection>,
+    caret: Option<u32>,
+    extra_overlays: Vec<PageOverlay>,
 }
 
 struct Page {
     index: u32,
     label: Option<String>,
+    facts: Option<PageFacts>,
+    glyphs: Vec<Glyph>,
     text: String,
+    text_offsets: Vec<u32>,
     notice: &'static str,
 }
 
 impl Page {
     fn new(index: u32, facts: PageFacts, text: Result<Vec<Glyph>, Error>) -> Self {
-        let (text, notice) = match text {
+        let (glyphs, text, text_offsets, notice) = match text {
             Ok(glyphs) => {
-                let text = fitted_text(glyphs);
+                let (text, text_offsets) = fitted_text(&glyphs);
                 let notice = if !text.trim().is_empty() {
                     if facts.images {
                         "Fitted text · This page also contains images."
@@ -260,21 +375,26 @@ impl Page {
                 } else {
                     "No usable text on this page."
                 };
-                (text, notice)
+                (glyphs, text, text_offsets, notice)
             }
-            Err(error) => (String::new(), message(error)),
+            Err(error) => (Vec::new(), String::new(), Vec::new(), message(error)),
         };
+        let label = facts.label.clone();
         Self {
             index,
-            label: facts.label,
+            label,
+            facts: Some(facts),
+            glyphs,
             text,
+            text_offsets,
             notice,
         }
     }
 }
 
-fn fitted_text(glyphs: Vec<Glyph>) -> String {
+fn fitted_text(glyphs: &[Glyph]) -> (String, Vec<u32>) {
     let mut text = String::new();
+    let mut offsets = Vec::new();
     let mut hyphen = false;
     let mut carriage = false;
     for glyph in glyphs {
@@ -283,22 +403,25 @@ fn fitted_text(glyphs: Vec<Glyph>) -> String {
         match glyph.value {
             '\u{2}' => {
                 text.push('-');
+                offsets.push(glyph.offset);
                 hyphen = true;
             }
             '\r' | '\n' if glyph.generated => {
                 if !hyphen && !(glyph.value == '\n' && carriage) {
                     text.push('\n');
+                    offsets.push(glyph.offset);
                 }
             }
             value if glyph.bounds.is_some() || glyph.generated => {
                 text.push(value);
+                offsets.push(glyph.offset);
                 hyphen = false;
             }
             _ => {}
         }
         carriage = glyph.value == '\r';
     }
-    text
+    (text, offsets)
 }
 
 enum Panel {
@@ -315,6 +438,7 @@ impl Reader {
         let path = Record::path(data, &media.sha256).context("Invalid stored PDF identity")?;
         let record = Record::load(&path, media.sha256.clone());
         let title = media.name.clone();
+        let view_mode = record.graphical_view.unwrap_or(ViewMode::Original);
         Ok(Self {
             title,
             worker: Some(Worker::start(root, media)?),
@@ -331,6 +455,12 @@ impl Reader {
             path,
             record,
             dirty: false,
+            page_view: PageView::default(),
+            graphical: false,
+            view_mode,
+            selection: None,
+            caret: None,
+            extra_overlays: Vec::new(),
         })
     }
 
@@ -346,8 +476,66 @@ impl Reader {
         false
     }
 
+    fn tile_pending(&self) -> bool {
+        self.page_view.tile_pending()
+    }
+
+    fn showing_original(&self) -> bool {
+        self.graphical && self.view_mode == ViewMode::Original
+    }
+
+    fn copied_selection(&self) -> Option<String> {
+        let (start, end) = self.selection?.range();
+        let page = self.page.as_ref()?;
+        let text = selected_text(&page.glyphs, start, end);
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn move_selection(&mut self, delta: isize, extend: bool) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let bounded: Vec<u32> = page
+            .glyphs
+            .iter()
+            .filter(|g| g.bounds.is_some())
+            .map(|g| g.offset)
+            .collect();
+        if bounded.is_empty() {
+            return;
+        }
+        let current = self
+            .selection
+            .map(|s| s.focus)
+            .or(self.caret)
+            .unwrap_or(bounded[0]);
+        let pos = bounded
+            .iter()
+            .position(|&o| o >= current)
+            .unwrap_or(bounded.len().saturating_sub(1));
+        let next_pos = pos
+            .saturating_add_signed(delta)
+            .min(bounded.len().saturating_sub(1));
+        let next = bounded[next_pos];
+        self.caret = Some(next);
+        if extend {
+            let anchor = self.selection.map_or(current, |s| s.anchor);
+            self.selection = Some(Selection {
+                anchor,
+                focus: next,
+            });
+        } else {
+            self.selection = None;
+        }
+    }
+
     fn go(&mut self, index: u32) {
         // Keep only the newest destination while the helper finishes its request.
+        if self.target != index {
+            self.selection = None;
+            self.caret = None;
+            self.page_view.on_page_change();
+        }
         self.target = index;
         if !self.busy {
             self.top = 0;
@@ -393,7 +581,10 @@ impl Reader {
                     Err(error) => Page {
                         index,
                         label: None,
+                        facts: None,
+                        glyphs: Vec::new(),
                         text: String::new(),
+                        text_offsets: Vec::new(),
                         notice: message(error),
                     },
                 });
@@ -424,9 +615,29 @@ impl Reader {
                     self.go(self.target);
                 }
             }
+            Event::Tile(index, tile, generation, result) => {
+                if let Err(error) = &result
+                    && !matches!(error, Error::Pdf(_) | Error::Cancelled)
+                {
+                    self.worker = None;
+                    self.error = Some(message(*error).into());
+                    self.page_view.retire();
+                    return None;
+                }
+                self.page_view
+                    .complete_tile(index, tile, generation, result);
+                if self
+                    .page
+                    .as_ref()
+                    .is_none_or(|page| page.index != self.target)
+                {
+                    self.go(self.target);
+                }
+            }
             Event::Failed(error) => {
                 self.worker = None;
                 self.error = Some(error);
+                self.page_view.retire();
             }
         }
         None
@@ -443,7 +654,17 @@ impl Reader {
     }
 
     fn scroll(&mut self, down: bool, step: usize) {
-        if self.panel.is_none() && !self.busy {
+        if self.panel.is_some() {
+            return;
+        }
+        if self.showing_original() {
+            if let Some(facts) = self.page.as_ref().and_then(|page| page.facts.as_ref()) {
+                let dy = if down { 1 } else { -1 } * i32::try_from(step).unwrap_or(i32::MAX).max(1);
+                self.page_view.scroll_wheel(0, dy, facts);
+            }
+            return;
+        }
+        if !self.busy {
             self.top = if down {
                 self.top.saturating_add(step).min(self.max_top)
             } else {
@@ -481,17 +702,143 @@ impl Reader {
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return false;
         }
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let key = key.code;
         if self.panel.is_some() {
             self.panel_key(key, notice);
             return false;
         }
         if key == KeyCode::Esc {
+            if self.selection.is_some() || self.caret.is_some() {
+                self.selection = None;
+                self.caret = None;
+                self.page_view.cancel_drag();
+                return false;
+            }
             return true;
         }
         let Some(count) = self.count else {
             return false;
         };
+        if key == KeyCode::Char('o') {
+            if !self.graphical {
+                *notice = "Original page is available on the graphical desk.".into();
+                return false;
+            }
+            self.view_mode = match self.view_mode {
+                ViewMode::Original => {
+                    self.page_view.retire();
+                    ViewMode::Fitted
+                }
+                ViewMode::Fitted => ViewMode::Original,
+            };
+            self.record.graphical_view = Some(self.view_mode);
+            self.dirty = true;
+            if let Some(error) = self.flush() {
+                *notice = error;
+            }
+            return false;
+        }
+        if key == KeyCode::Char('v') {
+            if self.caret.is_some() || self.selection.is_some() {
+                self.caret = None;
+                self.selection = None;
+            } else {
+                self.move_selection(0, false);
+            }
+            return false;
+        }
+        if shift {
+            match key {
+                KeyCode::Left => {
+                    self.move_selection(-1, true);
+                    return false;
+                }
+                KeyCode::Right => {
+                    self.move_selection(1, true);
+                    return false;
+                }
+                KeyCode::Up => {
+                    self.move_selection(-20, true);
+                    return false;
+                }
+                KeyCode::Down => {
+                    self.move_selection(20, true);
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        if self.showing_original() {
+            let facts = self.page.as_ref().and_then(|page| page.facts.as_ref());
+            match key {
+                KeyCode::Char('+') | KeyCode::Char('=') => {
+                    if let Some(facts) = facts {
+                        self.page_view.zoom_in(facts);
+                    }
+                    return false;
+                }
+                KeyCode::Char('-') => {
+                    if let Some(facts) = facts {
+                        self.page_view.zoom_out(facts);
+                    }
+                    return false;
+                }
+                KeyCode::Char('0') => {
+                    self.page_view.zoom_reset();
+                    return false;
+                }
+                KeyCode::Left if self.page_view.can_pan_horizontal() => {
+                    if let Some(facts) = facts {
+                        let (dx, _) = self.page_view.pan_step();
+                        self.page_view.pan_by(-dx, 0, facts);
+                    }
+                    return false;
+                }
+                KeyCode::Right if self.page_view.can_pan_horizontal() => {
+                    if let Some(facts) = facts {
+                        let (dx, _) = self.page_view.pan_step();
+                        self.page_view.pan_by(dx, 0, facts);
+                    }
+                    return false;
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    if let Some(facts) = facts {
+                        let (_, dy) = self.page_view.pan_step();
+                        self.page_view.pan_by(
+                            0,
+                            if key == KeyCode::Down { dy } else { -dy },
+                            facts,
+                        );
+                    }
+                    return false;
+                }
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    if self.page_view.can_pan_vertical() {
+                        if let Some(facts) = facts {
+                            let dy = self.page_view.page_pan_step();
+                            self.page_view.pan_by(
+                                0,
+                                if key == KeyCode::PageDown { dy } else { -dy },
+                                facts,
+                            );
+                        }
+                    } else if key == KeyCode::PageUp && self.target > 0 {
+                        self.go(self.target - 1);
+                    } else if key == KeyCode::PageDown && self.target + 1 < count {
+                        self.go(self.target + 1);
+                    }
+                    return false;
+                }
+                KeyCode::Home | KeyCode::End => {
+                    if let Some(facts) = facts {
+                        self.page_view.pan_to_edge(key == KeyCode::End, facts);
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+        }
         match key {
             KeyCode::Left | KeyCode::Char('[') if self.target > 0 => self.go(self.target - 1),
             KeyCode::Right | KeyCode::Char(']') if self.target + 1 < count => {
@@ -634,9 +981,21 @@ impl Reader {
         };
     }
 
-    fn draw(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        pictures: Option<&mut crate::display::FramePictures>,
+        visible: bool,
+    ) {
         if area.is_empty() {
+            self.page_view.retire();
             return;
+        }
+        self.graphical = pictures.is_some();
+        if !visible || !self.graphical {
+            self.page_view.retire();
         }
         let [head, position, label, rest] = Layout::vertical([
             Constraint::Length(1),
@@ -659,10 +1018,19 @@ impl Reader {
             frame.render_widget(Paragraph::new(format!("PDF page label · {text}")), label);
         }
         if self.panel.is_some() {
+            self.page_view.retire();
             self.draw_panel(frame, rest, theme);
             return;
         }
-        let controls = Paragraph::new("←→ File page · ↑↓ Scroll · g Go to page · b Bookmarks · Shift-B Add bookmark · Esc Back · F1 Help")
+        let show_original = visible && self.showing_original();
+        let controls_text = if show_original {
+            "←→ Pan/Page · [] Page · +-0 Zoom · o Fitted text · Shift-↑↓←→ Select · y Copy · g Go to page · b Bookmarks · Esc Back · F1 Help"
+        } else if self.graphical {
+            "←→ File page · ↑↓ Scroll · o Original page · Shift-↑↓←→ Select · y Copy · g Go to page · b Bookmarks · Shift-B Add bookmark · Esc Back · F1 Help"
+        } else {
+            "←→ File page · ↑↓ Scroll · g Go to page · b Bookmarks · Shift-B Add bookmark · Esc Back · F1 Help"
+        };
+        let controls = Paragraph::new(controls_text)
             .wrap(Wrap { trim: true })
             .style(Style::default().fg(theme.dim));
         let foot_rows = to_u16(controls.line_count(rest.width)).min(rest.height.saturating_sub(2));
@@ -674,27 +1042,58 @@ impl Reader {
         .areas(rest);
         frame.render_widget(controls, foot);
         self.rows = usize::from(body.height).max(1);
+        let mut status_owned: Option<String> = None;
+        let mut tile_to_send = None;
         let notice = if let Some(error) = &self.error {
             error.as_str()
         } else if self.count.is_none() {
             "Opening PDF…"
-        } else if self.busy && self.scan.is_none() {
-            "Loading PDF page…"
         } else if let Some(page) = &self.page
             && page.index == self.target
         {
-            let text = Paragraph::new(page.text.as_str()).wrap(Wrap { trim: false });
-            self.max_top = text.line_count(body.width).saturating_sub(self.rows);
-            self.top = self.top.min(self.max_top);
-            frame.render_widget(text.scroll((to_u16(self.top), 0)), body);
-            page.notice
+            if show_original && let (Some(facts), Some(layer)) = (&page.facts, pictures) {
+                tile_to_send = self.page_view.frame(
+                    page.index,
+                    facts,
+                    &page.glyphs,
+                    self.selection,
+                    self.caret,
+                    &self.extra_overlays,
+                    body,
+                    layer,
+                    self.busy,
+                );
+                let zoom = self.page_view.zoom_label();
+                let detail = if let Some(err) = &self.page_view.render_error {
+                    format!("Original page · {zoom} · {err}")
+                } else if self.page_view.budget_full {
+                    format!("Original page · {zoom} · Image memory limit reached")
+                } else if self.page_view.tile_pending() {
+                    format!("Original page · {zoom} · Drawing…")
+                } else {
+                    format!("Original page · {zoom}")
+                };
+                status_owned = Some(detail);
+                ""
+            } else {
+                let text = fitted_paragraph(&page.text, &page.text_offsets, self.selection, theme)
+                    .wrap(Wrap { trim: false });
+                self.max_top = text.line_count(body.width).saturating_sub(self.rows);
+                self.top = self.top.min(self.max_top);
+                frame.render_widget(text.scroll((to_u16(self.top), 0)), body);
+                page.notice
+            }
         } else {
             "Loading PDF page…"
         };
+        let status_line = status_owned.as_deref().unwrap_or(notice);
         if self.error.is_some() {
-            frame.render_widget(Paragraph::new(notice).wrap(Wrap { trim: true }), body);
+            frame.render_widget(Paragraph::new(status_line).wrap(Wrap { trim: true }), body);
         } else {
-            frame.render_widget(Paragraph::new(notice), status);
+            frame.render_widget(Paragraph::new(status_line), status);
+        }
+        if let Some(req) = tile_to_send {
+            self.send(Job::Tile(req.page, req.tile, req.generation, req.cancel));
         }
     }
 
@@ -826,4 +1225,53 @@ fn draw_choices(
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn fitted_paragraph<'a>(
+    text: &'a str,
+    offsets: &[u32],
+    selection: Option<Selection>,
+    theme: &Theme,
+) -> Paragraph<'a> {
+    let Some(sel) = selection else {
+        return Paragraph::new(text);
+    };
+    let (start, end) = sel.range();
+    let highlight = row_style(theme, true);
+    let mut lines = Vec::new();
+    let mut spans = Vec::new();
+    let mut run = String::new();
+    let mut run_selected = false;
+    for (ch, &offset) in text.chars().zip(offsets.iter()) {
+        if ch == '\n' {
+            if !run.is_empty() {
+                spans.push(if run_selected {
+                    ratatui::text::Span::styled(std::mem::take(&mut run), highlight)
+                } else {
+                    ratatui::text::Span::raw(std::mem::take(&mut run))
+                });
+            }
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            continue;
+        }
+        let selected = offset >= start && offset <= end;
+        if !run.is_empty() && selected != run_selected {
+            spans.push(if run_selected {
+                ratatui::text::Span::styled(std::mem::take(&mut run), highlight)
+            } else {
+                ratatui::text::Span::raw(std::mem::take(&mut run))
+            });
+        }
+        run_selected = selected;
+        run.push(ch);
+    }
+    if !run.is_empty() {
+        spans.push(if run_selected {
+            ratatui::text::Span::styled(run, highlight)
+        } else {
+            ratatui::text::Span::raw(run)
+        });
+    }
+    lines.push(Line::from(spans));
+    Paragraph::new(lines)
 }

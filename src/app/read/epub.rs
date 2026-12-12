@@ -369,6 +369,7 @@ impl App {
         if let Some(reader) = &mut self.commonplace.read.epub.book {
             reader.retire_pictures();
         }
+        self.commonplace.read.pdf.retire_tiles();
     }
 
     pub(crate) fn paired_epub_hash(&self) -> Option<String> {
