@@ -10,6 +10,13 @@
   cannot open PDF pages or interpret the source record at the end of a
   PDF note. Leave that record in place to reopen the source in rc36.
 
+- Save an EPUB highlight or a note about your place to Brain from Ctrl-K.
+  In Outline, Shift-O opens the saved passage again at any pane size. If
+  the words fit more than one place or the EPUB is a different file, WrOS
+  shows the saved quote and lets you choose a new target. It never moves
+  the note on its own. Older releases show these notes as ordinary text
+  with a source record at the end. Leave that record in place.
+
 - Add the **Daylight Slate** day theme in *Settings › Look and keyboard › Look › Themes…* (`F9`) while keeping start-up, sign-in and the lock screen dark, and brighten Lost Forest's dim colour to `#7c9980` for WCAG AA contrast.
 
 - The Foot writing session is dropped; writers whose saved session was `foot`

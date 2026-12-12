@@ -1,0 +1,298 @@
+//! Saving EPUB highlights and notes to Brain, and **Open source** from Outline.
+
+use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::epub_reference::{EpubSourceReference, ParsedEpubNote, parse_note_body};
+
+/// Outline's row text for an EPUB capture: its words and where they came from.
+pub(in crate::app) fn outline_line(body: &str) -> Option<(String, String)> {
+    match parse_note_body(body) {
+        ParsedEpubNote::Plain(_) => None,
+        ParsedEpubNote::Valid {
+            visible_text,
+            reference,
+            ..
+        } => Some((visible_text, reference.source_line())),
+        ParsedEpubNote::Invalid { visible_text, .. } => {
+            Some((visible_text, "Unresolved source".into()))
+        }
+    }
+}
+
+/// Note details for an EPUB capture, readable whether or not the book is.
+pub(in crate::app) fn describe(store: &mut PagedBrain, body: &str) -> anyhow::Result<Vec<String>> {
+    let reference = match parse_note_body(body) {
+        ParsedEpubNote::Plain(_) => return Ok(Vec::new()),
+        ParsedEpubNote::Invalid { reason, .. } => {
+            return Ok(vec![format!("Unresolved source  {reason}")]);
+        }
+        ParsedEpubNote::Valid { reference, .. } => reference,
+    };
+    let mut lines = vec![format!("Source  {}", reference.source_line())];
+    if let Some(quote) = reference.saved_quote() {
+        lines.push(format!("Quote  {quote}"));
+    }
+    lines.push(format!("Source status  {}", status(store, &reference)?));
+    Ok(lines)
+}
+
+fn short(hash: &str) -> &str {
+    hash.get(..12).unwrap_or(hash)
+}
+
+fn status(store: &mut PagedBrain, reference: &EpubSourceReference) -> anyhow::Result<String> {
+    let key = reference.target.edition;
+    if store.edition(key).map_err(anyhow::Error::msg)?.is_none() {
+        return Ok("Unresolved · Library edition missing (note intact)".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let files = store.epub_attachments(key).map_err(anyhow::Error::msg)?;
+        let hash = &reference.target.media_sha256;
+        if files.iter().any(|file| &file.media.sha256 == hash) {
+            return Ok(format!("Shift-O Open source · EPUB {}…", short(hash)));
+        }
+        if files.is_empty() {
+            return Ok("Unresolved · EPUB attachment missing (note intact)".into());
+        }
+        Ok("Unresolved · EPUB bytes changed · Shift-O Choose a new target".into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(format!("EPUB {}…", short(&reference.target.media_sha256)))
+}
+
+#[cfg(target_os = "linux")]
+mod desk {
+    use anyhow::Context;
+    use chrono::Local;
+    use grimoire_brain::epub_reference::{EpubSourceReference, ParsedEpubNote, parse_note_body};
+    use grimoire_brain::model::{NodeId, Place};
+    use ratatui::crossterm::event::KeyEvent;
+
+    use super::short;
+    use crate::app::App;
+    use crate::app::outline::DeskView;
+    use crate::app::read::reader::capture::{
+        EpubCaptureForm, NewCapture, Recovery, SourceRecovery,
+    };
+
+    impl App {
+        /// **Save highlight to Brain** (`highlight_only`) or **Add note to Brain…**.
+        pub(in crate::app) fn open_epub_capture(&mut self, highlight_only: bool) {
+            let read = &mut self.commonplace.read;
+            let Some(book) = &read.epub.book else {
+                self.msg = "Open an EPUB in read first.".into();
+                return;
+            };
+            if book.has_panel() {
+                self.msg = "Close the open list first.".into();
+                return;
+            }
+            let captured = match book.capture(highlight_only) {
+                Ok(captured) => captured,
+                Err(notice) => {
+                    self.msg = notice.into();
+                    return;
+                }
+            };
+            let edition = self
+                .commonplace
+                .store
+                .as_mut()
+                .and_then(|store| store.edition(book.edition()).ok().flatten());
+            read.epub.capture = Some(EpubCaptureForm::new(
+                NewCapture {
+                    edition: book.edition(),
+                    media_sha256: book.media_hash(),
+                    locator: captured.locator,
+                    quote: captured.quote,
+                    fallback_title: book.title(),
+                    section: captured.section,
+                },
+                edition.as_ref(),
+            ));
+            self.msg.clear();
+        }
+
+        pub(in crate::app::read) fn on_epub_capture_key(&mut self, key: KeyEvent) {
+            let read = &mut self.commonplace.read;
+            if read.epub.book.is_none() {
+                read.epub.capture = None;
+                return;
+            }
+            let Some(form) = &mut read.epub.capture else {
+                return;
+            };
+            let Some(save) = form.handle_key(key) else {
+                return;
+            };
+            if !save {
+                read.epub.capture = None;
+                self.msg.clear();
+                return;
+            }
+            let Some(store) = &mut self.commonplace.store else {
+                self.msg = "Commonplace is unavailable.".into();
+                return;
+            };
+            let saved = store
+                .ensure_today(Local::now().date_naive())
+                .map_err(anyhow::Error::msg)
+                .and_then(|today| {
+                    form.save(
+                        store,
+                        Place {
+                            parent: Some(today),
+                            after: None,
+                        },
+                    )
+                });
+            match saved {
+                Ok(_) => {
+                    read.epub.capture = None;
+                    if let Some(book) = &mut read.epub.book {
+                        book.clear_selection();
+                    }
+                    self.msg = "Saved to Brain.".into();
+                }
+                // The form stays open with its identity, so a retry cannot duplicate.
+                Err(error) => self.msg = format!("Could not save to Brain · {error}"),
+            }
+        }
+
+        pub(in crate::app::read) fn save_epub_retarget(
+            &mut self,
+            confirmed: Result<(SourceRecovery, EpubSourceReference), &'static str>,
+        ) {
+            let (source, reference) = match confirmed {
+                Ok(pair) => pair,
+                Err(notice) => {
+                    self.msg = notice.into();
+                    return;
+                }
+            };
+            let Some(store) = &mut self.commonplace.store else {
+                self.msg = "Commonplace is unavailable.".into();
+                return;
+            };
+            match store.update_epub_capture(source.node, &source.user_note, &reference) {
+                Ok(_) => {
+                    if let Some(book) = &mut self.commonplace.read.epub.book {
+                        book.finish_retarget();
+                    }
+                    self.msg = "Saved the Brain note's new target.".into();
+                }
+                Err(error) => self.msg = format!("Could not save the new target · {error}"),
+            }
+        }
+
+        /// **Open source** for an Outline note. `false` when it is not an EPUB
+        /// capture, so the caller can try the PDF record.
+        pub(in crate::app) fn open_epub_source(&mut self, node: NodeId, body: &str) -> bool {
+            // The saved note is the authority, not the row's copy of it.
+            let saved = self
+                .commonplace
+                .store
+                .as_mut()
+                .and_then(|store| store.note(node).ok().flatten());
+            match parse_note_body(saved.as_deref().unwrap_or(body)) {
+                ParsedEpubNote::Plain(_) => false,
+                ParsedEpubNote::Invalid { reason, .. } => {
+                    self.msg = format!("Unresolved source: {reason}. Your note text is intact.");
+                    true
+                }
+                ParsedEpubNote::Valid {
+                    user_note,
+                    reference,
+                    ..
+                } => {
+                    match self.open_saved_epub(node, user_note, *reference) {
+                        Ok(Ok(notice)) => {
+                            self.switch_desk_view(DeskView::Read);
+                            self.msg = notice;
+                        }
+                        Ok(Err(notice)) => self.msg = notice,
+                        Err(error) => self.msg = format!("Could not open EPUB source · {error}"),
+                    }
+                    true
+                }
+            }
+        }
+
+        /// Never picks a file by its title: only the saved bytes, or the one
+        /// EPUB of the same edition for the writer to choose a new target in.
+        fn open_saved_epub(
+            &mut self,
+            node: NodeId,
+            user_note: String,
+            reference: EpubSourceReference,
+        ) -> anyhow::Result<Result<String, String>> {
+            let store = self
+                .commonplace
+                .store
+                .as_mut()
+                .context("Commonplace is unavailable.")?;
+            let key = reference.target.edition;
+            let hash = reference.target.media_sha256.clone();
+            let title = match reference.display.title.trim() {
+                "" => "this source".to_owned(),
+                title => title.to_owned(),
+            };
+            if store.edition(key).map_err(anyhow::Error::msg)?.is_none() {
+                return Ok(Err(format!(
+                    "Unresolved source: the Library edition of {title} is no longer available. Your note, quote and Library link are intact."
+                )));
+            }
+            let files = store.epub_attachments(key).map_err(anyhow::Error::msg)?;
+            let (file, reason) = match files.iter().find(|file| file.media.sha256 == hash) {
+                Some(file) => (file, Recovery::Open),
+                None => match files.as_slice() {
+                    [only] => (only, Recovery::ChangedBytes),
+                    [] => {
+                        return Ok(Err(format!(
+                            "Unresolved source: {title} has no EPUB attached. It needs the EPUB file {}…. Your note and quote are intact.",
+                            short(&hash)
+                        )));
+                    }
+                    _ => {
+                        return Ok(Err(format!(
+                            "Unresolved source: none of the EPUBs in {title} is the saved file {}…. Open the right one in read. Your note and quote are intact.",
+                            short(&hash)
+                        )));
+                    }
+                },
+            };
+            let read = &mut self.commonplace.read;
+            if let Some(notice) = read.suspend_epub() {
+                return Ok(Err(notice));
+            }
+            read.epub.capture = None;
+            read.epub.close_dialog();
+            read.epub.book = None;
+            read.epub.project = self.project.root.clone();
+            read.select_epub_edition(store, key)?;
+            let notice = read.open_attached_epub(store, key, file);
+            let Some(book) = read
+                .epub
+                .book
+                .as_mut()
+                .filter(|book| book.media_hash() == file.media.sha256)
+            else {
+                return Ok(Err(if reason == Recovery::Open {
+                    format!(
+                        "Unresolved source: the stored EPUB of {title} is missing (file {}…). Your note and quote are intact. Open read to find the EPUB again, then press Shift-O.",
+                        short(&hash)
+                    )
+                } else {
+                    notice
+                }));
+            };
+            book.begin_source(SourceRecovery {
+                node,
+                user_note,
+                reference,
+                reason,
+            });
+            Ok(Ok(reason.notice().to_owned()))
+        }
+    }
+}

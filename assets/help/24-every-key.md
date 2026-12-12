@@ -66,7 +66,9 @@ set a field's type, or `book / ISBN -> Book number = text` to rename it.
 
 On a note captured from a PDF, press Shift-O for **Open source**, Shift-E to
 edit the saved source details, or Shift-R to reattach after the PDF bytes
-change. See *Read a PDF*.
+change. See *Read a PDF*. On a note saved from an EPUB, Shift-O opens the
+saved passage, and asks you before it uses a different file. See *Read an
+EPUB*.
 
 ## read
 
