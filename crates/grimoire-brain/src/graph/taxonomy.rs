@@ -8,11 +8,38 @@ use serde::{Deserialize, Serialize};
 use crate::graph::{Creation, Lifecycle, NotBuiltYet, OperationId, Version};
 use crate::model::NodeId;
 
+mod commands;
+mod cycle;
+mod replay;
+
+pub use commands::{MismatchedRelation, TAXONOMY_PAYLOAD_VERSION, TaxonomyCommand, TaxonomyError};
+pub use cycle::{CycleConflict, CycleConflictReason, CycleGraphKind};
+pub use replay::{DefinitionRecord, TaxonomyState};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TypeId {
     Item(NodeId),
     LegacyCompanion(NodeId),
+}
+
+impl TypeId {
+    pub fn is_legacy_companion(self) -> bool {
+        matches!(self, Self::LegacyCompanion(_))
+    }
+
+    pub fn legacy_tag(self) -> Option<TagId> {
+        match self {
+            Self::LegacyCompanion(tag) => Some(tag),
+            Self::Item(_) => None,
+        }
+    }
+
+    pub fn item_id(self) -> NodeId {
+        match self {
+            Self::Item(id) | Self::LegacyCompanion(id) => id,
+        }
+    }
 }
 
 pub type TagId = NodeId;
