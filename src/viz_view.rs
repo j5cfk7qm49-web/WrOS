@@ -274,6 +274,18 @@ pub(crate) fn look_named(name: &str) -> Look {
             ['✦', '•', '·'],
             Progress::Title,
         ),
+        // Crisp slate columns on a shelf, calm and readable in daylight.
+        "Daylight Slate" => l(
+            Thin,
+            r,
+            2,
+            1,
+            Some('─'),
+            Floor::Shelf,
+            Paint::Duo(Accent, Moon),
+            dots,
+            Progress::Line,
+        ),
         // A hardware meter: green, amber, red.
         "Gruvbox Dark" => l(
             Led,

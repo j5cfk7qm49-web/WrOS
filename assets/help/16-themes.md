@@ -1,11 +1,11 @@
 # Themes
 
-`F9` anywhere, or `t` in the outline, opens the themes. There are nineteen, from Grimoire and Lost Forest to Nord, Dracula, Kanagawa, Synthwave '84 and Rainbow, each with its own colours, its own Pomodoro world and its own Visualizer.
+`F9` anywhere, or `t` in the outline, opens the themes. There are twenty, from Grimoire, Daylight Slate and Lost Forest to Nord, Dracula, Kanagawa, Synthwave '84 and Rainbow, each with its own colours, its own Pomodoro world and its own Visualizer.
 
 - `↑` `↓` (or `j` `k`) **preview each theme live** as you move, so you choose by looking.
 - `Enter` keeps it; `Esc` puts back what you had.
 
-Every built-in theme is dark. The graphical writing desk, sign-in and lock screen use WrOS colours. The console uses its own text palette.
+**Daylight Slate** is a bright day theme for the writing app and graphical desk chrome. Start-up, sign-in, the lock screen and the text console before sign-in stay dark. The other built-in themes are dark, and the console uses its own text palette.
 
 ## Rainbow
 

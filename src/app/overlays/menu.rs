@@ -36,6 +36,14 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Backs this project up now, to the places Settings › Backups and accounts names.",
             "sync",
         ),
+        Action::Side(crate::palette::Side::OpenView) => (
+            "Opens another view beside or below this one on the graphical desk.",
+            "the-graphical-desk",
+        ),
+        Action::Side(crate::palette::Side::ArrangeViews) => (
+            "Focuses, swaps, equalises, splits, resizes or closes open views on the graphical desk.",
+            "the-graphical-desk",
+        ),
         Action::Side(crate::palette::Side::ThisProject) => (
             "Where the project is kept, saving a copy, and setting its goals.",
             "books",

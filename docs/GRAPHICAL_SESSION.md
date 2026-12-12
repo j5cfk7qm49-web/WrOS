@@ -31,7 +31,7 @@ Unifont's own one-cell symbols. Letters of scripts drawn two cells wide keep
 their height and are squeezed. Details and sources:
 `assets/fonts/UNIFONT-SOURCE.md`. Previews: `docs/evidence/rc13-font/`
 (1:1 and 2x screens, and `one-cell-sheet.png`: each one-cell drawing beside
-Unifont's own and the earlier squeezed drawing). The Foot session keeps DejaVu Sans Mono for now.
+Unifont's own and the earlier squeezed drawing).
 
 ## Native DRM diagnostic
 

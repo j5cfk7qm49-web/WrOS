@@ -247,6 +247,8 @@ impl Title {
 /// Groups that open beside a dropdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    OpenView,
+    ArrangeViews,
     ThisProject,
     Revision,
     Notes,
@@ -256,7 +258,9 @@ pub enum Side {
 
 impl Side {
     #[cfg(test)]
-    pub const ALL: [Side; 4] = [
+    pub const ALL: [Side; 6] = [
+        Side::OpenView,
+        Side::ArrangeViews,
         Side::ThisProject,
         Side::Revision,
         Side::Notes,
@@ -265,6 +269,8 @@ impl Side {
 
     pub fn label(self) -> &'static str {
         match self {
+            Side::OpenView => "Open a view",
+            Side::ArrangeViews => "Arrange views",
             Side::ThisProject => "This project",
             Side::Revision => "Revision",
             Side::Notes => "Notes",

@@ -86,7 +86,10 @@ pub fn draw_desk_tile(
                 (Rect::new(area.x, area.bottom(), area.width, 1), "─")
             }
         };
-        let style = Style::default().fg(app.theme.dim);
+        let mut style = Style::default().fg(app.theme.dim);
+        if let Some(bg) = app.theme.bg {
+            style = style.bg(bg);
+        }
         for row in divider.y..divider.bottom() {
             for col in divider.x..divider.right() {
                 f.buffer_mut().set_string(col, row, mark, style);
@@ -96,7 +99,10 @@ pub fn draw_desk_tile(
     if notice {
         app.screen = (area.width, area.height);
         app.clear_view_rects();
-        let style = Style::default().fg(app.theme.text);
+        let mut style = Style::default().fg(app.theme.text);
+        if let Some(bg) = app.theme.bg {
+            style = style.bg(bg);
+        }
         f.render_widget(Block::default().style(style), area);
         let text = if !modal {
             crate::app::layout::TOO_NARROW
@@ -242,6 +248,21 @@ fn draw_surface(
             now,
         )
     });
+    if let Some(canvas) = t.bg {
+        let buf = f.buffer_mut();
+        let fill = area.intersection(buf.area);
+        for y in fill.top()..fill.bottom() {
+            for x in fill.left()..fill.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.bg == ratatui::style::Color::Reset {
+                    cell.set_bg(canvas);
+                }
+                if cell.fg == ratatui::style::Color::Reset {
+                    cell.set_fg(t.text);
+                }
+            }
+        }
+    }
     // The top bar uses the selection colour as a ground for its tiles.
     let content = Rect {
         y: area.y.saturating_add(top.height),
@@ -367,6 +388,7 @@ pub(crate) fn keep_highlights_legible(buf: &mut ratatui::buffer::Buffer, t: &The
             }
             let bg = cell.bg;
             let best = [
+                t.accent_fg(),
                 t.text,
                 ratatui::style::Color::Rgb(16, 16, 20),
                 ratatui::style::Color::Rgb(250, 250, 250),
@@ -1031,12 +1053,15 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) {
     if let Some((words, target)) = app.scene_target() {
         title = format!("{title} · {} / {}", thousands(words), thousands(target));
     }
-    let block = if app.focus_mode {
+    let mut block = if app.focus_mode {
         // Focus mode draws the page, not a pane: no frame, no title.
         Block::default().padding(Padding::horizontal(2))
     } else {
         pane_block(&title, focused, t).padding(Padding::new(2, 2, 0, 0))
     };
+    if let Some(bg) = t.bg {
+        block = block.style(Style::default().bg(bg));
+    }
     let inner = block.inner(area);
     app.rect_prose = area;
     f.render_widget(block, area);

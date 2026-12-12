@@ -118,9 +118,9 @@ mod tests {
     #[test]
     fn presets_are_vivid_separated_and_keep_readable_cap_text() {
         for theme in crate::theme::presets() {
-            let bar = rgb(theme.border).unwrap();
+            let bar = super::super::bar_band(&theme, false).and_then(rgb).unwrap();
             let cap = BarColours::new(&theme, bar);
-            assert!(!cap.light, "{}", theme.name);
+            assert_eq!(cap.light, theme.is_light(), "{}", theme.name);
             assert!(
                 ratio(cap.value_ink(theme.text), cap.value_cap) >= 4.5,
                 "{}",
@@ -128,7 +128,11 @@ mod tests {
             );
             for (i, ink) in cap.controls.into_iter().enumerate() {
                 let (h, s, v) = hsv(ink);
-                assert!(s >= 0.7 && v >= 0.97, "{} #{i}: {s}, {v}", theme.name);
+                if theme.is_light() {
+                    assert!(ratio(ink, cap.icon_cap) >= 3.0, "{} #{i}", theme.name);
+                } else {
+                    assert!(s >= 0.7 && v >= 0.97, "{} #{i}: {s}, {v}", theme.name);
+                }
                 for prior in &cap.controls[..i] {
                     assert!(
                         apart(h, hsv(*prior).0),

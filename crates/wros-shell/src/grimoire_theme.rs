@@ -1,6 +1,6 @@
 //! Colour themes.
 //!
-//! Nineteen presets drawn from the palettes people already run in their
+//! Twenty presets drawn from the palettes people already run in their
 //! terminals — and one rainbow — plus a custom slot. A theme is a flat set of named roles — no
 //! inheritance, no derivation — so the custom editor can just be a list of
 //! swatches you type hex into.
@@ -29,6 +29,12 @@ pub struct Theme {
     pub pomodoro: Option<String>,
     /// The Visualizer look, the same way ([`Theme::look`]).
     pub visualizer: Option<String>,
+    /// Canvas background for light/day themes (`None` leaves the dark terminal ground).
+    pub bg: Option<Color>,
+    /// Surface/panel/bar background for light/day themes (`None` uses the border colour for bars).
+    pub surface: Option<Color>,
+    /// Text colour on accent badges/highlights (`None` uses dark ink on bright dark-theme accents).
+    pub on_accent: Option<Color>,
 }
 
 /// What Custom draws when it hasn't chosen: the glade the house theme has,
@@ -103,7 +109,20 @@ impl Theme {
                 theme.set_role(i, fallback);
             }
         }
+        theme.bg = None;
+        theme.surface = None;
+        theme.on_accent = None;
         theme
+    }
+
+    /// True for a day/light theme that paints its own bright canvas.
+    pub fn is_light(&self) -> bool {
+        self.bg.is_some()
+    }
+
+    /// Text colour on an accent badge or highlighted bar row.
+    pub fn accent_fg(&self) -> Color {
+        self.on_accent.unwrap_or(Color::Black)
     }
 
     /// Whose Pomodoro world this theme draws: its pick, else its own (a
@@ -244,6 +263,9 @@ macro_rules! theme {
             turf: rgb($turf),
             pomodoro: None,
             visualizer: None,
+            bg: None,
+            surface: None,
+            on_accent: None,
         }
     };
 }
@@ -258,6 +280,19 @@ pub fn presets() -> Vec<Theme> {
                 "", 0xd6ad60, 0xdedcd4, 0x6c6c7a, 0x464654, 0x30303c, 0xc87864, 0xe8b65c, 0xacb6d4,
                 0x5c7860, 0x705c48, 0xc68a9e, 0x465242
             ),
+        ),
+        // Day theme: soft slate paper with deep forest accent. Boot and lock stay dark.
+        (
+            "Daylight Slate",
+            Theme {
+                bg: Some(rgb(0xf2f5f3)),
+                surface: Some(rgb(0xe6ece8)),
+                on_accent: Some(rgb(0xf2f5f3)),
+                ..theme!(
+                    "", 0x14592c, 0x141f18, 0x43574b, 0xa4b5aa, 0xcfe2d4, 0xad2215, 0x7c4c00,
+                    0x0c5b63, 0x14592c, 0x7c4c00, 0xad2215, 0x43574b
+                )
+            },
         ),
         (
             "Gruvbox Dark",
@@ -315,7 +350,7 @@ pub fn presets() -> Vec<Theme> {
         (
             "Lost Forest",
             theme!(
-                "", 0x7cc47f, 0xcdddc6, 0x5f7a63, 0x24332a, 0x2e4436, 0xd1745e, 0xd9c87e, 0x7fd4c8,
+                "", 0x7cc47f, 0xcdddc6, 0x7c9980, 0x24332a, 0x2e4436, 0xd1745e, 0xd9c87e, 0x7fd4c8,
                 0x4a8250, 0x5f4c3a, 0x68c2b4, 0x2f4a37
             ),
         ),
@@ -405,9 +440,17 @@ pub fn default_theme() -> Theme {
     presets().remove(0)
 }
 
-/// Parse Grimoire's existing theme.toml contents without filesystem access.
-/// Named presets refresh from the shared palette; Custom preserves each role.
+/// Parse Grimoire's existing theme.toml contents without filesystem access,
+/// keeping boot, sign-in, lock and installer dark (light themes fall back to
+/// the default dark theme).
 pub fn from_config(s: &str) -> Theme {
+    let t = from_config_for_app(s);
+    if t.is_light() { default_theme() } else { t }
+}
+
+/// Parse Grimoire's theme.toml for the writing app, including day/light themes.
+/// Named presets refresh from the shared palette; Custom preserves each role.
+pub fn from_config_for_app(s: &str) -> Theme {
     let mut name = String::new();
     let mut fields: Vec<(String, String)> = Vec::new();
     for line in s.lines() {

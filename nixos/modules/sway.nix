@@ -55,10 +55,7 @@ let
     ''}after-resume '${wrosOutputsOn}/libexec/wros-outputs-on'
   '';
   writingClient = pkgs.writeShellScript "wros-writing-client" ''
-    case "$WROS_SESSION" in
-      foot) ${lib.getExe pkgs.foot} --app-id=wros.grimoire --config=${wrosPkgs.wros-helpers}/share/wros/foot.ini -- /run/current-system/sw/bin/grimoire ;;
-      *) /run/current-system/sw/bin/grimoire ;;
-    esac
+    /run/current-system/sw/bin/grimoire
     # Give the display service time to restore gamma, then exit even if the client stalls.
     if ! ${pkgs.coreutils}/bin/timeout --signal=KILL 3s ${wrosPkgs.paths.helperPaths.nightLight} --finish; then
       echo 'wros-writing-client: night-light cleanup failed or timed out. Signing out.' >&2
