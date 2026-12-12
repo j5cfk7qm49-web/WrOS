@@ -580,7 +580,11 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         Span::styled(
             " Export to exports/ ",
             Style::default()
-                .fg(if on { t.sel } else { t.accent })
+                .fg(if on {
+                    t.on_accent.unwrap_or(t.sel)
+                } else {
+                    t.accent
+                })
                 .bg(if on { t.accent } else { t.sel }),
         ),
     ]));
@@ -835,7 +839,11 @@ pub(super) fn draw_look(f: &mut Frame, _app: &App, area: Rect, t: &Theme) {
         Span::styled(
             " Done ",
             Style::default()
-                .fg(if *sel == done { t.sel } else { t.accent })
+                .fg(if *sel == done {
+                    t.on_accent.unwrap_or(t.sel)
+                } else {
+                    t.accent
+                })
                 .bg(if *sel == done { t.accent } else { t.sel }),
         ),
     ]));

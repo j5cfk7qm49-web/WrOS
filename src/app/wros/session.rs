@@ -29,6 +29,9 @@ impl Deck {
 
 impl App {
     pub(crate) fn sync_boot_theme_if_changed(&mut self, path: &Path) {
+        if self.theme.is_light() {
+            return;
+        }
         if self.deck.boot_settings_available
             && fs::read_to_string(path).ok().as_deref()
                 != Some(&wros_shell::tile_colours::boot_config(&self.theme))
@@ -38,6 +41,10 @@ impl App {
     }
 
     pub(crate) fn sync_boot_theme(&mut self) {
+        if self.theme.is_light() {
+            // Boot, sign-in and the lock screen stay dark when the writer picks a day theme.
+            return;
+        }
         if self.deck.boot_settings_available {
             // The tile colours ride along so start-up and sign-in draw the same W r O S mark (#178).
             self.deck.pending_boot_theme = Some(wros_shell::tile_colours::boot_config(&self.theme));

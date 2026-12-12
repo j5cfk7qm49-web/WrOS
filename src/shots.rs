@@ -522,7 +522,7 @@ fn owner_preview() {
         let base = if theme == "Custom" { "Grimoire" } else { theme };
         let mut s = Shot::new("bar-preview", base, w, h, false);
         if theme == "Custom" {
-            s.app.theme = crate::theme::from_config(
+            s.app.theme = crate::theme::from_config_for_app(
                 "name = \"Custom\"\nborder = \"#ded8c9\"\nselection = \"#d9d1bf\"\ntext = \"#302a26\"\n",
             );
         }
