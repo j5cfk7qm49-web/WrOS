@@ -54,6 +54,10 @@ while request := pipe.read(36):
     elif op == 2:
         glyph = struct.pack("<3I4f", 7, 2, 2, 10, 20, 15, 30)
         reply(op, glyph + struct.pack("<7I", 8, 10, 1, 0, 0, 0, 0))
+    elif mode == "long-field":
+        reply(op, b'{"info":{"title":"' + b'x'*4097 + b'"}}')
+    elif mode == "long-list":
+        reply(op, b'{"xmp":{"creators":[' + b'"x",'*64 + b'"x"]}}')
     elif mode == "bad-metadata":
         reply(op, b'{"info":{"title":"bad\u0007ctrl"},"xmp":{},"image_only":false}')
     elif op == 3:
@@ -584,6 +588,18 @@ fn synthetic_crop_uncertain_order_bounded_hyphens_and_anchor_coalescing() {
         .expect("anchor");
     assert!(anchor.rects.len() <= MAX_ANCHOR_RECTS);
 }
+#[test]
+fn metadata_rejects_oversize_frames_fields_and_lists() {
+    let _serial = TEST_WORKER.lock().unwrap();
+    for mode in ["oversize", "long-field", "long-list"] {
+        let mut session = fixture(mode, NORMAL).unwrap();
+        assert!(matches!(
+            session.request(Request::Metadata, || false),
+            Err(Error::InvalidReply)
+        ));
+    }
+}
+
 #[test]
 fn metadata_request_accepts_valid_json_and_rejects_control_chars() {
     let _serial = TEST_WORKER.lock().unwrap();
