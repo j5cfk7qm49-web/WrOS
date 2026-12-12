@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use grimoire_core::epub::{EpubError, EpubReader, LimitKind, Package, limits::MAX_ARCHIVE_BYTES};
 
-use super::{Media, MediaKind, hash_media};
+use super::{Media, MediaKind, hash_media, hash_media_until};
 use crate::projection::Result;
 
-const RESERVE: u64 = 512 * 1024 * 1024;
+pub(crate) const RESERVE: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct StagedEpub {
@@ -188,16 +188,25 @@ impl<F: FnMut(&[u8]) -> io::Result<()>> Write for WriteChunk<F> {
     }
 }
 
-fn ensure_space(file: &File, additional: u64) -> io::Result<()> {
+pub(crate) fn ensure_space(file: &File, additional: u64) -> io::Result<()> {
+    ensure_space_with_reserve(file, additional, RESERVE)
+}
+
+pub(crate) fn ensure_space_with_reserve(
+    file: &File,
+    additional: u64,
+    reserve: u64,
+) -> io::Result<()> {
     let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // The descriptor is live and statvfs initializes the output on success.
     if unsafe { libc::fstatvfs(file.as_raw_fd(), info.as_mut_ptr()) } == -1 {
         return Err(io::Error::last_os_error());
     }
     let info = unsafe { info.assume_init() };
-    if u128::from(info.f_bavail) * u128::from(info.f_frsize) < u128::from(RESERVE + additional) {
+    let required = u128::from(reserve).saturating_add(u128::from(additional));
+    if u128::from(info.f_bavail) * u128::from(info.f_frsize) < required {
         return Err(io::Error::other(
-            "Keep at least 512 MiB free in Commonplace to add an EPUB",
+            "Keep at least 512 MiB free in Commonplace to add media",
         ));
     }
     Ok(())
@@ -205,7 +214,7 @@ fn ensure_space(file: &File, additional: u64) -> io::Result<()> {
 
 pub(crate) struct Directory<'a> {
     pub(crate) file: File,
-    original: &'a Path,
+    pub(crate) original: &'a Path,
 }
 
 impl<'a> Directory<'a> {
@@ -221,7 +230,7 @@ impl<'a> Directory<'a> {
         root.walk(relative)
     }
 
-    fn walk(&self, path: &Path) -> io::Result<Self> {
+    pub(crate) fn walk(&self, path: &Path) -> io::Result<Self> {
         let mut at = Self {
             file: self.file.try_clone()?,
             original: self.original,
@@ -307,12 +316,26 @@ impl<'a> Directory<'a> {
     pub(crate) const DIFFERS: &'static str = "The stored EPUB differs from its fingerprint";
 
     pub(crate) fn verify(&self, name: &str, media: &Media) -> Result<File> {
+        self.verify_with_limit_until(name, media, MAX_ARCHIVE_BYTES, || false)
+    }
+
+    pub(crate) fn verify_with_limit_until(
+        &self,
+        name: &str,
+        media: &Media,
+        max_bytes: u64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<File> {
         let mut file = self.open_file(OsStr::new(name))?;
         let before = file.metadata()?;
-        if before.len() != media.size || before.len() > MAX_ARCHIVE_BYTES {
+        if before.len() != media.size || before.len() > max_bytes {
             return Err(Self::DIFFERS.into());
         }
-        let (hash, size) = hash_media(&mut (&mut file).take(MAX_ARCHIVE_BYTES + 1), io::sink())?;
+        let (hash, size) = hash_media_until(
+            &mut (&mut file).take(max_bytes.saturating_add(1)),
+            io::sink(),
+            cancelled,
+        )?;
         let after = file.metadata()?;
         if hash != media.sha256
             || size != media.size

@@ -43,3 +43,8 @@ the PDF. F1 opens this help from the reader and its boxes.
 Your place and bookmarks follow the same PDF bytes, even if the
 attachment has a different name. See *On disk* for where WrOS keeps
 them.
+
+When you attach a PDF in Library, WrOS files a readable copy under
+`Books/<Author>/<Title>.pdf` alongside the backup link in `files/`. If you
+edit the edition details later, Library shows the new filename before saving
+so you can confirm or cancel.

@@ -71,6 +71,14 @@ PDF attachments open from the `files/` directory by the fingerprint of
 their exact bytes. PDF page numbers and bookmarks stay in the same local
 `reader/` directory as EPUB reading places, in separate `.pdf.json` files.
 
+New PDF attachments are filed at `Books/<Author>/<Title>.pdf`, and new audio
+attachments at `Audio/<Author>/<Title>.<extension>`, while keeping the matching
+hard link in `files/` for snapshots and older versions. Editing an edition's
+author, title, year, or label previews the updated filenames before saving.
+Earlier hash-only PDF and audio attachments still open as before and can be
+filed readably when you edit the edition or add the file again. Any damaged
+backup copy moved aside during repair is kept in `.wros-damaged-media/`.
+
 Graphical desk layouts stay on this laptop. WrOS saves them per project and
 screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
 If a project's layout file fills up, WrOS makes room for the current setup by

@@ -160,12 +160,15 @@ pub(super) struct ReadDesk {
     epub: epub::ReadEpub,
     #[cfg(target_os = "linux")]
     pdf: pdf::ReadPdf,
+    #[cfg(target_os = "linux")]
+    filing: pdf::library::ReadFiling,
 }
 
 impl ReadDesk {
     pub(super) fn has_panel(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if self.pdf.has_panel()
+        if self.filing.active()
+            || self.pdf.has_panel()
             || self.epub.active()
             || self
                 .epub
@@ -187,6 +190,7 @@ impl ReadDesk {
     pub(in crate::app) fn close_readers(&mut self) {
         self.epub = epub::ReadEpub::default();
         self.pdf.clear();
+        self.filing.clear();
     }
 
     #[cfg(target_os = "linux")]
@@ -517,6 +521,7 @@ impl ReadDesk {
                 let mut record = if let Some((_, edition)) = self.editions.get(self.edition) {
                     let mut record = edition.bibliography.clone();
                     record.remove(grimoire_brain::library::EPUB_FILING_FIELD);
+                    record.remove(grimoire_brain::library::MEDIA_FILING_FIELD);
                     record
                 } else {
                     let title = self.open.as_ref().map_or("", |(_, title)| title);
@@ -542,7 +547,7 @@ impl ReadDesk {
                     .ok_or_else(|| anyhow::anyhow!("This edition is no longer available"))?;
                 update_metadata(&mut edition, value)?;
                 #[cfg(target_os = "linux")]
-                if self.preview_epub_correction(store, key, &edition)? {
+                if self.preview_filing_correction(store, key, &edition)? {
                     self.prompt = None;
                     return Ok(None);
                 }
@@ -738,6 +743,10 @@ impl ReadDesk {
         store: &mut PagedBrain,
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
+        #[cfg(target_os = "linux")]
+        if let Some(result) = self.poll_filing(store) {
+            return Some(result);
+        }
         #[cfg(target_os = "linux")]
         if let Some(notice) = self.pdf.poll() {
             return Some(Ok(notice));
@@ -973,7 +982,7 @@ impl App {
 
     pub(super) fn on_read_key(&mut self, key: KeyEvent) {
         #[cfg(target_os = "linux")]
-        if self.on_read_pdf_key(key) || self.on_read_epub_key(key) {
+        if self.on_read_filing_key(key) || self.on_read_pdf_key(key) || self.on_read_epub_key(key) {
             return;
         }
         if key.code == KeyCode::Esc && self.commonplace.read.can_open_menu() {
@@ -1085,7 +1094,10 @@ pub(crate) fn draw(
 ) {
     let desk = &mut app.commonplace.read;
     #[cfg(target_os = "linux")]
-    if desk.pdf.draw(frame, area, theme) || desk.epub.draw(frame, area, theme, pictures, visible) {
+    if desk.filing.draw(frame, area, theme)
+        || desk.pdf.draw(frame, area, theme)
+        || desk.epub.draw(frame, area, theme, pictures, visible)
+    {
         return;
     }
     #[cfg(not(target_os = "linux"))]

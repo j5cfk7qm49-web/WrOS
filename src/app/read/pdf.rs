@@ -10,6 +10,7 @@ use crate::pdf_reader::{Error, Glyph, PageFacts};
 use state::{BOOKMARKS, Bookmark, NAME_CHARS, Record};
 use worker::{Event, Job, Worker, message};
 
+pub(super) mod library;
 mod state;
 mod worker;
 
@@ -85,10 +86,14 @@ impl ReadPdf {
         edition: EditionKey,
         file: &Media,
     ) -> anyhow::Result<()> {
-        let edition = store.edition(edition).map_err(anyhow::Error::msg)?;
+        let edition_key = edition;
+        let edition = store.edition(edition_key).map_err(anyhow::Error::msg)?;
         let media = edition
             .and_then(|edition| edition.files.into_iter().find(|media| media == file))
             .context("This PDF is no longer attached")?;
+        store
+            .ensure_media_available(edition_key, &media.sha256)
+            .map_err(anyhow::Error::msg)?;
         let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]

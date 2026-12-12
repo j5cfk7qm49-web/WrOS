@@ -25,9 +25,13 @@ use crate::storage::{Journal, sync_directory};
 
 #[cfg(target_os = "linux")]
 mod epub;
+#[cfg(target_os = "linux")]
+mod filing;
 
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
+#[cfg(target_os = "linux")]
+pub use filing::{FiledAttachment, FilingPaths, MediaDestination, MediaImport};
 
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
@@ -69,6 +73,8 @@ impl PagedBrain {
         brain.library_root = Some(library.to_owned());
         #[cfg(target_os = "linux")]
         brain.recover_epub_publication()?;
+        #[cfg(target_os = "linux")]
+        brain.recover_media_publication()?;
         brain.readable = Some(ReadableWorker::start(db, library.join("readable"))?);
         Ok(brain)
     }
@@ -211,6 +217,13 @@ impl PagedBrain {
         self.refresh_view()?;
         let current = library_projection::edition(&self.view, key)?
             .ok_or("This Library edition is no longer available")?;
+        #[cfg(target_os = "linux")]
+        if current
+            .bibliography
+            .contains_key(crate::library::MEDIA_FILING_FIELD)
+        {
+            return self.save_edition_filing(key, current, edition, None);
+        }
         #[cfg(target_os = "linux")]
         if current
             .bibliography

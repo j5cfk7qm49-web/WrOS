@@ -7,8 +7,11 @@ use crate::model::{Builtin, FieldId, NodeId, OpId};
 
 #[cfg(all(feature = "runtime", target_os = "linux"))]
 pub mod epub;
+#[cfg(all(feature = "runtime", target_os = "linux"))]
+pub mod filing;
 
 pub const EPUB_FILING_FIELD: &str = "x-wros-epub-filing-v1";
+pub const MEDIA_FILING_FIELD: &str = "x-wros-media-filing-v1";
 
 pub const SOURCE_TAGS: [Builtin; 6] = [
     Builtin::Book,
@@ -144,6 +147,7 @@ impl Edition {
     pub fn source_bibliography(&self) -> Bibliography {
         let mut record = self.bibliography.clone();
         record.remove(EPUB_FILING_FIELD);
+        record.remove(MEDIA_FILING_FIELD);
         if let Some(authors) = record.get_mut("author").and_then(Value::as_array_mut) {
             for author in authors.iter_mut().filter_map(Value::as_object_mut) {
                 author.remove("x-wros-sort-name");
