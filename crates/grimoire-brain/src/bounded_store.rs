@@ -25,6 +25,7 @@ use crate::storage::{Journal, sync_directory};
 
 #[cfg(target_os = "linux")]
 mod epub;
+mod placements;
 
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
@@ -32,6 +33,9 @@ pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
 pub use crate::search::NoteDetails;
+pub use placements::{
+    DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
+};
 
 #[cfg(feature = "qualification")]
 pub use crate::sqlite_ledger::SqliteLedger;
@@ -48,6 +52,7 @@ pub struct PagedBrain {
     device: u64,
     readable: Option<ReadableWorker>,
     readable_started: bool,
+    graph: Option<placements::GraphCache>,
     #[cfg(feature = "qualification")]
     view_file: PathBuf,
 }
@@ -88,6 +93,7 @@ impl PagedBrain {
             device,
             readable: None,
             readable_started: false,
+            graph: None,
             #[cfg(feature = "qualification")]
             view_file: view_file.to_owned(),
         })
@@ -394,6 +400,21 @@ impl PagedBrain {
     }
 
     pub fn move_note(&mut self, node: NodeId, place: Place) -> Result<()> {
+        if self.graph_active() {
+            // After the first graph command, a v1 move could not observe
+            // graph moves of the same placement.
+            let after = place.after.map(crate::graph::items::PlacementId::Legacy);
+            self.move_placement(
+                crate::graph::items::PlacementId::Legacy(node),
+                place.parent,
+                after,
+            )?;
+            return Ok(());
+        }
+        self.move_legacy_note(node, place)
+    }
+
+    fn move_legacy_note(&mut self, node: NodeId, place: Place) -> Result<()> {
         self.refresh_view()?;
         if !matches!(node, NodeId::Note(_))
             || !crate::projection::move_allowed(&self.view, node, place)?
@@ -531,6 +552,7 @@ impl PagedBrain {
         let state = read_frontier(&self.view)?;
         let clock = state
             .clock
+            .max(self.graph_clock_floor()?)
             .checked_add(1)
             .ok_or("Brain operation clock exhausted")?;
         Ok((

@@ -11,6 +11,13 @@ use super::*;
 const COMMANDS: &str = "brain-graph-commands-v1";
 
 impl PagedLoroStore {
+    /// Cheap check for readers that keep v1 behaviour until the first
+    /// graph command is published.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn has_graph_commands(&self) -> bool {
+        !self.doc.get_map(COMMANDS).is_empty()
+    }
+
     pub fn graph_history(&self) -> Result<History, StoreError> {
         let mut legacy = BTreeMap::new();
         self.visit_edits(|edit| {
