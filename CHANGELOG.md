@@ -10,6 +10,8 @@
   cannot open PDF pages or interpret the source record at the end of a
   PDF note. Leave that record in place to reopen the source in rc36.
 
+- Add the **Daylight Slate** day theme in *Settings › Look and keyboard › Look › Themes…* (`F9`) while keeping start-up, sign-in and the lock screen dark, and brighten Lost Forest's dim colour to `#7c9980` for WCAG AA contrast.
+
 - The Foot writing session is dropped; writers whose saved session was `foot`
   start on the graphical desk at the next sign-in, while the text console
   stays available as a fallback.

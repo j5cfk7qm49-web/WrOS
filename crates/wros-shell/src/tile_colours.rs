@@ -110,7 +110,14 @@ pub const BOOT_KEYS: [&str; 4] = ["tile_w", "tile_r", "tile_o", "tile_s"];
 /// A preset's roles are written out too (its name alone used to leave Plymouth on Grimoire's
 /// colours); readers still take a preset from its name.
 pub fn boot_config(theme: &Theme) -> String {
-    use crate::grimoire_theme::{ROLES, hex_of, to_config};
+    use crate::grimoire_theme::{ROLES, default_theme, hex_of, to_config};
+    let fallback;
+    let theme = if theme.is_light() {
+        fallback = default_theme();
+        &fallback
+    } else {
+        theme
+    };
     let mut out = to_config(theme);
     if theme.name != "Custom" {
         for (i, role) in ROLES.iter().enumerate() {
@@ -139,8 +146,13 @@ mod tests {
     fn the_boot_config_reads_back_as_the_same_theme_with_tile_keys() {
         for theme in presets() {
             let config = boot_config(&theme);
-            assert_eq!(from_config(&config).name, theme.name);
-            for (key, ink) in BOOT_KEYS.iter().zip(tile_colours(&theme)) {
+            let expected = if theme.is_light() {
+                default_theme()
+            } else {
+                theme
+            };
+            assert_eq!(from_config(&config).name, expected.name);
+            for (key, ink) in BOOT_KEYS.iter().zip(tile_colours(&expected)) {
                 assert!(
                     config.contains(&format!("{key} = \"{}\"\n", hex(ink))),
                     "{config}"
