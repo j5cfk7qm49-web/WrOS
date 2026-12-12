@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::model::OpId;
 
+pub mod bundle;
 pub mod conformance;
 pub mod edges;
 pub mod fields;
