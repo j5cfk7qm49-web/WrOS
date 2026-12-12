@@ -1,10 +1,27 @@
 //! Session 2 owns commands and deterministic placement replay. Keep NodeId,
 //! placement identity, and the distinction between an item and its locations.
 
+mod commands;
+mod order;
+mod replay;
+
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{Creation, Lifecycle, NotBuiltYet, OperationId, Version};
 use crate::model::{NodeId, OpId};
+
+pub use commands::{
+    PreparedCommand, create_item_command, delete_item_command, move_placement_command,
+    place_existing_command, remove_placement_command, restore_item_command,
+    restore_placement_command, undo_command,
+};
+pub use order::{PositionPlan, plan_position};
+pub use replay::{
+    ItemConflict, ItemGraph, ItemsError, PlacementConflict, PlacementConflictReason, RouteRefresh,
+    SharedParentPreview,
+};
+
+pub const PAYLOAD_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

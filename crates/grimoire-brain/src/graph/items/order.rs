@@ -1,0 +1,161 @@
+//! Lexicographic ordering keys and sibling-anchor positioning.
+
+use super::{OrderKey, Parent, Placement, PlacementId, Position};
+
+/// Result of computing a placement position relative to current siblings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PositionPlan {
+    pub position: Position,
+    /// True when the requested `after` anchor is no longer an active child of
+    /// `parent`, so the plan falls back to appending at the end.
+    pub stale_anchor: bool,
+}
+
+impl OrderKey {
+    /// Initial key for the first child in an empty parent.
+    pub fn initial() -> Self {
+        Self(vec![1])
+    }
+
+    /// Valid keys are nonempty and have a nonzero final component so any gap
+    /// can always be split further.
+    pub fn is_valid(&self) -> bool {
+        !self.0.is_empty() && self.0.last().is_some_and(|last| *last != 0)
+    }
+
+    /// Compute a valid key strictly between `before` and `after` when possible.
+    /// If `before` and `after` are equal (for example after concurrent inserts
+    /// with the same key), returns `before` and relies on `PlacementId` tie-breaking.
+    pub fn between(before: Option<&Self>, after: Option<&Self>) -> Self {
+        match (before, after) {
+            (None, None) => Self::initial(),
+            (Some(left), None) => after_key(left),
+            (None, Some(right)) => before_key(right),
+            (Some(left), Some(right)) => {
+                if left >= right {
+                    return left.clone();
+                }
+                between_ordered(left, right)
+            }
+        }
+    }
+}
+
+fn after_key(left: &OrderKey) -> OrderKey {
+    if left.0.is_empty() {
+        return OrderKey::initial();
+    }
+    let mut key = left.0.clone();
+    if let Some(last) = key.last_mut() {
+        if *last < u64::MAX {
+            *last += 1;
+        } else {
+            key.push(1);
+        }
+    }
+    OrderKey(key)
+}
+
+fn before_key(right: &OrderKey) -> OrderKey {
+    let Some(first_nonzero) = right.0.iter().position(|&value| value > 0) else {
+        return OrderKey::initial();
+    };
+    let mut key = right.0[..first_nonzero].to_vec();
+    let value = right.0[first_nonzero];
+    if value > 1 {
+        key.push(value / 2);
+    } else {
+        key.push(0);
+        key.push(1);
+    }
+    OrderKey(key)
+}
+
+fn between_ordered(left: &OrderKey, right: &OrderKey) -> OrderKey {
+    let mut key = Vec::new();
+    let max_len = left.0.len().max(right.0.len());
+    for index in 0..=max_len {
+        let a = left.0.get(index).copied().unwrap_or(0);
+        let b = right.0.get(index).copied().unwrap_or(0);
+        if a == b {
+            key.push(a);
+            continue;
+        }
+        // Since left < right, at the first differing index we have a < b.
+        if b - a > 1 {
+            key.push(a + (b - a) / 2);
+            return OrderKey(key);
+        }
+        // Adjacent components (b == a + 1): keep `a` and extend above `left[index+1..]`.
+        key.push(a);
+        let mut tail = index + 1;
+        loop {
+            let next_a = left.0.get(tail).copied().unwrap_or(0);
+            if next_a < u64::MAX {
+                key.push(next_a + 1);
+                return OrderKey(key);
+            }
+            key.push(u64::MAX);
+            tail += 1;
+        }
+    }
+    after_key(left)
+}
+
+/// Plan a position under `parent` after `after`, excluding `moving` if we are
+/// repositioning an existing placement within the same parent.
+pub fn plan_position(
+    parent: Parent,
+    siblings: &[&Placement],
+    after: Option<PlacementId>,
+    moving: Option<PlacementId>,
+) -> PositionPlan {
+    let active: Vec<&Placement> = siblings
+        .iter()
+        .copied()
+        .filter(|placement| Some(placement.id) != moving)
+        .collect();
+    match after {
+        None => {
+            let first = active.first().map(|placement| &placement.position.order);
+            PositionPlan {
+                position: Position {
+                    parent,
+                    after: None,
+                    order: OrderKey::between(None, first),
+                },
+                stale_anchor: false,
+            }
+        }
+        Some(anchor) => {
+            if let Some(index) = active.iter().position(|placement| placement.id == anchor) {
+                let left = Some(&active[index].position.order);
+                let right = active
+                    .get(index + 1)
+                    .map(|placement| &placement.position.order);
+                PositionPlan {
+                    position: Position {
+                        parent,
+                        after: Some(anchor),
+                        order: OrderKey::between(left, right),
+                    },
+                    stale_anchor: false,
+                }
+            } else {
+                // Anchor is gone: preview appending to the destination.
+                let last = active.last();
+                PositionPlan {
+                    position: Position {
+                        parent,
+                        after: last.map(|placement| placement.id),
+                        order: OrderKey::between(
+                            last.map(|placement| &placement.position.order),
+                            None,
+                        ),
+                    },
+                    stale_anchor: true,
+                }
+            }
+        }
+    }
+}
