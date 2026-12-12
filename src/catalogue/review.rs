@@ -743,11 +743,12 @@ pub struct ReviewLookup {
     search: Search,
     attachment_sha256: String,
     generation: u64,
+    resolve_generation: u64,
     active: Option<(u64, LookupPlan)>,
     candidates: Vec<CandidateMatch>,
     selected: usize,
     edition_selected: usize,
-    resolving: Option<(u64, &'static str, Receiver<sources::Record>)>,
+    resolving: Option<(u64, u64, &'static str, Receiver<sources::Record>)>,
     notice: Option<String>,
     auto_applied_generation: Option<u64>,
     closed: bool,
@@ -759,6 +760,7 @@ impl ReviewLookup {
             search: Search::new(fetch, online),
             attachment_sha256,
             generation: 0,
+            resolve_generation: 0,
             active: None,
             candidates: Vec::new(),
             selected: 0,
@@ -813,7 +815,7 @@ impl ReviewLookup {
         self.candidates.clear();
         self.selected = 0;
         self.edition_selected = 0;
-        self.resolving = None;
+        self.cancel_resolve();
         self.auto_applied_generation = None;
         self.notice = None;
         self.search.edit(&plan.query, now);
@@ -826,7 +828,7 @@ impl ReviewLookup {
         self.closed = true;
         self.generation += 1;
         self.active = None;
-        self.resolving = None;
+        self.cancel_resolve();
         self.candidates.clear();
         self.search.close_editions();
     }
@@ -837,7 +839,7 @@ impl ReviewLookup {
             self.attachment_sha256 = sha256;
             self.generation += 1;
             self.active = None;
-            self.resolving = None;
+            self.cancel_resolve();
             self.candidates.clear();
             self.search.close_editions();
         }
@@ -887,7 +889,23 @@ impl ReviewLookup {
     }
 
     pub fn begin_resolve(&mut self, provider: &'static str, receiver: Receiver<sources::Record>) {
-        self.resolving = Some((self.generation, provider, receiver));
+        self.resolve_generation += 1;
+        self.resolving = Some((self.generation, self.resolve_generation, provider, receiver));
+    }
+
+    pub fn cancel_resolve(&mut self) {
+        self.resolve_generation += 1;
+        self.resolving = None;
+    }
+
+    pub fn apply_ready(
+        &mut self,
+        form: &mut ReviewForm,
+        record: &sources::Record,
+        provider: &'static str,
+    ) -> usize {
+        self.cancel_resolve();
+        apply_record(form, record, provider, true)
     }
 
     pub fn selected_hit(&self) -> Option<(Hit, &'static str)> {
@@ -910,18 +928,22 @@ impl ReviewLookup {
         now: Instant,
     ) -> bool {
         if self.closed || current_attachment_sha256 != self.attachment_sha256 {
-            self.resolving = None;
+            self.cancel_resolve();
             return false;
         }
         let mut changed = false;
 
-        if let Some((generation, provider, rx)) = &self.resolving {
+        if let Some((generation, resolve_generation, provider, rx)) = &self.resolving {
             let generation = *generation;
+            let resolve_generation = *resolve_generation;
             let provider = *provider;
             match rx.try_recv() {
                 Ok(record) => {
                     self.resolving = None;
-                    if generation == self.generation && !self.closed {
+                    if generation == self.generation
+                        && resolve_generation == self.resolve_generation
+                        && !self.closed
+                    {
                         apply_record(form, &record, provider, true);
                         self.notice =
                             Some(format!("Applied {provider} details (typed fields kept)"));
@@ -930,8 +952,13 @@ impl ReviewLookup {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.resolving = None;
-                    self.notice = Some("Author name lookup stopped".into());
-                    changed = true;
+                    if generation == self.generation
+                        && resolve_generation == self.resolve_generation
+                        && !self.closed
+                    {
+                        self.notice = Some("Author name lookup stopped".into());
+                        changed = true;
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
@@ -1672,5 +1699,51 @@ mod tests {
         std::thread::sleep(Duration::from_millis(120));
         let _ = lookup2.tick(&mut form, "sha_b", Instant::now());
         assert!(form.field(FieldKind::Publisher).value.is_empty());
+    }
+
+    #[test]
+    fn apply_ready_cancels_in_flight_resolve_and_keeps_typed_fields() {
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        form.edit_field(FieldKind::Publisher, "Typed Press")
+            .unwrap();
+        let mut lookup = ReviewLookup::new(Arc::new(FixtureFetch::new()), true, "sha_a".into());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        lookup.begin_resolve("Open Library", rx);
+        assert!(lookup.is_resolving());
+
+        let crossref: sources::Record = serde_json::json!({
+            "type": "book",
+            "title": "Crossref Latest Title",
+            "author": [{"family": "Lovelace", "given": "Ada"}],
+            "issued": {"date-parts": [[2024]]},
+            "publisher": "Crossref Press",
+            "DOI": "10.1000/latest",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        lookup.apply_ready(&mut form, &crossref, "Crossref");
+        assert!(!lookup.is_resolving());
+
+        let stale: sources::Record = serde_json::json!({
+            "type": "book",
+            "title": "Open Library Stale Title",
+            "author": [{"family": "Stale", "given": "Author"}],
+            "issued": {"date-parts": [[1999]]},
+            "publisher": "Stale Press",
+            "ISBN": "9780140449136",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let _ = tx.send(stale);
+        let _ = lookup.tick(&mut form, "sha_a", Instant::now());
+
+        assert_eq!(form.field(FieldKind::Title).value, "Crossref Latest Title");
+        assert_eq!(form.field(FieldKind::Author).value, "Lovelace, Ada");
+        assert_eq!(form.field(FieldKind::Publisher).value, "Typed Press");
+        assert_eq!(form.field(FieldKind::Publisher).source, FieldSource::Edited);
+        assert!(form.field(FieldKind::Isbn).value.is_empty());
     }
 }

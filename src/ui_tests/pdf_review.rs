@@ -355,3 +355,161 @@ fn review_explicit_lookup_fills_blanks_and_f1_opens_pdf_help() {
         Some("Analytical Press")
     );
 }
+
+#[test]
+fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
+    let _serial = super::pdf::PDF_UI_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let cache = data.path().join("cache");
+    let profile = data.path().join("profile");
+    fs::create_dir_all(&library).unwrap();
+
+    let ol_body = r#"{"docs":[{"title":"Open Library Stale Title","author_name":["Stale Author"],"author_key":["OL1A"],"first_publish_year":1979,"publisher":["Stale OL Press"],"key":"/works/OL1W","edition_count":3}]}"#;
+    let cr_body = r#"{"message":{"items":[{"DOI":"10.1000/latest","type":"journal-article","title":["Crossref Latest Title"],"author":[{"given":"Ada","family":"Lovelace"}],"publisher":"Crossref Press","issued":{"date-parts":[[2024]]}}]}}"#;
+    let author_body = r#"{"personal_name":"Stale, Author"}"#;
+
+    let fetch = Arc::new(
+        FixtureFetch::new()
+            .reply("https://openlibrary.org/search.json", 200, ol_body)
+            .reply("https://api.crossref.org/works?", 200, cr_body)
+            .reply(
+                "https://openlibrary.org/authors/OL1A.json",
+                200,
+                author_body,
+            )
+            .slow(
+                "https://openlibrary.org/authors/OL1A.json",
+                Duration::from_millis(200),
+            ),
+    );
+
+    let pdf_path = data.path().join("study.pdf");
+    fs::write(&pdf_path, minimal_pdf()).unwrap();
+    let staged = stage_local_media(&library, &pdf_path, &AtomicBool::new(false)).unwrap();
+
+    let mut desk = open_read_desk("pdf-review-race", &library, &cache, &profile);
+    desk.app.catalogue_fetch = fetch.clone();
+    desk.app.catalogue_on = true;
+    let target = MediaTarget {
+        project: desk.root.clone(),
+        purpose: MediaPurpose::Add(None),
+    };
+    desk.app.review_staged_media(target, staged);
+    desk.draw();
+    // Choose "Create new Library edition"
+    desk.key(KeyCode::Enter);
+    desk.draw();
+
+    // Type a custom Publisher (field index 4: Title=0, Author=1, Type=2, Year=3, Publisher=4)
+    for _ in 0..4 {
+        desk.key(KeyCode::Down);
+    }
+    desk.key(KeyCode::Char('e'));
+    for ch in "Typed Press".chars() {
+        desk.key(KeyCode::Char(ch));
+    }
+    desk.key(KeyCode::Enter);
+    desk.draw();
+
+    // Search both providers
+    desk.key(KeyCode::Char('L'));
+    desk.draw();
+    desk.key(KeyCode::Enter);
+    wait_for_msg_or_screen(&mut desk, "candidate");
+
+    // Open candidates list (C)
+    desk.key(KeyCode::Char('c'));
+    desk.draw();
+
+    // Find which candidate is Open Library and pick it first (starts async author resolve).
+    let ol_first = desk.app.review_candidates_providers();
+    assert_eq!(
+        ol_first.len(),
+        2,
+        "expected both Open Library and Crossref candidates: {ol_first:?}"
+    );
+    let ol_idx = ol_first.iter().position(|p| *p == "Open Library").unwrap();
+    let cr_idx = ol_first.iter().position(|p| *p == "Crossref").unwrap();
+
+    for _ in 0..ol_idx {
+        desk.key(KeyCode::Down);
+    }
+    desk.key(KeyCode::Enter);
+    desk.draw();
+    assert!(
+        desk.app.msg.contains("Resolving author names"),
+        "expected async Open Library resolve, got: {}",
+        desk.app.msg
+    );
+
+    // Before Open Library finishes, reopen candidates and pick Crossref (synchronous Ready).
+    desk.key(KeyCode::Char('c'));
+    desk.draw();
+    if cr_idx > ol_idx {
+        for _ in 0..(cr_idx - ol_idx) {
+            desk.key(KeyCode::Down);
+        }
+    } else {
+        for _ in 0..(ol_idx - cr_idx) {
+            desk.key(KeyCode::Up);
+        }
+    }
+    desk.key(KeyCode::Enter);
+    desk.draw();
+    assert!(
+        desk.app.msg.contains("Applied Crossref details"),
+        "expected Crossref Ready apply, got: {}",
+        desk.app.msg
+    );
+
+    // Wait for the slow Open Library author lookup to arrive and tick the desk.
+    std::thread::sleep(Duration::from_millis(300));
+    for _ in 0..5 {
+        desk.app.tick_deck();
+        desk.draw();
+    }
+
+    // Save to Library and verify Crossref won while typed Publisher stayed untouched.
+    desk.key(KeyCode::Char('S'));
+    desk.draw();
+    drop(desk);
+
+    let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+    let editions = store.find_editions("", 10).unwrap();
+    assert_eq!(editions.len(), 1);
+    let bib = &editions[0].1.bibliography;
+    assert_eq!(
+        bib.get("title").and_then(|v| v.as_str()),
+        Some("Crossref Latest Title"),
+        "slow Open Library reply must not overwrite Crossref title: {bib:?}"
+    );
+    assert_eq!(
+        bib.get("container-title")
+            .or_else(|| bib.get("publisher"))
+            .and_then(|v| v.as_str()),
+        Some("Typed Press"),
+        "typed Publisher/Journal must never be overwritten: {bib:?}"
+    );
+    assert_eq!(
+        bib.get("issued")
+            .and_then(|v| v.get("date-parts"))
+            .and_then(|v| v.get(0))
+            .and_then(|v| v.get(0))
+            .and_then(|v| v.as_i64()),
+        Some(2024),
+        "slow Open Library reply must not overwrite Crossref year: {bib:?}"
+    );
+    let author_family = bib
+        .get("author")
+        .and_then(|v| v.get(0))
+        .and_then(|v| v.get("family"))
+        .and_then(|v| v.as_str());
+    assert_eq!(
+        author_family,
+        Some("Lovelace"),
+        "slow Open Library reply must not overwrite Crossref author: {bib:?}"
+    );
+}

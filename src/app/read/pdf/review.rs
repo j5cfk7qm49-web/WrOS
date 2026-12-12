@@ -19,9 +19,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use super::super::epub::edit;
 use super::super::{App, CataloguePick, ReadDesk, Theme, draw_draft};
-use crate::catalogue::review::{
-    FieldKind, LookupPlan, ReviewForm, ReviewLookup, StagedMedia, apply_record,
-};
+use crate::catalogue::review::{FieldKind, LookupPlan, ReviewForm, ReviewLookup, StagedMedia};
 use crate::catalogue::{Fetch, SearchStatus};
 
 #[derive(Clone, Debug)]
@@ -1028,9 +1026,11 @@ impl App {
                     match CataloguePick::start(hit, &fetch, &book_root) {
                         Ok(CataloguePick::Ready(record)) => {
                             if let Some(form) = destination.form_mut() {
-                                apply_record(form, &record, provider, true);
+                                review.lookup.apply_ready(form, &record, provider);
                                 self.msg =
                                     format!("Applied {provider} details (typed fields kept)");
+                            } else {
+                                review.lookup.cancel_resolve();
                             }
                             Stage::Review {
                                 destination,
@@ -1113,4 +1113,17 @@ pub(super) fn reviewable_attach_path(input: &str) -> Option<PathBuf> {
     let path = Path::new(input.trim());
     (path.is_absolute() && crate::catalogue::review::is_reviewable_media(path))
         .then(|| path.to_path_buf())
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn review_candidates_providers(&self) -> Vec<&'static str> {
+        self.commonplace
+            .read
+            .pdf
+            .review
+            .as_ref()
+            .map(|r| r.lookup.candidates().iter().map(|c| c.provider).collect())
+            .unwrap_or_default()
+    }
 }
