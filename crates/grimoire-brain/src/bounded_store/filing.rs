@@ -199,8 +199,10 @@ impl PagedBrain {
     }
 
     /// Ensure both the readable link (if filed) and the `files/<sha256>`
-    /// compatibility link exist and match the verified bytes before opening a
-    /// PDF through the background worker.
+    /// compatibility link exist before opening a PDF through the background
+    /// worker. Intact links are not hashed on the desk thread: content
+    /// verification runs in the cancellable open path, while any missing link
+    /// is verified before a repair link is published.
     pub fn ensure_media_available(&mut self, key: EditionKey, hash: &str) -> Result<()> {
         self.recover_media_publication()?;
         let attachment = self
@@ -211,22 +213,29 @@ impl PagedBrain {
         let root_path = self.library_root()?.to_owned();
         let root = Directory::open(&root_path)?;
         let backup = backup_path(hash);
-        let has_backup = verify_path(&root, &backup, &attachment.media)?.is_some();
+        let has_backup = open_existing(&root, &backup)?.is_some();
         if let Some(filed) = attachment.filed_path.as_deref() {
-            match verify_path(&root, filed, &attachment.media)? {
-                Some(readable) if !has_backup => {
+            let has_filed = open_existing(&root, filed)?.is_some();
+            match (has_backup, has_filed) {
+                (false, true) => {
                     let _guard = self.journal.lock_library_publication()?;
-                    let (folder, name) =
-                        parent(&root, &backup, true)?.ok_or("Missing Library files folder")?;
-                    folder.link(&readable, name)?;
+                    if open_existing(&root, &backup)?.is_none() {
+                        let readable = verify_path(&root, filed, &attachment.media)?
+                            .ok_or("The stored attachment is missing")?;
+                        let (folder, name) =
+                            parent(&root, &backup, true)?.ok_or("Missing Library files folder")?;
+                        folder.link(&readable, name)?;
+                    }
                 }
-                None if has_backup => {
+                (true, false) => {
                     let _guard = self.journal.lock_library_publication()?;
-                    let stored = verify_path(&root, &backup, &attachment.media)?
-                        .ok_or("The stored attachment is missing")?;
-                    let (folder, name) =
-                        parent(&root, filed, true)?.ok_or("Missing Library media folder")?;
-                    folder.link(&stored, name)?;
+                    if open_existing(&root, filed)?.is_none() {
+                        let stored = verify_path(&root, &backup, &attachment.media)?
+                            .ok_or("The stored attachment is missing")?;
+                        let (folder, name) =
+                            parent(&root, filed, true)?.ok_or("Missing Library media folder")?;
+                        folder.link(&stored, name)?;
+                    }
                 }
                 _ => {}
             }
@@ -271,7 +280,12 @@ impl PagedBrain {
         let path = attachment.filed_path.ok_or("Missing filing path")?;
         let backed = backup_path(hash);
         let backup = verify_backup(&root, hash, &attachment.media, replacement)?;
-        let readable = verify_path(&root, &path, &attachment.media);
+        let readable = match &backup {
+            Some(backup_file) => {
+                verify_same_inode_or_path(&root, &path, &attachment.media, backup_file)
+            }
+            None => verify_path(&root, &path, &attachment.media),
+        };
         if let Ok(Some(existing)) = readable {
             if let Some(backup) = &backup {
                 if Inode::of(&existing)? != Inode::of(backup)? {
@@ -613,7 +627,7 @@ impl PagedBrain {
             && current
                 .files
                 .iter()
-                .any(|media| media.kind != MediaKind::Epub && filing(current, media).is_none());
+                .any(|media| is_legacy_filing_candidate(current, media));
         if (!has_filed || !details_changed) && !has_legacy_candidate {
             return Ok(FilingPaths {
                 version: None,
@@ -641,8 +655,9 @@ impl PagedBrain {
                     {
                         return Err("This filesystem cannot change the file's name in place".into());
                     }
-                    let backup = verify_path(&root, &backup_path(&media.sha256), media)?
-                        .ok_or("The file's backup link is missing")?;
+                    let backup =
+                        verify_same_inode_or_path(&root, &backup_path(&media.sha256), media, &old)?
+                            .ok_or("The file's backup link is missing")?;
                     let inode = Inode::of(&old)?;
                     if Inode::of(&backup)? != inode {
                         return Err("The readable file and its backup link differ".into());
@@ -655,7 +670,7 @@ impl PagedBrain {
                     });
                 }
             } else if offer_legacy
-                && media.kind != MediaKind::Epub
+                && is_legacy_filing_candidate(current, media)
                 && self.media_owner(&media.sha256, media.kind, true)?.is_none()
                 && let Some(backup) = verify_path(&root, &backup_path(&media.sha256), media)?
             {
@@ -1120,8 +1135,60 @@ fn backup_path(hash: &str) -> String {
     format!("files/{hash}")
 }
 
+fn is_legacy_filing_candidate(edition: &Edition, media: &Media) -> bool {
+    media.kind != MediaKind::Epub
+        && filing(edition, media).is_none()
+        && media.size <= max_bytes_for(media.kind)
+}
+
+fn open_existing(root: &Directory<'_>, path: &str) -> Result<Option<File>> {
+    let Some((folder, name)) = parent(root, path, false)? else {
+        return Ok(None);
+    };
+    match folder.open_file(OsStr::new(name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn verify_same_inode_or_path(
+    root: &Directory<'_>,
+    path: &str,
+    media: &Media,
+    verified: &File,
+) -> Result<Option<File>> {
+    let Some(file) = open_existing(root, path)? else {
+        return Ok(None);
+    };
+    if Inode::of(&file)? == Inode::of(verified)? {
+        return Ok(Some(file));
+    }
+    verify_path(root, path, media)
+}
+
 fn verify_path(root: &Directory<'_>, path: &str, media: &Media) -> Result<Option<File>> {
     verify_path_until(root, path, media, || false)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static VERIFY_HASH_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_verify_hash() {
+    VERIFY_HASH_COUNT.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+fn reset_verify_hashes() {
+    VERIFY_HASH_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn verify_hash_count() -> usize {
+    VERIFY_HASH_COUNT.with(std::cell::Cell::get)
 }
 
 fn verify_path_until(
@@ -1134,7 +1201,11 @@ fn verify_path_until(
         return Ok(None);
     };
     match folder.verify_with_limit_until(name, media, max_bytes_for(media.kind), cancelled) {
-        Ok(file) => Ok(Some(file)),
+        Ok(file) => {
+            #[cfg(test)]
+            record_verify_hash();
+            Ok(Some(file))
+        }
         Err(error)
             if error
                 .downcast_ref::<io::Error>()
@@ -2098,5 +2169,140 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn intact_filed_pdf_does_not_hash_on_desk_thread_and_hashes_same_inode_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let pdf = write_pdf(temp.path(), "Large.pdf", "intact filed pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+
+        // Intact filed PDF: both links share one inode, so desk-thread check must not hash.
+        reset_verify_hashes();
+        brain.ensure_media_available(key, &media.sha256).unwrap();
+        assert_eq!(
+            verify_hash_count(),
+            0,
+            "ensure_media_available should not hash an intact filed PDF on the desk thread"
+        );
+
+        // Background/cancellable open path still verifies the opened descriptor.
+        let opened = crate::library::open_hashed_media(
+            &library,
+            &media,
+            crate::library::filing::MAX_PDF_BYTES,
+            || false,
+        )
+        .unwrap();
+        assert_eq!(opened.metadata().unwrap().len(), media.size);
+
+        // Previewing a rename of two links on the same inode hashes the inode once.
+        let mut renamed = brain.edition(key).unwrap().unwrap();
+        renamed
+            .bibliography
+            .insert("title".into(), json!("Archive Revised"));
+        reset_verify_hashes();
+        let preview = brain.preview_edition_filing(key, &renamed).unwrap();
+        assert!(!preview.is_empty());
+        assert_eq!(
+            verify_hash_count(),
+            1,
+            "two names on the same inode should be hashed once"
+        );
+
+        // Missing readable link is repaired after verifying the backup once.
+        let filed_path = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::remove_file(&filed_path).unwrap();
+        reset_verify_hashes();
+        brain.ensure_media_available(key, &media.sha256).unwrap();
+        assert_eq!(
+            verify_hash_count(),
+            1,
+            "repairing a missing readable link should verify the backup once"
+        );
+        assert!(filed_path.is_file());
+
+        // Corrupted backup must be rejected before publishing a repair link.
+        fs::remove_file(&filed_path).unwrap();
+        let backup = library.join(backup_path(&media.sha256));
+        fs::remove_file(&backup).unwrap();
+        fs::write(&backup, b"corrupted bytes").unwrap();
+        assert!(brain.ensure_media_available(key, &media.sha256).is_err());
+        assert!(!filed_path.exists());
+    }
+
+    #[test]
+    fn legacy_audio_over_limit_allows_publisher_edit_and_keeps_attachment() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let over_limit = crate::library::filing::MAX_AUDIO_BYTES + 1;
+        let fake_hash = "a".repeat(64);
+        fs::create_dir_all(library.join("files")).unwrap();
+        let sparse = File::create(library.join(backup_path(&fake_hash))).unwrap();
+        sparse.set_len(over_limit).unwrap();
+        drop(sparse);
+
+        let legacy_audio = Media {
+            sha256: fake_hash.clone(),
+            size: over_limit,
+            name: "long-interview.mp3".into(),
+            kind: MediaKind::Audio,
+        };
+        let mut edition = edition_with_author("Oral History", "Rao", 2024);
+        edition
+            .bibliography
+            .insert("publisher".into(), json!("Old Press"));
+        edition.files.push(legacy_audio.clone());
+        let key = brain.create_work(Place::default(), edition).unwrap();
+
+        let mut corrected = brain.edition(key).unwrap().unwrap();
+        corrected
+            .bibliography
+            .insert("publisher".into(), json!("Corrected Press"));
+
+        let preview = brain.preview_edition_filing(key, &corrected).unwrap();
+        assert!(preview.is_empty());
+        brain.save_edition(key, corrected).unwrap();
+
+        let saved_edition = brain.edition(key).unwrap().unwrap();
+        assert_eq!(
+            saved_edition
+                .bibliography
+                .get("publisher")
+                .and_then(Value::as_str),
+            Some("Corrected Press")
+        );
+        assert_eq!(saved_edition.files, vec![legacy_audio]);
+        assert!(!saved_edition.bibliography.contains_key(MEDIA_FILING_FIELD));
+
+        // Eligible legacy audio under the limit is still offered for readable filing.
+        let small_audio = write_audio(temp.path(), "clip.wav", b"RIFF0000WAVEfmt ");
+        let small_media = import_media(&library, &small_audio).unwrap();
+        let mut edition2 = edition_with_author("Short Clip", "Rao", 2024);
+        edition2.files.push(small_media);
+        let key2 = brain.create_work(Place::default(), edition2).unwrap();
+        let mut corrected2 = brain.edition(key2).unwrap().unwrap();
+        corrected2
+            .bibliography
+            .insert("publisher".into(), json!("Small Press"));
+        let preview2 = brain.preview_edition_filing(key2, &corrected2).unwrap();
+        assert!(!preview2.is_empty());
     }
 }
