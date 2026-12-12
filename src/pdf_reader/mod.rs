@@ -2,8 +2,6 @@
 
 #[allow(dead_code)] // Worker and host each compile the protocol independently.
 mod protocol;
-#[path = "../worker_pipe.rs"]
-mod worker_pipe;
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -13,9 +11,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::worker_pipe::Pipe;
 use protocol::*;
-pub use protocol::{Failure, Rect, Request, Tile};
-use worker_pipe::Pipe;
+pub use protocol::{Failure, MAX_FILE_BYTES, Request};
+#[allow(unused_imports)] // Mapped text and Original page use geometry and tiles.
+pub use protocol::{Rect, Tile};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -33,15 +33,22 @@ pub enum Error {
 
 #[derive(Debug)]
 pub struct PageFacts {
+    #[allow(dead_code)] // Geometry is used by the mapped text and Original page views.
     pub crop: Rect,
+    #[allow(dead_code)]
     pub width: f32,
+    #[allow(dead_code)]
     pub height: f32,
+    #[allow(dead_code)]
     pub rotation: u32,
     pub label: Option<String>,
+    pub images: bool,
+    pub other_content: bool,
 }
 
 #[derive(Debug)]
 pub struct Glyph {
+    #[allow(dead_code)] // Source positions are used by the mapped text view.
     pub offset: u32,
     pub value: char,
     pub generated: bool,
@@ -52,7 +59,7 @@ pub struct Glyph {
 pub enum Reply {
     Page(PageFacts),
     Text(Vec<Glyph>),
-    Tile(Vec<u8>),
+    Tile(#[allow(dead_code)] Vec<u8>),
 }
 
 pub struct Session {
@@ -64,7 +71,13 @@ pub struct Session {
 impl Session {
     pub fn open(file: &File, cancelled: impl Fn() -> bool) -> Result<Self, Error> {
         let exe = std::env::current_exe().map_err(|_| Error::Unavailable)?;
-        let mut command = Command::new(exe.with_file_name("wros-pdf-reader"));
+        let dir = exe.parent().ok_or(Error::Unavailable)?;
+        #[cfg(test)]
+        let dir = dir
+            .ancestors()
+            .find(|dir| dir.join("wros-pdf-reader").is_file())
+            .ok_or(Error::Unavailable)?;
+        let mut command = Command::new(dir.join("wros-pdf-reader"));
         Self::open_with(file, &mut command, DEADLINE, cancelled)
     }
 
@@ -254,12 +267,12 @@ fn read_data(pipe: &mut impl Read, len: usize) -> Result<Vec<u8>, Error> {
 }
 
 fn read_page(pipe: &mut impl Read, len: usize) -> Result<PageFacts, Error> {
-    const FIXED: usize = 7 * 4;
+    const FIXED: usize = 8 * 4;
     if !(FIXED..=FIXED + MAX_LABEL_BYTES).contains(&len) {
         return Err(Error::InvalidReply);
     }
     let crop = Rect::from_words(read_words(pipe).map_err(transport_error)?);
-    let [width, height, rotation] = read_words(pipe).map_err(transport_error)?;
+    let [width, height, rotation, content] = read_words(pipe).map_err(transport_error)?;
     let [width, height] = [width, height].map(f32::from_bits);
     let expected = [crop.right - crop.left, crop.top - crop.bottom];
     let expected = if rotation.is_multiple_of(2) {
@@ -268,6 +281,7 @@ fn read_page(pipe: &mut impl Read, len: usize) -> Result<PageFacts, Error> {
         [expected[1], expected[0]]
     };
     if !crop.has_area()
+        || content & !(PAGE_IMAGES | PAGE_OTHER_CONTENT) != 0
         || rotation > 3
         || !valid_dimension(width)
         || !valid_dimension(height)
@@ -287,6 +301,8 @@ fn read_page(pipe: &mut impl Read, len: usize) -> Result<PageFacts, Error> {
         height,
         rotation,
         label: (!label.is_empty()).then_some(label),
+        images: content & PAGE_IMAGES != 0,
+        other_content: content & PAGE_OTHER_CONTENT != 0,
     })
 }
 

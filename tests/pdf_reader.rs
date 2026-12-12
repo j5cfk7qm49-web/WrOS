@@ -2,8 +2,10 @@
 
 #[path = "../src/pdf_reader/mod.rs"]
 mod pdf_reader;
+#[path = "../src/worker_pipe.rs"]
+mod worker_pipe;
 
-use pdf_reader::{Error, Failure, Reply, Request, Session, Tile};
+use pdf_reader::{Error, Failure, MAX_FILE_BYTES, Reply, Request, Session, Tile};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,7 +24,7 @@ sock = socket.socket(fileno=1)
 pipe = sock.makefile("rb")
 
 def reply(op, payload):
-    sock.sendall(struct.pack("<4I", 1, op, 0, len(payload)) + payload)
+    sock.sendall(struct.pack("<4I", 2, op, 0, len(payload)) + payload)
 
 pipe.read(8)
 if mode == "open-hang":
@@ -37,16 +39,18 @@ while request := pipe.read(36):
         sock.sendall(b"\x01\x00")
         sys.exit(17)
     if mode == "version":
-        sock.sendall(struct.pack("<4I", 2, op, 0, 0))
+        sock.sendall(struct.pack("<4I", 1, op, 0, 0))
     elif mode == "oversize":
-        sock.sendall(struct.pack("<4I", 1, op, 0, 0xffffffff))
+        sock.sendall(struct.pack("<4I", 2, op, 0, 0xffffffff))
     elif mode == "geometry":
-        reply(op, struct.pack("<6fI", 0, 0, float("nan"), 100, 200, 100, 0))
+        reply(op, struct.pack("<6f2I", 0, 0, float("nan"), 100, 200, 100, 0, 0))
+    elif mode == "page-content":
+        reply(op, struct.pack("<6f2I", 0, 0, 200, 100, 100, 200, 1, 4))
     elif mode == "offset":
         glyph = struct.pack("<3I4f", 7, ord("A"), 2, 10, 20, 15, 30)
         reply(op, glyph + glyph)
     elif op == 1:
-        reply(op, struct.pack("<6fI", 0, 0, 200, 100, 100, 200, 1) + b"iv")
+        reply(op, struct.pack("<6f2I", 0, 0, 200, 100, 100, 200, 1, 3) + b"iv")
     elif op == 2:
         glyph = struct.pack("<3I4f", 7, 2, 2, 10, 20, 15, 30)
         reply(op, glyph + struct.pack("<7I", 8, 10, 1, 0, 0, 0, 0))
@@ -100,6 +104,7 @@ fn accepts_page_facts_source_offsets_and_bgra() {
     );
     assert_eq!(facts.crop.right, 200.0);
     assert_eq!(facts.label.as_deref(), Some("iv"));
+    assert!(facts.images && facts.other_content);
     let Reply::Text(chars) = session.request(Request::Text(0), || false).unwrap() else {
         panic!("missing text");
     };
@@ -136,7 +141,7 @@ fn accepts_page_facts_source_offsets_and_bgra() {
 #[test]
 fn rejects_oversized_and_writable_descriptors_before_spawn() {
     let file = tempfile::NamedTempFile::new().unwrap();
-    file.as_file().set_len(256 * 1024 * 1024 + 1).unwrap();
+    file.as_file().set_len(MAX_FILE_BYTES + 1).unwrap();
     assert!(matches!(
         Session::open(file.as_file(), || false),
         Err(Error::Pdf(Failure::InvalidFile))
@@ -155,6 +160,7 @@ fn bad_lengths_versions_geometry_and_offsets_retire_the_session() {
         ("oversize", Request::Text(0)),
         ("version", Request::Page(0)),
         ("geometry", Request::Page(0)),
+        ("page-content", Request::Page(0)),
         ("offset", Request::Text(0)),
     ] {
         let mut session = fixture(mode, NORMAL).unwrap();

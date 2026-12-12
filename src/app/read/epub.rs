@@ -27,7 +27,7 @@ pub(super) struct ReadEpub {
     pub(crate) book: Option<super::reader::Reader>,
     #[cfg(test)]
     pub(super) test_data: Option<PathBuf>,
-    project: PathBuf,
+    pub(super) project: PathBuf,
     selected: usize,
     /// The destination filter changed where no store was at hand (paste, undo, redo).
     refresh: bool,
@@ -343,6 +343,21 @@ impl ReadDesk {
                 ));
                 String::new()
             }
+        }
+    }
+
+    pub(super) fn open_epub_from_attachments(
+        &mut self,
+        store: &mut PagedBrain,
+        key: EditionKey,
+        media: &grimoire_brain::library::Media,
+    ) -> String {
+        match store.epub_attachments(key) {
+            Ok(files) => files.iter().find(|file| file.media == *media).map_or_else(
+                || "This EPUB is no longer attached.".into(),
+                |file| self.open_attached_epub(store, key, file),
+            ),
+            Err(error) => error.to_string(),
         }
     }
 }

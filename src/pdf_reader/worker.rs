@@ -248,11 +248,41 @@ fn page_facts(
     write_words(&mut data, &crop.words()).map_err(|_| Failure::Limit)?;
     write_words(
         &mut data,
-        &[width.to_bits(), height.to_bits(), rotation as u32],
+        &[
+            width.to_bits(),
+            height.to_bits(),
+            rotation as u32,
+            page_content(b, page),
+        ],
     )
     .map_err(|_| Failure::Limit)?;
     data.extend_from_slice(label.as_bytes());
     Ok(data)
+}
+
+fn page_content(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> u32 {
+    // Only report evidence from top-level objects. A form or annotation can
+    // draw content of its own, so its presence rules out calling the page blank.
+    const IMAGE: i32 = 3; // FPDF_PAGEOBJ_IMAGE
+    let count = unsafe { b.FPDFPage_CountObjects(page.cast()) };
+    let annotations = unsafe { b.FPDFPage_GetAnnotCount(page.cast()) };
+    let mut flags = if count < 0 || annotations != 0 {
+        PAGE_OTHER_CONTENT
+    } else {
+        0
+    };
+    for index in 0..count {
+        let object = unsafe { b.FPDFPage_GetObject(page.cast(), index) };
+        flags |= if !object.is_null() && unsafe { b.FPDFPageObj_GetType(object) } == IMAGE {
+            PAGE_IMAGES
+        } else {
+            PAGE_OTHER_CONTENT
+        };
+        if flags == PAGE_IMAGES | PAGE_OTHER_CONTENT {
+            break;
+        }
+    }
+    flags
 }
 
 fn text(doc: &PdfDocument<'_>, index: u32, crop: Rect) -> Result<Vec<u8>, Failure> {

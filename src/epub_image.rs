@@ -10,11 +10,9 @@ use grimoire_core::epub::limits::MAX_IMAGE_BYTES;
 use wros_wayland::image::Bitmap;
 
 mod protocol;
-#[path = "worker_pipe.rs"]
-mod worker_pipe;
+use crate::worker_pipe::Pipe;
 pub use protocol::{MAX_OUTPUT_PIXELS, Size, fit};
 use protocol::{fits_scratch, invalid, source_pixels_for_format, words, write_words};
-use worker_pipe::Pipe;
 
 pub const JOB_TIME: Duration = Duration::from_millis(500);
 static DECODER: Mutex<()> = Mutex::new(());

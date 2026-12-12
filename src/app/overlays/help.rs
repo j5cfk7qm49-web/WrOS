@@ -55,6 +55,13 @@ impl App {
             #[cfg(target_os = "linux")]
             Overlay::None
                 if self.desk_view == crate::app::outline::DeskView::Read
+                    && self.pdf_read_help() =>
+            {
+                "read-a-pdf"
+            }
+            #[cfg(target_os = "linux")]
+            Overlay::None
+                if self.desk_view == crate::app::outline::DeskView::Read
                     && self.epub_read_help() =>
             {
                 "read-an-epub"

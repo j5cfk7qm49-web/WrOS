@@ -20,6 +20,8 @@ under a readable author and title. Open it in read to use Contents, book search,
 and bookmarks, even in long sections. Press End to go to the last screen of
 the section. The graphical desk shows pictures, and the text console
 shows captions and descriptions. WrOS remembers your place on this laptop.
+You can also open PDF attachments in **read**, jump by file page or PDF
+label, and keep your last page and bookmarks on this laptop.
 On the graphical desk, the View menu pairs any two of Write, read, Outline
 and Study. Use Ctrl-D to expand one view and restore the pair.
 

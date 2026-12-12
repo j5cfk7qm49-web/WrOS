@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Open stored PDF attachments in Library and read their fitted text offline.
+  Jump by file page or PDF label, choose among repeated labels, and save
+  bookmarks. WrOS remembers the last file page on this laptop.
+
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
 - Open and read long EPUB sections on the HP Stream. End goes to the last

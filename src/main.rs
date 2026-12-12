@@ -25,6 +25,8 @@ mod motion;
 mod music;
 mod music_view;
 mod palette;
+#[cfg(target_os = "linux")]
+mod pdf_reader;
 mod scene;
 mod scenery;
 mod session;
@@ -40,6 +42,8 @@ mod voice;
 mod wifi;
 #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
 mod window;
+#[cfg(target_os = "linux")]
+mod worker_pipe;
 mod wros_cli;
 
 #[cfg(test)]

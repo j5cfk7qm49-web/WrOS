@@ -77,8 +77,8 @@ From a work, B adds an edition, E edits its details, and M attaches a file
 to the selected edition. Enter the full file path.
 
 Press lowercase `a` in the works or editions list to open **Add an EPUB…**.
-Enter on an edition opens its EPUB, asks
-which one to open, or opens the import picker. In the picker, use the arrows
+Enter on an edition opens its PDF or EPUB, asks which attachment to open,
+or opens the EPUB import picker. In the picker, use the arrows
 to choose a source or folder and Enter to continue. Esc cancels the copy
 or goes back. During new edition review, E edits a field and Enter applies
 it. Enter confirms a reviewed import, reference or filename correction.
@@ -105,6 +105,15 @@ from a jump or leaves the book.
 
 The same scrolling keys move through pictures and fixed pages. The text
 console shows the caption or description in the reading flow.
+
+In a PDF, Left and Right or [ and ] turn file pages. Up and Down scroll
+within a page. Page Up and Page Down scroll a screen, and Home and End
+go to the first and last lines. Press g for **Go to page…**, then enter a
+file page number or a PDF page label. Use the arrows and Enter to choose
+between pages that share a label. Press b for **Bookmarks** and Shift-B
+to add one. In Bookmarks, Enter jumps, e renames and Delete opens a
+confirmation. Ctrl-Z and Ctrl-Y undo and redo typing in the jump and
+bookmark name boxes. Esc cancels a box or goes back to the edition.
 
 In a side-by-side pair, Ctrl-Alt-Tab focuses the other view and Ctrl-Alt-S
 swaps the views. Ctrl-Alt-Left and Ctrl-Alt-Right move the vertical divider.

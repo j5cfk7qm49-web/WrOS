@@ -10,6 +10,9 @@ import sys
 import tempfile
 
 
+VERSION = 2
+
+
 def colour_pdf():
     content = (
         b"1 0 0 rg 40 45 80 35 re f\n"
@@ -38,7 +41,7 @@ def colour_pdf():
 
 def receive(stream, op, expected=0):
     version, reply_op, status, length = struct.unpack("<4I", stream.read(16))
-    assert (version, reply_op, status) == (1, op, expected), (version, reply_op, status)
+    assert (version, reply_op, status) == (VERSION, op, expected), (version, reply_op, status)
     assert length <= 65_536 * 28 and (status == 0 or length == 0)
     data = stream.read(length)
     assert len(data) == length
@@ -56,7 +59,7 @@ def worker(exe, path, expected=0):
         child.close()
         try:
             with host.makefile("rb") as stream:
-                host.sendall(struct.pack("<2I", 1, os.getpid()))
+                host.sendall(struct.pack("<2I", VERSION, os.getpid()))
                 opened = receive(stream, 0, expected)
                 assert opened == (b"" if expected else struct.pack("<I", 1))
                 yield process, host, stream
@@ -69,7 +72,7 @@ def worker(exe, path, expected=0):
 
 
 def request(host, stream, op, tile=(0,) * 6):
-    host.sendall(struct.pack("<9I", 1, op, 0, *tile))
+    host.sendall(struct.pack("<9I", VERSION, op, 0, *tile))
     return receive(stream, op)
 
 
@@ -97,8 +100,8 @@ def main(exe, library, rotated, encrypted):
         coloured.write_bytes(colour_pdf())
         with worker(exe, coloured) as (_, host, stream):
             facts = request(host, stream, 1)
-            assert struct.unpack_from("<6fI", facts) == (20, 30, 220, 150, 200, 120, 0)
-            assert facts[28:] == b"iv"
+            assert struct.unpack_from("<6f2I", facts) == (20, 30, 220, 150, 200, 120, 0, 2)
+            assert facts[32:] == b"iv"
             full = request(host, stream, 3, (200, 120, 0, 0, 200, 120))
             assert len(full) == 200 * 120 * 4
             pixels = set(struct.iter_unpack("4B", full))

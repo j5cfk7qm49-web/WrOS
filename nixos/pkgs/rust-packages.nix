@@ -1,6 +1,7 @@
 { pkgs, lib, version, src, rustPlatform, rustToolchain, paths }:
 let
   defaultVersion = version;
+  pdfiumLibrary = "${lib.getLib pkgs.pdfium}/lib/libpdfium.so";
   rustSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
@@ -106,7 +107,7 @@ let
       CONST_RANDOM_SEED = "wros-grimoire";
       WROS_TYPST = lib.getExe pkgs.typst;
       WROS_MLA_FONT_DIR = "${pkgs.liberation_ttf}/share/fonts/truetype";
-      WROS_PDFIUM_LIB = "${lib.getLib pkgs.pdfium}/lib/libpdfium.so";
+      WROS_PDFIUM_LIB = pdfiumLibrary;
     };
     postFixup = ''
       patchelf --add-rpath "${wgpuRuntimeLibs}" "$out/bin/grimoire"
@@ -202,6 +203,7 @@ let
       export LD_PRELOAD="${pkgs.libeatmydata}/lib/libeatmydata.so"
       # The pinned prose engine runtime the app itself uses.
       export WROS_TOOLS_PYTHON="${paths.toolPaths.toolsPython}"
+      export WROS_PDFIUM_LIB="${pdfiumLibrary}"
       # Debug info dominates target/ on disk; Rust still prints "panicked at file:line" from
       # the binary itself, and the checks don't print backtraces.
       export CARGO_PROFILE_DEV_DEBUG=0

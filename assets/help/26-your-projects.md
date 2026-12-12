@@ -63,10 +63,11 @@ The draft itself is never changed. When you import from the shelf, the new proje
 
 ## Switching projects
 
-Use the **read** tile or Super+2 to find the editions and EPUB attachments
+Use the **read** tile or Super+2 to find the editions and EPUB or PDF attachments
 kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. If your
 pair has an open editor in another view, finish that edit first. See
 *Read an EPUB* for filing, edition details and the copy from Google Drive.
+See *Read a PDF* for opening and attaching PDFs, page jumps and bookmarks.
 Use View to pair two views on the graphical desk. Each project remembers
 its own arrangement on this laptop. See *Side-by-side views*.
 

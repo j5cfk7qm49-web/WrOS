@@ -67,6 +67,10 @@ Reading places and bookmarks live separately in `~/.local/share/grimoire/reader/
 by default. They stay on this laptop through a filename correction. Restoring
 the Commonplace backup brings back the book and its edition.
 
+PDF attachments open from the `files/` directory by the fingerprint of
+their exact bytes. PDF page numbers and bookmarks stay in the same local
+`reader/` directory as EPUB reading places, in separate `.pdf.json` files.
+
 Side-by-side arrangements also stay on this laptop. WrOS saves them per
 project under `~/.local/share/grimoire/desk-pairs/` by default.
 

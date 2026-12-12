@@ -1,10 +1,10 @@
-//! Version-one private protocol. Words are little-endian; tile bytes are BGRA.
+//! Private protocol. Words are little-endian; tile bytes are BGRA.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const OPEN: u32 = 0;
 pub const PAGE: u32 = 1;
 pub const TEXT: u32 = 2;
@@ -19,6 +19,8 @@ const MAX_PAGE_PIXELS: u32 = 1_048_576;
 const MAX_TILE_EDGE: u32 = 512;
 pub const GENERATED: u32 = 1;
 pub const HAS_BOUNDS: u32 = 2;
+pub const PAGE_IMAGES: u32 = 1;
+pub const PAGE_OTHER_CONTENT: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
