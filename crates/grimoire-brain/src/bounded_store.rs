@@ -403,7 +403,14 @@ impl PagedBrain {
         if self.graph_active() {
             // After the first graph command, a v1 move could not observe
             // graph moves of the same placement.
-            let after = place.after.map(crate::graph::items::PlacementId::Legacy);
+            // v1's `after: None` appends; the graph's means first.
+            let after = match place.after {
+                Some(anchor) => Some(crate::graph::items::PlacementId::Legacy(anchor)),
+                None => self.last_child_placement(
+                    place.parent,
+                    crate::graph::items::PlacementId::Legacy(node),
+                )?,
+            };
             self.move_placement(
                 crate::graph::items::PlacementId::Legacy(node),
                 place.parent,

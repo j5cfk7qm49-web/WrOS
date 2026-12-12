@@ -380,6 +380,24 @@ impl PagedBrain {
         })
     }
 
+    /// The last placement under `parent` other than `moving`, so a move
+    /// without an anchor can append as v1 did.
+    pub(super) fn last_child_placement(
+        &mut self,
+        parent: Option<NodeId>,
+        moving: PlacementId,
+    ) -> Result<Option<PlacementId>> {
+        self.with_graph(|_, cache| {
+            Ok(cache
+                .items
+                .children(parent.map_or(Parent::Root, Parent::Item))
+                .into_iter()
+                .map(|placement| placement.id)
+                .filter(|id| *id != moving)
+                .last())
+        })
+    }
+
     /// The v1 move that has the same result as a graph move, if one exists:
     /// the note to move (none when it is already in place) and where.
     fn v1_move(

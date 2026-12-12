@@ -434,10 +434,24 @@ fn indent_outdent_and_reorder_publish_graph_moves_with_v1_mirrors() {
             .is_err()
     );
 
-    // The older v1 move call routes through the graph once it is active.
+    // The older v1 move call routes through the graph once it is active,
+    // and keeps v1's meaning: no anchor appends.
     f.brain
         .move_note(
             f.interview,
+            Place {
+                parent: Some(f.today),
+                after: Some(second),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        titles(&children(&mut f.brain, Some(f.today))),
+        ["Second thought", "Interview with Ana"]
+    );
+    f.brain
+        .move_note(
+            second,
             Place {
                 parent: Some(f.today),
                 after: None,
