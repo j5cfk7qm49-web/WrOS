@@ -19,7 +19,7 @@ from fontTools.ttLib import TTFont
 
 # The terminal background each theme was designed on (Grimoire draws none).
 BACKGROUNDS = {
-    "Grimoire": "#0d0d10", "Gruvbox Dark": "#282828", "Nord": "#2e3440",
+    "Grimoire": "#0d0d10", "Daylight Slate": "#f2f5f3", "Gruvbox Dark": "#282828", "Nord": "#2e3440",
     "Dracula": "#282a36", "Solarized Dark": "#002b36", "Catppuccin Mocha": "#1e1e2e",
     "Tokyo Night": "#1a1b26", "Everforest": "#2d353b", "Lost Forest": "#121a15",
     "Rosé Pine": "#191724", "One Dark": "#282c34", "Monokai": "#272822",

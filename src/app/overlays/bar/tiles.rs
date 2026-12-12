@@ -9,7 +9,7 @@ use super::{App, BarHit, DeskView, Theme, Title, bar_band};
 use crate::geometry::to_u16;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, StatefulWidget, Widget};
 use wros_graphics::unifont::{TILE_POWER, TILE_POWER_LIT, TILES, TILES_LIT};
@@ -112,7 +112,11 @@ impl StatefulWidget for ViewTiles<'_> {
                 spans.push(Span::styled(String::from_iter(pair), style));
             } else {
                 let ground = if current {
-                    Style::default().fg(Color::Black).bg(fill)
+                    let on_fill = colours
+                        .as_ref()
+                        .and_then(|c| rgb(fill).map(|f| colour(c.hover_ink(f))))
+                        .unwrap_or_else(|| t.accent_fg());
+                    Style::default().fg(on_fill).bg(fill)
                 } else {
                     base.fg(ink)
                 };

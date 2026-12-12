@@ -1043,7 +1043,11 @@ fn hit(r: Rect, x: u16, y: u16) -> bool {
 /// The ground of the bars, in the same colour as the pane borders. None on the console,
 /// whose sixteen colours would turn it into a bright block.
 pub(crate) fn bar_band(t: &Theme, linux_console: bool) -> Option<Color> {
-    (!linux_console && matches!(t.border, Color::Rgb(..))).then_some(t.border)
+    if linux_console {
+        return None;
+    }
+    t.surface
+        .or_else(|| matches!(t.border, Color::Rgb(..)).then_some(t.border))
 }
 
 /// Lays `band` under every cell of `area` that has no ground of its own, so a lit title or a

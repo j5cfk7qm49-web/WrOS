@@ -157,12 +157,13 @@ pub(super) fn light_panel_row(
     linux_console: bool,
     t: &Theme,
 ) -> Style {
+    let fg = t.accent_fg();
     if !linux_console {
         for x in panel.left()..panel.right() {
-            buf[(x, y)].set_fg(Color::Black).set_bg(t.accent);
+            buf[(x, y)].set_fg(fg).set_bg(t.accent);
         }
     }
-    Style::default().fg(Color::Black).bg(t.accent)
+    Style::default().fg(fg).bg(t.accent)
 }
 
 fn shadow_cell(cell: &mut ratatui::buffer::Cell, dim: ratatui::style::Color) {
