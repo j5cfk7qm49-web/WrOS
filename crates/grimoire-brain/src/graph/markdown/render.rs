@@ -1,0 +1,1050 @@
+//! Graph traversal and Markdown rendering with single-visit canonicalization,
+//! shared-block cross-references, and cycle-safe link rendering.
+
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::fmt::Write as _;
+
+use crate::graph::edges::{Direction, EdgeKind, EdgeRecord};
+use crate::graph::fields::Value;
+use crate::graph::items::{Item, ItemStatus, Parent, Placement, PlacementId};
+use crate::graph::projection::{FieldRead, ProjectionError, ReadRevision};
+use crate::graph::query::{CancelHandle, QueryDefinition, SavedDefinition, render_stable_query};
+use crate::graph::taxonomy::TypeId;
+use crate::graph::{Creation, Lifecycle};
+use crate::model::NodeId;
+
+use super::filenames::{FilenameAllocator, anchor_id, sanitize_link_label};
+use super::{ExportError, ExportOptions, ExportSupplement, SourceCitation};
+
+pub const INDEX_FILENAME: &str = "INDEX.md";
+pub const UNFILED_FILENAME: &str = "unfiled.md";
+
+#[derive(Clone, Debug)]
+pub struct CanonicalLocation {
+    pub filename: String,
+    pub anchor: String,
+    pub title: String,
+    pub canonical_placement: Option<PlacementId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderedFile {
+    pub filename: String,
+    pub root: Option<NodeId>,
+    pub is_unfiled: bool,
+    pub canonical_items: usize,
+    pub contents: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RenderStats {
+    pub canonical_items: usize,
+    pub shared_references: usize,
+    pub unfiled_items: usize,
+    pub edges_rendered: usize,
+    pub unresolved_targets: usize,
+    pub cycles_broken: usize,
+}
+
+#[derive(Debug)]
+pub struct RenderOutput {
+    pub files: Vec<RenderedFile>,
+    pub stats: RenderStats,
+}
+
+#[derive(Clone, Debug)]
+struct RootPagePlan {
+    placement: Placement,
+    filename: String,
+    heading: String,
+}
+
+/// Plan and render all Markdown files from a pinned [`ReadRevision`].
+///
+/// Pass 1 discovers each reachable item at most once and assigns its canonical
+/// file and placement. Pass 2 renders each canonical item once with its stable
+/// anchor and turns every additional placement into a link without re-expanding
+/// its children.
+pub fn render_revision<R: ReadRevision>(
+    read: &R,
+    options: &ExportOptions,
+    supplement: &ExportSupplement,
+    cancel: &CancelHandle,
+) -> Result<RenderOutput, ExportError> {
+    check_cancel(cancel)?;
+    let page_size = options.page_size.max(1);
+
+    let mut canonical: BTreeMap<NodeId, CanonicalLocation> = BTreeMap::new();
+    let mut allocator = FilenameAllocator::new();
+    let mut root_plans: Vec<RootPagePlan> = Vec::new();
+    let mut unfiled_roots: Vec<NodeId> = Vec::new();
+
+    // Pass 1a: Root pages and their reachable descendants (visited at most once).
+    let root_placements = all_children(read, Parent::Root, page_size, cancel)?;
+    for placement in root_placements {
+        check_cancel(cancel)?;
+        let item_read = read.item(placement.child)?;
+        let Some(item) = live_item(item_read.status, item_read.item) else {
+            continue;
+        };
+        let heading = item_heading(placement.child, &item.body);
+        let filename = allocator.allocate_page(placement.child, &heading);
+
+        if let Entry::Vacant(slot) = canonical.entry(placement.child) {
+            slot.insert(CanonicalLocation {
+                filename: filename.clone(),
+                anchor: anchor_id(placement.child),
+                title: heading.clone(),
+                canonical_placement: Some(placement.id),
+            });
+            discover_descendants(
+                read,
+                placement.child,
+                &filename,
+                page_size,
+                &mut canonical,
+                cancel,
+            )?;
+        }
+
+        root_plans.push(RootPagePlan {
+            placement,
+            filename,
+            heading,
+        });
+    }
+
+    // Pass 1b: Unfiled roots and their reachable descendants (visited at most once).
+    if options.include_unfiled {
+        for &unfiled_id in &supplement.unfiled_roots {
+            check_cancel(cancel)?;
+            if canonical.contains_key(&unfiled_id) {
+                continue;
+            }
+            let item_read = read.item(unfiled_id)?;
+            let Some(item) = live_item(item_read.status, item_read.item) else {
+                continue;
+            };
+            let heading = item_heading(unfiled_id, &item.body);
+            canonical.insert(
+                unfiled_id,
+                CanonicalLocation {
+                    filename: UNFILED_FILENAME.to_owned(),
+                    anchor: anchor_id(unfiled_id),
+                    title: heading,
+                    canonical_placement: None,
+                },
+            );
+            unfiled_roots.push(unfiled_id);
+            discover_descendants(
+                read,
+                unfiled_id,
+                UNFILED_FILENAME,
+                page_size,
+                &mut canonical,
+                cancel,
+            )?;
+        }
+    }
+
+    // Pass 2: Render every file using the fixed canonical map.
+    let mut stats = RenderStats::default();
+    let mut expanded: BTreeSet<NodeId> = BTreeSet::new();
+    let mut files: Vec<RenderedFile> = Vec::new();
+
+    for plan in &root_plans {
+        check_cancel(cancel)?;
+        let mut out = String::new();
+        let before_items = stats.canonical_items;
+        render_root_page(
+            read,
+            plan,
+            page_size,
+            supplement,
+            &canonical,
+            &mut expanded,
+            &mut stats,
+            &mut out,
+            cancel,
+        )?;
+        let file_items = stats.canonical_items.saturating_sub(before_items);
+        files.push(RenderedFile {
+            filename: plan.filename.clone(),
+            root: Some(plan.placement.child),
+            is_unfiled: false,
+            canonical_items: file_items,
+            contents: out,
+        });
+    }
+
+    if !unfiled_roots.is_empty() {
+        check_cancel(cancel)?;
+        let mut out = String::new();
+        let before_items = stats.canonical_items;
+        render_unfiled_page(
+            read,
+            &unfiled_roots,
+            page_size,
+            supplement,
+            &canonical,
+            &mut expanded,
+            &mut stats,
+            &mut out,
+            cancel,
+        )?;
+        let file_items = stats.canonical_items.saturating_sub(before_items);
+        stats.unfiled_items = file_items;
+        files.push(RenderedFile {
+            filename: UNFILED_FILENAME.to_owned(),
+            root: None,
+            is_unfiled: true,
+            canonical_items: file_items,
+            contents: out,
+        });
+    }
+
+    if options.include_index {
+        check_cancel(cancel)?;
+        let index_md = render_index(&root_plans, !unfiled_roots.is_empty(), &canonical);
+        files.push(RenderedFile {
+            filename: INDEX_FILENAME.to_owned(),
+            root: None,
+            is_unfiled: false,
+            canonical_items: 0,
+            contents: index_md,
+        });
+    }
+
+    Ok(RenderOutput { files, stats })
+}
+
+fn discover_descendants<R: ReadRevision>(
+    read: &R,
+    root: NodeId,
+    filename: &str,
+    page_size: usize,
+    canonical: &mut BTreeMap<NodeId, CanonicalLocation>,
+    cancel: &CancelHandle,
+) -> Result<(), ExportError> {
+    let mut stack = vec![root];
+    while let Some(parent_id) = stack.pop() {
+        check_cancel(cancel)?;
+        let children = all_children(read, Parent::Item(parent_id), page_size, cancel)?;
+        // Push in reverse so DFS visits children in placement order, guaranteeing
+        // the earliest placement in document order wins canonical ownership.
+        let mut newly_discovered = Vec::new();
+        for placement in children {
+            check_cancel(cancel)?;
+            if canonical.contains_key(&placement.child) {
+                continue;
+            }
+            let item_read = read.item(placement.child)?;
+            let Some(item) = live_item(item_read.status, item_read.item) else {
+                continue;
+            };
+            let title = item_heading(placement.child, &item.body);
+            canonical.insert(
+                placement.child,
+                CanonicalLocation {
+                    filename: filename.to_owned(),
+                    anchor: anchor_id(placement.child),
+                    title,
+                    canonical_placement: Some(placement.id),
+                },
+            );
+            newly_discovered.push(placement.child);
+        }
+        for child in newly_discovered.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_root_page<R: ReadRevision>(
+    read: &R,
+    plan: &RootPagePlan,
+    page_size: usize,
+    supplement: &ExportSupplement,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    expanded: &mut BTreeSet<NodeId>,
+    stats: &mut RenderStats,
+    out: &mut String,
+    cancel: &CancelHandle,
+) -> Result<(), ExportError> {
+    let root_id = plan.placement.child;
+    let is_canonical = canonical
+        .get(&root_id)
+        .is_some_and(|loc| loc.canonical_placement == Some(plan.placement.id));
+
+    if is_canonical && expanded.insert(root_id) {
+        stats.canonical_items += 1;
+        let anchor = anchor_id(root_id);
+        let _ = writeln!(out, "<a id=\"{anchor}\"></a>");
+        let _ = writeln!(out, "# {}\n", plan.heading);
+
+        let item_read = read.item(root_id)?;
+        if let Some(item) = item_read.item {
+            write_root_body_continuation(out, root_id, &item);
+            write_item_details(
+                read,
+                &item,
+                &plan.filename,
+                "",
+                page_size,
+                supplement,
+                canonical,
+                stats,
+                out,
+                cancel,
+            )?;
+        }
+
+        render_subtree(
+            read,
+            root_id,
+            &plan.filename,
+            0,
+            page_size,
+            supplement,
+            canonical,
+            expanded,
+            stats,
+            out,
+            cancel,
+        )?;
+    } else {
+        stats.shared_references += 1;
+        let _ = writeln!(out, "# {}\n", plan.heading);
+        if let Some(loc) = canonical.get(&root_id) {
+            let link = format_item_link(loc, &plan.filename);
+            let _ = writeln!(out, "See {link} (shared block)");
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_unfiled_page<R: ReadRevision>(
+    read: &R,
+    unfiled_roots: &[NodeId],
+    page_size: usize,
+    supplement: &ExportSupplement,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    expanded: &mut BTreeSet<NodeId>,
+    stats: &mut RenderStats,
+    out: &mut String,
+    cancel: &CancelHandle,
+) -> Result<(), ExportError> {
+    let _ = writeln!(out, "# Unfiled\n");
+    for &id in unfiled_roots {
+        check_cancel(cancel)?;
+        if !expanded.insert(id) {
+            continue;
+        }
+        let item_read = read.item(id)?;
+        let Some(item) = live_item(item_read.status, item_read.item) else {
+            continue;
+        };
+        stats.canonical_items += 1;
+        write_canonical_bullet(
+            read,
+            &item,
+            UNFILED_FILENAME,
+            0,
+            page_size,
+            supplement,
+            canonical,
+            stats,
+            out,
+            cancel,
+        )?;
+        render_subtree(
+            read,
+            id,
+            UNFILED_FILENAME,
+            1,
+            page_size,
+            supplement,
+            canonical,
+            expanded,
+            stats,
+            out,
+            cancel,
+        )?;
+    }
+    Ok(())
+}
+
+struct OutlineFrame {
+    item: NodeId,
+    children: Vec<Placement>,
+    next_idx: usize,
+    depth: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_subtree<R: ReadRevision>(
+    read: &R,
+    parent_id: NodeId,
+    current_file: &str,
+    initial_depth: usize,
+    page_size: usize,
+    supplement: &ExportSupplement,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    expanded: &mut BTreeSet<NodeId>,
+    stats: &mut RenderStats,
+    out: &mut String,
+    cancel: &CancelHandle,
+) -> Result<(), ExportError> {
+    let initial_children = all_children(read, Parent::Item(parent_id), page_size, cancel)?;
+    if initial_children.is_empty() {
+        return Ok(());
+    }
+
+    let mut active_ancestors = BTreeSet::new();
+    active_ancestors.insert(parent_id);
+
+    let mut stack = vec![OutlineFrame {
+        item: parent_id,
+        children: initial_children,
+        next_idx: 0,
+        depth: initial_depth,
+    }];
+
+    while let Some(frame) = stack.last_mut() {
+        check_cancel(cancel)?;
+        if frame.next_idx >= frame.children.len() {
+            let finished = frame.item;
+            stack.pop();
+            active_ancestors.remove(&finished);
+            continue;
+        }
+
+        let placement = frame.children[frame.next_idx].clone();
+        frame.next_idx += 1;
+        let depth = frame.depth;
+        let indent = "  ".repeat(depth);
+
+        let Some(loc) = canonical.get(&placement.child) else {
+            // Target item is deleted, pending, or missing; keep it readable without failing.
+            let item_read = read.item(placement.child)?;
+            let status_label = status_word(item_read.status);
+            let external = placement.child.external_id();
+            let _ = writeln!(
+                out,
+                "{indent}- Unresolved item: {external} ({status_label})"
+            );
+            stats.unresolved_targets += 1;
+            continue;
+        };
+
+        let is_canonical_here = loc.canonical_placement == Some(placement.id);
+        if is_canonical_here && expanded.insert(placement.child) {
+            let item_read = read.item(placement.child)?;
+            if let Some(item) = live_item(item_read.status, item_read.item) {
+                stats.canonical_items += 1;
+                write_canonical_bullet(
+                    read,
+                    &item,
+                    current_file,
+                    depth,
+                    page_size,
+                    supplement,
+                    canonical,
+                    stats,
+                    out,
+                    cancel,
+                )?;
+                let grandchildren =
+                    all_children(read, Parent::Item(placement.child), page_size, cancel)?;
+                if !grandchildren.is_empty() {
+                    active_ancestors.insert(placement.child);
+                    stack.push(OutlineFrame {
+                        item: placement.child,
+                        children: grandchildren,
+                        next_idx: 0,
+                        depth: depth + 1,
+                    });
+                }
+            }
+        } else {
+            stats.shared_references += 1;
+            let is_cycle = active_ancestors.contains(&placement.child);
+            if is_cycle {
+                stats.cycles_broken += 1;
+            }
+            let link = format_item_link(loc, current_file);
+            if is_cycle {
+                let _ = writeln!(out, "{indent}- See {link} (cyclic placement)");
+            } else {
+                let _ = writeln!(out, "{indent}- See {link} (shared block)");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
+    let mut lines = item.body.lines();
+    match id {
+        NodeId::Today(_) => {
+            for line in lines {
+                let _ = writeln!(out, "{line}");
+            }
+            if !item.body.is_empty() {
+                out.push('\n');
+            }
+        }
+        _ => {
+            // Skip the first non-empty line already used as the `# Heading`.
+            let mut skipped_heading = false;
+            let mut wrote_any = false;
+            for line in &mut lines {
+                if !skipped_heading {
+                    if !line.trim().is_empty() {
+                        skipped_heading = true;
+                    }
+                    continue;
+                }
+                let _ = writeln!(out, "{line}");
+                wrote_any = true;
+            }
+            if wrote_any {
+                out.push('\n');
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_canonical_bullet<R: ReadRevision>(
+    read: &R,
+    item: &Item,
+    current_file: &str,
+    depth: usize,
+    page_size: usize,
+    supplement: &ExportSupplement,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    stats: &mut RenderStats,
+    out: &mut String,
+    cancel: &CancelHandle,
+) -> Result<(), ExportError> {
+    let indent = "  ".repeat(depth);
+    let anchor = anchor_id(item.id);
+    let mut lines = item.body.lines();
+    let first_line = lines.next().unwrap_or("");
+    let _ = writeln!(out, "{indent}- <a id=\"{anchor}\"></a>{first_line}");
+    for line in lines {
+        let _ = writeln!(out, "{indent}  {line}");
+    }
+    write_item_details(
+        read,
+        item,
+        current_file,
+        &format!("{indent}  "),
+        page_size,
+        supplement,
+        canonical,
+        stats,
+        out,
+        cancel,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_item_details<R: ReadRevision>(
+    read: &R,
+    item: &Item,
+    current_file: &str,
+    indent: &str,
+    page_size: usize,
+    supplement: &ExportSupplement,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    stats: &mut RenderStats,
+    out: &mut String,
+    cancel: &CancelHandle,
+) -> Result<(), ExportError> {
+    // 1. Concurrent text alternatives notice (never hide conflicts).
+    if item.tokens.iter().any(|token| token.alternatives.len() > 1) {
+        let _ = writeln!(out, "{indent}Note: Concurrent text alternatives exist.");
+    }
+
+    // 2. Tags (from supplement).
+    if let Some(tags) = supplement.tags.get(&item.id) {
+        for &tag_id in tags {
+            let tag_name = resolve_node_label(read, tag_id, canonical, supplement)?;
+            let _ = writeln!(out, "{indent}Tag: {tag_name}");
+        }
+    }
+
+    // 3. Effective types (from ReadRevision).
+    let types = read.effective_types(item.id)?;
+    if !types.is_empty() {
+        let mut names = Vec::with_capacity(types.len());
+        for ty in types {
+            names.push(resolve_type_label(read, ty, canonical, supplement)?);
+        }
+        let _ = writeln!(out, "{indent}Types: {}", names.join(", "));
+    }
+
+    // 4. Fields (from ReadRevision).
+    let fields = read.fields(item.id)?;
+    for field in &fields {
+        write_field_read(
+            out,
+            indent,
+            field,
+            current_file,
+            canonical,
+            supplement,
+            read,
+        )?;
+    }
+
+    // 5. Source citation details and quote text (from supplement).
+    if let Some(source) = supplement.sources.get(&item.id) {
+        write_source_citation(out, indent, source);
+    }
+
+    // 6. Outgoing connections (from ReadRevision; never recursively expanded).
+    let edges = all_outgoing_connections(read, item.id, page_size, cancel)?;
+    for record in &edges {
+        check_cancel(cancel)?;
+        write_edge_record(
+            out,
+            indent,
+            record,
+            current_file,
+            canonical,
+            supplement,
+            read,
+            stats,
+        )?;
+    }
+
+    // 7. Saved query (from supplement).
+    if let Some(saved) = supplement.saved_queries.get(&item.id) {
+        write_saved_query(out, indent, saved);
+    }
+
+    Ok(())
+}
+
+fn write_field_read<R: ReadRevision>(
+    out: &mut String,
+    indent: &str,
+    field: &FieldRead,
+    current_file: &str,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    supplement: &ExportSupplement,
+    read: &R,
+) -> Result<(), ExportError> {
+    let mut rendered_values: Vec<String> = Vec::new();
+
+    if !field.validation.agreed.is_empty() {
+        for value in &field.validation.agreed {
+            rendered_values.push(format_field_value(
+                value,
+                field,
+                current_file,
+                canonical,
+                supplement,
+                read,
+            )?);
+        }
+    } else {
+        // Preserve raw or provisional values when validation has no agreed value
+        // (for example, unparseable imports or unresolved conflicts).
+        for entry in &field.entries {
+            for version in &entry.versions {
+                let Some(stored) = &version.value else {
+                    continue;
+                };
+                if let Some(typed) = &stored.typed {
+                    rendered_values.push(format_field_value(
+                        typed,
+                        field,
+                        current_file,
+                        canonical,
+                        supplement,
+                        read,
+                    )?);
+                } else if let Some(raw) = &stored.original {
+                    rendered_values.push(raw.clone());
+                }
+            }
+        }
+    }
+
+    if rendered_values.is_empty() && field.validation.diagnostics.is_empty() {
+        return Ok(());
+    }
+
+    let name = &field.definition.name;
+    let value_text = if rendered_values.is_empty() {
+        "(empty)".to_owned()
+    } else {
+        rendered_values.join(", ")
+    };
+
+    if field.validation.diagnostics.is_empty() {
+        let _ = writeln!(out, "{indent}{name}: {value_text}");
+    } else {
+        let diag_names: Vec<String> = field
+            .validation
+            .diagnostics
+            .iter()
+            .map(|diag| format!("{:?}", diag.kind))
+            .collect();
+        let _ = writeln!(
+            out,
+            "{indent}{name}: {value_text} [diagnostics: {}]",
+            diag_names.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn format_field_value<R: ReadRevision>(
+    value: &Value,
+    field: &FieldRead,
+    current_file: &str,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    supplement: &ExportSupplement,
+    read: &R,
+) -> Result<String, ExportError> {
+    Ok(match value {
+        Value::Text(text) => text.clone(),
+        Value::Number(num) => String::from(*num),
+        Value::Date(date) => date.to_string(),
+        Value::Url(url) => url.clone(),
+        Value::Choice(choice_id) => field
+            .definition
+            .choice_label(choice_id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{choice_id:?}")),
+        Value::Link(target) => {
+            if let Some(loc) = canonical.get(target) {
+                format_item_link(loc, current_file)
+            } else {
+                format_unresolved_target(read, *target, supplement)?
+            }
+        }
+        Value::FileHash(hash) => format!("sha256:{}", hex_bytes(hash)),
+    })
+}
+
+fn write_source_citation(out: &mut String, indent: &str, source: &SourceCitation) {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(author) = source.author.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(author.trim().to_owned());
+    }
+    if let Some(title) = source.title.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(title.trim().to_owned());
+    }
+    if let Some(issued) = source.issued.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(format!("({})", issued.trim()));
+    }
+    if let Some(edition) = source.edition.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(edition.trim().to_owned());
+    }
+    if let Some(locator) = source.locator.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(locator.trim().to_owned());
+    }
+
+    if !parts.is_empty() {
+        let _ = writeln!(out, "{indent}Source: {}", parts.join(", "));
+    }
+    if let Some(quote) = source.quote.as_deref().filter(|s| !s.trim().is_empty()) {
+        for line in quote.lines() {
+            let _ = writeln!(out, "{indent}> {line}");
+        }
+    }
+    if let Some(reason) = source
+        .unavailable_reason
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = writeln!(out, "{indent}Source note: {}", reason.trim());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_edge_record<R: ReadRevision>(
+    out: &mut String,
+    indent: &str,
+    record: &EdgeRecord,
+    current_file: &str,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    supplement: &ExportSupplement,
+    read: &R,
+    stats: &mut RenderStats,
+) -> Result<(), ExportError> {
+    if !record.is_live() {
+        return Ok(());
+    }
+    stats.edges_rendered += 1;
+
+    let kind_label = match record.edge.kind {
+        EdgeKind::Plain => "Link".to_owned(),
+        EdgeKind::Named(creation) => supplement
+            .named_kinds
+            .get(&creation)
+            .cloned()
+            .unwrap_or_else(|| format_creation_fallback(creation)),
+    };
+
+    let target_text = if let Some(loc) = canonical.get(&record.edge.to) {
+        format_item_link(loc, current_file)
+    } else {
+        stats.unresolved_targets += 1;
+        format_unresolved_target(read, record.edge.to, supplement)?
+    };
+
+    let mut suffix = String::new();
+    if let Some(details) = record
+        .edge
+        .details
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = write!(suffix, " ({})", details.trim());
+    }
+    if record.has_conflicts() {
+        suffix.push_str(" [has conflicts]");
+    }
+
+    let _ = writeln!(out, "{indent}{kind_label}: {target_text}{suffix}");
+    Ok(())
+}
+
+fn write_saved_query(out: &mut String, indent: &str, saved: &SavedDefinition) {
+    match &saved.definition {
+        QueryDefinition::Advanced(query) => {
+            let rendered = render_stable_query(query);
+            let _ = writeln!(out, "{indent}Saved query: `{rendered}`");
+        }
+        QueryDefinition::Legacy(query) => {
+            if let Ok(json) = serde_json::to_string(query) {
+                let _ = writeln!(out, "{indent}Saved query: `{json}`");
+            }
+        }
+    }
+}
+
+fn render_index(
+    root_plans: &[RootPagePlan],
+    has_unfiled: bool,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+) -> String {
+    let mut out = String::from("# Brain Export\n\n");
+    for plan in root_plans {
+        let label = sanitize_link_label(&plan.heading);
+        let label = if label.is_empty() {
+            plan.placement.child.external_id()
+        } else {
+            label
+        };
+        if let Some(loc) = canonical.get(&plan.placement.child) {
+            if loc.filename == plan.filename {
+                let _ = writeln!(out, "- [{label}]({}#{})", plan.filename, loc.anchor);
+            } else {
+                let _ = writeln!(out, "- [{label}]({})", plan.filename);
+            }
+        } else {
+            let _ = writeln!(out, "- [{label}]({})", plan.filename);
+        }
+    }
+    if has_unfiled {
+        let _ = writeln!(out, "- [Unfiled]({UNFILED_FILENAME})");
+    }
+    out
+}
+
+fn format_item_link(loc: &CanonicalLocation, current_file: &str) -> String {
+    let label = sanitize_link_label(&loc.title);
+    let label = if label.is_empty() {
+        loc.anchor.clone()
+    } else {
+        label
+    };
+    if loc.filename == current_file {
+        format!("[{label}](#{})", loc.anchor)
+    } else {
+        format!("[{label}]({}#{})", loc.filename, loc.anchor)
+    }
+}
+
+fn format_unresolved_target<R: ReadRevision>(
+    read: &R,
+    target: NodeId,
+    supplement: &ExportSupplement,
+) -> Result<String, ExportError> {
+    let item_read = read.item(target)?;
+    let status = status_word(item_read.status);
+    let external = target.external_id();
+    let known_title = supplement
+        .last_known_titles
+        .get(&target)
+        .cloned()
+        .or_else(|| {
+            item_read
+                .item
+                .as_ref()
+                .map(|item| item_heading(target, &item.body))
+        })
+        .filter(|title| !title.trim().is_empty() && title != &external);
+
+    Ok(match known_title {
+        Some(title) => format!("Unresolved target: \"{title}\" ({external}, {status})"),
+        None => format!("Unresolved target: {external} ({status})"),
+    })
+}
+
+fn resolve_node_label<R: ReadRevision>(
+    read: &R,
+    id: NodeId,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    supplement: &ExportSupplement,
+) -> Result<String, ExportError> {
+    if let Some(loc) = canonical.get(&id) {
+        return Ok(loc.title.clone());
+    }
+    if let NodeId::Builtin(builtin) = id {
+        return Ok(builtin.name().to_owned());
+    }
+    let item_read = read.item(id)?;
+    if let Some(item) = item_read.item {
+        let heading = item_heading(id, &item.body);
+        if !heading.trim().is_empty() {
+            return Ok(heading);
+        }
+    }
+    if let Some(title) = supplement.last_known_titles.get(&id) {
+        return Ok(title.clone());
+    }
+    Ok(id.external_id())
+}
+
+fn resolve_type_label<R: ReadRevision>(
+    read: &R,
+    ty: TypeId,
+    canonical: &BTreeMap<NodeId, CanonicalLocation>,
+    supplement: &ExportSupplement,
+) -> Result<String, ExportError> {
+    let base = resolve_node_label(read, ty.item_id(), canonical, supplement)?;
+    if ty.is_legacy_companion() {
+        Ok(format!("{base} (legacy tag type)"))
+    } else {
+        Ok(base)
+    }
+}
+
+fn item_heading(id: NodeId, body: &str) -> String {
+    match id {
+        NodeId::Today(date) => date.to_string(),
+        NodeId::Builtin(tag) if body.trim().is_empty() => tag.name().to_owned(),
+        _ => body
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(|line| line.trim().to_owned())
+            .unwrap_or_else(|| id.external_id()),
+    }
+}
+
+fn live_item(status: ItemStatus, item: Option<Item>) -> Option<Item> {
+    match (status, item) {
+        (ItemStatus::Live | ItemStatus::Unfiled, Some(item))
+            if item.lifecycle == Lifecycle::Live =>
+        {
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+fn status_word(status: ItemStatus) -> &'static str {
+    match status {
+        ItemStatus::Live => "unplaced",
+        ItemStatus::Unfiled => "unfiled",
+        ItemStatus::Deleted => "deleted",
+        ItemStatus::Pending => "pending",
+        ItemStatus::Missing => "missing",
+    }
+}
+
+fn format_creation_fallback(creation: Creation) -> String {
+    format!(
+        "relation-{:016x}-{:016x}-{}",
+        creation.operation.clock, creation.operation.device, creation.slot
+    )
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(char::from(HEX[(byte >> 4) as usize]));
+        out.push(char::from(HEX[(byte & 0x0f) as usize]));
+    }
+    out
+}
+
+fn all_children<R: ReadRevision>(
+    read: &R,
+    parent: Parent,
+    page_size: usize,
+    cancel: &CancelHandle,
+) -> Result<Vec<Placement>, ExportError> {
+    let mut all = Vec::new();
+    let mut cursor = None;
+    loop {
+        check_cancel(cancel)?;
+        let page = read.children(parent, cursor.as_ref(), page_size)?;
+        all.extend(page.rows);
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => return Ok(all),
+        }
+    }
+}
+
+fn all_outgoing_connections<R: ReadRevision>(
+    read: &R,
+    item: NodeId,
+    page_size: usize,
+    cancel: &CancelHandle,
+) -> Result<Vec<EdgeRecord>, ExportError> {
+    let mut all = Vec::new();
+    let mut cursor = None;
+    loop {
+        check_cancel(cancel)?;
+        let page = read.connections(item, Direction::Outgoing, cursor.as_ref(), page_size)?;
+        all.extend(page.rows);
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => return Ok(all),
+        }
+    }
+}
+
+fn check_cancel(cancel: &CancelHandle) -> Result<(), ExportError> {
+    if cancel.is_cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    Ok(())
+}
+
+impl From<ProjectionError> for ExportError {
+    fn from(err: ProjectionError) -> Self {
+        match err {
+            ProjectionError::Cancelled => Self::Cancelled,
+            other => Self::Projection(other),
+        }
+    }
+}

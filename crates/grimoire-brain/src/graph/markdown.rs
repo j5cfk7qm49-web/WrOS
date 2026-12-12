@@ -1,0 +1,225 @@
+//! Session 15: Readable Markdown export for the Brain graph.
+//!
+//! Exports a pinned [`ReadRevision`] into a fresh sibling staging folder and
+//! replaces the target output directory only once every file has been written
+//! and synced. Each live item is rendered canonically once with a stable HTML
+//! anchor (`NodeId::external_id()`), additional placements become links to the
+//! canonical anchor without re-expanding their subtrees, and cyclic links or
+//! placements terminate in linear time without expanding every route.
+
+mod filenames;
+mod publish;
+mod render;
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+
+use thiserror::Error;
+
+use crate::graph::Creation;
+use crate::graph::projection::{ProjectionError, ReadRevision, Revision};
+use crate::graph::query::{CancelHandle, SavedDefinition};
+use crate::graph::taxonomy::TagId;
+use crate::library::Edition;
+use crate::model::NodeId;
+
+pub use filenames::{anchor_id, sanitize_link_label, slugify};
+pub use publish::{ExportSink, FsExportSink};
+pub use render::{INDEX_FILENAME, UNFILED_FILENAME};
+
+/// Configuration for a Markdown export run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportOptions {
+    /// Page size used when paginating [`ReadRevision::children`] and
+    /// [`ReadRevision::connections`].
+    pub page_size: usize,
+    /// Whether to export Unfiled items (supplied via [`ExportSupplement::unfiled_roots`])
+    /// into `unfiled.md`.
+    pub include_unfiled: bool,
+    /// Whether to emit an `INDEX.md` table of contents linking exported pages.
+    pub include_index: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            page_size: 128,
+            include_unfiled: true,
+            include_index: true,
+        }
+    }
+}
+
+/// Readable source citation and quote evidence attached to a capture item.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceCitation {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub issued: Option<String>,
+    pub edition: Option<String>,
+    pub locator: Option<String>,
+    pub quote: Option<String>,
+    pub unavailable_reason: Option<String>,
+}
+
+impl SourceCitation {
+    /// Build readable citation details from a Library [`Edition`].
+    pub fn from_edition(edition: &Edition) -> Self {
+        let title = edition.title().trim();
+        let author = edition.author();
+        let author = author.trim();
+        let label = edition.label.trim();
+        Self {
+            title: (!title.is_empty()).then(|| title.to_owned()),
+            author: (!author.is_empty()).then(|| author.to_owned()),
+            issued: edition.year().map(|year| year.to_string()),
+            edition: (!label.is_empty()).then(|| label.to_owned()),
+            locator: None,
+            quote: None,
+            unavailable_reason: None,
+        }
+    }
+}
+
+/// Optional supplemental metadata not exposed directly by [`ReadRevision`].
+///
+/// Keeping this separate allows Session 15 to render Unfiled items, named
+/// relationship labels, tags, source citations/quotes, saved queries, and
+/// last-known titles for deleted targets without altering shared projection
+/// contracts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportSupplement {
+    /// Unfiled root items to export into `unfiled.md` along with their child outlines.
+    pub unfiled_roots: Vec<NodeId>,
+    /// Human-readable labels for named relationship kinds (`EdgeKind::Named`).
+    pub named_kinds: BTreeMap<Creation, String>,
+    /// Explicit tags assigned to each item.
+    pub tags: BTreeMap<NodeId, Vec<TagId>>,
+    /// Source citation and quote details for reader captures.
+    pub sources: BTreeMap<NodeId, SourceCitation>,
+    /// Saved query definitions attached to items.
+    pub saved_queries: BTreeMap<NodeId, SavedDefinition>,
+    /// Last-known titles for unavailable (deleted/pending/missing) targets.
+    pub last_known_titles: BTreeMap<NodeId, String>,
+}
+
+/// Summary of one Markdown file produced during an export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedFile {
+    pub filename: String,
+    pub root: Option<NodeId>,
+    pub is_unfiled: bool,
+    pub canonical_items: usize,
+}
+
+/// Completion report returned by a successful Markdown export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportReport {
+    pub revision: Revision,
+    pub files: Vec<ExportedFile>,
+    pub canonical_items: usize,
+    pub shared_references: usize,
+    pub unfiled_items: usize,
+    pub edges_rendered: usize,
+    pub unresolved_targets: usize,
+    pub cycles_broken: usize,
+}
+
+/// Errors that can halt a Markdown export before publication.
+#[derive(Debug, Error)]
+pub enum ExportError {
+    #[error("Markdown export was cancelled")]
+    Cancelled,
+    #[error(transparent)]
+    Projection(ProjectionError),
+    #[error("Markdown export I/O failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("Invalid Markdown export destination: {0}")]
+    InvalidDestination(String),
+}
+
+/// Export a pinned [`ReadRevision`] to `output_dir` using default options and
+/// no supplemental metadata.
+pub fn export_markdown<R: ReadRevision>(
+    read: &R,
+    output_dir: &Path,
+    cancel: &CancelHandle,
+) -> Result<ExportReport, ExportError> {
+    export_markdown_with_options(
+        read,
+        output_dir,
+        &ExportOptions::default(),
+        &ExportSupplement::default(),
+        cancel,
+    )
+}
+
+/// Export a pinned [`ReadRevision`] to `output_dir` with explicit options and
+/// supplemental metadata.
+pub fn export_markdown_with_options<R: ReadRevision>(
+    read: &R,
+    output_dir: &Path,
+    options: &ExportOptions,
+    supplement: &ExportSupplement,
+    cancel: &CancelHandle,
+) -> Result<ExportReport, ExportError> {
+    let mut sink = FsExportSink;
+    export_markdown_with_sink(read, output_dir, options, supplement, cancel, &mut sink)
+}
+
+/// Export a pinned [`ReadRevision`] to `output_dir` using a caller-supplied
+/// [`ExportSink`].
+///
+/// Writes every rendered file into a fresh sibling staging directory and swaps
+/// it into `output_dir` only after every file write succeeds and cancellation
+/// has not been requested. On cancellation or write failure, the staging
+/// directory is removed and any prior complete export in `output_dir` remains
+/// available and unchanged.
+pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
+    read: &R,
+    output_dir: &Path,
+    options: &ExportOptions,
+    supplement: &ExportSupplement,
+    cancel: &CancelHandle,
+    sink: &mut S,
+) -> Result<ExportReport, ExportError> {
+    if cancel.is_cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+
+    let revision = read.stamp().revision.clone();
+    let rendered = render::render_revision(read, options, supplement, cancel)?;
+
+    let staging = publish::StagingDir::create_for(output_dir)?;
+    for file in &rendered.files {
+        if cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
+        }
+        sink.write_file(staging.path(), &file.filename, file.contents.as_bytes())?;
+    }
+
+    staging.publish(output_dir, cancel)?;
+
+    let files = rendered
+        .files
+        .into_iter()
+        .map(|file| ExportedFile {
+            filename: file.filename,
+            root: file.root,
+            is_unfiled: file.is_unfiled,
+            canonical_items: file.canonical_items,
+        })
+        .collect();
+
+    Ok(ExportReport {
+        revision,
+        files,
+        canonical_items: rendered.stats.canonical_items,
+        shared_references: rendered.stats.shared_references,
+        unfiled_items: rendered.stats.unfiled_items,
+        edges_rendered: rendered.stats.edges_rendered,
+        unresolved_targets: rendered.stats.unresolved_targets,
+        cycles_broken: rendered.stats.cycles_broken,
+    })
+}

@@ -12,6 +12,7 @@ pub mod conformance;
 pub mod edges;
 pub mod fields;
 pub mod items;
+pub mod markdown;
 pub mod projection;
 pub mod publication;
 pub mod query;
