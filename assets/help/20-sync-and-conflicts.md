@@ -21,11 +21,15 @@ Cancel stops the operation and preserves the active manuscript. Delete clears a
 setup field. Configured backups run after saved changes and ten minutes without
 editing, at most hourly, with delayed retries after failures. Readable Google
 Drive sync runs on opening, 90 seconds after the last save or edit, and every five
-minutes while the project is open. Closing the project or shutting down asks for a
-final sync after saving; retry the action once the sync finishes. Sleep starts a
-final sync and locks straight away. Offline attempts do not prevent leaving. A phone or a lost laptop may miss the last couple
-of minutes of writing. Uploads update the same Drive file, keeping its revision
-history. Google Docs round trips remain unavailable.
+minutes while the project is open. When you switch projects, the one you left gets a
+final sync in the background. If it was already syncing when you left, the final
+pass runs next so Drive gets the words you just saved. Quit asks you to try again
+when sync finishes. If you close the window, the final sync can finish in the
+background. Restart and Shut down carry on by themselves after sync.
+Sleep locks straight away while sync runs. Offline attempts do not prevent leaving.
+A phone or a lost laptop may miss the last couple of minutes of writing. Uploads
+update the same Drive file, keeping its revision history. Google Docs round trips
+remain unavailable.
 Full guidance: docs/NATIVE_BACKUP.md in the installed documentation.
 
 ## Projects on Google Drive

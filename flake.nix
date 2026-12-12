@@ -2,9 +2,9 @@
   description = "WrOS rc25: offline-first writing appliance on NixOS";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/0dc498bfe49baeb18b0f9891e800b53bb2603193";
+    nixpkgs.url = "github:NixOS/nixpkgs/dd3cfcafd3168dacca0c76edcb40f60247041ade";
     rust-overlay = {
-      url = "github:oxalica/rust-overlay/8771c4aba509d6efb8bf376fd8cb657cce52b013";
+      url = "github:oxalica/rust-overlay/1928353e39033deab9c4e158c48ece41258878ce";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -17,6 +17,13 @@
         inherit system;
         overlays = [
           (import rust-overlay)
+          (_final: prev: {
+            # wlroots 3a4773d89a465841e5fdecbe420f1ab6c0041277 fixes output wake on DRM without gamma.
+            # Drop this when nixpkgs ships wlroots with the fix.
+            wlroots_0_20 = prev.wlroots_0_20.overrideAttrs (old: {
+              patches = (old.patches or [ ]) ++ [ ./nixos/pkgs/wlroots-skip-unsupported-gamma.patch ];
+            });
+          })
           (_final: prev: {
             replaceVars = src: replacements:
               if prev.lib.hasSuffix "/nixos/modules/system/boot/loader/grub/install-grub.pl" (toString src) then
@@ -344,6 +351,7 @@
         wayland-greeter = vmTest ./nixos/tests/wayland-greeter.nix;
         wayland-session = vmTest ./nixos/tests/wayland-session.nix;
         wayland-lock = vmTest ./nixos/tests/wayland-lock.nix;
+        wayland-lock-outputs = vmTest ./nixos/tests/wayland-lock-outputs.nix;
         wayland-seams = vmTest ./nixos/tests/wayland-seams.nix;
         wayland-live = vmTest ./nixos/tests/wayland-live.nix;
         keyboard-preview = vmTest ./nixos/tests/keyboard-preview.nix;
@@ -357,6 +365,8 @@
         live-graphical = vmTest ./nixos/tests/live-graphical.nix;
         unlock-waits = vmTest ./nixos/tests/unlock-waits.nix;
         import-book = vmTest ./nixos/tests/import-book.nix;
+        epub-reader = vmTest ./nixos/tests/epub-reader.nix;
+        desk-session = vmTest ./nixos/tests/desk-session.nix;
         book-timeline = vmTest ./nixos/tests/book-timeline.nix;
         brain-backup = vmTest ./nixos/tests/brain-backup.nix;
         mla-paper = vmTest ./nixos/tests/mla-paper.nix;

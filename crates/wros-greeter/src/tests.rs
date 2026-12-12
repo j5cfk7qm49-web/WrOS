@@ -321,20 +321,68 @@ fn the_password_mark_does_not_show_its_length() {
 }
 
 #[test]
-fn the_login_keeps_the_start_screens_logo_above_the_whole_form() {
+fn the_login_keeps_the_tile_row_above_the_whole_form_and_falls_back_on_console() {
+    use ratatui::style::Color;
+    use wros_shell::{
+        logo::{TILE_BAR, TILE_GLYPHS},
+        tile_colours::tile_colours,
+    };
     let form = Form::new(vec![], true);
-    for (width, height, border) in [
-        (80, 25, "+--------+--------+"),
-        (100, 37, "+----------------+----------------+"),
-        (128, 48, "+----------------+----------------+"),
-        (170, 48, "+----------------+----------------+"),
+    let palette = wros_shell::grimoire_theme::default_theme();
+    let expected_colours = tile_colours(&palette).map(|[r, g, b]| Color::Rgb(r, g, b));
+    #[cfg(target_os = "linux")]
+    assert_eq!(TILE_GLYPHS, wros_graphics::unifont::TILES);
+    let bar_pair = format!("{TILE_BAR}{TILE_BAR}");
+    for (width, height) in [
+        (80, 24),
+        (80, 25),
+        (120, 35),
+        (100, 37),
+        (128, 48),
+        (170, 48),
     ] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| render(frame, &Conversation::default(), &form))
             .unwrap();
         let shown = screen(&terminal);
-        let logo = shown.find(border).expect("the shared logo above the form");
+        let first_tile: String = TILE_GLYPHS[0].into_iter().collect();
+        let logo = shown
+            .find(&first_tile)
+            .expect("the outline tile row above the form");
+        assert!(logo < shown.find("Local account").unwrap());
+        assert!(
+            shown.contains(&bar_pair),
+            "full bars at {width} by {height}"
+        );
+        assert!(shown.contains("Password") && shown.contains("Console session"));
+        let buf = terminal.backend().buffer();
+        for (i, pair) in TILE_GLYPHS.into_iter().enumerate() {
+            let pos = (0..buf.area.height)
+                .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+                .find(|&(x, y)| buf[(x, y)].symbol() == pair[0].to_string())
+                .expect("tile glyph present");
+            assert_eq!(buf[pos].fg, expected_colours[i]);
+            assert_eq!(buf[pos].bg, Color::Reset);
+            assert_eq!(buf[(pos.0, pos.1 + 1)].symbol(), TILE_BAR.to_string());
+            assert_eq!(buf[(pos.0, pos.1 + 1)].fg, expected_colours[i]);
+            assert_eq!(buf[(pos.0, pos.1 + 1)].bg, Color::Reset);
+        }
+    }
+    // Text console keeps the plain ASCII logo fallback.
+    let console = palette.for_console();
+    for (width, height, border) in [
+        (80, 25, "+--------+--------+"),
+        (120, 35, "+----------------+----------------+"),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| render_themed(frame, &Conversation::default(), &form, &console))
+            .unwrap();
+        let shown = screen(&terminal);
+        let logo = shown
+            .find(border)
+            .expect("console ASCII logo above the form");
         assert!(logo < shown.find("Local account").unwrap());
         assert!(shown.contains("Password") && shown.contains("Console session"));
     }
@@ -342,11 +390,20 @@ fn the_login_keeps_the_start_screens_logo_above_the_whole_form() {
 
 #[test]
 fn the_large_login_clock_leaves_the_whole_password_form_visible() {
+    use wros_shell::logo::{TILE_BAR, TILE_GLYPHS};
     let mut form = Form::new(vec![], true);
     type_text(&mut form, "writer");
     press(&mut form, KeyCode::Enter);
     type_text(&mut form, "disposable-test-secret");
-    for (width, height) in [(80, 25), (100, 37), (128, 48), (170, 48)] {
+    let first_tile: String = TILE_GLYPHS[0].into_iter().collect();
+    for (width, height) in [
+        (80, 24),
+        (80, 25),
+        (120, 35),
+        (100, 37),
+        (128, 48),
+        (170, 48),
+    ] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| {
@@ -369,7 +426,8 @@ fn the_large_login_clock_leaves_the_whole_password_form_visible() {
         );
         assert!(shown.contains("Enter: sign in") && shown.contains("[hidden]"));
         assert!(!shown.contains("disposable-test-secret"));
-        assert!(shown.find("+--------").unwrap() < shown.find("Local account").unwrap());
+        assert!(shown.find(&first_tile).unwrap() < shown.find("Local account").unwrap());
+        assert!(shown.contains(TILE_BAR));
     }
 }
 

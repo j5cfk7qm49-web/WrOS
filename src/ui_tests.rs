@@ -198,6 +198,166 @@ fn study_cards_use_a_saved_search_and_never_type_into_the_manuscript() {
     assert_eq!(events[0].1.grade, 5);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
+    use grimoire_core::export::{ExportOptions, Scope, export};
+
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let project = book("epub-attach", true);
+    // A long section, with the passage the test follows far from its start.
+    let filler: String = (1..=60)
+        .map(|n| format!("Filler paragraph number {n} of the long walk.\n\n"))
+        .collect();
+    fs::write(
+        first_scene(&project),
+        format!("{filler}The tide turned along the estuary bank."),
+    )
+    .unwrap();
+    let mut desk = Desk::open(project, 80, 24);
+    let generated = export(
+        &desk.app.project,
+        &ExportOptions {
+            docx: false,
+            pdf: false,
+            epub: true,
+            markdown: false,
+            paperback: false,
+            paperback_pdf: false,
+            trim: None,
+            parts: None,
+            scope: Scope::Whole,
+        },
+    )
+    .unwrap();
+    let epub = generated
+        .files
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
+        .unwrap();
+    desk.app
+        .commonplace
+        .set_paths(library.clone(), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.menu(&["Tools", "Notes", "read"]);
+    assert_eq!(desk.app.help_context(), "read-an-epub");
+    desk.key(KeyCode::Char('a'));
+    assert!(desk.shows("ADD AN EPUB"));
+    assert_eq!(desk.app.help_context(), "read-an-epub");
+    desk.key(KeyCode::Esc);
+    desk.typed("nAlong the Estuary");
+    desk.key(KeyCode::Enter);
+    desk.typed("eauthor = Rao, Mira");
+    desk.key(KeyCode::Enter);
+    for attempt in 0..2 {
+        desk.key(KeyCode::Char('m'));
+        desk.typed(epub.to_str().unwrap());
+        desk.key(KeyCode::Enter);
+        for _ in 0..200 {
+            desk.app.tick_deck();
+            desk.app.tick_import();
+            desk.draw();
+            if desk.shows("Attach to the selected edition") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(desk.shows("Attach to the selected edition"));
+        if attempt == 0 {
+            let files = library.join("files");
+            let aside = library.join("files-before-error");
+            if files.is_dir() {
+                fs::rename(&files, &aside).unwrap();
+            }
+            fs::write(&files, b"file in place of a directory").unwrap();
+            desk.key(KeyCode::Enter);
+            assert!(desk.shows("Attach to the selected edition"));
+            assert!(!desk.app.msg.is_empty());
+            fs::remove_file(&files).unwrap();
+            if aside.is_dir() {
+                fs::rename(aside, files).unwrap();
+            }
+        }
+        desk.key(KeyCode::Enter);
+    }
+    let filed = library.join("Books/Rao_Mira/Along_the_Estuary.epub");
+    assert!(filed.is_file());
+    wait_for_epub_text(&mut desk, "Title Page");
+    assert_eq!(desk.app.help_context(), "read-an-epub");
+    desk.key(KeyCode::Char('t'));
+    assert!(desk.shows("Contents"));
+    desk.key(KeyCode::Esc);
+    desk.ctrl('f');
+    desk.typed("TIDE TURNED");
+    // Undo and redo reach the search box.
+    desk.ctrl('z');
+    assert!(!desk.shows("TIDE TURNED"));
+    desk.ctrl('y');
+    assert!(desk.shows("TIDE TURNED"));
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "tide turned along");
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    assert!(!desk.shows("Filler paragraph number 1 "));
+    // 80 and 120 columns both reach the 76-column cap. Narrow below it, so the
+    // layout really reflows, and the passage must stay in view.
+    desk.term.backend_mut().resize(40, 24);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    assert!(!desk.shows("Filler paragraph number 1 "));
+    desk.term.backend_mut().resize(120, 35);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    desk.key(KeyCode::Char('B'));
+    assert!(desk.shows("Add bookmark"));
+    desk.key(KeyCode::Enter);
+    desk.press(key_named("Super+1"));
+    desk.press(key_named("Super+2"));
+    assert!(desk.shows("The tide turned"));
+    desk.key(KeyCode::Esc);
+    desk.typed("etitle = Tidal Notes");
+    desk.key(KeyCode::Enter);
+    assert!(desk.shows("Books/Rao_Mira/Tidal_Notes.epub"));
+    assert!(filed.is_file());
+    let proposed = library.join("Books/Rao_Mira/Tidal_Notes.epub");
+    fs::write(&proposed, b"another file").unwrap();
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("path changed"));
+    assert!(desk.shows("Books/Rao_Mira/Tidal_Notes.epub"));
+    assert!(filed.is_file());
+    fs::remove_file(&proposed).unwrap();
+    desk.key(KeyCode::Enter);
+    assert!(!filed.exists());
+    assert!(library.join("Books/Rao_Mira/Tidal_Notes.epub").is_file());
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    desk.key(KeyCode::Char('b'));
+    assert!(desk.shows("Bookmarks"));
+    assert!(desk.shows("The tide turned"));
+    desk.key(KeyCode::Char('e'));
+    assert!(desk.shows("Rename bookmark"));
+    desk.key(KeyCode::Esc);
+    desk.key(KeyCode::Char('b'));
+    desk.key(KeyCode::Delete);
+    assert!(desk.shows("Remove bookmark?"));
+    desk.key(KeyCode::Enter);
+    assert!(!desk.shows("The tide turned"));
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_epub_text(desk: &mut Desk, text: &str) {
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.draw();
+        if desk.shows(text) && !desk.shows("Opening EPUB…") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("did not see {text:?}: {:?}", desk.rows());
+}
+
 #[test]
 fn read_adds_editions_and_edits_the_selected_record_without_rewriting_the_work() {
     let folder = tempfile::tempdir().unwrap();
@@ -1196,6 +1356,263 @@ fn outline_links_backlinks_tags_and_saved_lists_are_editable_from_the_keyboard()
     assert!(desk.info().contains("› City maps · 1 backlink"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn every_ordered_desk_pair_renders_both_compact_tiles_in_both_orientations() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Orientation;
+    let fixture = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("paired-tile-renders", true), 80, 24);
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    for first in DeskView::ALL {
+        for second in DeskView::ALL.into_iter().filter(|view| *view != first) {
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                for (view, grip) in [(first, Some(orientation)), (second, None)] {
+                    desk.app.prepare_paired_view(view).unwrap();
+                    desk.app.activate_paired_view(view);
+                    let mut term = Terminal::new(TestBackend::new(34, 10)).unwrap();
+                    term.draw(|frame| {
+                        ui::draw_desk_tile(frame, &mut desk.app, None, grip, true, false)
+                    })
+                    .unwrap();
+                    let buffer = term.backend().buffer();
+                    let cells = &buffer.content;
+                    assert!(cells.iter().any(|cell| cell.symbol() != " "));
+                    match grip {
+                        Some(Orientation::Horizontal) => {
+                            assert!((0..10).all(|y| buffer[(33, y)].symbol() == "│"));
+                        }
+                        Some(Orientation::Vertical) => {
+                            assert!((0..34).all(|x| buffer[(x, 9)].symbol() == "─"));
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn closing_the_focused_view_of_two_shows_the_one_that_stays() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let mut desk = Desk::open(book("paired-close-survivor", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.press(KeyEvent::new(
+        KeyCode::Right,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.desk_view, DeskView::Outline);
+    desk.app.pair_command(Command::Close);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_k_in_the_read_view_opens_the_palette_and_opens_a_third_view() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let mut desk = Desk::open(book("paired-read-palette", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::OpenBeside(DeskView::Read));
+    // Move to read the way the writer does, with Ctrl+Alt+Right.
+    desk.press(KeyEvent::new(
+        KeyCode::Right,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    desk.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert!(
+        matches!(desk.app.overlay, Overlay::Palette { .. }),
+        "Ctrl-K in read opened {:?}",
+        desk.app.overlay
+    );
+    for c in "Open Outline below".chars() {
+        desk.key(KeyCode::Char(c));
+    }
+    desk.key(KeyCode::Enter);
+    let layout = desk.app.pair.saved.as_ref().unwrap();
+    assert_eq!(
+        layout.views(),
+        vec![DeskView::Write, DeskView::Read, DeskView::Outline],
+        "msg: {}",
+        desk.app.msg
+    );
+}
+
+#[test]
+fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::{Command, Mode, Orientation};
+
+    let mut desk = Desk::open(book("paired-key-routing", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let ctrl_alt_shift = ctrl_alt | KeyModifiers::SHIFT;
+    // Ctrl+Alt+Arrows move focus directionally.
+    desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().focus,
+        DeskView::Outline
+    );
+    desk.press(KeyEvent::new(KeyCode::Left, ctrl_alt));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
+    // Ctrl+Alt+Shift+Arrows move the divider.
+    desk.press(KeyEvent::new(KeyCode::Right, ctrl_alt_shift));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(550)
+    );
+    // Ctrl+Alt+E equalises.
+    desk.press(KeyEvent::new(KeyCode::Char('e'), ctrl_alt));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(500)
+    );
+    // Ctrl+Alt+S swaps views.
+    desk.press(KeyEvent::new(KeyCode::Char('s'), ctrl_alt));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        vec![DeskView::Outline, DeskView::Write]
+    );
+    desk.app.pair_command(Command::Split(Orientation::Vertical));
+    desk.press(KeyEvent::new(KeyCode::Down, ctrl_alt_shift));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(550)
+    );
+    desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+    desk.press(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert_eq!(desk.app.pair.mode, Mode::Pair);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn narrow_desk_tile_draws_too_narrow_notice_instead_of_breaking() {
+    let mut desk = Desk::open(book("narrow-tile", true), 80, 24);
+    let mut term = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    term.draw(|frame| ui::draw_desk_tile(frame, &mut desk.app, None, None, true, false))
+        .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(
+        text.contains("Too narrow"),
+        "expected narrow notice, got: {text}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn adding_an_epub_waits_for_an_open_outline_edit_in_a_pair() {
+    use crate::app::{outline::DeskView, pair::Command};
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("paired-outline-import", true), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.app.switch_desk_view(DeskView::Outline);
+    desk.typed("nAn unfinished note");
+    assert!(desk.app.pair_modal());
+    desk.app.run_action(crate::palette::Action::AddEpub);
+    assert_eq!(desk.app.desk_view, DeskView::Outline);
+    assert_eq!(desk.app.overlay, Overlay::None);
+    assert!(desk.app.msg.contains("Finish the open edit"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_study_open_keeps_the_current_pair() {
+    use crate::app::{
+        outline::DeskView,
+        pair::{Command, Mode},
+    };
+    let data = tempfile::tempdir().unwrap();
+    let blocked = data.path().join("blocked");
+    fs::write(&blocked, "file in place of a directory").unwrap();
+    let mut desk = Desk::open(book("paired-study-failure", true), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(blocked, data.path().join("cache"));
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(Command::PairWith(DeskView::Read), DeskView::Write);
+    desk.app.switch_desk_view(DeskView::Study);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+    assert_eq!(desk.app.pair.mode, Mode::Pair);
+    assert!(desk.app.msg.contains("Could not open Study"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn expanding_paired_write_completes_focus_practice_and_centres_the_cursor() {
+    use crate::app::{
+        outline::DeskView,
+        pair::{Command, Mode},
+    };
+    use grimoire_core::editor::VisRow;
+    let data = tempfile::tempdir().unwrap();
+    let demo = data.path().join("Tutorial");
+    grimoire_core::tutorial::create_demo(&demo).unwrap();
+    let mut desk = Desk::open(demo, 120, 35);
+    desk.key(KeyCode::Tab);
+    desk.app.deck.progress.start(8).unwrap();
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(Command::PairWith(DeskView::Read), DeskView::Write);
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+    assert!(desk.app.deck.progress.completed.contains(&8));
+
+    let prose = vec!["A line"; 40].join("\n");
+    desk.app.editor = grimoire_core::editor::Editor::from_text(&prose);
+    desk.app.editor.cy = 25;
+    desk.app.edit_height = 10;
+    desk.app.typewriter = true;
+    let rows: Vec<_> = (0..40)
+        .map(|line| VisRow {
+            line,
+            start: 0,
+            end: 6,
+        })
+        .collect();
+    desk.app.follow_caret(&rows);
+    assert_eq!(desk.app.editor.scroll, 20);
+}
+
 impl Desk {
     fn open(root: PathBuf, w: u16, h: u16) -> Desk {
         let setup = Setup {
@@ -1204,7 +1621,8 @@ impl Desk {
             settings: Settings::default(),
             background: false,
         };
-        let app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+        let mut app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+        isolate_desk_storage(&mut app, &root);
         let mut d = Desk {
             app,
             term: Terminal::new(TestBackend::new(w, h)).unwrap(),
@@ -1346,6 +1764,15 @@ impl Desk {
         }
         panic!("no {label} row:\n{}", self.rows().join("\n"));
     }
+}
+
+fn isolate_desk_storage(app: &mut App, root: &Path) {
+    let fixture = root.join(".grimoire/desk-fixture");
+    app.commonplace
+        .set_paths(fixture.join("library"), fixture.join("cache"));
+    #[cfg(target_os = "linux")]
+    app.commonplace.set_epub_data_dir(fixture.join("profile"));
+    app.pair.set_record_dir(fixture.join("profile"));
 }
 
 impl Drop for Desk {
@@ -3677,17 +4104,39 @@ fn a_custom_theme_mixes_one_presets_world_with_anothers_visualizer() {
 
 #[test]
 fn a_synced_book_with_history_inside_offers_to_move_it_out() {
-    if std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: no git");
+    const TEST_DIR: &str = "GRIMOIRE_UI_SYNCED_TEST_DIR";
+    // paths::set_data_dir is process-wide. Run this test in its own child
+    // process with its own temporary data folder so parallel tests cannot see
+    // a redirected or deleted data directory.
+    let Some(base) = std::env::var_os(TEST_DIR) else {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: no git");
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::a_synced_book_with_history_inside_offers_to_move_it_out"),
+                "--nocapture",
+            ])
+            .env(TEST_DIR, base.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         return;
-    }
-    let pid = std::process::id();
-    let base = std::env::temp_dir().join(format!("grimoire-ui-synced-{pid}"));
-    let _ = fs::remove_dir_all(&base);
+    };
+    let base = PathBuf::from(base);
     grimoire_core::paths::set_data_dir(base.join("data"));
     let root = base.join("Dropbox/Salt");
     fs::create_dir_all(&root).unwrap();
@@ -3731,7 +4180,6 @@ fn a_synced_book_with_history_inside_offers_to_move_it_out() {
     d.menu(&["File"]);
     assert!(!d.shows("Move writing history out…"), "no longer offered");
     drop(d);
-    let _ = fs::remove_dir_all(&base);
 }
 
 // ---- conflict copies: shown, named, settled, undone ----------------------
@@ -4332,6 +4780,7 @@ fn music_desk_at(root: PathBuf) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>)
         background: false,
     };
     let mut app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+    isolate_desk_storage(&mut app, &root);
     let rx = app.music.catch_commands();
     let mut d = Desk {
         app,
@@ -4595,6 +5044,30 @@ fn every_topic_fits_and_scrolls_at_80x24_and_120x35() {
             d.key(KeyCode::F(1));
         }
     }
+}
+
+#[test]
+fn desk_round7_help_gives_narrow_boxes_the_keys_that_work() {
+    let keys = include_str!("../assets/help/24-every-key.md");
+    assert!(
+        keys.contains(
+            "If a box is open in a narrow view, press Ctrl-D for room or Esc to close it."
+        )
+    );
+}
+
+#[test]
+fn desk_review_help_uses_current_layout_path_and_topic() {
+    for topic in crate::help::TOPICS {
+        assert!(!topic.body.contains("desk-pairs/"), "{}", topic.name);
+        assert!(
+            !topic.body.contains("*Side-by-side views*"),
+            "{}",
+            topic.name
+        );
+    }
+    let disk = &crate::help::TOPICS[crate::help::index("on-disk")];
+    assert!(disk.body.contains("desk-layouts/"));
 }
 
 #[test]
@@ -4895,6 +5368,7 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Help", "End", &[]),
     ("Help", "←", &["Enter"]),
     ("Help", "h", &["Enter"]),
+    ("read", "q", &[]),
     ("Help", "F1", &[]),
 ];
 
@@ -5005,6 +5479,37 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
             assert!(d.app.codex.is_some(), "the note opens");
             focus_on(&mut d, Focus::Codex);
         }
+        "read" => {
+            #[cfg(target_os = "linux")]
+            {
+                d.app
+                    .commonplace
+                    .set_epub_data_dir(d.root.join("epub-profile"));
+                d.key(KeyCode::Tab);
+                let epub_path = d.root.join("keys-read.epub");
+                write_test_epub(
+                    &epub_path,
+                    "Along the Estuary",
+                    "Rao, Mira",
+                    "",
+                    &[(
+                        "ch1.xhtml",
+                        "<h1>Chapter 1</h1><p>The tide turned along the estuary bank.</p>",
+                    )],
+                );
+                open_test_epub_in_read(
+                    &mut d,
+                    &epub_path,
+                    "Along the Estuary",
+                    "Rao, Mira",
+                    Some("2019"),
+                    "The tide turned",
+                );
+                d.key(KeyCode::Char('v'));
+                d.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+                d.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+            }
+        }
         "Help" => d.key(KeyCode::F(1)),
         other => panic!("no desk for the section {other:?}"),
     }
@@ -5033,6 +5538,10 @@ fn every_key_in_every_key_does_something() {
     }
     let mut dead = Vec::new();
     for (section, key, first) in EVERY_KEY {
+        #[cfg(not(target_os = "linux"))]
+        if (*section, *key) == ("read", "q") {
+            continue;
+        }
         let (mut d, rx) = desk_for(section);
         for k in *first {
             d.press(key_named(k));
@@ -5712,6 +6221,18 @@ fn usb_sources(
     mount: &Path,
     mount_gate: Option<std::sync::mpsc::Receiver<()>>,
 ) -> UsbRequests {
+    let requests = install_usb(d, mount, mount_gate);
+    d.menu(&["File", "Open another project…"]);
+    d.choose("Import a project…");
+    wait_usb(d, |d| d.shows("USB stick \"BOOKS\""));
+    requests
+}
+
+fn install_usb(
+    d: &mut Desk,
+    mount: &Path,
+    mount_gate: Option<std::sync::mpsc::Receiver<()>>,
+) -> UsbRequests {
     use std::sync::{Arc, Mutex};
     use wros_sys::{Backend, ImportStick, Reply, Request, Simulated};
 
@@ -5754,9 +6275,6 @@ fn usb_sources(
         requests: requests.clone(),
         mount_gate,
     }));
-    d.menu(&["File", "Open another project…"]);
-    d.choose("Import a project…");
-    wait_usb(d, |d| d.shows("USB stick \"BOOKS\""));
     requests
 }
 
@@ -5880,6 +6398,47 @@ fn opening_another_usb_stick_unmounts_the_first() {
                 .count()
                 == 2
     });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_usb_mount_that_finishes_behind_help_still_opens_the_epub_browser() {
+    if !shelf_home("a_usb_mount_that_finishes_behind_help_still_opens_the_epub_browser") {
+        return;
+    }
+    use wros_sys::Request;
+
+    let first = import_fixture(
+        "Documents/Open",
+        "Local words.
+",
+    );
+    let stick = grimoire_core::paths::home().join("Stick");
+    fs::create_dir_all(&stick).unwrap();
+    fs::write(stick.join("Tide.epub"), b"not read until chosen").unwrap();
+    let mut d = Desk::open(first, 100, 30);
+    let (send, gate) = std::sync::mpsc::channel();
+    let requests = install_usb(&mut d, &stick, Some(gate));
+    d.menu(&["Tools", "Notes", "read"]);
+    d.menu(&["File", "Add an EPUB…"]);
+    wait_usb(&mut d, |d| d.shows("USB stick \"BOOKS\""));
+    d.choose("USB stick \"BOOKS\"");
+    wait_usb(&mut d, |_| {
+        requests
+            .lock()
+            .unwrap()
+            .contains(&Request::MountImportMedia("/dev/sdb1".into()))
+    });
+    d.key(KeyCode::F(1));
+    assert!(matches!(d.app.overlay, Overlay::Help { .. }));
+    send.send(()).unwrap();
+    wait_usb(&mut d, |d| {
+        matches!(&d.app.overlay, Overlay::Help { back: Some(back), .. }
+            if matches!(back.as_ref(), Overlay::Import(picker)
+                if matches!(picker.stage, crate::app::overlays::import::ImportStage::Browse { .. })))
+    });
+    d.key(KeyCode::Esc);
+    wait_usb(&mut d, |d| d.shows("Tide.epub"));
 }
 
 #[test]
@@ -7376,6 +7935,186 @@ fn wros_workspaces_restore_document_cursor_and_width() {
     assert_eq!((d.app.editor.cy, d.app.editor.cx), old_pos);
     assert_eq!(d.app.rect_tree.width + 2, 30);
     assert!(d.app.editor.text().contains("Original words."));
+}
+
+#[test]
+fn desk_round4_equalise_keeps_the_hidden_layout_hidden() {
+    use crate::app::{
+        outline::DeskView,
+        pair::{Command, Mode},
+    };
+    let mut desk = Desk::open(book("hidden-desk-equalise", true), 100, 30);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app
+        .commonplace
+        .set_paths(fixture.path().join("library"), fixture.path().join("cache"));
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+    desk.app.pair.drag(600);
+    desk.app.switch_desk_view(DeskView::Study);
+    desk.press(KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.pair.mode, Mode::Solo);
+    assert_eq!(desk.app.desk_view, DeskView::Study);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().pair_ratio(),
+        Some(600)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_narrow_notice_explains_how_to_get_help() {
+    let mut desk = Desk::open(book("narrow-help", true), 30, 10);
+    desk.term
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, true, false))
+        .unwrap();
+    assert!(desk.shows("Ctrl-D then F1"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_narrow_find_keeps_its_insertion_point() {
+    let mut desk = Desk::open(book("narrow-find-caret", true), 100, 30);
+    desk.app.pair.available = true;
+    desk.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        desk.app.desk_view,
+    );
+    desk.ctrl('f');
+    desk.typed("tde");
+    desk.key(KeyCode::Left);
+    desk.key(KeyCode::Left);
+    assert_eq!(desk.app.caret, Some(1));
+    let mut narrow = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    narrow
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, true, false))
+        .unwrap();
+    on_key(
+        &mut desk.app,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        &mut desk.armed,
+    );
+    assert_eq!(desk.app.pair.mode, app::pair::Mode::Focus);
+    desk.term
+        .draw(|f| ui::draw_desk_tile(f, &mut desk.app, None, None, false, true))
+        .unwrap();
+    desk.key(KeyCode::Char('i'));
+    assert!(matches!(&desk.app.overlay, Overlay::Find { query, .. } if query == "tide"));
+}
+
+#[test]
+fn desk_review_writer_shortcut_takes_precedence_over_equalise() {
+    use wros_sys::shortcuts::Action;
+
+    let mut d = Desk::open(book("desk-equalise-alias", true), 100, 30);
+    d.app.pair.available = true;
+    d.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        d.app.desk_view,
+    );
+    d.app.pair.drag(600);
+    d.app
+        .deck
+        .shortcuts
+        .bindings
+        .push(wros_sys::shortcuts::Binding {
+            chord: "Ctrl+Alt+E".into(),
+            action: Action::Save,
+        });
+    let equalise = KeyEvent::new(
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    d.press(equalise);
+    assert_eq!(d.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(600));
+    assert!(d.app.msg.contains("saved"), "{}", d.app.msg);
+    d.app.deck.shortcuts.bindings.clear();
+    d.press(equalise);
+    assert_eq!(d.app.pair.saved.as_ref().unwrap().pair_ratio(), Some(500));
+
+    d.app
+        .deck
+        .shortcuts
+        .bindings
+        .push(wros_sys::shortcuts::Binding {
+            chord: "Ctrl+Alt+S".into(),
+            action: Action::Save,
+        });
+    let layout = d.app.pair.saved.clone();
+    d.press(KeyEvent::new(
+        KeyCode::Char('s'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(d.app.pair.saved, layout);
+}
+
+#[test]
+fn desk_review_refused_split_does_not_prepare_outline() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let library = fixture.path().join("Commonplace");
+    let mut d = Desk::open(book("desk-outline-preflight", true), 100, 30);
+    d.app
+        .commonplace
+        .set_paths(library.clone(), fixture.path().join("cache"));
+    d.app.pair.available = true;
+    d.app
+        .pair
+        .command(Command::OpenBeside(DeskView::Read), DeskView::Write);
+    d.app
+        .pair
+        .command(Command::OpenBelow(DeskView::Study), DeskView::Read);
+    d.app.activate_paired_view(DeskView::Read);
+    let before = d.app.pair.saved.clone();
+    d.app.pair_command(Command::OpenBeside(DeskView::Outline));
+    assert!(d.app.msg.contains("nested at most one level"));
+    assert!(d.app.project.meta.outline_tag.is_none());
+    assert!(!library.exists());
+    assert_eq!(d.app.pair.saved, before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_review_narrow_confirmation_exposes_escape_and_widen() {
+    let mut d = Desk::open(book("desk-narrow-confirm", true), 30, 10);
+    d.app.pair.available = true;
+    d.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Read),
+        d.app.desk_view,
+    );
+    d.app.overlay = Overlay::Confirm {
+        path: first_scene(&d.root),
+        name: "Draft".into(),
+        noun: "scene".into(),
+        words: 0,
+        permanent: false,
+        trash_entries: None,
+    };
+    d.term
+        .draw(|f| ui::draw_desk_tile(f, &mut d.app, None, None, true, false))
+        .unwrap();
+    assert!(d.shows("Esc"));
+    assert!(d.shows("Ctrl-D"));
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        &mut d.armed,
+    );
+    assert_eq!(d.app.pair.mode, app::pair::Mode::Focus);
+    assert!(matches!(d.app.overlay, Overlay::Confirm { .. }));
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut d.armed,
+    );
+    assert_eq!(d.app.overlay, Overlay::None);
 }
 
 #[test]
@@ -13443,6 +14182,16 @@ fn every_menu_row_is_in_the_menu_help() {
         d.app.commonplace.side_visible = on;
         d.app.history_in_book = on;
         d.app.cloud = on.then_some(grimoire_core::cloud::Client::Dropbox);
+        d.app.pair.available = on;
+        if on {
+            d.app.pair.command(
+                crate::app::pair::Command::OpenBeside(crate::app::outline::DeskView::Read),
+                crate::app::outline::DeskView::Write,
+            );
+        } else {
+            d.app.pair.saved = None;
+            d.app.pair.mode = crate::app::pair::Mode::Solo;
+        }
         let rows = Title::ALL
             .into_iter()
             .flat_map(|title| d.app.bar_rows(title))
@@ -13549,4 +14298,1759 @@ fn first_boot_ctrl_k_opens_scene_one_and_disconnect_flushes_unsaved_text() {
         "disconnect flush must persist unsaved scene text to disk"
     );
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+#[cfg(target_os = "linux")]
+fn write_stored_zip(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let crc = crc32(data);
+        let size = data.len() as u32;
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    fs::write(path, out).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn write_test_epub(
+    path: &Path,
+    title: &str,
+    author: &str,
+    page_list_items: &str,
+    chapters: &[(&str, &str)],
+) {
+    let container = r#"<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+
+    let mut manifest = String::from(
+        r#"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
+    );
+    let mut spine = String::new();
+    let mut toc = String::new();
+    for (idx, (name, body)) in chapters.iter().enumerate() {
+        manifest.push_str(&format!(
+            r#"<item id="c{idx}" href="{name}" media-type="application/xhtml+xml"/>"#
+        ));
+        spine.push_str(&format!(r#"<itemref idref="c{idx}"/>"#));
+        let label = if body.contains("<h1>Chapter 3</h1>") {
+            "Chapter 3".to_owned()
+        } else {
+            format!("Section {}", idx + 1)
+        };
+        toc.push_str(&format!(r#"<li><a href="{name}">{label}</a></li>"#));
+    }
+
+    let opf = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:11111111-2222-3333-4444-555555555555</dc:identifier>
+    <dc:title>{title}</dc:title>
+    <dc:creator>{author}</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-12-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>{manifest}</manifest>
+  <spine>{spine}</spine>
+</package>"#
+    );
+
+    let page_list = if page_list_items.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<nav epub:type="page-list"><ol>{page_list_items}</ol></nav>"#)
+    };
+    let nav = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc"><ol>{toc}</ol></nav>
+  {page_list}
+</body>
+</html>"#
+    );
+
+    let mut owned: Vec<(String, Vec<u8>)> = vec![
+        ("mimetype".into(), b"application/epub+zip".to_vec()),
+        (
+            "META-INF/container.xml".into(),
+            container.as_bytes().to_vec(),
+        ),
+        ("OEBPS/content.opf".into(), opf.into_bytes()),
+        ("OEBPS/nav.xhtml".into(), nav.into_bytes()),
+    ];
+    for (name, body) in chapters {
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>{body}</body>
+</html>"#
+        );
+        owned.push((format!("OEBPS/{name}"), xhtml.into_bytes()));
+    }
+    let refs: Vec<(&str, &[u8])> = owned
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    write_stored_zip(path, &refs);
+}
+
+#[cfg(target_os = "linux")]
+fn open_test_epub_in_read(
+    desk: &mut Desk,
+    epub_path: &Path,
+    title: &str,
+    author: &str,
+    year: Option<&str>,
+    wait_text: &str,
+) {
+    stage_test_epub_in_read(desk, epub_path, title, author, year);
+    desk.key(KeyCode::Enter);
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(desk, wait_text);
+}
+
+#[cfg(target_os = "linux")]
+fn stage_test_epub_in_read(
+    desk: &mut Desk,
+    epub_path: &Path,
+    title: &str,
+    author: &str,
+    year: Option<&str>,
+) {
+    desk.press(key_named("Super+2"));
+    desk.typed(&format!("n{title}"));
+    desk.key(KeyCode::Enter);
+    desk.typed(&format!("eauthor = {author}"));
+    desk.key(KeyCode::Enter);
+    if let Some(y) = year {
+        desk.typed(&format!("eyear = {y}"));
+        desk.key(KeyCode::Enter);
+    }
+    desk.key(KeyCode::Char('m'));
+    desk.typed(epub_path.to_str().unwrap());
+    desk.key(KeyCode::Enter);
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.app.tick_import();
+        desk.draw();
+        if desk.shows("Attach to the selected edition") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        desk.shows("Attach to the selected edition"),
+        "attach prompt missing: {:?}",
+        desk.rows()
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn select_words(desk: &mut Desk, steps: usize) {
+    desk.key(KeyCode::Char('v'));
+    for _ in 0..steps {
+        desk.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round4_setup_restore_waits_for_the_epub_review() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-review-screen-change", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    stage_test_epub_in_read(&mut desk, &epub, "Tide", "Rao, Mira", None);
+    desk.app.pair.available = true;
+    desk.app.pair.command(
+        app::pair::Command::OpenBeside(app::outline::DeskView::Write),
+        app::outline::DeskView::Read,
+    );
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces
+        .load_project(&mut desk.app, "dock:1920x1080".into())
+        .unwrap();
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.draw();
+    assert!(desk.shows("Attach to the selected edition"));
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, app::pair::Mode::Focus);
+    assert!(surfaces.tick_state(&mut desk.app).is_some());
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Follow the tide.");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_singleton_read_updates_saved_epub_hash() {
+    use crate::app::{outline::DeskView, pair};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-singleton-hash", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+
+    let epub_a = data.path().join("alpha.epub");
+    write_test_epub(
+        &epub_a,
+        "Alpha Book",
+        "Author, A",
+        "",
+        &[("ch.xhtml", "<p>Alpha prose.</p>")],
+    );
+    let epub_b = data.path().join("beta.epub");
+    write_test_epub(
+        &epub_b,
+        "Beta Book",
+        "Author, B",
+        "",
+        &[("ch.xhtml", "<p>Beta prose.</p>")],
+    );
+
+    stage_test_epub_in_read(&mut desk, &epub_a, "Alpha Book", "Author, A", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Alpha prose.");
+    let hash_a = desk.app.paired_epub_hash().unwrap();
+
+    // Open Write beside Read so the layout records EPUB A, then close Write leaving Read singleton.
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(pair::Command::OpenBeside(DeskView::Write), DeskView::Read);
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_a.as_str())
+    );
+    desk.app.pair.saved.as_mut().unwrap().focus = DeskView::Write;
+    desk.app.pair.command(pair::Command::Close, DeskView::Write);
+    desk.app.pair.pending = false;
+    assert_eq!(desk.app.pair.mode, pair::Mode::Solo);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        [DeskView::Read]
+    );
+
+    // Leave EPUB A, import and open EPUB B in the remaining singleton Read view.
+    desk.key(KeyCode::Esc);
+    stage_test_epub_in_read(&mut desk, &epub_b, "Beta Book", "Author, B", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Beta prose.");
+    let hash_b = desk.app.paired_epub_hash().unwrap();
+    assert_ne!(hash_a, hash_b);
+
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_b.as_str())
+    );
+    assert!(desk.app.pair.book_save_pending);
+    assert!(!desk.app.pair.pending);
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert_eq!(reopened.saved.as_ref(), desk.app.pair.saved.as_ref());
+
+    // A temporary Solo switch over a hidden multi-view layout must not overwrite its saved book.
+    let mut hidden = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    hidden.book = Some(hash_a.clone());
+    desk.app.pair.saved = Some(hidden);
+    desk.app.pair.mode = pair::Mode::Solo;
+    desk.app.pair.pending = false;
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(hash_a.as_str())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_setup_restore_waits_for_epub_correct_dialog() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-correct-screen-change", true), 100, 30);
+    let library = data.path().join("library");
+    desk.app
+        .commonplace
+        .set_paths(library.clone(), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    stage_test_epub_in_read(&mut desk, &epub, "Harbor", "Rao, Mira", None);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.msg.contains("EPUB saved"));
+
+    // Edit edition details to trigger the Correct EPUB confirmation dialog.
+    desk.key(KeyCode::Char('e'));
+    desk.typed("title=Harbor Revised");
+    desk.key(KeyCode::Enter);
+    desk.draw();
+    assert!(desk.shows("Save edition details and rename EPUBs?"));
+
+    let mut surfaces = crate::display::desk::Desk::default();
+    assert!(
+        !surfaces
+            .load_project(&mut desk.app, "dock:1920x1080".into())
+            .unwrap()
+    );
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    desk.draw();
+    assert!(desk.shows("Save edition details and rename EPUBs?"));
+    assert!(desk.shows("Harbor_Revised.epub"));
+    assert!(library.join("Books/Rao_Mira/Harbor.epub").is_file());
+    desk.key(KeyCode::Enter);
+    assert!(library.join("Books/Rao_Mira/Harbor_Revised.epub").is_file());
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round5_replayed_close_preserves_epub_search() {
+    use crate::app::{outline::DeskView, pair};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-search-screen-edit", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        None,
+        "Harbor waves.",
+    );
+    desk.app.pair.available = true;
+    desk.app
+        .pair
+        .command(pair::Command::OpenBeside(DeskView::Write), DeskView::Read);
+    let layout = desk.app.pair.saved.clone().unwrap();
+    desk.app.pair.check_screens_before_edit = true;
+    desk.app.pair_command(pair::Command::Close);
+    let edit = desk.app.pair.edits_waiting_for_screens.pop().unwrap();
+    desk.ctrl('f');
+    assert!(desk.shows("Find in book"));
+
+    desk.app
+        .apply_screen_edit(edit.command, edit.view, &edit.setup);
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&layout));
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    desk.typed("tidegate");
+    assert!(desk.shows("tidegate"));
+    assert!(desk.app.pair_modal());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_setup_restore_waits_for_epub_bookmark_label() {
+    check_desk_setup_waits_for_reader_panel(true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_setup_restore_waits_for_epub_search() {
+    check_desk_setup_waits_for_reader_panel(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round7_reader_panels_use_distinct_projects() {
+    assert_ne!(reader_panel_project(true), reader_panel_project(false));
+}
+
+#[cfg(target_os = "linux")]
+fn reader_panel_project(bookmark: bool) -> &'static str {
+    if bookmark {
+        "epub-bookmark-screen-change"
+    } else {
+        "epub-search-screen-change"
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_desk_setup_waits_for_reader_panel(bookmark: bool) {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6(reader_panel_project(bookmark));
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let dock = pair::Layout::pair(DeskView::Write, DeskView::Study);
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "dock:1920x1080".into());
+    desk.app.pair.saved = Some(dock.clone());
+    desk.app.pair.confirmation().unwrap();
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    let mut laptop = pair::Layout::pair(DeskView::Read, DeskView::Write);
+    laptop.book = Some(hash.clone());
+    desk.app.pair.saved = Some(laptop.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.pair.confirmation().unwrap();
+    let (panel, input) = if bookmark {
+        desk.key(KeyCode::Char('B'));
+        desk.key(KeyCode::Home);
+        ("Add bookmark", "Tidegate")
+    } else {
+        desk.ctrl('f');
+        ("Find in book", "Harbor waves")
+    };
+    desk.typed(input);
+    assert!(desk.shows(panel));
+    assert!(desk.shows(input));
+
+    let mut surfaces = crate::display::desk::Desk::default();
+    assert!(
+        !surfaces
+            .load_project(&mut desk.app, "dock:1920x1080".into())
+            .unwrap()
+    );
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "laptop:1280x800");
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&laptop));
+    assert_eq!(desk.app.paired_epub_hash(), Some(hash));
+    desk.draw();
+    assert!(desk.shows(panel));
+    assert!(desk.shows(input));
+
+    desk.key(KeyCode::Enter);
+    if bookmark {
+        assert!(desk.app.msg.contains("Bookmark saved"));
+    } else {
+        // The query was submitted, and the results panel is still open.
+        assert!(desk.shows(panel));
+        desk.key(KeyCode::Esc);
+    }
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(desk.app.pair.setup_key, "dock:1920x1080");
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&dock));
+    assert!(desk.app.paired_epub_hash().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_explicit_epub_close_clears_read_singleton_hash() {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6("epub-close-singleton");
+    let mut saved = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    saved.book = desk.app.paired_epub_hash();
+    desk.app.pair.saved = Some(saved);
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.pair.command(pair::Command::Close, DeskView::Write);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().views(),
+        [DeskView::Read]
+    );
+    desk.app.pair.confirmation().unwrap();
+    let hash = desk.app.paired_epub_hash().unwrap();
+
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
+    assert!(desk.app.pair.book_save_pending);
+    assert!(!desk.app.pair.pending);
+    // Saving the confirmed setup records the explicit close.
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert!(reopened.saved.unwrap().book.is_none());
+    desk.app.restore_paired_epub(Some(&hash));
+    wait_for_epub_text(&mut desk, "Harbor waves.");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
+    use crate::app::{outline::DeskView, pair};
+
+    let (_data, mut desk) = open_epub_for_desk_round6("epub-close-pair");
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let mut saved = pair::Layout::pair(DeskView::Read, DeskView::Write);
+    saved.book = Some(hash.clone());
+    desk.app.pair.saved = Some(saved.clone());
+    desk.app.pair.mode = pair::Mode::Solo;
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&saved));
+
+    // An unavailable saved EPUB is also absent from the live reader.
+    let unavailable = "f".repeat(64);
+    desk.app.pair.saved.as_mut().unwrap().book = Some(unavailable.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.app.restore_paired_epub(Some(&unavailable));
+    assert!(desk.app.paired_epub_hash().is_none());
+    let mut surfaces = crate::display::desk::Desk::default();
+    surfaces.tick_state(&mut desk.app);
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().book.as_deref(),
+        Some(unavailable.as_str())
+    );
+
+    desk.app.pair.saved = Some(saved);
+    desk.app.restore_paired_epub(Some(&hash));
+    wait_for_epub_text(&mut desk, "Harbor waves.");
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.paired_epub_hash().is_none());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
+    assert!(desk.app.pair.book_save_pending);
+    desk.app.pair.confirmation().unwrap();
+    let mut reopened = pair::State::default();
+    reopened.set_record_dir(desk.root.join(".grimoire/desk-fixture/profile"));
+    reopened.use_project(&desk.app.project.root, "laptop:1280x800".into());
+    assert!(reopened.saved.unwrap().book.is_none());
+}
+
+#[cfg(target_os = "linux")]
+fn open_epub_for_desk_round6(project: &str) -> (tempfile::TempDir, Desk) {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book(project, true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.app
+        .pair
+        .use_project(&desk.app.project.root, "laptop:1280x800".into());
+    let epub = data.path().join("harbor.epub");
+    write_test_epub(
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Harbor waves.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Harbor",
+        "Rao, Mira",
+        None,
+        "Harbor waves.",
+    );
+    desk.app.pair.available = true;
+    (data, desk)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_round3_setup_with_no_saved_epub_leaves_read_empty() {
+    use crate::app::{outline::DeskView, pair::Layout};
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-screen-setup", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("library"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        None,
+        "Follow the tide.",
+    );
+    let hash = desk.app.paired_epub_hash().unwrap();
+    let mut layout = Layout::pair(DeskView::Write, DeskView::Read);
+    crate::display::desk::restore_saved_layout(&mut desk.app, &layout);
+    assert_eq!(desk.app.paired_epub_hash(), None);
+    layout.book = Some(hash.clone());
+    crate::display::desk::restore_saved_layout(&mut desk.app, &layout);
+    assert_eq!(desk.app.paired_epub_hash(), Some(hash));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
+    use crate::app::{outline::DeskView, pair};
+
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-save-on-close", true), 100, 30);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    let profile = data.path().join("profile");
+    fs::write(&profile, "file in place of a directory").unwrap();
+    desk.app.commonplace.set_epub_data_dir(profile.clone());
+    let epub = data.path().join("tide.epub");
+    write_test_epub(
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        "",
+        &[("ch.xhtml", "<p>Follow the tide.</p>")],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub,
+        "Tide",
+        "Rao, Mira",
+        None,
+        "Follow the tide.",
+    );
+    let mut layout = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    layout.book = desk.app.paired_epub_hash();
+    desk.app.pair.saved = Some(layout.clone());
+    desk.app.pair.mode = pair::Mode::Pair;
+    desk.keys(&[KeyCode::Char('B'), KeyCode::Enter]);
+    assert!(desk.app.msg.contains("Could not save reading places"));
+    desk.key(KeyCode::Esc);
+    assert!(desk.app.epub_book_open());
+    assert!(desk.app.msg.contains("Could not save reading places"));
+    assert_eq!(desk.app.pair.saved.as_ref(), Some(&layout));
+    fs::remove_file(profile).unwrap();
+    desk.key(KeyCode::Esc);
+    assert!(!desk.app.epub_book_open());
+    assert!(desk.app.pair.saved.as_ref().unwrap().book.is_none());
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Follow the tide.");
+    desk.key(KeyCode::Char('b'));
+    assert!(desk.shows("Follow the tide."));
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_epub_layout(desk: &mut Desk, measure: usize) {
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.draw();
+        if !desk.app.epub_is_loading() && desk.app.epub_layout_measure() == Some(measure) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!(
+        "EPUB layout did not settle at measure {measure}: {:?}",
+        desk.rows()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_scroll_during_width_reflow_lands_at_the_scrolled_place() {
+    let data = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("epub-scroll-reflow", true), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub_path = data.path().join("tide.epub");
+    let body: String = (1..=150)
+        .map(|i| format!("<p>Passage {i:03} marks the tide.</p>"))
+        .collect();
+    write_test_epub(
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", &body)],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        None,
+        "Passage 001",
+    );
+
+    desk.term.backend_mut().resize(70, 35);
+    desk.draw();
+    assert!(desk.app.epub_is_loading());
+    desk.key(KeyCode::PageDown);
+    desk.key(KeyCode::Down);
+    assert!(desk.app.epub_is_loading());
+    wait_for_epub_layout(&mut desk, 68);
+    assert!(!desk.shows("Passage 001"));
+    let during_reflow = desk.rows();
+
+    desk.key(KeyCode::Up);
+    desk.key(KeyCode::PageUp);
+    assert!(desk.shows("Passage 001"));
+    desk.key(KeyCode::PageDown);
+    desk.key(KeyCode::Down);
+    assert_eq!(desk.rows(), during_reflow);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_crosses_a_window_and_exports_after_the_media_is_deleted() {
+    use grimoire_core::export::{ExportOptions, Scope, export};
+
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let project = book("epub-quote-window", true);
+    fs::write(first_scene(&project), "---\ntitle: Essay\n---\n\n").unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(library.clone(), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub_path = data.path().join("tide.epub");
+    let mut body = String::from("<h1>Chapter 3</h1>");
+    for i in 1..=150 {
+        body.push_str(&format!("<p>Passage {i:03} marks the tide.</p>"));
+    }
+    write_test_epub(
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        "",
+        &[("ch3.xhtml", &body)],
+    );
+    desk.key(KeyCode::Tab);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Tide Table",
+        "Rao, Mira",
+        Some("2019"),
+        "Passage 001",
+    );
+
+    desk.key(KeyCode::Char('v'));
+    let first = 36;
+    for _ in 0..first {
+        desk.key(KeyCode::Down);
+    }
+    assert!(!desk.app.epub_is_loading());
+    let mut end = first;
+    while end < 100 && !desk.app.epub_is_loading() {
+        desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        end += 1;
+    }
+    assert!(
+        desk.app.epub_is_loading(),
+        "selection must request the next window"
+    );
+    for _ in 0..2 {
+        desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        end += 1;
+    }
+    desk.key(KeyCode::Char('q'));
+    assert!(!desk.shows("Quote into draft…"));
+    wait_for_epub_layout(&mut desk, 76);
+
+    let first_text = format!("Passage {first:03} marks the tide.");
+    let last_text = format!("Passage {:03} marks the tide.", end - 1);
+    assert!(
+        desk.rows()
+            .iter()
+            .any(|row| row.contains("Source: ") && row.contains("Tide Table"))
+    );
+    let preview_source = |desk: &Desk| {
+        desk.rows()
+            .iter()
+            .find_map(|row| {
+                let (_, source) = row.split_once("Source: ")?;
+                let (record, _) = source.split_once(" · ")?;
+                Some(record.to_owned())
+            })
+            .unwrap_or_else(|| panic!("preview must show the source key: {:?}", desk.rows()))
+    };
+    let source = preview_source(&desk);
+    assert!(desk.shows(&first_text));
+    assert!(desk.shows("Value: [3]"));
+    for _ in 0..15 {
+        desk.key(KeyCode::PageDown);
+    }
+    assert!(desk.shows(&last_text));
+
+    desk.term.backend_mut().resize(70, 35);
+    desk.draw();
+    assert!(desk.app.epub_is_loading());
+    wait_for_epub_layout(&mut desk, 68);
+    assert_eq!(preview_source(&desk), source);
+    for _ in 0..15 {
+        desk.key(KeyCode::PageDown);
+    }
+    assert!(desk.shows(&last_text));
+    for _ in 0..15 {
+        desk.key(KeyCode::PageUp);
+    }
+    assert!(desk.shows(&first_text));
+    assert!(desk.shows("Value: [3]"));
+    desk.key(KeyCode::Enter);
+    assert!(!matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    desk.press(key_named("Super+1"));
+    let inserted = desk.app.editor.text();
+    for i in first..end {
+        assert!(inserted.contains(&format!("Passage {i:03} marks the tide.")));
+    }
+    assert!(!inserted.contains(&format!("Passage {end:03}")));
+    desk.ctrl('z');
+    assert!(desk.app.editor.text().trim().is_empty());
+    desk.ctrl('y');
+    assert_eq!(desk.app.editor.text(), inserted);
+    desk.ctrl('s');
+    assert!(
+        fs::read_to_string(first_scene(&project))
+            .unwrap()
+            .contains(&last_text)
+    );
+    assert!(desk.app.try_quit());
+
+    fs::remove_file(epub_path).unwrap();
+    fs::remove_file(library.join("Books/Rao_Mira/Tide_Table.epub")).unwrap();
+    let backups: Vec<_> = fs::read_dir(library.join("files"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(backups.len(), 1);
+    fs::remove_file(&backups[0]).unwrap();
+
+    let mut reopened = Desk::open(project, 120, 35);
+    assert_eq!(reopened.app.editor.text().trim(), inserted.trim());
+    reopened.app.project.meta.export_profile = "mla-9".into();
+    reopened.app.project.meta.mla = grimoire_core::project::MlaDetails {
+        name: "A. Writer".into(),
+        surname: "Writer".into(),
+        instructor: "Prof. Gray".into(),
+        course: "Literature".into(),
+        date: "9 December 2026".into(),
+    };
+    let report = export(
+        &reopened.app.project,
+        &ExportOptions {
+            docx: true,
+            pdf: false,
+            epub: false,
+            markdown: false,
+            paperback: false,
+            paperback_pdf: false,
+            trim: None,
+            parts: None,
+            scope: Scope::Whole,
+        },
+    )
+    .unwrap();
+    let word = grimoire_core::import::read(&report.files[0]).unwrap();
+    let word_text = word
+        .shape
+        .parts
+        .iter()
+        .flat_map(|part| &part.chapters)
+        .flat_map(|chapter| &chapter.scenes)
+        .map(|scene| scene.body.as_str());
+    let word = std::iter::once(word.before.as_str())
+        .chain(word_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (typst, pdf) = report.mla_document.unwrap();
+    // Typst writes each styled run as its own `#text(..., "run")`. Join the runs' text so a
+    // citation split across runs reads as it prints.
+    let typst_text = typst
+        .split("#text(")
+        .skip(1)
+        .filter_map(|run| {
+            // The run's text follows its last named argument: `weight:"regular","text")`.
+            let start = run.find("\",\"")? + 3;
+            let end = start + run[start..].find("\")")?;
+            Some(&run[start..end])
+        })
+        .collect::<String>();
+    for (format, text) in [("Word", &word), ("Typst", &typst_text)] {
+        for expected in [&first_text, &last_text, "(Rao, ch. 3)", "Tide Table"] {
+            assert!(
+                text.contains(expected),
+                "missing {expected:?} from {format}: {text}"
+            );
+        }
+    }
+    if grimoire_core::pdf::has_typst() {
+        grimoire_core::pdf::typst(&typst, &pdf).unwrap();
+        assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+        match std::process::Command::new("pdftotext")
+            .arg(&pdf)
+            .arg("-")
+            .output()
+        {
+            Ok(output) => {
+                assert!(output.status.success());
+                let text = String::from_utf8(output.stdout).unwrap();
+                for expected in [&first_text, &last_text, "(Rao, ch. 3)", "Tide Table"] {
+                    assert!(text.contains(expected), "missing {expected:?} from PDF");
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("could not read the exported PDF: {error}"),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_without_write_target_keeps_selection_and_prompts_writer() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-no-target", true);
+    let mut desk = Desk::open(project, 100, 28);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", "<p>The tide turned along the bank.</p>")],
+    );
+    // Focus stays on Binder (never put cursor in Write editor).
+    assert!(!desk.app.focus.is_editor());
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "The tide turned",
+    );
+
+    // Without selection, footer does not show Quote into draft and q does not open it.
+    assert!(!desk.app.epub_has_selection());
+    desk.key(KeyCode::Char('q'));
+    assert!(!matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+
+    // Select words, press q -> tells writer to put cursor in Write first and keeps selection.
+    select_words(&mut desk, 8);
+    assert!(desk.app.epub_has_selection());
+    assert!(desk.shows("q Quote into draft"));
+    desk.key(KeyCode::Char('q'));
+    assert!(
+        desk.app.msg.contains("Put the cursor in Write first"),
+        "unexpected msg: {}",
+        desk.app.msg
+    );
+    assert!(
+        desk.app.epub_has_selection(),
+        "selection must stay after missing Write target"
+    );
+    assert!(!matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_covers_locators_preview_edits_undo_and_mla_export() {
+    use grimoire_core::export::{ExportOptions, Scope, export};
+
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-full", true);
+    fs::write(first_scene(&project), "---\ntitle: Essay\n---\n\n").unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app.project.meta.export_profile = "mla-9".into();
+    desk.app.project.meta.mla = grimoire_core::project::MlaDetails {
+        name: "A. Writer".into(),
+        surname: "Writer".into(),
+        instructor: "Prof. Gray".into(),
+        course: "Literature".into(),
+        date: "9 December 2026".into(),
+    };
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("estuary.epub");
+    let page_list = r##"
+        <li><a href="ch1.xhtml#p42">42</a></li>
+        <li><a href="ch1.xhtml#p43">43</a></li>
+        <li><a href="ch2.xhtml#palpha">α′</a></li>
+    "##;
+    let ch1 = r##"<p><span epub:type="pagebreak" id="p42" title="42"></span>The <em>tide</em><a epub:type="noteref" href="#n1">1</a> turned.</p><p><span epub:type="pagebreak" id="p43" title="43"></span>Quiet water.</p><aside epub:type="footnote" id="n1"><p>Note text.</p></aside>"##;
+    let ch2 = r#"<p><span epub:type="pagebreak" id="palpha" title="α′"></span>Literal label passage.</p>"#;
+    let ch3 = r#"<h1>Chapter 3</h1><p>No printed pages here.</p>"#;
+    let ch4 = r#"<p>Plain unnumbered passage.</p>"#;
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        page_list,
+        &[
+            ("ch1.xhtml", ch1),
+            ("ch2.xhtml", ch2),
+            ("ch3.xhtml", ch3),
+            ("ch4.xhtml", ch4),
+        ],
+    );
+
+    // Put cursor in Write first.
+    desk.key(KeyCode::Tab);
+    assert!(desk.app.focus.is_editor());
+
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "The tide",
+    );
+
+    // 1. Single printed page (42) + 80x24 and 120x35 preview render + help_context + edit/clear.
+    select_words(&mut desk, 15);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    assert_eq!(desk.app.help_context(), "read-an-epub");
+    assert!(desk.shows("Printed page"));
+    assert!(desk.shows("42"));
+    assert!(desk.shows("Along the Estuary"));
+
+    // Verify rendering at 80x24 and 120x35.
+    desk.term.backend_mut().resize(80, 24);
+    desk.draw();
+    assert!(desk.shows("Quote into draft…"));
+    desk.term.backend_mut().resize(120, 35);
+    desk.draw();
+    assert!(desk.shows("Quote into draft…"));
+
+    // Navigate to Locator value (field 2), edit to "42-43", clear it, restore "42".
+    desk.key(KeyCode::Tab); // field 1: Locator kind
+    desk.key(KeyCode::Tab); // field 2: Locator value
+    desk.typed("-43");
+    assert!(desk.shows("42-43"));
+    for _ in 0..5 {
+        desk.key(KeyCode::Backspace);
+    }
+    desk.app.paste(&"1".repeat(63));
+    desk.key(KeyCode::Char('é'));
+    assert!(desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.app.paste("2");
+    desk.draw();
+    assert!(!desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.app.paste("3");
+    desk.draw();
+    assert!(desk.shows("Keep the locator within 64 UTF-8 bytes."));
+    desk.key(KeyCode::Delete);
+    desk.typed("42");
+    // Toggle Author named in my sentence on and back off.
+    desk.key(KeyCode::Tab); // field 3: Author named in my sentence
+    assert!(desk.shows("Space tick or untick"));
+    desk.key(KeyCode::Char(' '));
+    assert!(desk.shows("[x] Author named in my sentence"));
+    desk.key(KeyCode::Char(' '));
+    assert!(desk.shows("[ ] Author named in my sentence"));
+
+    // Confirm quote into draft.
+    desk.key(KeyCode::Enter);
+    assert!(!matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    let sources_json = fs::read_to_string(project.join("sources.json")).unwrap();
+    assert!(sources_json.contains("Along the Estuary"));
+    let draft_after_first = desk.app.editor.text();
+    assert!(
+        draft_after_first.contains("\"The *tide* turned\"") && draft_after_first.contains("p. 42]"),
+        "unexpected draft: {draft_after_first}"
+    );
+    assert!(!draft_after_first.contains("[1]"), "note ref leaked");
+
+    // ONE Undo removes quote + citation marker while keeping the accepted source in sources.json!
+    desk.press(key_named("Super+1"));
+    desk.ctrl('z');
+    assert_eq!(
+        desk.app.editor.text().trim(),
+        "",
+        "one Undo should remove entire quote and citation: {:?}",
+        desk.app.editor.text()
+    );
+    assert!(
+        fs::read_to_string(project.join("sources.json"))
+            .unwrap()
+            .contains("Along the Estuary"),
+        "source record must stay in sources.json after Undo"
+    );
+
+    // Re-insert page 42 quote, then check range (42–43), literal label (α′), chapter (3), and none.
+    desk.press(key_named("Super+2"));
+    select_words(&mut desk, 15);
+    desk.key(KeyCode::Char('q'));
+    desk.key(KeyCode::Enter);
+
+    // Page range 42–43 (select across paragraph 1 and paragraph 2 in ch1).
+    desk.key(KeyCode::Char('v'));
+    desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    desk.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Printed page"));
+    assert!(
+        desk.shows("42–43") || desk.shows("42-43"),
+        "expected page range 42-43: {:?}",
+        desk.rows()
+    );
+    desk.key(KeyCode::Esc);
+    desk.key(KeyCode::Esc); // clear selection
+
+    // Next spine item: literal printed label α′.
+    desk.key(KeyCode::Char(']'));
+    wait_for_epub_text(&mut desk, "Literal label passage");
+    select_words(&mut desk, 10);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Printed page"));
+    assert!(
+        desk.shows("α′"),
+        "expected literal label α′: {:?}",
+        desk.rows()
+    );
+    desk.key(KeyCode::Esc);
+    desk.key(KeyCode::Esc);
+
+    // Next spine item in the page-listed book: no printed pages -> No locator (does not invent chapter).
+    desk.key(KeyCode::Char(']'));
+    wait_for_epub_text(&mut desk, "No printed pages here");
+    desk.key(KeyCode::Char('v'));
+    desk.key(KeyCode::Down);
+    desk.key(KeyCode::Down);
+    for _ in 0..10 {
+        desk.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    }
+    desk.key(KeyCode::Char('q'));
+    assert!(
+        desk.shows("No locator"),
+        "expected No locator: {:?}",
+        desk.rows()
+    );
+    desk.key(KeyCode::Enter);
+
+    // Close the page-listed book and open a chapter-only EPUB (no page-list) -> Chapter 3.
+    desk.key(KeyCode::Esc); // leave book back to edition list
+    desk.key(KeyCode::Esc); // back to works list
+    let ch_epub = data.path().join("chapters.epub");
+    write_test_epub(
+        &ch_epub,
+        "Estuary Chapters",
+        "Sen, Tara",
+        "",
+        &[(
+            "ch3.xhtml",
+            "<h1>Chapter 3</h1><p>Chapter numbered passage.</p>",
+        )],
+    );
+    open_test_epub_in_read(
+        &mut desk,
+        &ch_epub,
+        "Estuary Chapters",
+        "Sen, Tara",
+        Some("2020"),
+        "Chapter numbered passage",
+    );
+    desk.key(KeyCode::Char('v'));
+    desk.key(KeyCode::Down);
+    desk.key(KeyCode::Down);
+    for _ in 0..10 {
+        desk.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    }
+    desk.key(KeyCode::Char('q'));
+    assert!(
+        desk.shows("Locator: [Chapter]"),
+        "expected Chapter locator: {:?}",
+        desk.rows()
+    );
+    assert!(
+        desk.shows("Value: [3]"),
+        "expected chapter 3: {:?}",
+        desk.rows()
+    );
+    desk.key(KeyCode::Enter);
+
+    // Export as MLA 9 and assert (Rao 42), (Rao, ch. 3), and (Rao).
+    let report = export(
+        &desk.app.project,
+        &ExportOptions {
+            docx: true,
+            pdf: false,
+            epub: false,
+            markdown: false,
+            paperback: false,
+            paperback_pdf: false,
+            trim: None,
+            parts: None,
+            scope: Scope::Whole,
+        },
+    )
+    .unwrap();
+    let (typst, _) = report.mla_document.expect("mla typst output");
+    // Extract plain text from Typst #text(...) calls.
+    let mut plain = String::new();
+    let mut rest = typst.as_str();
+    while let Some(i) = rest.find("#text(") {
+        rest = &rest[i + 6..];
+        let mut depth = 1usize;
+        let mut pos = 0usize;
+        let mut in_str = false;
+        let mut esc = false;
+        let mut last_lit: Option<String> = None;
+        let mut cur = String::new();
+        while pos < rest.len() && depth > 0 {
+            let ch = rest[pos..].chars().next().unwrap();
+            if in_str {
+                if esc {
+                    cur.push(ch);
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                    last_lit = Some(std::mem::take(&mut cur));
+                } else {
+                    cur.push(ch);
+                }
+            } else {
+                match ch {
+                    '"' => in_str = true,
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            pos += ch.len_utf8();
+        }
+        if let Some(lit) = last_lit {
+            plain.push_str(&lit);
+        }
+        rest = &rest[pos..];
+    }
+    assert!(plain.contains("(Rao 42)"), "missing (Rao 42): {plain}");
+    assert!(
+        plain.contains("(Sen, ch. 3)"),
+        "missing (Sen, ch. 3): {plain}"
+    );
+    assert!(plain.contains("(Rao)"), "missing (Rao): {plain}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_rejects_stale_target_stale_source_and_preserves_draft_on_save_failure() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-stale", true);
+    fs::write(
+        first_scene(&project),
+        "---\ntitle: Draft\n---\n\nInitial text.",
+    )
+    .unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", "<p>The tide turned.</p>")],
+    );
+
+    desk.key(KeyCode::Tab);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "The tide turned",
+    );
+    select_words(&mut desk, 8);
+
+    // 1. Stale target: edit the Write buffer while the preview is open.
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    desk.app.editor.insert('!');
+    let before = desk.app.editor.text();
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert_eq!(desk.app.editor.text(), before);
+    desk.key(KeyCode::Esc);
+
+    // 2. Stale source: change sources.json on disk while the preview is open.
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    fs::write(
+        project.join("sources.json"),
+        r#"[{"id":"other","type":"book","title":"Other"}]"#,
+    )
+    .unwrap();
+    let before = desk.app.editor.text();
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert_eq!(desk.app.editor.text(), before);
+    desk.key(KeyCode::Esc);
+
+    // 3. Source-save failure: park a Drive conflict file beside sources.json so Snapshot::open
+    // succeeds and Snapshot::save itself fails; draft stays untouched.
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    fs::write(
+        project.join("sources (from Drive, 2026-12-09 12-00).json"),
+        "[]",
+    )
+    .unwrap();
+    let before = desk.app.editor.text();
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(
+        desk.shows_wrapped("Drive conflict"),
+        "expected Snapshot::save Drive conflict error, got:\n{}",
+        desk.rows().join("\n")
+    );
+    assert_eq!(
+        desk.app.editor.text(),
+        before,
+        "draft must stay untouched when source save fails"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_keeps_selection_when_draft_changes_during_source_save() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-draft-race", true);
+    fs::write(
+        first_scene(&project),
+        "---\ntitle: Draft\n---\n\nInitial text.",
+    )
+    .unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    let epub_path = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", "<p>The tide turned.</p>")],
+    );
+    desk.key(KeyCode::Tab);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "The tide turned",
+    );
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    let before = desk.app.editor.text();
+    let external = "---\ntitle: Draft\n---\n\nExternal revision.";
+    crate::app::overlays::AFTER_QUOTE_SOURCE_SAVE.with(|hook| {
+        hook.set(Some(|path| {
+            fs::write(path, "---\ntitle: Draft\n---\n\nExternal revision.").unwrap();
+        }))
+    });
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(desk.shows_wrapped("The source was saved. Reopen the draft before quoting."));
+    assert!(desk.app.epub_has_selection());
+    assert_eq!(desk.app.editor.text(), before);
+    assert_eq!(fs::read_to_string(first_scene(&project)).unwrap(), external);
+    assert!(
+        fs::read_to_string(project.join("sources.json"))
+            .unwrap()
+            .contains("Along the Estuary")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_in_paired_mode_takes_focus_to_write_on_confirm() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::{Command, Mode};
+
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-paired", true);
+    fs::write(first_scene(&project), "---\ntitle: Draft\n---\n\n").unwrap();
+    let mut desk = Desk::open(project, 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", "<p>The tide turned.</p>")],
+    );
+
+    // Put cursor in Write editor, then pair with read.
+    desk.key(KeyCode::Tab);
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Read));
+    desk.app.pair_command(Command::Other);
+    desk.app.activate_paired_view(DeskView::Read);
+    assert_eq!(desk.app.pair.mode, Mode::Pair);
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+
+    // Attach and open EPUB on the read side of the pair.
+    desk.typed("nAlong the Estuary");
+    desk.key(KeyCode::Enter);
+    desk.typed("eauthor = Rao, Mira");
+    desk.key(KeyCode::Enter);
+    desk.key(KeyCode::Char('m'));
+    desk.typed(epub_path.to_str().unwrap());
+    desk.key(KeyCode::Enter);
+    for _ in 0..200 {
+        desk.app.tick_deck();
+        desk.app.tick_import();
+        desk.draw();
+        if desk.shows("Attach to the selected edition") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(desk.shows("Attach to the selected edition"));
+    desk.key(KeyCode::Enter);
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "The tide turned");
+
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    desk.key(KeyCode::Enter);
+    assert_eq!(
+        desk.app.desk_view,
+        DeskView::Write,
+        "confirming a quote in paired mode must focus Write"
+    );
+    assert!(desk.app.editor.text().contains("The tide"));
+
+    desk.app.switch_desk_view(DeskView::Read);
+    desk.app.toggle_focus_mode();
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.desk_view, DeskView::Write);
+    assert_eq!(desk.app.pair.mode, Mode::Focus);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_rejects_cursor_inside_fenced_and_inline_code() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-code", true);
+    let fenced = "---\ntitle: Draft\n---\n\n```\nlet x = 1;\n```\n";
+    fs::write(first_scene(&project), fenced).unwrap();
+    let mut desk = Desk::open(project.clone(), 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", "<p>The tide turned.</p>")],
+    );
+
+    // Move cursor onto the `let x = 1;` line inside the fenced code block.
+    desk.key(KeyCode::Tab);
+    desk.key(KeyCode::Down);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "The tide turned",
+    );
+    select_words(&mut desk, 8);
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    let before = desk.app.editor.text();
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(
+        desk.shows_wrapped("Move the cursor out of a code block"),
+        "expected code-block rejection, got:\n{}",
+        desk.rows().join("\n")
+    );
+    assert_eq!(desk.app.editor.text(), before);
+    assert!(
+        !project.join("sources.json").exists(),
+        "sources.json must not be created when cursor is inside fenced code"
+    );
+    desk.key(KeyCode::Esc);
+
+    // Now replace the draft with inline code and place the cursor inside backticks.
+    desk.app.editor.set_text("Look at `code here` today.");
+    for _ in 0..12 {
+        desk.app.editor.right();
+    }
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    let before = desk.app.editor.text();
+    desk.key(KeyCode::Enter);
+    assert!(matches!(desk.app.overlay, Overlay::ProjectSources(_)));
+    assert!(
+        desk.shows_wrapped("Move the cursor out of a code block"),
+        "expected inline-code rejection, got:\n{}",
+        desk.rows().join("\n")
+    );
+    assert_eq!(desk.app.editor.text(), before);
+    assert!(
+        !project.join("sources.json").exists(),
+        "sources.json must not be created when cursor is inside inline code"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn epub_quote_preview_scroll_clamps_and_width_reflow_keeps_selection() {
+    let data = tempfile::tempdir().unwrap();
+    let project = book("epub-quote-scroll-reflow", true);
+    fs::write(first_scene(&project), "---\ntitle: Draft\n---\n\n").unwrap();
+    let mut desk = Desk::open(project, 120, 35);
+    desk.app
+        .commonplace
+        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+
+    let epub_path = data.path().join("long.epub");
+    let mut body = String::new();
+    for i in 1..=25 {
+        body.push_str(&format!(
+            "<p>Paragraph {i:02} carries enough words along the estuary shore to wrap across several lines in the preview box.</p>"
+        ));
+    }
+    write_test_epub(
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[("ch1.xhtml", &body)],
+    );
+
+    desk.key(KeyCode::Tab);
+    open_test_epub_in_read(
+        &mut desk,
+        &epub_path,
+        "Along the Estuary",
+        "Rao, Mira",
+        Some("2019"),
+        "Paragraph 01",
+    );
+
+    // Select several lines in the reader.
+    desk.key(KeyCode::Char('v'));
+    for _ in 0..16 {
+        desk.press(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    }
+    assert!(desk.app.epub_has_selection());
+
+    assert_eq!(
+        desk.app.epub_layout_measure(),
+        Some(76),
+        "initial 120-column read view should use the 76-cell measure"
+    );
+
+    // Resize to 70 columns so reading_measure(70 - 2) == 68 forces a real width-only reflow.
+    desk.term.backend_mut().resize(70, 35);
+    desk.draw();
+    assert!(
+        desk.app.epub_is_loading(),
+        "resizing below 78 columns must start a width-only reflow reload"
+    );
+    wait_for_epub_layout(&mut desk, 68);
+    assert!(
+        desk.app.epub_has_selection(),
+        "width-only reflow must preserve logical EPUB selection"
+    );
+
+    // Open Quote into draft, scroll Down well past the bottom, then press Up once:
+    // Up must immediately scroll up rather than burning through excess Down presses.
+    desk.key(KeyCode::Char('q'));
+    assert!(desk.shows("Quote into draft…"));
+    for _ in 0..40 {
+        desk.key(KeyCode::Down);
+    }
+    let at_bottom = desk.rows().join("\n");
+    desk.key(KeyCode::Up);
+    let after_one_up = desk.rows().join("\n");
+    assert_ne!(
+        at_bottom, after_one_up,
+        "pressing Up once from the bottom of the preview must scroll immediately"
+    );
+
+    // Trigger another width-only reflow while the preview is already open (70 -> 60 cols,
+    // measure 68 -> 58), and press Enter immediately while the reload is still in flight.
+    desk.term.backend_mut().resize(60, 35);
+    desk.draw();
+    assert!(
+        desk.app.epub_is_loading(),
+        "resizing while preview is open must trigger a width-only reflow"
+    );
+    desk.key(KeyCode::Enter);
+    assert!(
+        desk.app.editor.text().contains("Paragraph 01"),
+        "confirming a quote during a width-only reflow must still insert cleanly"
+    );
 }

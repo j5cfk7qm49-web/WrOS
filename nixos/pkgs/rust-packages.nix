@@ -55,7 +55,7 @@ let
       (src + "/crates/wros-shell")
       (src + "/crates/wros-graphics")
       (src + "/crates/crossterm-upstream")
-      (src + "/assets/fonts/unifont-18.0.01.hex.gz")
+      (src + "/assets/fonts/unifont-18.0.02.hex.gz")
       (src + "/assets/fonts/wros-narrow.txt")
     ] ++ map (member: src + "/crates/${member}/Cargo.toml") otherMembers);
   };
@@ -74,6 +74,8 @@ let
                     version ? defaultVersion, src ? rustSrc, postPatch ? "" }:
     rustPlatform.buildRustPackage ({
       inherit pname version doCheck postFixup src postPatch;
+      # Keep the Cargo-selected native libraries, including the bundled SQLite in Brain.
+      dontCargoUseSystemLibs = true;
       cargoLock = {
         lockFile = src + "/Cargo.lock";
       };
@@ -89,7 +91,7 @@ let
   grimoire = mkWrosRustPkg {
     pname = "grimoire";
     buildFeatures = [ "gui-drm" "gui-wgpu" "audio" ];
-    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" ];
+    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" ];
     postPatch = ''
       # Harper's blanket macro emits trait impls in HashSet order, changing their Rust symbols.
       substituteInPlace "$cargoDepsCopy/blanket-0.4.0/src/lib.rs" --replace-fail HashSet BTreeSet
@@ -146,6 +148,7 @@ let
   mkRustSuite = { pname, commands, extraNativeBuildInputs ? [], pathEnv ? paths.rustPathEnv }: rustPlatform.buildRustPackage ({
     inherit pname;
     inherit version;
+    dontCargoUseSystemLibs = true;
     # The packages' sources, plus the gamma-control protocol and test server the
     # compositor-warmth tests build (kept out of rustSrc so the shipped packages don't rebuild).
     src = lib.fileset.toSource {
@@ -187,6 +190,12 @@ let
       export LD_PRELOAD="${pkgs.libeatmydata}/lib/libeatmydata.so"
       # The pinned prose engine runtime the app itself uses.
       export WROS_TOOLS_PYTHON="${paths.toolPaths.toolsPython}"
+      # Debug info dominates target/ on disk; Rust still prints "panicked at file:line" from
+      # the binary itself, and the checks don't print backtraces.
+      export CARGO_PROFILE_DEV_DEBUG=0
+      export CARGO_PROFILE_TEST_DEBUG=0
+      # Each check builds once in a fresh sandbox, so cargo's incremental cache is never reused.
+      export CARGO_INCREMENTAL=0
       git config --global user.name "WrOS test"
       git config --global user.email "test@wros.invalid"
       ${commands}
@@ -201,6 +210,9 @@ let
   # Every crate's tests run even after one fails, so one failure doesn't hide the rest.
   workspaceCommands = flags: ''
     cargo clippy --workspace --all-targets ${flags} --locked -- -D warnings
+    # Drop clippy's target/ artifacts before cargo test compiles the workspace again, so the
+    # two builds don't share the same build directory at peak disk use.
+    cargo clean
     cargo test --workspace ${flags} --locked --no-fail-fast
   '';
   rust-suite = mkRustSuite { pname = "wros-rust-suite"; commands = workspaceCommands ""; };

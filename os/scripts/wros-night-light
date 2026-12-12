@@ -189,11 +189,53 @@ def sunsetr_config(choice, daytime):
             'day_gamma': 100, 'night_gamma': 100}
 
 
-def wluma_config(output, path, video):
+# wluma learns one brightness per room-light profile, and does nothing for a profile it has no
+# entry for. These first entries (a share of the full range) give every profile a sensible start.
+ROOM_LIGHT_START = (('dark', 0.20), ('dim', 0.35), ('normal', 0.55), ('bright', 0.80))
+
+
+def wluma_name(output):
+    # wluma names the data file it keeps after this. The stand-in's numbers are not the real
+    # backlight's (see Backlight), so data kept under the plain output name stays unused.
+    return f'{output}-proxy'
+
+
+def wluma_config(output, path, video, offset=0):
     return (f'[als.webcam]\nvideo = {video}\n'
             'thresholds = { 0 = "dark", 20 = "dim", 50 = "normal", 80 = "bright" }\n'
-            f'\n[[output.backlight]]\nname = {json.dumps(output)}\n'
-            f'path = {json.dumps(str(path))}\ncapturer = "none"\nmin_brightness = 1\n')
+            f'\n[[output.backlight]]\nname = {json.dumps(wluma_name(output))}\n'
+            f'path = {json.dumps(str(path))}\ncapturer = "none"\nmin_brightness = {offset + 1}\n')
+
+
+def wluma_start_data(output, maximum, offset):
+    rows = ''.join(f'- lux: {lux}\n  luma: 0\n  brightness: {offset + round(maximum * share)}\n'
+                   for lux, share in ROOM_LIGHT_START)
+    return f'output_name: {wluma_name(output)}\nentries:\n{rows}'
+
+
+def seed_wluma(folder, output, maximum, offset):
+    """Give a first-time wluma its starting entries. Never touches data wluma already keeps."""
+    path = folder / f'{wluma_name(output)}.yaml'
+    if path.exists():
+        return
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Written in full beside it, then linked into place: a failed write leaves nothing that
+    # would count as existing data, and the link never replaces a file wluma made meanwhile.
+    # mkstemp creates a new file of its own (O_EXCL), so a link planted at the name is never
+    # followed, and only that file is removed.
+    handle, name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=folder)
+    temporary = Path(name)
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as data:
+            data.write(wluma_start_data(output, maximum, offset))
+            data.flush()
+            os.fsync(data.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            pass
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def webcam_index():
@@ -238,17 +280,21 @@ class Backlight:
         self.maximum = int((device / 'max_brightness').read_text())
         if self.maximum < 1:
             raise ValueError('Invalid backlight range.')
+        # wluma writes its number over the first digits of this regular file and never shortens
+        # the file, as it can on a kernel file. A fall from 10200 to 9800 would read back as
+        # 98000. Every number it can write is offset to the same width so that cannot happen.
+        self.offset = 10 ** len(str(self.maximum))
         self.expected = int(self.real.read_text())
         self.reference = self.expected
         proxy.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.publish()
-        (proxy / 'max_brightness').write_text(f'{self.maximum}\n')
+        (proxy / 'max_brightness').write_text(f'{self.maximum + self.offset}\n')
         actual = proxy / 'actual_brightness'
         if not actual.is_symlink():
             actual.symlink_to('brightness')
 
     def publish(self):
-        self.requested.write_text(f'{self.expected}\n')
+        self.requested.write_text(f'{self.expected + self.offset}\n')
         self.last_request = self.expected
 
     def mirror_manual(self):
@@ -270,9 +316,11 @@ class Backlight:
 
     def apply(self):
         try:
-            requested = int(self.requested.read_text())
+            requested = int(self.requested.read_text()) - self.offset
         except ValueError:
             return  # wluma may be in the middle of writing the file.
+        if requested < 0:
+            return  # Not a number from wluma's range.
         if requested != self.last_request:
             self.last_request = requested
             self.write(requested)
@@ -281,7 +329,7 @@ class Backlight:
 class Display:
     def __init__(self, config, legacy, localtime, *, start, stop, clock, brightness, backlight,
                  proxy, table=ZONES, can_color=True, reset_gamma=lambda: None,
-                 sample=screen_luma, camera=webcam_index,
+                 sample=screen_luma, camera=webcam_index, wluma_data=None,
                  wall_clock=lambda: datetime.now(timezone.utc)):
         self.config, self.proxy = config, proxy
         self.schedule = Schedule(localtime, table)
@@ -290,6 +338,7 @@ class Display:
         self.can_color = can_color
         self.reset_gamma = reset_gamma
         self.sample, self.camera = sample, camera
+        self.wluma_data = wluma_data
         self.previewing = None
         self.auto_backlight = None
         self.next_sample = 0
@@ -392,11 +441,19 @@ class Display:
                 self.camera_failed = False
             video = self.camera() if self.webcam and not self.camera_failed else None
             if video is not None:
-                config = wluma_config(output, self.proxy, video)
+                config = wluma_config(output, self.proxy, video, current.offset)
                 previous, _ = self.children.get('wluma', (None, None))
                 if refresh or previous != config:
                     self.process('wluma', None)
                     current.publish()
+                    if self.wluma_data is not None:
+                        try:
+                            seed_wluma(self.wluma_data, output, current.maximum, current.offset)
+                        except OSError as error:
+                            # wluma still runs and learns from adjustments; the next camera
+                            # start tries the starting levels again.
+                            print(f'wros-night-light: could not give wluma its starting levels: {error}',
+                                  file=sys.stderr)
                     self.process('wluma', config)
                 if 'wluma' not in self.failed:
                     if not manual:
@@ -545,8 +602,10 @@ def children(root):
             if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
                 os._exit(1)
 
+        # wluma's own lines (start, and each brightness it learns) go to the journal.
+        logging = {'RUST_LOG': 'info,wluma::predictor=debug'} if name == 'wluma' else {}
         return subprocess.Popen([os.environ[f'WROS_{name.upper()}']],
-                                env={**os.environ, 'XDG_CONFIG_HOME': str(root)},
+                                env={**os.environ, 'XDG_CONFIG_HOME': str(root), **logging},
                                 stdin=subprocess.DEVNULL, start_new_session=True, preexec_fn=die_with_session)
 
     def stop(child):
@@ -665,10 +724,11 @@ def main():
         except (OSError, subprocess.SubprocessError) as error:
             print(f'wros-night-light: could not reset gamma: {error}', file=sys.stderr)
 
+    wluma_data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'wluma'
     display = Display(settings, Path('/etc/wros/display.json'), Path('/etc/localtime'),
                       start=start, stop=stop, clock=lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
                       brightness=brightness, backlight=backlight, proxy=address.with_suffix('.d') / 'backlight',
-                      reset_gamma=reset_gamma,
+                      reset_gamma=reset_gamma, wluma_data=wluma_data,
                       can_color=os.environ.get('WROS_NIGHT_LIGHT_HANDOFF') == 'ready')
     with address.with_suffix('.lock').open('a') as lock:
         try:

@@ -102,6 +102,7 @@ impl App {
             return;
         }
         let mut pending = None;
+        let mut pending_quote = None;
         let mut edit_citation = false;
         let query_before = dialog.query.clone();
         let matches = dialog.matches();
@@ -524,6 +525,11 @@ impl App {
                 _ if preview.is_none() => edit(path, key, 2048),
                 _ => (),
             },
+            Page::Quote(quote) => {
+                if super::quote::on_quote_key(quote, key, &mut dialog.notice) {
+                    pending_quote = Some((**quote).clone());
+                }
+            }
         }
         if edit_citation
             && let Page::Pick {
@@ -539,6 +545,15 @@ impl App {
             match self.insert_citation(&target, false, &citations, &dialog) {
                 Ok(()) => {
                     self.msg = "Citation inserted.".into();
+                    return;
+                }
+                Err(e) => dialog.notice = format!("{e:#}"),
+            }
+        }
+        if let Some(quote) = pending_quote {
+            match self.insert_quote(&quote, &dialog) {
+                Ok(()) => {
+                    self.msg = "Quote inserted.".into();
                     return;
                 }
                 Err(e) => dialog.notice = format!("{e:#}"),
@@ -575,6 +590,12 @@ impl SourceDialog {
                 field: 0,
                 ..
             } => Some(&mut cite.page),
+            Page::Quote(quote)
+                if quote.field == 2 && quote.locator_kind != super::quote::LocatorKind::None =>
+            {
+                super::quote::append_locator(quote, input.chars(), &mut self.notice);
+                return;
+            }
             Page::Import {
                 path,
                 preview: None,

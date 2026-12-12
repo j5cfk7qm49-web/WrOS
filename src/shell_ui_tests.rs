@@ -1498,7 +1498,7 @@ fn settings_says_what_a_running_system_request_does() {
     );
     desk.draw();
     assert!(
-        desk.shows_wrapped("Downloading WrOS 0.1.0~rc20: 34 of 72 MB · 0:42"),
+        desk.shows_wrapped("Downloading WrOS 0.1.0~rc20: 34 of 72 MB (47%) · 0:42"),
         "{:#?}",
         desk.rows()
     );
@@ -1723,6 +1723,58 @@ fn power_menu_uses_the_settings_confirmations() {
         desk.choose(settings);
         assert_eq!(desk.app.overlay, confirmation);
     }
+}
+
+#[test]
+fn power_sleep_returns_to_the_desk_and_pair_keys_work_after_unlock() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+    use wros_sys::PowerAction;
+
+    let mut desk = Desk::open(book("menu-sleep-returns", true), 100, 30);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.deck.suspend_available = true;
+    desk.app.deck.lock_available = true;
+    desk.app
+        .deck
+        .use_test_backend(Box::new(Simulated::laptop()));
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::PairWith(DeskView::Outline));
+    desk.press(KeyEvent::new(
+        KeyCode::Tab,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(
+        desk.app.pair.saved.as_ref().unwrap().focus,
+        DeskView::Outline
+    );
+
+    desk.menu(&["Power", "Sleep"]);
+    wait_system(&mut desk);
+    let confirmation = Overlay::Deck(Page::Power {
+        action: PowerAction::Suspend,
+        yes: false,
+    });
+    assert_eq!(desk.app.overlay, confirmation);
+    desk.key(KeyCode::Left);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.deck.suspend_requested);
+    // Sleep goes back to the writing, like Lock: nothing modal is left over after wake.
+    assert_eq!(desk.app.overlay, Overlay::None);
+
+    desk.app.deck.lock_requested = false;
+    desk.app.deck.suspend_requested = false;
+    desk.app.on_unlocked();
+    assert_eq!(desk.app.overlay, Overlay::None);
+    desk.press(KeyEvent::new(
+        KeyCode::Tab,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.pair.saved.as_ref().unwrap().focus, DeskView::Write);
 }
 
 #[test]
@@ -2113,6 +2165,188 @@ fn runs_for(dir: &std::path::Path, root: &std::path::Path) -> usize {
         .iter()
         .filter(|r| r["project"] == root.to_string_lossy().as_ref())
         .count()
+}
+
+/// Hold the first pass after its scan, then publish each pass's snapshot to a fake Drive file.
+fn sync_after_scan(tag: &str) -> (Desk, std::path::PathBuf) {
+    let mut desk = Desk::open(book(tag, true), 120, 40);
+    let dir = sync_stub(
+        &mut desk,
+        r#"{"ok":true,"data":{"status":"synced","uploaded":1}}"#,
+    );
+    let scene = first_scene(&desk.root);
+    std::fs::write(
+        dir.join("scene"),
+        scene.strip_prefix(&desk.root).unwrap().to_str().unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("hold-scan"), "").unwrap();
+    std::fs::write(
+        dir.join("wros-sync"),
+        r#"import json, os, sys, time
+from pathlib import Path
+
+request = json.load(sys.stdin)
+here = Path(os.environ['STUB_DIR'])
+active = here / 'active'
+try:
+    active.touch(exist_ok=False)
+except FileExistsError:
+    (here / 'overlap').touch()
+    raise
+try:
+    assert request['operation'] == 'sync'
+    with open(here / 'log', 'a') as log:
+        log.write(json.dumps(request) + '\n')
+    snapshot = (Path(request['project']) / (here / 'scene').read_text()).read_bytes()
+    (here / 'scanned').touch()
+    while (here / 'hold-scan').exists():
+        time.sleep(0.02)
+    (here / 'drive.md').write_bytes(snapshot)
+    print((here / 'sync.json').read_text())
+finally:
+    active.unlink()
+"#,
+    )
+    .unwrap();
+    std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
+    desk.app.request_sync_run(false);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !dir.join("scanned").exists() {
+        assert!(
+            std::time::Instant::now() < end,
+            "the first sync never scanned"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    desk.app.focus = Focus::Editor;
+    desk.typed("Water at the gate. ");
+    (desk, dir)
+}
+
+#[test]
+fn switching_projects_uploads_an_edit_saved_after_the_running_sync_scanned() {
+    let (mut desk, dir) = sync_after_scan("switch-after-scan");
+    let next = book("switch-after-scan-next", true);
+    assert!(desk.app.open_book(&next), "{}", desk.app.msg);
+    let saved = std::fs::read_to_string(first_scene(&desk.root)).unwrap();
+    assert!(saved.contains("Water at the gate."));
+    std::fs::remove_file(dir.join("hold-scan")).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let drive = dir.join("drive.md");
+    while !std::fs::read_to_string(&drive).is_ok_and(|text| text == saved) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the saved edit never reached Drive"
+        );
+        desk.app.tick_deck();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_ne!(
+        desk.app.project.root, desk.root,
+        "the project stayed shelved"
+    );
+    assert_eq!(runs_for(&dir, &desk.root), 2);
+}
+
+#[test]
+fn a_projects_sync_passes_do_not_overlap_when_switched_away_and_reopened() {
+    let (mut desk, dir) = sync_after_scan("switch-sync-serial");
+    let next = book("switch-sync-serial-next", true);
+    let root = desk.root.clone();
+    let first = |desk: &Desk| {
+        desk.app
+            .deck
+            .shell
+            .backup
+            .sync
+            .job
+            .as_ref()
+            .unwrap()
+            .result
+            .clone()
+    };
+    let running = first(&desk);
+    assert!(desk.app.open_book(&next), "{}", desk.app.msg);
+    desk.app.tick_deck();
+    assert!(desk.app.open_book(&root), "{}", desk.app.msg);
+    desk.app.request_sync_run(false);
+    desk.app.tick_deck();
+    assert!(std::rc::Rc::ptr_eq(&running, &first(&desk)));
+    assert_eq!(runs_for(&dir, &root), 1, "the first pass is still held");
+    std::fs::remove_file(dir.join("hold-scan")).unwrap();
+    wait_sync(&mut desk);
+    assert_eq!(runs_for(&dir, &root), 2);
+    assert!(!dir.join("overlap").exists());
+    assert_eq!(
+        std::fs::read(dir.join("drive.md")).unwrap(),
+        std::fs::read(first_scene(&root)).unwrap()
+    );
+}
+
+#[test]
+fn quitting_waits_for_an_edit_saved_after_the_running_sync_scanned() {
+    let (mut desk, dir) = sync_after_scan("quit-after-scan");
+    desk.ctrl('q');
+    assert!(!desk.left);
+    assert!(!desk.armed);
+    std::fs::remove_file(dir.join("hold-scan")).unwrap();
+    wait_sync(&mut desk);
+    desk.ctrl('q');
+    assert!(desk.left, "{}", desk.app.msg);
+    assert_eq!(runs_for(&dir, &desk.root), 2);
+    assert_eq!(
+        std::fs::read(dir.join("drive.md")).unwrap(),
+        std::fs::read(first_scene(&desk.root)).unwrap()
+    );
+}
+
+#[test]
+fn closing_the_display_finishes_a_queued_final_sync() {
+    let (mut desk, dir) = sync_after_scan("close-after-scan");
+    assert!(desk.app.prepare_sync_after_close());
+    std::fs::remove_file(dir.join("hold-scan")).unwrap();
+    desk.app
+        .finish_sync_after_close(Instant::now() + Duration::from_secs(10));
+    assert_eq!(runs_for(&dir, &desk.root), 2);
+    assert_eq!(
+        std::fs::read(dir.join("drive.md")).unwrap(),
+        std::fs::read(first_scene(&desk.root)).unwrap()
+    );
+}
+
+#[test]
+fn shutdown_waits_for_the_shelved_projects_follow_up() {
+    use wros_sys::{PowerAction, Request};
+
+    let (mut desk, dir) = sync_after_scan("shutdown-after-scan");
+    assert!(desk.app.open_book(&book("shutdown-after-scan-next", true)));
+    let calls = record_widget_requests(&mut desk);
+    let requested = || {
+        calls
+            .lock()
+            .unwrap()
+            .contains(&Request::Power(PowerAction::Shutdown))
+    };
+    desk.app.overlay = Overlay::Deck(Page::Power {
+        action: PowerAction::Shutdown,
+        yes: true,
+    });
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.deck.power_wait.is_some());
+    assert!(!requested());
+    std::fs::remove_file(dir.join("hold-scan")).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !requested() {
+        assert!(std::time::Instant::now() < end, "shutdown did not proceed");
+        desk.app.tick_deck();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(runs_for(&dir, &desk.root), 2);
+    assert_eq!(
+        std::fs::read(dir.join("drive.md")).unwrap(),
+        std::fs::read(first_scene(&desk.root)).unwrap()
+    );
 }
 
 /// Switch from a syncing project, whose final sync is held, to another; `next_syncs` says

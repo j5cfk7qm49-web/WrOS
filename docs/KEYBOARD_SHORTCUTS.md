@@ -13,12 +13,21 @@ The upstream shortcuts remain functional. `assets/help/24-every-key.md` is the c
 | **F11** | Choose/show/hide the independent editable secondary pane; menu/palette chooses a replacement |
 | **F12** | WrOS home dashboard |
 | **Ctrl-D** | Strict focus; same established shortcut, tightened hiding/focus behavior |
-| Tab / Shift-Tab | Cycle visible panes; never a hidden outline/secondary/reference |
+| Tab / Shift-Tab | Cycle visible panes in Write or visible links in an open EPUB |
 | Ctrl-K | Existing command palette, including home/system/workspaces/tutorial/Pinboard actions |
 | Ctrl-S / Ctrl-Q | Save / quit in conventional sessions; installed WrOS hides Quit and directs you to lock or shut down |
 | Esc | Existing close/menu behavior; closes dashboard to resume |
 
 From the menu bar, Esc then W opens Power. Select a view tile and press Enter to switch views. About WrOS is in Help.
+
+In an EPUB, press T for Contents, Ctrl-F to search, B for Bookmarks, and
+Shift-B to save a place. Backspace returns from a link and Esc goes back to
+the previous reader screen or the edition.
+
+On the graphical desk, Ctrl-D expands the active view or restores the layout.
+If a box is too large for a narrow tile, Ctrl-D gives it room and Esc closes
+it. Your own shortcuts take precedence over Ctrl-Alt-S and Ctrl-Alt-E.
+The View menu also offers Swap with next view and Equalise views.
 
 ## Custom aliases
 

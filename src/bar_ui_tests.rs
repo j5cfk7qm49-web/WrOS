@@ -315,8 +315,12 @@ fn every_bar_row_says_what_it_does_and_has_a_help_topic() {
 fn nothing_in_ctrl_k_is_missing_from_the_bar() {
     use crate::app::shell::{Route, page_actions};
 
-    let d = everything_offered("bar-ctrlk");
-    let on_bar: Vec<A> = all_rows(&d.app)
+    let mut d = everything_offered("bar-ctrlk");
+    let mut rows = all_rows(&d.app);
+    d.app.desk_view = crate::app::outline::DeskView::Read;
+    rows.extend(all_rows(&d.app));
+    d.app.desk_view = crate::app::outline::DeskView::Write;
+    let on_bar: Vec<A> = rows
         .into_iter()
         .map(|(_, r)| r.action)
         .chain(page_actions(&d.app, Route::WritingEditor))
@@ -1240,7 +1244,7 @@ fn resolves(app: &App, title: Title, segments: &[&str]) -> Result<(), String> {
 
 #[test]
 fn every_path_in_help_and_the_tutorial_is_a_real_menu_path() {
-    let d = everything_offered("bar-help-paths");
+    let mut d = everything_offered("bar-help-paths");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut texts: Vec<(String, String)> = std::fs::read_dir(root.join("assets/help"))
         .unwrap()
@@ -1325,11 +1329,35 @@ fn every_path_in_help_and_the_tutorial_is_a_real_menu_path() {
             }
             seen += 1;
             if let Err(e) = resolves(&d.app, Title::ALL[title], &path) {
-                wrong.push(format!(
-                    "{name}: {} › {}: {e}",
-                    titles[title],
-                    path.join(" › ")
-                ));
+                let mut ok = false;
+                d.app.desk_view = crate::app::outline::DeskView::Read;
+                if resolves(&d.app, Title::ALL[title], &path).is_ok() {
+                    ok = true;
+                }
+                d.app.desk_view = crate::app::outline::DeskView::Write;
+                if !ok {
+                    let prev_avail = d.app.pair.available;
+                    let prev_saved = d.app.pair.saved.clone();
+                    let prev_mode = d.app.pair.mode;
+                    d.app.pair.available = true;
+                    d.app.pair.command(
+                        crate::app::pair::Command::OpenBeside(crate::app::outline::DeskView::Read),
+                        crate::app::outline::DeskView::Write,
+                    );
+                    if resolves(&d.app, Title::ALL[title], &path).is_ok() {
+                        ok = true;
+                    }
+                    d.app.pair.available = prev_avail;
+                    d.app.pair.saved = prev_saved;
+                    d.app.pair.mode = prev_mode;
+                }
+                if !ok {
+                    wrong.push(format!(
+                        "{name}: {} › {}: {e}",
+                        titles[title],
+                        path.join(" › ")
+                    ));
+                }
             }
         }
     }
@@ -1541,4 +1569,346 @@ fn a_finished_project_shows_a_full_bar() {
         let cell = &buf[(x, buf.area.height - 1)];
         assert_eq!((symbol, cell.fg), ("━", d.app.theme.accent));
     }
+}
+
+#[test]
+fn view_menu_and_submenus_fit_max_rows_in_every_desk_combination() {
+    use crate::app::layout::{Command, Layout, Mode, Node, Orientation};
+    use crate::app::outline::DeskView;
+    use crate::app::overlays::bar::MAX_ROWS;
+
+    let mut d = everything_offered("view-submenus-cap");
+    // Pin a document and show the pins sidebar so Write-focused cases include pin state.
+    d.app.run_action(A::PinCurrent);
+    if !d.app.pins.state().sidebar_visible {
+        d.app.run_action(A::TogglePins);
+    }
+
+    // 1. Console / non-graphical desk: no graphical desk submenus, always <= MAX_ROWS.
+    d.app.pair.available = false;
+    for view in DeskView::ALL {
+        d.app.desk_view = view;
+        let rows = d.app.bar_rows(Title::View);
+        assert!(rows.len() <= MAX_ROWS, "console {view:?}: {}", rows.len());
+        assert!(
+            rows.iter()
+                .all(|r| !matches!(r.action, A::Side(Side::OpenView | Side::ArrangeViews))),
+            "console {view:?} should not show desk submenus"
+        );
+        assert!(d.app.side_rows(Side::OpenView).is_empty());
+        assert!(d.app.side_rows(Side::ArrangeViews).is_empty());
+    }
+
+    // 2. Graphical desk: 1 to 4 views (including flat 3-way split where presets don't apply).
+    d.app.pair.available = true;
+    let mk = |root: Node| Layout {
+        root,
+        focus: DeskView::Write,
+        book: None,
+    };
+    let layouts: Vec<(&str, Option<Layout>, bool)> = vec![
+        ("1-view solo", None, false),
+        (
+            "2-view horizontal",
+            Some(mk(Node::container(
+                Orientation::Horizontal,
+                vec![Node::leaf(DeskView::Write), Node::leaf(DeskView::Read)],
+            ))),
+            true,
+        ),
+        (
+            "3-view nested",
+            Some(mk(Node::container(
+                Orientation::Horizontal,
+                vec![
+                    Node::leaf(DeskView::Write),
+                    Node::container(
+                        Orientation::Vertical,
+                        vec![Node::leaf(DeskView::Read), Node::leaf(DeskView::Outline)],
+                    ),
+                ],
+            ))),
+            true,
+        ),
+        (
+            "3-view flat (no presets)",
+            Some(mk(Node::container(
+                Orientation::Horizontal,
+                vec![
+                    Node::leaf(DeskView::Write),
+                    Node::leaf(DeskView::Read),
+                    Node::leaf(DeskView::Outline),
+                ],
+            ))),
+            false,
+        ),
+        (
+            "4-view 2x2",
+            Some(mk(Node::container(
+                Orientation::Horizontal,
+                vec![
+                    Node::container(
+                        Orientation::Vertical,
+                        vec![Node::leaf(DeskView::Write), Node::leaf(DeskView::Study)],
+                    ),
+                    Node::container(
+                        Orientation::Vertical,
+                        vec![Node::leaf(DeskView::Read), Node::leaf(DeskView::Outline)],
+                    ),
+                ],
+            ))),
+            true,
+        ),
+    ];
+
+    for (name, base_layout, expect_presets) in layouts {
+        let views = base_layout
+            .as_ref()
+            .map(Layout::views)
+            .unwrap_or_else(|| DeskView::ALL.to_vec());
+        let multi = base_layout.as_ref().is_some_and(Layout::is_multi);
+        let count = base_layout.as_ref().map_or(1, |l| l.views().len());
+
+        for &focused in &views {
+            d.app.desk_view = focused;
+            d.app.pair.saved = base_layout.clone().map(|mut l| {
+                l.focus = focused;
+                l
+            });
+            d.app.pair.mode = if multi { Mode::Pair } else { Mode::Solo };
+
+            let view_rows = d.app.bar_rows(Title::View);
+            let open_rows = d.app.side_rows(Side::OpenView);
+            let arrange_rows = d.app.side_rows(Side::ArrangeViews);
+
+            assert!(
+                view_rows.len() <= MAX_ROWS,
+                "{name} ({focused:?}): View has {} rows",
+                view_rows.len()
+            );
+            assert!(
+                open_rows.len() <= MAX_ROWS,
+                "{name} ({focused:?}): Open a view has {} rows",
+                open_rows.len()
+            );
+            assert!(
+                arrange_rows.len() <= MAX_ROWS,
+                "{name} ({focused:?}): Arrange views has {} rows",
+                arrange_rows.len()
+            );
+
+            let has_open_sub = view_rows
+                .iter()
+                .any(|r| r.action == A::Side(Side::OpenView));
+            let has_arrange_sub = view_rows
+                .iter()
+                .any(|r| r.action == A::Side(Side::ArrangeViews));
+            assert_eq!(has_open_sub, count < 4, "{name} ({focused:?}) Open a view");
+            assert_eq!(has_arrange_sub, multi, "{name} ({focused:?}) Arrange views");
+            // Inside a nested vertical split, opening beside would exceed
+            // the nesting limit, so only Open Study below is offered.
+            let expected_open = if name == "3-view nested"
+                && matches!(focused, DeskView::Read | DeskView::Outline)
+            {
+                1
+            } else {
+                (4 - count) * 2
+            };
+            assert_eq!(
+                open_rows.len(),
+                expected_open,
+                "{name} ({focused:?}) open rows"
+            );
+
+            if multi {
+                let has_preset = arrange_rows
+                    .iter()
+                    .any(|r| matches!(r.action, A::DeskPair(Command::Preset(_))));
+                assert_eq!(has_preset, expect_presets, "{name} ({focused:?}) presets");
+            } else {
+                assert!(arrange_rows.is_empty());
+            }
+
+            // Focus directions and divider moves leave the View menu and its submenus.
+            for row in view_rows
+                .iter()
+                .chain(open_rows.iter())
+                .chain(arrange_rows.iter())
+            {
+                assert!(
+                    !matches!(
+                        row.action,
+                        A::DeskPair(Command::FocusDirection(_) | Command::Move(_))
+                    ),
+                    "{name} ({focused:?}): {:?} should not be in View menu",
+                    row.action
+                );
+            }
+
+            // Every desk command is reachable from View/submenus or Ctrl-K (Find anything).
+            let palette_entries = crate::palette::entries(&d.app);
+            for cmd in d.app.pair.choices(focused) {
+                let action = A::DeskPair(cmd);
+                let in_menu = view_rows.iter().any(|r| r.action == action)
+                    || open_rows.iter().any(|r| r.action == action)
+                    || arrange_rows.iter().any(|r| r.action == action);
+                let in_palette = palette_entries.iter().any(|e| {
+                    e.action == action || (cmd == Command::Focus && e.action == A::FocusMode)
+                });
+                assert!(
+                    in_menu || in_palette,
+                    "{name} ({focused:?}): {cmd:?} unreachable from menu and Ctrl-K"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn view_submenus_open_back_and_run_commands() {
+    use crate::app::layout::{Command, Orientation};
+    use crate::app::outline::DeskView;
+
+    let mut d = Desk::open(book("view-submenus-nav", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    d.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    d.app.pair.available = true;
+
+    // Open View menu and highlight "Open a view ›".
+    d.app.open_bar(Some(Title::View), true);
+    let open_idx = d
+        .app
+        .bar_rows(Title::View)
+        .iter()
+        .position(|r| r.action == A::Side(Side::OpenView))
+        .expect("Open a view row");
+    for _ in 0..open_idx {
+        d.key(KeyCode::Down);
+    }
+
+    // Right opens the submenu; Left goes back.
+    d.key(KeyCode::Right);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: Some((Side::OpenView, 0)),
+            ..
+        }
+    ));
+    d.key(KeyCode::Left);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: None,
+            ..
+        }
+    ));
+
+    // Enter opens the submenu; Esc goes back.
+    d.key(KeyCode::Enter);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: Some((Side::OpenView, 0)),
+            ..
+        }
+    ));
+    d.key(KeyCode::Esc);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: None,
+            ..
+        }
+    ));
+
+    // Open again and choose "Open read beside": menu closes and read opens beside Write.
+    d.key(KeyCode::Right);
+    let read_idx = d
+        .app
+        .side_rows(Side::OpenView)
+        .iter()
+        .position(|r| r.action == A::DeskPair(Command::OpenBeside(DeskView::Read)))
+        .expect("Open read beside");
+    for _ in 0..read_idx {
+        d.key(KeyCode::Down);
+    }
+    d.key(KeyCode::Enter);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert_eq!(
+        d.app.pair.saved.as_ref().unwrap().views(),
+        vec![DeskView::Write, DeskView::Read]
+    );
+
+    // Open View menu again and test "Arrange views ›": Right/Left, Enter/Esc, then Split top-bottom.
+    d.app.open_bar(Some(Title::View), true);
+    let arrange_idx = d
+        .app
+        .bar_rows(Title::View)
+        .iter()
+        .position(|r| r.action == A::Side(Side::ArrangeViews))
+        .expect("Arrange views row");
+    for _ in 0..arrange_idx {
+        d.key(KeyCode::Down);
+    }
+    d.key(KeyCode::Right);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: Some((Side::ArrangeViews, 0)),
+            ..
+        }
+    ));
+    d.key(KeyCode::Left);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: None,
+            ..
+        }
+    ));
+    d.key(KeyCode::Enter);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: Some((Side::ArrangeViews, 0)),
+            ..
+        }
+    ));
+    d.key(KeyCode::Esc);
+    assert!(matches!(
+        d.app.overlay,
+        Overlay::Bar {
+            title: Title::View,
+            side: None,
+            ..
+        }
+    ));
+
+    d.key(KeyCode::Right);
+    let split_idx = d
+        .app
+        .side_rows(Side::ArrangeViews)
+        .iter()
+        .position(|r| r.action == A::DeskPair(Command::Split(Orientation::Vertical)))
+        .expect("Split top-bottom");
+    for _ in 0..split_idx {
+        d.key(KeyCode::Down);
+    }
+    d.key(KeyCode::Enter);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert_eq!(
+        d.app.pair.saved.as_ref().unwrap().pair_orientation(),
+        Some(Orientation::Vertical)
+    );
 }

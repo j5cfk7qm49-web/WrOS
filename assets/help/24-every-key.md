@@ -2,6 +2,10 @@
 
 `Ctrl` can be `Cmd` wherever your terminal sends it.
 
+On the WrOS lock screen, `Enter` checks your password. After sleep, type your password once the laptop wakes. `Esc` or `Ctrl+U` clears the box, even with Caps Lock on.
+Use `Left`, `Right`, `Home`, `End`, `Backspace` or `Delete` to edit your entry.
+Hold an editing key to repeat it.
+
 ## Everywhere
 
 | Key | Does |
@@ -18,8 +22,8 @@
 | `Tab` | the next pane; `Shift-Tab` the one before |
 | `Ctrl-S` | save now (autosave already does) |
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
-| `Ctrl-Z` | undo: typing in the page; a delete, rename, move or new item in the outline |
-| `Ctrl-Y` | redo |
+| `Ctrl-Z` | undo typing in the page or an EPUB search or bookmark box, or undo an outline change |
+| `Ctrl-Y` | redo in the same places |
 | `Ctrl-F` | find in the scene; again for the whole project |
 | `Ctrl-D` | focus mode |
 | `Ctrl-V` | paste, from the computer's clipboard |
@@ -39,6 +43,8 @@
 | `F9` | themes |
 | `F10` | open the menu bar. Left from File reaches the view tiles. Right from Power reaches the bottom-bar keycaps |
 | `F11` | show or hide an independent editable document |
+
+On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) or the menu bar (Esc or F10, then Left from File to the W r O S tiles) to switch views instead.
 
 ## Outline
 
@@ -69,6 +75,63 @@ Press N to add a work, I to import a bibliography, D to look up a DOI, or L
 to look up an ISBN. A lookup waits for you to review and add the result.
 From a work, B adds an edition, E edits its details, and M attaches a file
 to the selected edition. Enter the full file path.
+
+Press lowercase `a` in the works or editions list to open **Add an EPUB…**.
+Enter on an edition opens its EPUB, asks
+which one to open, or opens the import picker. In the picker, use the arrows
+to choose a source or folder and Enter to continue. Esc cancels the copy
+or goes back. During new edition review, E edits a field and Enter applies
+it. Enter confirms a reviewed import, reference or filename correction.
+
+In an open EPUB, Up and Down scroll. Page Up and Page Down move a screen
+or move through a list. End goes to the last screen of the section.
+[ and ] turn sections. `t` opens Contents. Tab
+and Shift-Tab choose a link, Enter follows it, and Backspace goes back.
+Ctrl-F opens Find in book. Enter searches or jumps to the selected match.
+Ctrl-Z and Ctrl-Y undo and redo in Find in book and in bookmark name boxes.
+`n` and Shift-N step through matches. `b` opens Bookmarks and Shift-B
+adds one. In Bookmarks, Enter jumps, `e` renames and Delete asks to remove
+the selected bookmark. Press `v` to place the reading caret. Arrows move
+it and Shift with an arrow selects. Press `q` to open **Quote into draft…** for
+the selection after any queued arrow presses. The quote goes in at your Write
+cursor, and *Read an EPUB* walks through the preview and its choices.
+Esc closes a box, cancels a
+search, clears the selection, returns
+from a jump or leaves the book.
+
+| Key | Does |
+|---|---|
+| `q` | quote the selected EPUB passage into your draft |
+
+The same scrolling keys move through pictures and fixed pages. The text
+console shows the caption or description in the reading flow.
+
+On the graphical desk with two to four views open, Ctrl-Alt-Left,
+Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
+in that direction,
+and Ctrl-Alt-Tab moves to the next view. Two quick presses move two places.
+Ctrl-Alt-Shift with an arrow moves the nearest divider on that axis.
+It stops when the tile that is shrinking runs out of room. Other dividers
+stay in place. Ctrl-Alt-S swaps the focused view with the next in layout
+order, wrapping to the first
+view. Ctrl-Alt-E equalises all splits. If you gave either key to
+another action in Keyboard shortcuts, use the View menu to arrange views.
+If the screens change while WrOS applies a layout edit, try the edit again
+once the connected screens' arrangement opens.
+Ctrl-D gives the active view the screen and brings your views back on the
+next press. A narrow tile shows a notice and pauses editing there.
+With no box open, widen the tile with a divider or Ctrl-D, then press F1
+for help.
+If a box is open in a narrow view, press Ctrl-D for room or Esc to close it.
+Ctrl-D keeps your place in the box.
+The writing clock pauses when a narrow Write tile loses focus.
+With exactly two views open, you can drag the divider with the mouse.
+A click on the grip leaves the divider in place. The keyboard can move
+dividers with more views open, including nested splits.
+When you open a view beside or below the current one, the keyboard stays
+with the current view.
+On the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves
+the current view open, and Ctrl-D toggles Write's focus mode.
 
 Type @ at the start of a word in Outline to link a Commonplace edition, or in
 Write to cite it. Type @@ for a plain @. When you see “Details changed.
@@ -229,7 +292,8 @@ The laptop's own play/pause, next and previous keys work anywhere, the Music vie
 | `←` | back to the topics; `h` too |
 | `F1` | close the help |
 
-Type to search every topic. `Esc` clears the search, then closes the help. In a narrow window the article has the whole box, and `Esc` steps back from it to the topics first.
+Type to search every topic. For example, *side-by-side views* finds *The graphical desk*.
+`Esc` clears the search, then closes the help. In a narrow window the article has the whole box, and `Esc` steps back from it to the topics first.
 
 ## Writing journal (WrOS)
 

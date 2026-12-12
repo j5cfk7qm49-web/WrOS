@@ -15,7 +15,7 @@
 
 use std::{collections::BTreeMap, env, fs, io::Read, path::PathBuf};
 
-const HEX: &str = "../../assets/fonts/unifont-18.0.01.hex.gz";
+const HEX: &str = "../../assets/fonts/unifont-18.0.02.hex.gz";
 const NARROW: &str = "../../assets/fonts/wros-narrow.txt";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

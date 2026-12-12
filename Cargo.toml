@@ -2,6 +2,7 @@
 name = "grimoire-tui"
 version.workspace = true
 edition = "2024"
+default-run = "grimoire"
 description = "A terminal writing desk for novels"
 authors = ["Catfinity Studios"]
 license = "MIT"
@@ -31,7 +32,7 @@ chrono = "0.4.45"
 cpal = { version = "0.17", optional = true }
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
 ratatui-splash-screen = { version = "0.1.5", default-features = false, features = ["png"] }
-tachyonfx = { version = "0.24.0", default-features = false, features = ["std-duration"] }
+tachyonfx = { version = "0.25.2", default-features = false, features = ["std-duration"] }
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-flac", "symphonia-vorbis", "symphonia-wav", "symphonia-pcm"], optional = true }
 serde_json = "1.0.151"
 serde = { version = "1.0", features = ["derive"] }
@@ -50,6 +51,7 @@ signal-hook = "0.3"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 wros-input = { path = "crates/wros-input" }
 wros-wayland = { path = "crates/wros-wayland" }
 ratatui-wgpu = { version = "0.6.0", default-features = false, optional = true }
@@ -78,6 +80,7 @@ makers of Catfinity. https://grimoiretui.com"""
 depends = "$auto"
 assets = [
     ["target/release/grimoire", "usr/bin/", "755"],
+    ["target/release/wros-epub-picture", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/grimoire/README.md", "644"],
     ["LICENSE", "usr/share/doc/grimoire/LICENSE", "644"],
     ["assets/dict/DICTIONARY-LICENSE", "usr/share/doc/grimoire/DICTIONARY-LICENSE", "644"],
@@ -90,6 +93,7 @@ url = "https://grimoiretui.com"
 auto-req = "builtin"
 assets = [
     { source = "target/release/grimoire", dest = "/usr/bin/grimoire", mode = "755" },
+    { source = "target/release/wros-epub-picture", dest = "/usr/bin/wros-epub-picture", mode = "755" },
     { source = "README.md", dest = "/usr/share/doc/grimoire/README.md", mode = "644", doc = true },
     { source = "LICENSE", dest = "/usr/share/licenses/grimoire/LICENSE", mode = "644", doc = true },
     { source = "assets/dict/DICTIONARY-LICENSE", dest = "/usr/share/licenses/grimoire/DICTIONARY-LICENSE", mode = "644", doc = true },

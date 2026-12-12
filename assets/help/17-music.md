@@ -19,6 +19,7 @@ The same choices are in *Settings › Music*, and *Music source* in the menu pic
 | Spotify | Not available on WrOS yet. Spotify no longer lets players like WrOS's unlock its music for newer accounts. Spotify's own player is planned for a later update. Elsewhere, Grimoire controls the Spotify desktop app while it runs. |
 
 The YouTube Music player isn't an official app. A change on YouTube's side can stop it working until a WrOS update fixes it.
+WrOS rc36 carries a playback fix for one of those changes.
 
 From a terminal, `grimoire music-setup <source>` configures a music source. If YouTube Music stops answering after an update (it asks to be paired again now and then), `grimoire music-auth` pairs it again without setting anything else up.
 

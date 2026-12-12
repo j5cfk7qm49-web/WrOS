@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -115,7 +116,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
     def _make_signed_bundle(self, root, *, version='0.1.0~rc14',
                             toplevel='/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-wros-0.1.0-rc14',
                             moment=None, tamper_nar=False, baseline=None, orphan_narinfo=False,
-                            upstream=False, firmware=(), firmware_subdir=False):
+                            upstream=False, firmware=(), firmware_subdir=False, extra_files=0):
         moment = moment or datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
         until = moment + timedelta(days=14)
         gnupg = root / 'gnupg'
@@ -192,6 +193,13 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 },
             ],
         }
+        for index in range(extra_files):
+            rel = f'cache/nar/extra-{index}.nar.zst'
+            data = f'additional archive {index}'.encode()
+            (bundle / rel).write_bytes(data)
+            closure['cache_files'].append({
+                'path': rel, 'sha256': hashlib.sha256(data).hexdigest(),
+                'size': len(data), 'store_path': toplevel})
         if orphan_narinfo:
             # A package whose archive the bundle lacks (rc15's first sudo.pam).
             orphan = '/nix/store/abcdfghijklmnpqrsvwxyz0123456789-sudo.pam'
@@ -253,10 +261,11 @@ class NixosUpdateEngineTests(unittest.TestCase):
                        env=env, check=True)
         return bundle, keyring, signers, moment
 
-    def _online_bundle(self, root, baseline):
+    def _online_bundle(self, root, baseline, **fixture):
         bundle, keyring, signers, moment = self._make_signed_bundle(
             root, version='0.1.0~rc18', baseline=baseline,
-            toplevel='/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-wros-0.1.0-rc18')
+            toplevel='/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-wros-0.1.0-rc18',
+            **fixture)
         version_file = root / 'version'
         version_file.write_text('0.1.0~rc16\n', encoding='utf-8')
         store_dir = root / 'store'
@@ -1094,56 +1103,79 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(self.engine.missing_baseline({'baseline': fallback}, paths['store_dir']),
                              Path(fallback).name)
 
-    def test_fetch_online_reports_download_progress_and_clears_it(self):
-        """Settings shows how far the download got from cache/progress.json (#167)."""
-        import itertools
+    def test_parallel_fetch_verifies_every_file_reuses_connections_and_reports_progress(self):
         with tempfile.TemporaryDirectory(prefix='wros-nixos-progress-') as tmp:
             root = Path(tmp)
-            bundle, paths, serve = self._online_bundle(root, None)
+            paths, files, archives = self._signed_download_channel(root, extra_files=6)
             cache = root / 'cache'
             cache.mkdir()
-            (cache / 'progress.json').write_text('{"step": "download", "done": 9}', encoding='utf-8')
-            seen = []
-            stale = []
-            check_baseline = self.engine.require_baseline
+            progress_path = cache / 'progress.json'
+            progress_path.write_text('{"step": "download", "done": 9}', encoding='utf-8')
+            seen, ports = [], []
+            write = self.engine.UpdateProgress.write
+            wave = threading.Barrier(self.engine.FETCH_WORKERS, timeout=5)
 
-            def baseline(*args, **kwargs):
-                stale.append((cache / 'progress.json').exists())
-                return check_baseline(*args, **kwargs)
+            def before(handler):
+                if handler.path == '/InRelease':
+                    self.assertFalse(progress_path.exists(), 'a killed fetch may have left progress')
+                if handler.path in archives:
+                    ports.append(handler.client_address)
+                if handler.path in archives[:self.engine.FETCH_WORKERS]:
+                    wave.wait()
 
-            def download(url, dest, size, sha, opener=None, timeout=120, on_chunk=None):
-                seen.append(json.loads((cache / 'progress.json').read_text(encoding='utf-8')))
-                data = (bundle / url.removeprefix(self.engine.ONLINE_URL)).read_bytes()
-                Path(dest).parent.mkdir(parents=True, exist_ok=True)
-                Path(dest).write_bytes(data)
-                on_chunk(len(data))
+            def record(progress, step, force=False):
+                write(progress, step, force=True)
+                seen.append(json.loads(progress_path.read_bytes()))
 
-            clock = itertools.count(0, 1.0)
-            with serve, mock.patch.object(self.engine, 'http_stream_to_file', side_effect=download), \
-                    mock.patch.object(self.engine.time, 'monotonic', side_effect=lambda: next(clock)), \
-                    mock.patch.object(self.engine, 'require_baseline', side_effect=baseline), \
-                    mock.patch.object(self.engine, 'verify_bundle',
-                                      side_effect=lambda *a, **k: seen.append(json.loads(
-                                          (cache / 'progress.json').read_text(encoding='utf-8')))):
-                result = self.engine.fetch_online(cache=cache, **paths)
+            url, asked = self._serve_downloads(files, before=before, keep_alive=True)
+            with mock.patch.object(self.engine.UpdateProgress, 'write', record), \
+                    mock.patch.object(self.engine.syslog, 'syslog') as log:
+                result = self.engine.fetch_online(base_url=url + '/', cache=cache, **paths)
             self.assertEqual(result['status'], 'fetched')
-            self.assertEqual(stale, [False], 'a stale file from a killed fetch is cleared first')
-            self.assertEqual(seen[0], {'step': 'download', 'version': '0.1.0~rc18',
-                                       'done': 0, 'total': seen[0]['total']})
-            self.assertGreater(seen[0]['total'], 0)
+            self.assertEqual(Counter(path for path, _ in asked),
+                             Counter(['/InRelease', '/closure-manifest.json', *archives]))
+            self.assertEqual(len(set(ports)), self.engine.FETCH_WORKERS)
+            for name in archives:
+                self.assertEqual((Path(result['path']) / name[1:]).read_bytes(), files[name])
+            total = sum(len(files[name]) for name in archives)
+            downloads = [record['done'] for record in seen if record['step'] == 'download']
+            self.assertEqual(downloads, sorted(downloads))
+            self.assertEqual((downloads[0], downloads[-1]), (0, total))
+            self.assertTrue(all(record['total'] == total for record in seen))
             self.assertEqual(seen[-1]['step'], 'verify')
-            self.assertEqual(seen[-1]['done'], seen[-1]['total'])
-            self.assertFalse((cache / 'progress.json').exists(), 'cleared when done')
-            self.assertEqual([p.name for p in cache.iterdir() if p.name.startswith('.progress')], [])
+            self.assertFalse(progress_path.exists())
+            self.assertFalse((cache / '.progress.json.tmp').exists())
 
-    def _serve_downloads(self, files, *, short=None, ignore_range=False):
+            timings = [json.loads(call.args[1].removeprefix('wros-update-download '))
+                       for call in log.call_args_list]
+            self.assertCountEqual([record['path'] for record in timings], [p[1:] for p in archives])
+            for record in timings:
+                self.assertEqual(record['host'], '127.0.0.1')
+                self.assertEqual(record['expected_bytes'], record['received_bytes'])
+                self.assertEqual(record['outcome'], 'verified')
+                self.assertEqual(record['attempt'], 1)
+                self.assertLessEqual(0, record['first_byte_s'])
+                self.assertLessEqual(record['first_byte_s'], record['elapsed_s'])
+
+    def _serve_downloads(self, files, *, short=None, ignore_range=False, before=None,
+                         keep_alive=False, redirects=None):
         asked = []
         short = {} if short is None else short
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1' if keep_alive else 'HTTP/1.0'
+
             def do_GET(self):
                 wanted = self.headers.get('Range')
                 asked.append((self.path, wanted))
+                if before is not None:
+                    before(self)
+                if redirects and self.path in redirects:
+                    self.send_response(302)
+                    self.send_header('Location', redirects[self.path])
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 if self.path not in files:
                     self.send_error(404)
                     return
@@ -1158,8 +1190,12 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 self.end_headers()
                 cuts = short.get(self.path)
                 end = cuts.pop(0) if cuts else len(body)
-                self.wfile.write(body[start:end])
-                self.close_connection = True
+                try:
+                    self.wfile.write(body[start:end])
+                except ConnectionError:
+                    pass  # the fetch can cancel while the server is still writing
+                if end != len(body):
+                    self.close_connection = True
 
             def log_message(self, *args):
                 pass
@@ -1170,6 +1206,103 @@ class NixosUpdateEngineTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.enterContext(mock.patch.object(self.engine, 'RETRY_PAUSE', 0))
         return f'http://127.0.0.1:{server.server_address[1]}', asked
+
+    def test_failing_parallel_file_stops_other_downloads_and_keeps_its_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths, files, archives = self._signed_download_channel(root, extra_files=6)
+            cache = root / 'cache'
+            first_wave = archives[:self.engine.FETCH_WORKERS]
+            failed = first_wave[0]
+            del files[failed]
+            wave = threading.Barrier(self.engine.FETCH_WORKERS, timeout=5)
+            release = threading.Event()
+            released = []
+
+            def before(handler):
+                if handler.path in first_wave:
+                    wave.wait()
+                    if handler.path != failed:
+                        release.wait(10)
+                        released.append(handler.path)
+
+            url, asked = self._serve_downloads(files, before=before, keep_alive=True)
+            try:
+                with self.assertRaisesRegex(urllib.error.HTTPError, 'HTTP Error 404: Not Found') as exc:
+                    self.engine.fetch_online(base_url=url + '/', cache=cache, **paths)
+                self.assertEqual(exc.exception.url, url + failed)
+                self.assertEqual(released, [], 'the fetch stopped while the peers awaited headers')
+                self.assertCountEqual([path for path, _ in asked],
+                                      ['/InRelease', '/closure-manifest.json', *first_wave])
+                self._kept_partial(root)
+                self.assertFalse((cache / 'progress.json').exists())
+            finally:
+                release.set()
+
+    def test_parallel_fetch_refuses_a_redirect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths, files, archives = self._signed_download_channel(root)
+            files['/elsewhere'] = files[archives[0]]
+            url, asked = self._serve_downloads(
+                files, keep_alive=True, redirects={archives[0]: '/elsewhere'})
+            with self.assertRaisesRegex(urllib.error.HTTPError, 'HTTP Error 302: Found'):
+                self.engine.fetch_online(base_url=url + '/', cache=root / 'cache', **paths)
+            self.assertNotIn(('/elsewhere', None), asked)
+
+    def test_parallel_fetch_resumes_after_a_connection_drops_mid_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths, files, archives = self._signed_download_channel(root)
+            archive = archives[2]
+            url, asked = self._serve_downloads(files, short={archive: [7]}, keep_alive=True)
+            result = self.engine.fetch_online(base_url=url + '/', cache=root / 'cache', **paths)
+            self.assertEqual((Path(result['path']) / archive[1:]).read_bytes(), files[archive])
+            self.assertEqual([entry for entry in asked if entry[0] == archive],
+                             [(archive, None), (archive, 'bytes=7-')])
+
+    def test_archive_connection_retries_a_transient_error(self):
+        body = b'the whole archive, every byte of it'
+        errors = (socket.gaierror(socket.EAI_AGAIN, 'temporary DNS failure'),
+                  ConnectionRefusedError(), ConnectionResetError(), TimeoutError())
+        for error in errors:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / 'archive'
+                stopped = threading.Event()
+                opener = self.engine.DownloadConnections(stopped)
+                self.addCleanup(opener.close)
+                sock = mock.Mock(spec=socket.socket)
+                sock.makefile.return_value = io.BytesIO(
+                    f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+                with (
+                    mock.patch.object(socket, 'create_connection', side_effect=[error, sock]) as connect,
+                    mock.patch.object(stopped, 'wait', return_value=False) as wait,
+                ):
+                    self.engine.http_stream_to_file(
+                        'http://updates.invalid/archive', dest, len(body),
+                        hashlib.sha256(body).hexdigest(), opener=opener, stopped=stopped)
+                self.assertEqual(dest.read_bytes(), body)
+                self.assertEqual(connect.call_count, 2)
+                wait.assert_called_once_with(self.engine.RETRY_PAUSE)
+
+    def test_archive_connection_stops_after_a_permanent_dns_error(self):
+        error = socket.gaierror(socket.EAI_NONAME, 'host not found')
+        stopped = threading.Event()
+        opener = self.engine.DownloadConnections(stopped)
+        self.addCleanup(opener.close)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(socket, 'create_connection', side_effect=error) as connect,
+            mock.patch.object(stopped, 'wait', return_value=False) as wait,
+        ):
+            dest = Path(tmp) / 'archive'
+            with self.assertRaises(socket.gaierror) as caught:
+                self.engine.http_stream_to_file(
+                    'http://updates.invalid/archive', dest, 1, '0' * 64, opener=opener, stopped=stopped)
+            self.assertIs(caught.exception, error)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            self.assertEqual(connect.call_count, 1)
+            wait.assert_not_called()
 
     def _download_cut_short(self, *, ignore_range):
         body = b'the whole archive, every byte of it'
@@ -1247,8 +1380,8 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 404)
         self.assertEqual(asked, [('/archive', None)])
 
-    def _signed_download_channel(self, root):
-        bundle, paths, _ = self._online_bundle(root, None)
+    def _signed_download_channel(self, root, **fixture):
+        bundle, paths, _ = self._online_bundle(root, None, **fixture)
         manifest = json.loads((bundle / 'closure-manifest.json').read_bytes())
         archives = ['/' + item['path'] for item in manifest['cache_files']]
         files = {'/' + p.relative_to(bundle).as_posix(): p.read_bytes()
@@ -1260,11 +1393,26 @@ class NixosUpdateEngineTests(unittest.TestCase):
             root = Path(tmp)
             paths, files, archives = self._signed_download_channel(root)
             archive = archives[2]
-            url, asked = self._serve_downloads(files, short={archive: [7] * 4})
+            verified = {name[1:]: threading.Event() for name in archives[:2]}
+
+            def before(handler):
+                if handler.path == archive:
+                    for ready in verified.values():
+                        self.assertTrue(ready.wait(5))
+
+            url, asked = self._serve_downloads(files, short={archive: [7] * 4}, before=before)
             cache = root / 'cache'
             paths.update(base_url=url + '/', cache=cache)
-            with self.assertRaisesRegex(ValueError, 'files are kept'):
-                self.engine.fetch_online(**paths)
+            download = self.engine.http_stream_to_file
+
+            def record_verified(file_url, *args, **kwargs):
+                download(file_url, *args, **kwargs)
+                if ready := verified.get(file_url.removeprefix(url + '/')):
+                    ready.set()
+
+            with mock.patch.object(self.engine, 'http_stream_to_file', side_effect=record_verified):
+                with self.assertRaisesRegex(ValueError, 'files are kept'):
+                    self.engine.fetch_online(**paths)
             partial = self._kept_partial(root)
             for name in archives[:2]:
                 self.assertEqual((partial / name[1:]).read_bytes(), files[name])
@@ -1275,15 +1423,15 @@ class NixosUpdateEngineTests(unittest.TestCase):
                 kept.write_bytes(bytes([data[0] ^ 1]) + data[1:])
 
             progress = []
-            download = self.engine.http_stream_to_file
-
-            def read_progress(*args, **kwargs):
-                progress.append(json.loads((cache / 'progress.json').read_bytes()))
-                return download(*args, **kwargs)
+            def read_progress(current, step, force=False):
+                if step == 'download':
+                    progress.append((current.done, current.total))
+                return write(current, step, force=force)
 
             asked.clear()
+            write = self.engine.UpdateProgress.write
             with mock.patch.object(self.engine, 'require_free_space', wraps=self.engine.require_free_space) as space, \
-                    mock.patch.object(self.engine, 'http_stream_to_file', side_effect=read_progress):
+                    mock.patch.object(self.engine.UpdateProgress, 'write', read_progress):
                 result = self.engine.fetch_online(**paths)
             remaining = len(files[archive]) - 7
             needed = ['/InRelease', '/closure-manifest.json', archive]
@@ -1294,7 +1442,7 @@ class NixosUpdateEngineTests(unittest.TestCase):
             self.assertIn((archive, 'bytes=7-'), asked)
             space.assert_called_once_with(cache, remaining)
             total = sum(len(files[path]) for path in archives)
-            self.assertEqual((progress[0]['done'], progress[0]['total']), (total - remaining, total))
+            self.assertEqual(progress[0], (total - remaining, total))
             self.assertFalse(partial.exists())
             for name in archives:
                 self.assertEqual((Path(result['path']) / name[1:]).read_bytes(), files[name])
@@ -1478,11 +1626,22 @@ class NixosUpdateEngineTests(unittest.TestCase):
                             (store_dir / Path(arg).name).mkdir(parents=True, exist_ok=True)
                 return subprocess.CompletedProcess(cmd, 0, b'', b'')
 
-            applied1 = self.engine.execute_offline_boot_transaction(
-                state_dir=state_dir, trigger_path=trigger, keyring=kr, signers=sig,
-                store_dir=store_dir, profile=profile, current_system=cur_sys,
-                gcroots_dir=gcroots, runner=fake_runner, now=t1 + timedelta(minutes=5))
+            apply_progress = state_dir / 'public/apply-progress.json'
+            steps = []
+            write = self.engine.UpdateProgress.write
+
+            def record(progress, step, force=False):
+                write(progress, step, force=force)
+                steps.append(json.loads(apply_progress.read_bytes())['step'])
+
+            with mock.patch.object(self.engine.UpdateProgress, 'write', record):
+                applied1 = self.engine.execute_offline_boot_transaction(
+                    state_dir=state_dir, trigger_path=trigger, keyring=kr, signers=sig,
+                    store_dir=store_dir, profile=profile, current_system=cur_sys,
+                    gcroots_dir=gcroots, runner=fake_runner, now=t1 + timedelta(minutes=5))
             self.assertEqual(applied1['status'], 'completed')
+            self.assertEqual(steps, ['verify', 'unpack', 'boot'])
+            self.assertFalse(apply_progress.exists())
             # Verify staged/cache was removed before keeping installed/ so no NAR duplicates remain (U4)
             self.assertFalse((state_dir / 'installed/cache').exists())
             ver_file.write_text('0.1.0~rc13\n', encoding='utf-8')

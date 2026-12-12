@@ -170,21 +170,26 @@ pub(super) fn validate(p: &Project, b: &Book) -> Result<()> {
 
 fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
     let mut paragraphs = Vec::new();
-    let public: Vec<_> = b
+    let prepared: Vec<_> = b
         .source_indices
         .iter()
-        .map(|&i| notes::strip_notes(&p.nodes[i].body))
+        .map(|&i| citations::PreparedCitations::from_raw(&p.nodes[i].body))
         .collect();
     let mark = (1..)
         .map(|n| MARK.repeat(n))
-        .find(|mark| public.iter().all(|scene| !scene.contains(mark)))
+        .find(|mark| {
+            prepared
+                .iter()
+                .all(|scene| !scene.public_text.contains(mark))
+        })
         .context("Could not reserve citation positions")?;
     let mut ordered = Vec::new();
-    for (&id, text) in b.source_indices.iter().zip(&public) {
+    for (&id, scene_prepared) in b.source_indices.iter().zip(&prepared) {
+        let text = scene_prepared.public_text.as_str();
         let mut saved = Vec::new();
         let mut masked = String::new();
         let mut start = 0;
-        for cite in citations::markers(text) {
+        for cite in scene_prepared.markers() {
             let items = cite.items.map_err(|e| anyhow::anyhow!("{e}"))?;
             masked.push_str(&text[start..cite.range.start]);
             write!(masked, "{mark}{}{mark}", saved.len())?;
@@ -642,7 +647,11 @@ mod tests {
         .unwrap();
         fs::write(root.join("sources.json"), r#"[{"id":"baron","type":"article-journal","title":"Redefining Reading: The Impact of Digital Communication Media","author":[{"family":"Baron","given":"Naomi S."}],"container-title":"PMLA","volume":"128","issue":"1","issued":{"date-parts":[[2013,1]]},"page":"193-200"}]"#).unwrap();
         let source = root.join("manuscript/01-Introduction.md");
-        let original = "Some *written* prose [@baron, p. 194].[^fn]\n\n%% [@private] %%\n\n[^fn]: A public note [-@baron, p. 194].\n";
+        let original = concat!(
+            "Some *written* prose [@baron, p. 194].[^fn]\n\n",
+            "“The number was 100&#37;&#37;” [@baron]%%wros-locator v1 ch. 3%%.\n\n",
+            "%% [@private] %%\n\n[^fn]: A public note [-@baron, p. 194].\n",
+        );
         fs::write(&source, original).unwrap();
         let project = Project::load(root).unwrap();
         let opts = ExportOptions {
@@ -672,6 +681,16 @@ mod tests {
             text
         };
         let doc = read("word/document.xml");
+        let parsed = roxmltree::Document::parse(&doc).unwrap();
+        let body: String = parsed
+            .descendants()
+            .filter(|node| node.has_tag_name("t"))
+            .filter_map(|node| node.text())
+            .collect();
+        assert!(
+            body.contains("“The number was 100%%” (Baron, ch. 3)."),
+            "{body}"
+        );
         assert!(doc.contains("Works Cited") && doc.contains("w:pageBreakBefore"));
         assert!(doc.contains("w:footnoteReference") && doc.contains("PMLA"));
         assert!(!doc.contains("Introduction") && !doc.contains("[@baron"));
@@ -691,5 +710,98 @@ mod tests {
             crate::pdf::typst(&layout, &path).unwrap();
             assert!(fs::read(path).unwrap().starts_with(b"%PDF-"));
         }
+    }
+
+    #[test]
+    fn mla_word_and_typst_exports_keep_literal_three_hyphens_in_works_cited() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Template::Essay
+            .scaffold(root, Some("Reading and attention"))
+            .unwrap();
+        let settings = root.join("project.toml");
+        crate::submission::save_mla(
+            root,
+            &MlaDetails {
+                name: "Casey Lane".into(),
+                surname: "Lane".into(),
+                instructor: "Professor Gray".into(),
+                course: "Writing 201".into(),
+                date: "22 November 2026".into(),
+            },
+            true,
+            crate::sync::Fingerprint::read(&settings),
+        )
+        .unwrap();
+        fs::write(
+            root.join("sources.json"),
+            r#"[
+                {"id":"shore","type":"book","title":"Shore Walks","author":[{"family":"Rao","given":"Mira"}],"issued":{"date-parts":[[2021]]}},
+                {"id":"river","type":"book","title":"River Walks","author":[{"family":"Rao","given":"Mira"}],"issued":{"date-parts":[[2019]]}}
+            ]"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("manuscript/01-Introduction.md"),
+            "First claim [@river, p. 4]. Second claim [@shore, p. 9].\n",
+        )
+        .unwrap();
+        let project = Project::load(root).unwrap();
+        let opts = ExportOptions {
+            docx: true,
+            pdf: false,
+            epub: false,
+            markdown: true,
+            ..ExportOptions::default()
+        };
+        let result = super::super::export(&project, &opts).unwrap();
+
+        // Word (.docx): literal "---." in word/document.xml, never em dashes.
+        let docx_bytes = fs::read(&result.files[0]).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes)).unwrap();
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc_xml)
+            .unwrap();
+        let parsed_doc = roxmltree::Document::parse(&doc_xml).unwrap();
+        let wc_paragraphs: Vec<String> = parsed_doc
+            .descendants()
+            .filter(|n| n.has_tag_name("p"))
+            .filter(|p| {
+                p.descendants().any(|d| {
+                    d.has_tag_name("pStyle") && d.attribute("val") == Some("MlaWorksCited")
+                })
+            })
+            .map(|p| {
+                p.descendants()
+                    .filter(|d| d.has_tag_name("t"))
+                    .filter_map(|t| t.text())
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(wc_paragraphs.len(), 2, "{wc_paragraphs:?}");
+        assert!(
+            wc_paragraphs[0].starts_with("Rao, Mira. River Walks"),
+            "{wc_paragraphs:?}"
+        );
+        assert!(
+            wc_paragraphs[1].starts_with("---. Shore Walks"),
+            "Word Works Cited missing literal ---: {wc_paragraphs:?}"
+        );
+        assert!(
+            !doc_xml.contains("———") && !doc_xml.contains('—') && !doc_xml.contains('–'),
+            "Word Works Cited converted hyphens to dashes: {doc_xml}"
+        );
+
+        // Typst (.typ -> PDF): emitted inside a Typst string literal so smart punctuation
+        // never turns "---" into an em or en dash.
+        let (typst, _) = result.mla_document.unwrap();
+        assert!(
+            typst.contains(r#"#text(style:"normal",weight:"regular","---")#text(style:"normal",weight:"regular",". ")"#),
+            "Typst Works Cited missing quoted ---: {typst}"
+        );
+        assert!(
+            !typst.contains("———") && !typst.contains('—') && !typst.contains('–'),
+            "Typst Works Cited converted hyphens to dashes: {typst}"
+        );
     }
 }

@@ -67,7 +67,9 @@ pub(crate) fn spans(
     if at < len {
         out.push(Span::styled(
             chars[at].to_string(),
-            Style::default().fg(t.sel).bg(t.accent),
+            Style::default()
+                .fg(t.on_accent.unwrap_or(t.sel))
+                .bg(t.accent),
         ));
         out.push(Span::styled(text(at + 1, end.max(at + 1)), words));
     } else {

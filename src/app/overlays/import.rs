@@ -9,11 +9,16 @@ use grimoire_core::projects_shelf::{free_destination, project_id_of, same_book, 
 use std::sync::mpsc::TryRecvError;
 use wros_sys::{ImportStick, Request as SystemRequest};
 
+#[cfg(target_os = "linux")]
+mod epub;
+
 const HISTORY_PROGRESS: &str = "Bringing in the project's history…";
 const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
 
 #[derive(Default)]
 pub(crate) struct ImportMedia {
+    #[cfg(target_os = "linux")]
+    epub: Option<crate::app::read::epub::Target>,
     sticks: Vec<ImportStick>,
     pending: Option<SystemRequest>,
     refresh: bool,
@@ -89,6 +94,11 @@ pub(crate) enum ImportStage {
         job: Job<DriveBooks>,
         selected: Option<PathBuf>,
     },
+    #[cfg(target_os = "linux")]
+    ReadingEpubDrive {
+        dir: PathBuf,
+        job: Job<service::DriveEpubs>,
+    },
     Browse {
         source: ImportSource,
         dir: PathBuf,
@@ -106,6 +116,11 @@ pub(crate) enum ImportStage {
     Copying {
         job: Job<ImportDone>,
         what: String,
+    },
+    #[cfg(target_os = "linux")]
+    CopyingEpub {
+        job: Job<grimoire_brain::library::epub::StagedEpub>,
+        name: String,
     },
     Done(String),
 }
@@ -129,7 +144,7 @@ impl ImportState {
     }
 
     fn browse(source: ImportSource, dir: PathBuf) -> Self {
-        let stage = match entries(&dir, source == ImportSource::Draft) {
+        let stage = match entries(&dir, source == ImportSource::Draft, false) {
             Ok(entries) => ImportStage::Browse {
                 source,
                 dir,
@@ -152,7 +167,7 @@ pub(crate) enum How {
     KeepBoth,
 }
 
-fn entries(dir: &Path, drafts: bool) -> Result<Vec<Entry>, String> {
+fn entries(dir: &Path, drafts: bool, epubs: bool) -> Result<Vec<Entry>, String> {
     let read = fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", books::pretty(dir)))?;
     let mut entries = Vec::new();
     for entry in read {
@@ -166,9 +181,15 @@ fn entries(dir: &Path, drafts: bool) -> Result<Vec<Entry>, String> {
             .map_err(|e| format!("Cannot read {name}: {e}"))?;
         let path = entry.path();
         let draft = drafts && kind.is_file() && import::is_draft(&path);
+        #[cfg(target_os = "linux")]
+        let draft = draft
+            || (epubs
+                && kind.is_file()
+                && (grimoire_brain::library::epub::is_epub(&path)
+                    || grimoire_brain::library::epub::is_download_ticket(&path)));
         if kind.is_dir() || draft {
             entries.push(Entry {
-                book: !drafts && books::is_book(&path),
+                book: !drafts && !epubs && books::is_book(&path),
                 draft,
                 path,
                 name,
@@ -262,7 +283,39 @@ fn finishing_drive_import(job: &Job<ImportDone>) -> bool {
 }
 
 impl App {
+    pub(crate) fn importing_epub(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.import_media.epub.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn copying_epub(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(
+                self.overlay,
+                Overlay::Import(ImportState {
+                    stage: ImportStage::CopyingEpub { .. },
+                    ..
+                })
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn open_import(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.import_media.epub = None;
+        }
         self.import_media.sticks.clear();
         self.import_media.error = None;
         self.import_media.pending = None;
@@ -320,7 +373,34 @@ impl App {
         }
     }
 
+    /// Run `then` as if the import picker kept behind an open Help were in front,
+    /// so a finished media request reaches the picker instead of being lost.
+    fn behind_help(&mut self, then: impl FnOnce(&mut Self)) -> bool {
+        let epub = self.importing_epub();
+        let Overlay::Help {
+            back: Some(back), ..
+        } = &mut self.overlay
+        else {
+            return false;
+        };
+        // Only the EPUB picker keeps its USB lease behind Help (see `tick_import`).
+        if !epub || !matches!(**back, Overlay::Import(_)) {
+            return false;
+        }
+        let picker = std::mem::replace(&mut **back, Overlay::None);
+        let help = std::mem::replace(&mut self.overlay, picker);
+        then(self);
+        let picker = std::mem::replace(&mut self.overlay, help);
+        if let Overlay::Help { back, .. } = &mut self.overlay {
+            *back = Some(Box::new(picker));
+        }
+        true
+    }
+
     pub(crate) fn on_import_media(&mut self, request: &SystemRequest, sticks: Vec<ImportStick>) {
+        if self.behind_help(|app| app.on_import_media(request, sticks.clone())) {
+            return;
+        }
         self.import_media.waiting = false;
         match request {
             SystemRequest::ListImportMedia => {
@@ -367,6 +447,9 @@ impl App {
     }
 
     pub(crate) fn on_import_media_error(&mut self, request: &SystemRequest, error: &str) {
+        if self.behind_help(|app| app.on_import_media_error(request, error)) {
+            return;
+        }
         match request {
             SystemRequest::ListImportMedia => {
                 self.import_media.waiting = false;
@@ -394,6 +477,7 @@ impl App {
     }
 
     pub(super) fn on_import_key(&mut self, key: Key) {
+        let adding_epub = self.importing_epub();
         let Overlay::Import(state) = &mut self.overlay else {
             return;
         };
@@ -402,6 +486,10 @@ impl App {
                 Key::Enter | Key::Char(' ') | Key::Right | Key::Char('l') => {
                     let source = if state.sel == 0 {
                         if !self.deck.shell.backup.status.google_connected {
+                            if adding_epub {
+                                self.import_done("Link Google Drive in Settings, or choose the laptop or a USB stick.".into());
+                                return;
+                            }
                             self.open_settings_page(crate::app::shell::Route::GoogleAccount);
                             return;
                         }
@@ -424,12 +512,13 @@ impl App {
                     let dir = source.top();
                     self.browse_import(source, dir);
                 }
+                Key::Esc if adding_epub => self.overlay = Overlay::None,
                 Key::Esc => self.overlay = Overlay::Books { sel: 0 },
                 _ => {
                     list_nav(
                         key,
                         &mut state.sel,
-                        self.import_media.sticks.len() + 3,
+                        self.import_media.sticks.len() + if adding_epub { 2 } else { 3 },
                         RING,
                     );
                 }
@@ -442,6 +531,12 @@ impl App {
                 }
             }
             ImportStage::ReadingDrive { .. } => {
+                if key == Key::Esc {
+                    *state = ImportState::new();
+                }
+            }
+            #[cfg(target_os = "linux")]
+            ImportStage::ReadingEpubDrive { .. } => {
                 if key == Key::Esc {
                     *state = ImportState::new();
                 }
@@ -461,6 +556,12 @@ impl App {
                         if let Some(entry) = entries.get(state.sel) {
                             if entry.draft {
                                 let file = entry.path.clone();
+                                #[cfg(target_os = "linux")]
+                                if adding_epub {
+                                    let source = source.clone();
+                                    self.copy_epub(source, file);
+                                    return;
+                                }
                                 self.import_draft(&file);
                             } else if entry.book {
                                 let incoming = Incoming {
@@ -534,7 +635,15 @@ impl App {
                     _ => {}
                 }
             }
+            #[cfg(target_os = "linux")]
+            ImportStage::CopyingEpub { job, .. } => {
+                if key == Key::Esc {
+                    job.cancel();
+                    state.sel = 3;
+                }
+            }
             ImportStage::Done(_) => match key {
+                Key::Enter | Key::Esc if adding_epub => *state = ImportState::new(),
                 Key::Enter => {
                     let open = state.open_on_enter.take();
                     self.overlay = Overlay::None;
@@ -552,6 +661,11 @@ impl App {
     }
 
     fn browse_import(&mut self, source: ImportSource, dir: PathBuf) {
+        #[cfg(target_os = "linux")]
+        if self.importing_epub() {
+            self.browse_epub(source, dir);
+            return;
+        }
         if source != ImportSource::Drive {
             self.overlay = Overlay::Import(ImportState::browse(source, dir));
             return;
@@ -895,13 +1009,21 @@ impl App {
 
     /// Keep the progress screen until the worker has finished checking or cleaning up.
     pub(crate) fn tick_import(&mut self) {
-        let importing = matches!(self.overlay, Overlay::Import(_));
+        let importing = matches!(self.overlay, Overlay::Import(_))
+            || (self.importing_epub()
+                && matches!(&self.overlay, Overlay::Help { back: Some(back), .. } if matches!(**back, Overlay::Import(_))));
         if !importing {
             if self.import_media.open {
                 self.import_media.release = true;
             }
             self.import_media.pending = None;
             self.import_media.refresh = false;
+            // F1 keeps the picker and its USB lease in Help's return overlay.
+            #[cfg(target_os = "linux")]
+            if !matches!(&self.overlay, Overlay::Help { back: Some(back), .. } if matches!(**back, Overlay::Import(_)))
+            {
+                self.import_media.epub = None;
+            }
         }
         self.import_media.open = importing;
         // Copying cannot be left by a key. If another screen replaces it, Job's
@@ -912,7 +1034,7 @@ impl App {
                 stage: ImportStage::Copying { .. },
                 ..
             })
-        );
+        ) || self.copying_epub();
         if !self.deck.busy && !self.import_media.waiting && !copying {
             if self.import_media.mounted && self.import_media.release {
                 self.import_media.pending = Some(SystemRequest::UnmountImportMedia);
@@ -929,6 +1051,14 @@ impl App {
         let Overlay::Import(state) = &mut self.overlay else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        if matches!(
+            state.stage,
+            ImportStage::ReadingEpubDrive { .. } | ImportStage::CopyingEpub { .. }
+        ) {
+            self.tick_epub_import();
+            return;
+        }
         if let ImportStage::ReadingDrive { dir, job, selected } = &state.stage {
             if state.sel == 4 {
                 state.sel = 0;
@@ -1041,7 +1171,16 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     };
     let box_area = centred(area, 92.min(area.width.saturating_sub(4)), 20);
     f.render_widget(Clear, box_area);
-    let block = pane_block("IMPORT A PROJECT", true, t);
+    let epub = app.importing_epub();
+    let block = pane_block(
+        if epub {
+            "ADD AN EPUB"
+        } else {
+            "IMPORT A PROJECT"
+        },
+        true,
+        t,
+    );
     let inner = block.inner(box_area);
     f.render_widget(block, box_area);
     let width = inner.width.saturating_sub(2) as usize;
@@ -1071,8 +1210,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                     format!("USB stick \"{}\"", stick.label)
                 }
             }));
-            rows.push("A folder on this laptop".into());
-            rows.push("A draft (Word, Markdown, text)".into());
+            rows.push(
+                if epub {
+                    "This laptop"
+                } else {
+                    "A folder on this laptop"
+                }
+                .into(),
+            );
+            if !epub {
+                rows.push("A draft (Word, Markdown, text)".into());
+            }
             if let Some(error) = &app.import_media.error {
                 say(error.clone());
             }
@@ -1080,6 +1228,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         ImportStage::MountingUsb { .. } => say("Opening the USB stick…".into()),
         ImportStage::ReadingDrive { job, .. } => {
             say("Reading Google Drive…".into());
+            say(job.status_line());
+        }
+        #[cfg(target_os = "linux")]
+        ImportStage::ReadingEpubDrive { job, .. } => {
+            say("Looking for EPUBs in the WrOS folder…".into());
             say(job.status_line());
         }
         ImportStage::Browse {
@@ -1107,7 +1260,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                             width.saturating_sub(if synced { 20 } else { 12 })
                         ),
                         if entry.draft {
-                            "draft"
+                            if epub { "EPUB" } else { "draft" }
                         } else if entry.book {
                             "project"
                         } else {
@@ -1154,9 +1307,21 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 hint = " please wait for cleanup";
             }
         }
+        #[cfg(target_os = "linux")]
+        ImportStage::CopyingEpub { job, name } => {
+            say(format!("Checking {name}"));
+            say(job.status_line());
+            hint = " esc cancel";
+            if state.sel == 3 {
+                say("Removing the unfinished copy…".into());
+                hint = " please wait for cleanup";
+            }
+        }
         ImportStage::Done(text) => {
             say(text.clone());
-            hint = if state.open_on_enter.is_some() {
+            hint = if epub {
+                " ↵ or esc choose another source"
+            } else if state.open_on_enter.is_some() {
                 " ↵ open project   esc close"
             } else {
                 " ↵ or esc close"

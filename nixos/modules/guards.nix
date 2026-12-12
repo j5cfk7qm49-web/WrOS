@@ -34,8 +34,8 @@ in
   security.sudo.wheelNeedsPassword = true;
   security.sudo.execWheelOnly = true;
 
-  # Setuid wrappers in /run/wrappers/bin: pkexec comes from security.polkit.enable and passwd from
-  # NixOS's own shadow module (nixos/modules/programs/shadow.nix). Neither is redefined here.
+  # Setuid wrappers in /run/wrappers/bin: pkexec comes from polkit.nix and passwd from
+  # NixOS's own shadow module (nixos/modules/programs/shadow.nix).
 
   # PAM services: greetd, vlock, wros-recovery
   security.pam.services.greetd = {};
@@ -48,7 +48,7 @@ in
   # used with the upstream spelling. nixos/pkgs/helpers.nix applies the same rewrite to the
   # copy of this text that wros-lock compares /etc/pam.d/vlock against.
   environment.etc."pam.d/vlock".text = lib.mkForce (nixPam (wrosRoot + "/os/config/vlock.pam"));
-  environment.etc."pam.d/swaylock".text = lib.mkForce (nixPam (wrosRoot + "/os/config/vlock.pam"));
+  environment.etc."pam.d/wros-wayland-locker".text = lib.mkForce (nixPam (wrosRoot + "/os/config/vlock.pam"));
   environment.etc."pam.d/wros-recovery".text = lib.mkForce (nixPam (wrosRoot + "/os/config/wros-recovery.pam"));
   environment.etc."pam.d/common-auth".text = ''
     auth required ${pkgs.linux-pam}/lib/security/pam_unix.so nullok

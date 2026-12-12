@@ -11,6 +11,8 @@ mod compositor_warmth;
 #[cfg(target_os = "linux")]
 mod console_lock;
 mod display;
+#[cfg(target_os = "linux")]
+mod epub_image;
 mod gauges;
 mod geometry;
 mod help;
@@ -116,7 +118,18 @@ fn main() -> Result<()> {
     }
     #[cfg(all(target_os = "linux", feature = "compositor-warmth"))]
     if first.as_deref() == Some("--wros-reset-gamma") && args.next().is_none() {
-        return compositor_warmth::reset_gamma();
+        // Said in the journal either way, so a sign-in screen that still shows a colour table
+        // left in the hardware can be told apart from one where this never ran.
+        return match compositor_warmth::reset_gamma() {
+            Ok(outputs) => {
+                eprintln!("wros-reset-gamma: standard colours sent to {outputs} output(s)");
+                Ok(())
+            }
+            Err(error) => {
+                eprintln!("wros-reset-gamma: not done: {error:#}");
+                Err(error)
+            }
+        };
     }
 
     if let Some(want @ ("compile" | "index")) = first.as_deref() {
@@ -398,8 +411,9 @@ fn main() -> Result<()> {
         cfg!(target_os = "macos") && (display::windowed(&terminal) || cmd_is_reachable());
 
     shutdown::install();
+    let mut sync_after_close = false;
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(&mut terminal, &mut app)
+        run(&mut terminal, &mut app, &mut sync_after_close)
     }));
     let res = match res {
         Ok(r) => r,
@@ -427,6 +441,11 @@ fn main() -> Result<()> {
     let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     let _ = display::suspend(&mut terminal);
     ratatui::restore();
+    if sync_after_close {
+        drop(terminal);
+        // Give the closed desk the same upper bound as a waiting power action.
+        app.finish_sync_after_close(Instant::now() + Duration::from_secs(10 * 60));
+    }
     // Queued work needs to drain before the process exits, after the UI closes.
     if let Some(timeline) = app.timeline.take() {
         timeline.finish();
@@ -771,7 +790,7 @@ fn draw_frame(
     drawn.and(ended)
 }
 
-fn run(terminal: &mut display::Terminal, app: &mut App) -> Result<()> {
+fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut bool) -> Result<()> {
     let mut confirm_quit = false;
     let mut last_frame = Instant::now();
     let mut first_screen = true;
@@ -779,6 +798,8 @@ fn run(terminal: &mut display::Terminal, app: &mut App) -> Result<()> {
     let graphical = display::graphical(terminal) || session::composited();
     let mut splash = splash::Splash::new(graphical, app.deck.state.low_power);
     let mut early_input = None;
+    #[cfg(target_os = "linux")]
+    let mut desk = display::desk::Desk::new(terminal, app);
 
     #[cfg(target_os = "linux")]
     let mut events = display::start_input(terminal)?;
@@ -958,13 +979,32 @@ fn run(terminal: &mut display::Terminal, app: &mut App) -> Result<()> {
         // fails: save what there is before reporting that.
         let mut animating = false;
         let mut splash_wait = None;
-        if let Err(e) = draw_frame(terminal, |f| {
-            splash_wait = splash
-                .as_mut()
-                .and_then(|splash| splash.draw(f, Instant::now()));
-            if splash_wait.is_none() {
-                animating = ui::draw(f, app, Some((&mut motion, graphical)));
-            }
+        #[cfg(target_os = "linux")]
+        if splash.is_none() {
+            desk.tick(terminal, app);
+        }
+        #[cfg(target_os = "linux")]
+        let pictures = display::frame_pictures(terminal);
+        #[cfg(target_os = "linux")]
+        let pair_draw = desk.draw(terminal, app);
+        #[cfg(not(target_os = "linux"))]
+        let pair_draw = None;
+        if let Err(e) = pair_draw.unwrap_or_else(|| {
+            draw_frame(terminal, |f| {
+                splash_wait = splash
+                    .as_mut()
+                    .and_then(|splash| splash.draw(f, Instant::now()));
+                if splash_wait.is_none() {
+                    #[cfg(target_os = "linux")]
+                    let mut layer = pictures.as_ref().map(|layer| layer.borrow_mut());
+                    #[cfg(target_os = "linux")]
+                    let layer = layer.as_deref_mut();
+                    #[cfg(not(target_os = "linux"))]
+                    let layer = None;
+                    animating =
+                        ui::draw_with_pictures(f, app, Some((&mut motion, graphical)), layer);
+                }
+            })
         }) {
             save_or_rescue(app);
             return Err(e.into());
@@ -994,8 +1034,14 @@ fn run(terminal: &mut display::Terminal, app: &mut App) -> Result<()> {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        let checking_screens = desk.checking_screens();
+        #[cfg(not(target_os = "linux"))]
+        let checking_screens = false;
         let tick = if let Some(wait) = splash_wait {
             wait
+        } else if app::read::epub_picture_pending(app) || app.pair.pending || checking_screens {
+            FAST_TICK
         } else if app.deck.state.low_power && !spectrum && app.reading.is_none() {
             Duration::from_secs(1)
         } else if animating || spectrum || app.reading.is_some() {
@@ -1031,9 +1077,17 @@ fn run(terminal: &mut display::Terminal, app: &mut App) -> Result<()> {
                 return Err(e.into());
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                save_or_rescue(app);
+                if app.deck.power_pending {
+                    save_or_rescue(app);
+                } else {
+                    *sync_after_close = app.prepare_sync_after_close();
+                }
                 return Ok(());
             }
+        };
+        #[cfg(target_os = "linux")]
+        let Some(ev) = desk.input(terminal, app, ev) else {
+            continue;
         };
         if splash_wait.is_some() {
             if splash::dismisses(&ev) {
@@ -1209,9 +1263,40 @@ fn on_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     app.capture_productivity();
     leave
 }
+fn desk_layout_shortcut(app: &App, key: KeyEvent) -> Option<app::pair::Command> {
+    if app.pair.mode == app::pair::Mode::Solo
+        || app.pair_modal()
+        || !app
+            .pair
+            .saved
+            .as_ref()
+            .is_some_and(app::pair::Layout::is_multi)
+    {
+        return None;
+    }
+    let command = app::pair::Command::from_key(key)?;
+    app.deck
+        .shortcuts
+        .find(command.text().1)
+        .is_none()
+        .then_some(command)
+}
+
 fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
     use app::wros::Page;
     use grimoire_core::tutorial::Event as LessonEvent;
+    #[cfg(target_os = "linux")]
+    if app.pair.mode != app::pair::Mode::Solo
+        && app.pair_modal()
+        && ui::narrow_desk_tile(app.screen.0, app.screen.1)
+        && k.modifiers == KeyModifiers::CONTROL
+        && k.code == KeyCode::Char('d')
+    {
+        if app.pair.mode == app::pair::Mode::Pair {
+            app.toggle_focus_mode();
+        }
+        return false;
+    }
     // A tap of Super on its own (the native session reports it): Find anything,
     // under the lit menu bar. A second tap closes it.
     // Only where Ctrl-K would open it, so a brushed Super never throws away a
@@ -1303,6 +1388,14 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         return false;
     }
     if matches!(app.overlay, Overlay::None) {
+        if app.pair.mode != app::pair::Mode::Solo
+            && !app.pair_modal()
+            && k.modifiers == KeyModifiers::CONTROL
+            && k.code == KeyCode::Char('d')
+        {
+            app.toggle_focus_mode();
+            return false;
+        }
         let chord = match k.code {
             KeyCode::F(n @ 10..=12) if k.modifiers.is_empty() => Some(format!("F{n}")),
             KeyCode::Char(c)
@@ -1316,6 +1409,10 @@ fn route_key(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
         };
         if let Some(action) = chord.and_then(|c| app.deck.shortcuts.find(&c)) {
             app.deck_shortcut(action);
+            return false;
+        }
+        if let Some(command) = desk_layout_shortcut(app, k) {
+            app.pair_command(command);
             return false;
         }
     }
@@ -1708,7 +1805,7 @@ fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
     if *armed || app.try_quit() {
         return true;
     }
-    if app.deck.shell.backup.sync.job.is_some()
+    if app.deck.shell.backup.sync.has_work()
         || app.deck.shell.backup.shelved_sync_running().is_some()
     {
         return false;

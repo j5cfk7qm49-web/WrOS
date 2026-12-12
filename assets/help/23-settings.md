@@ -18,7 +18,8 @@ night light off, change the switch, preview it and keep it. Turning it off
 restores the display's standard colors. When you leave the graphical desk,
 WrOS tries to restore standard colors and returns to sign-in even if the
 display takes too long to answer. The console's **Warm screen** has one
-temperature and strength, with the same preview.
+temperature and strength, with the same preview. It applies when you write on the
+text console, and sign-in always starts with standard colors.
 
 **Start screen** lets you choose the WrOS picture or plain text at startup.
 **Graphical session** changes how the writing desk opens at your next sign-in.
@@ -29,13 +30,14 @@ try the graphical desk again.
 laptop backlight as the screen gets brighter or darker. Set the brightness
 by hand whenever you like. WrOS uses your adjustment as a new starting point.
 **Webcam for room light** is a separate switch, off until you allow camera
-access. It uses room light to learn from your brightness adjustments. WrOS
-uses screen contents again if the camera is unavailable. Turning automatic
+access. It starts with a brightness for a dark, dim, normal and bright room,
+and learns your own from your brightness adjustments. WrOS uses screen
+contents again if the camera is unavailable. Turning automatic
 brightness off also turns the webcam off.
 
 The *Settings* menu opens Settings on one of its six groups, in a box over the page: Writing, Look and keyboard, System, Backups and accounts, Updates and recovery, and Music. `Esc` steps back a page, and closes it from the first. Switches stay on screen to show their new state, and each row says what it does while it's highlighted. The mouse works here too: click a row, or click outside the box to close it. These rows from older versions now live in Settings' pages:
 
-- **Themes…**: the nineteen themes and your own (see *Themes*). Also `F9`.
+- **Themes…**: the twenty themes, including **Daylight Slate** for daytime writing, and your own (see *Themes*). Open *Settings › Look and keyboard › Look › Themes…* or press `F9`, move to **Daylight Slate** to preview it live, and press `Enter` to keep it. Start-up, sign-in and the lock screen stay dark.
 - **Music** in *Settings › Music* cycles sources and signs in to your Jellyfin or Plex server. The Music view in the clearing does the same (see *Music*).
 - **Turn spellcheck on / off**.
 - **Spelling**: American, British, Canadian or Australian English (see *Spelling*).

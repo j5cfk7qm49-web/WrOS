@@ -52,6 +52,9 @@ pub const HANDOVER: &str = "/run/wros-boot/progress";
 /// screen waits for it, then replaces the unlock screen in place.
 pub const UNLOCKED: &str = "/run/wros-boot/unlocked";
 
+/// Made just before switch-root to distinguish it from a stop for the text password prompt.
+pub const SWITCH_ROOT: &str = "/run/wros-boot-switch-root";
+
 /// Made by the installed system's progress screen once it has given the console back to the
 /// login screen (`RuntimeDirectory=wros-boot-splash`); greetd waits for it.
 pub const HANDED_OVER: &str = "/run/wros-boot-splash/handed-over";

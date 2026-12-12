@@ -1,6 +1,6 @@
 # WrOS — Writer’s OS
 
-WrOS is a NixOS 26.05 system for writing offline. It starts in Grimoire, a
+WrOS is a NixOS 26.11 system for writing offline. It starts in Grimoire, a
 full-screen writing desk with a scene outline, a second editor for notes,
 history, and tools for checking and exporting a manuscript. Projects are folders
 of Markdown files. Wi-Fi, updates, and optional backups and sync live in
@@ -14,13 +14,33 @@ tutorial to create a separate practice project. The 50 lessons cover writing and
 system tasks, including the lid choice, battery warnings, and merge practice.
 [Keyboard shortcuts](docs/KEYBOARD_SHORTCUTS.md) · [Tutorial](docs/TUTORIAL.md)
 
+In **read**, use **File › Add an EPUB…** to keep a DRM-free EPUB from the laptop,
+a USB stick, or the `WrOS` folder in Google Drive. The copy lives in Commonplace
+under a readable author and title. Open it in read to use Contents, book search,
+and bookmarks, even in long sections. Press End to go to the last screen of
+the section. The graphical desk shows pictures, and the text console
+shows captions and descriptions. WrOS remembers your place on this laptop.
+On the graphical desk, the View menu opens up to four views from Write,
+read, Outline and Study. Each project remembers its layout for the connected
+screens, including which view is left when you close the others. Use Ctrl-D
+to expand one view and bring back the layout. If the screens change while
+WrOS applies a layout edit, repeat the edit on the connected desk.
+Reader boxes, including EPUB file choices and repair prompts, stay open
+through a screen change. WrOS checks the connected screens again when the
+box closes. Close the book with Esc to take it out
+of the arrangement on screen and keep your reading place.
+
 ## Startup and recovery
 
-WrOS starts with Plymouth on an installed system or live USB. The installed
-disk unlocks at the start screen. Press `Esc` there for the text password
+WrOS starts with Plymouth on an installed system or live USB. Four bars beneath
+the W r O S tiles show progress from disk unlock through opening sign-in.
+Press `Esc` at the graphical disk prompt for the text password
 prompt. The boot menu offers **WrOS (text start)** and **WrOS recovery**.
 Sign-in, writing and the live installer use Wayland under sway. **Power › Lock**
-opens a lock screen in your theme. Choose **Console session** at sign-in for
+opens the WrOS lock screen with a clock and your keyboard layout in your theme.
+If the service watching the lock stops, WrOS keeps the desk covered and returns
+to sign-in.
+Choose **Console session** at sign-in for
 the text desk, which also opens if the graphical desk cannot start. On an
 installed system, `Ctrl+Alt+F2` opens an authenticated maintenance console.
 [Graphical screens](docs/GRAPHICAL_SESSION.md) · [Recovery guide](docs/RC_RESCUE.md)
@@ -29,7 +49,8 @@ installed system, `Ctrl+Alt+F2` opens an authenticated maintenance console.
 
 The installation guide covers the UEFI live session, encrypted install, and
 disposable VM profile. On an existing installation, open **Settings › Updates
-and recovery › Updates** to review a signed update and stage it for restart.
+and recovery › Updates** to review a signed update, see its progress and stage it
+for restart.
 rc14 and rc15 cannot install updates from Settings; follow
 [Update an installed system](docs/INSTALLATION.md#update-an-installed-system).
 Debian rc13 and earlier require backup, a fresh NixOS install, and restore.

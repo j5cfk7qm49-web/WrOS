@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="source-sha256" content="7adca4ed09c87963622f76d0937138f331bcd69e48c584a1ced6be06c7e56dcb">
+<meta name="source-sha256" content="2812de80b90d977a3a672b84fbad347d4867a8a86153d92ba6c997b8c01052de">
 <title>WrOS — printable keyboard reference</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#edece7;color:#242923;font:14px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:28px auto;padding:32px 40px;background:#fff;border-top:8px solid #365b47}h1{font-size:32px;margin:0}header p{color:#586258;margin:6px 0 18px}.badge{font:700 11px system-ui;letter-spacing:.12em;color:#365b47}aside{padding:12px 15px;background:#edf3ee;border:1px solid #cfdbd1;margin:20px 0}.keys{columns:2;column-gap:32px}h2{font-size:16px;margin:18px 0 5px;break-after:avoid}p{margin:7px 0}table{border-collapse:collapse;width:100%;font-size:12px}tr{break-inside:avoid}td{border-bottom:1px solid #ddd;padding:4px 3px;vertical-align:top}td:first-child{width:34%}tr:first-child{font-weight:bold}kbd{font:inherit;font-weight:600}footer{border-top:1px solid #ddd;padding-top:12px;margin-top:20px;font-size:11px;color:#555}@media(max-width:680px){main{margin:0;padding:20px}.keys{columns:1}}@media print{@page{margin:12mm}body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none;border:0}h1{font-size:24pt}.keys{columns:2;column-gap:7mm}aside{background:white;margin:10px 0}table{font-size:8pt}h2{font-size:11pt}td{padding:2px}footer{font-size:8pt}header p{margin-bottom:8px}}
@@ -9,6 +9,9 @@
 <aside><strong>Esc</strong> or <strong>F10</strong> menu bar &nbsp; <strong>Ctrl-D</strong> strict focus.<br>
 <strong>F11</strong> independent editor: choose a document, then toggle; Tab switches visible editors. Narrow layouts stack. Each keeps its own cursor, selection, scroll and undo. Ctrl-D shows Primary only. Settings › Look and keyboard › Keyboard › Keyboard layout has a 15-second preview: Enter keeps it, Escape/timeout reverts it. Settings › Look and keyboard › Keyboard › Keyboard shortcuts adds safe Ctrl+Alt+A–Z or F10–F12 aliases; legacy keys stay available. Avoid AltGr conflicts. No double remapping.</aside>
 <div class="keys"><p><kbd>Ctrl</kbd> can be <kbd>Cmd</kbd> wherever your terminal sends it.</p>
+<p>On the WrOS lock screen, <kbd>Enter</kbd> checks your password. After sleep, type your password once the laptop wakes. <kbd>Esc</kbd> or <kbd>Ctrl+U</kbd> clears the box, even with Caps Lock on.</p>
+<p>Use <kbd>Left</kbd>, <kbd>Right</kbd>, <kbd>Home</kbd>, <kbd>End</kbd>, <kbd>Backspace</kbd> or <kbd>Delete</kbd> to edit your entry.</p>
+<p>Hold an editing key to repeat it.</p>
 <h2>Everywhere</h2>
 <table>
 <tr><td>Key</td><td>Does</td></tr>
@@ -24,8 +27,8 @@
 <tr><td><kbd>Tab</kbd></td><td>the next pane; <kbd>Shift-Tab</kbd> the one before</td></tr>
 <tr><td><kbd>Ctrl-S</kbd></td><td>save now (autosave already does)</td></tr>
 <tr><td><kbd>Ctrl-Q</kbd></td><td>quit in a desktop session; installed WrOS keeps the writing app open</td></tr>
-<tr><td><kbd>Ctrl-Z</kbd></td><td>undo: typing in the page; a delete, rename, move or new item in the outline</td></tr>
-<tr><td><kbd>Ctrl-Y</kbd></td><td>redo</td></tr>
+<tr><td><kbd>Ctrl-Z</kbd></td><td>undo typing in the page or an EPUB search or bookmark box, or undo an outline change</td></tr>
+<tr><td><kbd>Ctrl-Y</kbd></td><td>redo in the same places</td></tr>
 <tr><td><kbd>Ctrl-F</kbd></td><td>find in the scene; again for the whole project</td></tr>
 <tr><td><kbd>Ctrl-D</kbd></td><td>focus mode</td></tr>
 <tr><td><kbd>Ctrl-V</kbd></td><td>paste, from the computer&#x27;s clipboard</td></tr>
@@ -46,6 +49,7 @@
 <tr><td><kbd>F10</kbd></td><td>open the menu bar. Left from File reaches the view tiles. Right from Power reaches the bottom-bar keycaps</td></tr>
 <tr><td><kbd>F11</kbd></td><td>show or hide an independent editable document</td></tr>
 </table>
+<p>On the plain-text console, Super doesn&#x27;t reach WrOS. Use Find anything (Ctrl-K) or the menu bar (Esc or F10, then Left from File to the W r O S tiles) to switch views instead.</p>
 <h2>Outline</h2>
 <table>
 <tr><td>Key</td><td>Does</td></tr>
@@ -71,6 +75,59 @@
 <p>to look up an ISBN. A lookup waits for you to review and add the result.</p>
 <p>From a work, B adds an edition, E edits its details, and M attaches a file</p>
 <p>to the selected edition. Enter the full file path.</p>
+<p>Press lowercase <kbd>a</kbd> in the works or editions list to open **Add an EPUB…**.</p>
+<p>Enter on an edition opens its EPUB, asks</p>
+<p>which one to open, or opens the import picker. In the picker, use the arrows</p>
+<p>to choose a source or folder and Enter to continue. Esc cancels the copy</p>
+<p>or goes back. During new edition review, E edits a field and Enter applies</p>
+<p>it. Enter confirms a reviewed import, reference or filename correction.</p>
+<p>In an open EPUB, Up and Down scroll. Page Up and Page Down move a screen</p>
+<p>or move through a list. End goes to the last screen of the section.</p>
+<p>[ and ] turn sections. <kbd>t</kbd> opens Contents. Tab</p>
+<p>and Shift-Tab choose a link, Enter follows it, and Backspace goes back.</p>
+<p>Ctrl-F opens Find in book. Enter searches or jumps to the selected match.</p>
+<p>Ctrl-Z and Ctrl-Y undo and redo in Find in book and in bookmark name boxes.</p>
+<p><kbd>n</kbd> and Shift-N step through matches. <kbd>b</kbd> opens Bookmarks and Shift-B</p>
+<p>adds one. In Bookmarks, Enter jumps, <kbd>e</kbd> renames and Delete asks to remove</p>
+<p>the selected bookmark. Press <kbd>v</kbd> to place the reading caret. Arrows move</p>
+<p>it and Shift with an arrow selects. Press <kbd>q</kbd> to open **Quote into draft…** for</p>
+<p>the selection after any queued arrow presses. The quote goes in at your Write</p>
+<p>cursor, and *Read an EPUB* walks through the preview and its choices.</p>
+<p>Esc closes a box, cancels a</p>
+<p>search, clears the selection, returns</p>
+<p>from a jump or leaves the book.</p>
+<table>
+<tr><td>Key</td><td>Does</td></tr>
+<tr><td><kbd>q</kbd></td><td>quote the selected EPUB passage into your draft</td></tr>
+</table>
+<p>The same scrolling keys move through pictures and fixed pages. The text</p>
+<p>console shows the caption or description in the reading flow.</p>
+<p>On the graphical desk with two to four views open, Ctrl-Alt-Left,</p>
+<p>Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile</p>
+<p>in that direction,</p>
+<p>and Ctrl-Alt-Tab moves to the next view. Two quick presses move two places.</p>
+<p>Ctrl-Alt-Shift with an arrow moves the nearest divider on that axis.</p>
+<p>It stops when the tile that is shrinking runs out of room. Other dividers</p>
+<p>stay in place. Ctrl-Alt-S swaps the focused view with the next in layout</p>
+<p>order, wrapping to the first</p>
+<p>view. Ctrl-Alt-E equalises all splits. If you gave either key to</p>
+<p>another action in Keyboard shortcuts, use the View menu to arrange views.</p>
+<p>If the screens change while WrOS applies a layout edit, try the edit again</p>
+<p>once the connected screens&#x27; arrangement opens.</p>
+<p>Ctrl-D gives the active view the screen and brings your views back on the</p>
+<p>next press. A narrow tile shows a notice and pauses editing there.</p>
+<p>With no box open, widen the tile with a divider or Ctrl-D, then press F1</p>
+<p>for help.</p>
+<p>If a box is open in a narrow view, press Ctrl-D for room or Esc to close it.</p>
+<p>Ctrl-D keeps your place in the box.</p>
+<p>The writing clock pauses when a narrow Write tile loses focus.</p>
+<p>With exactly two views open, you can drag the divider with the mouse.</p>
+<p>A click on the grip leaves the divider in place. The keyboard can move</p>
+<p>dividers with more views open, including nested splits.</p>
+<p>When you open a view beside or below the current one, the keyboard stays</p>
+<p>with the current view.</p>
+<p>On the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves</p>
+<p>the current view open, and Ctrl-D toggles Write&#x27;s focus mode.</p>
 <p>Type @ at the start of a word in Outline to link a Commonplace edition, or in</p>
 <p>Write to cite it. Type @@ for a plain @. When you see “Details changed.</p>
 <p>Update?”, choose Enter to accept the preview or K to keep the details</p>
@@ -207,7 +264,8 @@
 <tr><td><kbd>←</kbd></td><td>back to the topics; <kbd>h</kbd> too</td></tr>
 <tr><td><kbd>F1</kbd></td><td>close the help</td></tr>
 </table>
-<p>Type to search every topic. <kbd>Esc</kbd> clears the search, then closes the help. In a narrow window the article has the whole box, and <kbd>Esc</kbd> steps back from it to the topics first.</p>
+<p>Type to search every topic. For example, *side-by-side views* finds *The graphical desk*.</p>
+<p><kbd>Esc</kbd> clears the search, then closes the help. In a narrow window the article has the whole box, and <kbd>Esc</kbd> steps back from it to the topics first.</p>
 <h2>Writing journal (WrOS)</h2>
 <p>Open Writing journal in Ctrl-K or Tools › Notes › Writing journal…. These are modal reader controls, never ordinary editor letter remappings.</p>
 <table>

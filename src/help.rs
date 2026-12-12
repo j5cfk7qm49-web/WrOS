@@ -31,6 +31,12 @@ pub const TOPICS: &[Topic] = &[
     ),
     topic!("menu", "The menu bar, menu by menu", "27-the-menu.md"),
     topic!("books", "Your projects", "26-your-projects.md"),
+    topic!("read-an-epub", "Read an EPUB", "40-read-an-epub.md"),
+    topic!(
+        "the-graphical-desk",
+        "The graphical desk",
+        "41-the-graphical-desk.md"
+    ),
     topic!("outline", "The outline", "02-the-outline.md"),
     topic!("writing", "Writing", "03-writing.md"),
     topic!("focus", "Focus mode & typewriter", "04-focus-mode.md"),
@@ -90,17 +96,22 @@ pub fn index(id: &str) -> usize {
     TOPICS.iter().position(|t| t.id == id).unwrap_or(0)
 }
 
+fn normalize_search(text: &str) -> String {
+    text.to_lowercase().replace('-', " ")
+}
+
 /// The topics a search finds, in order: those whose name matches first, then
 /// those that only mention it. Every word of the query must be there, in any
-/// order, ignoring case. An empty query finds everything.
+/// order, ignoring case and treating hyphens as spaces. An empty query finds everything.
 pub fn search(query: &str) -> Vec<usize> {
-    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let normalized = normalize_search(query);
+    let words: Vec<&str> = normalized.split_whitespace().collect();
     if words.is_empty() {
         return (0..TOPICS.len()).collect();
     }
     let has_all = |text: &str| {
-        let text = text.to_lowercase();
-        words.iter().all(|w| text.contains(w.as_str()))
+        let text = normalize_search(text);
+        words.iter().all(|w| text.contains(w))
     };
     let mut by_name = Vec::new();
     let mut by_body = Vec::new();
@@ -344,5 +355,14 @@ mod tests {
         assert!(found.len() > 1, "and the ones that mention it");
         assert_eq!(search("").len(), TOPICS.len());
         assert!(search("zzqqxx").is_empty());
+    }
+
+    #[test]
+    fn desk_round5_help_search_finds_side_by_side_views() {
+        let found = search("Side-by-side views");
+        assert!(
+            found.contains(&index("the-graphical-desk")),
+            "expected the-graphical-desk in {found:?}"
+        );
     }
 }

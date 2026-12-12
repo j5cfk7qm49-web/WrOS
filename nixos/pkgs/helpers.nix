@@ -39,7 +39,6 @@ let
   helperSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
-      (src + "/os/config/foot.ini")
       (src + "/os/config/wros-keys-triggers.conf")
       (src + "/os/scripts")
       (src + "/nixos/scripts")
@@ -55,7 +54,6 @@ pkgs.stdenv.mkDerivation {
     runHook preBuild
     mkdir -p "$out/libexec" "$out/bin" "$out/lib/wros-backup" "$out/lib/wros-update" "$out/share/wros"
 
-    install -m 644 os/config/foot.ini "$out/share/wros/foot.ini"
     install -m 644 os/config/wros-keys-triggers.conf "$out/share/wros/wros-keys.conf"
     substituteInPlace "$out/share/wros/wros-keys.conf" \
       --replace-fail "/usr/libexec/wros-media-key" "$out/libexec/wros-media-key"
@@ -135,7 +133,6 @@ pkgs.stdenv.mkDerivation {
 
     substituteInPlace "$out/libexec/wros-session" \
       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \
-      --replace-fail "/usr/bin/foot" "${pkgs.foot}/bin/foot" \
       --replace-fail "/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1" "${pkgs.wayland}/lib/libwayland-egl.so.1" \
       --replace-fail "/usr/bin/logger" "${pkgs.util-linux}/bin/logger" \
       --replace-fail "/usr/bin/pkexec" "${wrapperDir}/pkexec" \
@@ -168,10 +165,10 @@ pkgs.stdenv.mkDerivation {
                      "/run/current-system/sw/bin/wros-lock-screen" \
       --replace-fail "/usr/bin/openvt" "${pkgs.kbd}/bin/openvt" \
       --replace-fail "/usr/sbin/vlock-main" "${pkgs.vlock}/sbin/vlock-main" \
-      --replace-fail "/usr/bin/swaylock" "${pkgs.swaylock}/bin/swaylock" \
-      --replace-fail "/usr/lib/wros/swaylock-unwrapped" "${pkgs.swaylock}/bin/.swaylock-wrapped" \
+      --replace-fail "/usr/lib/wros/wros-wayland-locker" "/run/current-system/sw/bin/wros-wayland-locker" \
+      --replace-fail "/usr/libexec/wros-session" "$out/libexec/wros-session" \
+      --replace-fail "/usr/bin/python3" "${pkgs.python3}/bin/python3" \
       --replace-fail "/usr/lib/wros/sway-unwrapped" "${pkgs.sway-unwrapped}/bin/sway" \
-      --replace-fail "/usr/bin/sway" "${pkgs.sway}/bin/sway" \
       --replace-fail "/usr/bin/grimoire" "/run/current-system/sw/bin/grimoire" \
       --replace-fail "/usr/bin/loginctl" "${pkgs.systemd}/bin/loginctl" \
       --replace-fail "/usr/bin/passwd" "${wrapperDir}/passwd" \

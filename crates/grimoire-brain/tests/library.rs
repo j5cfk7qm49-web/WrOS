@@ -174,7 +174,7 @@ fn a_cited_note_keeps_its_text_links_and_cards_in_one_operation() {
     let mut stamp: Vec<u8> = cache
         .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
         .unwrap();
-    assert!(stamp.starts_with(b"paged-outline-v6\0"));
+    assert!(stamp.starts_with(b"paged-outline-v7\0"));
     stamp[b"paged-outline-v".len()] = b'5';
     cache
         .execute("UPDATE view_state SET stamp=?1", [&stamp])

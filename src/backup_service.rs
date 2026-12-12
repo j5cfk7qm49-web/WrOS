@@ -84,6 +84,15 @@ pub enum Request {
     DriveBooks {
         folder: String,
     },
+    #[cfg(target_os = "linux")]
+    DriveEpubs {
+        folder: String,
+    },
+    #[cfg(target_os = "linux")]
+    DriveEpubDownload {
+        remote: String,
+        destination: String,
+    },
     DriveMaterialize {
         remote: String,
         destination: String,
@@ -119,9 +128,33 @@ impl Request {
             Request::DisconnectGoogle => "Disconnecting the Google account",
             Request::DriveList { .. } => "Listing your Google Drive folders",
             Request::DriveBooks { .. } => "Looking for projects in Google Drive",
+            #[cfg(target_os = "linux")]
+            Request::DriveEpubs { .. } => "Looking for EPUBs in Google Drive",
+            #[cfg(target_os = "linux")]
+            Request::DriveEpubDownload { .. } => "Copying the EPUB from Google Drive",
             Request::DriveMaterialize { .. } => "Copying the project from Google Drive",
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Deserialize)]
+pub(crate) struct DriveEpubs {
+    pub entries: Vec<DriveEpub>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Deserialize)]
+pub(crate) struct DriveEpub {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+pub(crate) struct DriveEpubDownload {
+    pub size: u64,
 }
 
 #[derive(Default, Deserialize, Serialize)]

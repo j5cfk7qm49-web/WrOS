@@ -1,6 +1,6 @@
 { pkgs, lib, version, src }:
 let
-  rustToolchain = pkgs.rust-bin.stable."1.100.0".default;
+  rustToolchain = pkgs.rust-bin.stable."1.100.1".default;
   rustPlatform = pkgs.makeRustPlatform {
     cargo = rustToolchain;
     rustc = rustToolchain;
@@ -97,7 +97,7 @@ let
       test_display_manager test_nixos_update test_nixos_install_core test_nixos_installer \
       test_wros_firmware \
       test_update_reply_contract test_update_workflow test_nixos_bundle_tool test_unifont_preview \
-      test_check_wros test_rc_upstream_report test_rc_nixpkgs_report
+      test_check_wros test_rc_upstream_report test_rc_nixpkgs_report test_session_lock test_console_lock
     mkdir -p "$out"
     echo "pass" > "$out/result"
   '';

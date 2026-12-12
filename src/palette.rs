@@ -8,6 +8,7 @@ use grimoire_core::project::Kind;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     OutlineBeside,
+    DeskPair(crate::app::pair::Command),
     SwitchDeskView(crate::app::outline::DeskView),
     OpenWidget(crate::gauges::Widget),
     Settings,
@@ -64,6 +65,10 @@ pub enum Action {
     MlaPaperDetails,
     AddProjectSource,
     ImportProjectSources,
+    #[cfg(target_os = "linux")]
+    AddEpub,
+    #[cfg(target_os = "linux")]
+    QuoteIntoDraft,
     /// Every conflict copy in the book, to settle.
     Conflicts,
     NextTk,
@@ -240,6 +245,8 @@ impl Title {
 /// Groups that open beside a dropdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    OpenView,
+    ArrangeViews,
     ThisProject,
     Revision,
     Notes,
@@ -249,7 +256,9 @@ pub enum Side {
 
 impl Side {
     #[cfg(test)]
-    pub const ALL: [Side; 4] = [
+    pub const ALL: [Side; 6] = [
+        Side::OpenView,
+        Side::ArrangeViews,
         Side::ThisProject,
         Side::Revision,
         Side::Notes,
@@ -258,6 +267,8 @@ impl Side {
 
     pub fn label(self) -> &'static str {
         match self {
+            Side::OpenView => "Open a view",
+            Side::ArrangeViews => "Arrange views",
             Side::ThisProject => "This project",
             Side::Revision => "Revision",
             Side::Notes => "Notes",
@@ -368,7 +379,9 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("Move down", "Alt ↓", Action::MoveDown),
         Entry::new("Scene history", "H", Action::History),
         Entry::new(
-            if app.focus_mode {
+            if app.pair.mode != crate::app::pair::Mode::Solo {
+                "Toggle focus mode"
+            } else if app.focus_mode {
                 "Leave focus mode"
             } else {
                 "Focus mode"
@@ -423,6 +436,8 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("MLA 9 paper details…", "", Action::MlaPaperDetails),
         Entry::new("Add a source…", "", Action::AddProjectSource),
         Entry::new("Import sources…", "", Action::ImportProjectSources),
+        #[cfg(target_os = "linux")]
+        Entry::new("Add an EPUB…", "", Action::AddEpub),
         Entry::new("Footnotes · browse and jump", "", Action::Footnotes),
         Entry::new("Read footnote at caret", "", Action::FootnoteAtCaret),
         Entry::new(
@@ -539,6 +554,16 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Entry::new("Write", "Super+1", Action::SwitchDeskView(DeskView::Write)),
         );
     }
+    v.extend(
+        app.pair
+            .choices(app.desk_view)
+            .into_iter()
+            .filter_map(|command| {
+                let (name, keys) = command.text();
+                (command != crate::app::pair::Command::Focus)
+                    .then(|| Entry::new(name, keys, Action::DeskPair(command)))
+            }),
+    );
     if app.selection_in_trash() {
         v.insert(
             0,
@@ -599,6 +624,14 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("License", "", Action::License),
         Entry::new("Quit", &format!("{m}Q"), Action::Quit),
     ]);
+    #[cfg(target_os = "linux")]
+    if app.desk_view == DeskView::Read && app.epub_book_open() {
+        let mut entry = Entry::new("Quote into draft…", "q", Action::QuoteIntoDraft);
+        if !app.epub_has_selection() {
+            entry.detail = "Select words in the book first (v, then Shift+arrows).".into();
+        }
+        v.push(entry);
+    }
     if app.deck.live_session {
         v.push(Entry::new(
             "Install WrOS to disk",
