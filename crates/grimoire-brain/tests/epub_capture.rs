@@ -22,10 +22,11 @@ fn setup() -> (tempfile::TempDir, PagedBrain, EditionKey, NodeId) {
                 1_700_000_000,
             ),
         )
-        .unwrap();
+        .unwrap_or_else(|e| panic!("create work: {e}"));
+    let date = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap_or_else(|| panic!("test date"));
     let today = brain
-        .ensure_today(NaiveDate::from_ymd_opt(2026, 12, 12).unwrap())
-        .unwrap();
+        .ensure_today(date)
+        .unwrap_or_else(|e| panic!("today note: {e}"));
     (dir, brain, edition, today)
 }
 
@@ -71,7 +72,10 @@ fn highlight(edition: EditionKey, hash: &str, quote: &str, capture: &str) -> Epu
 }
 
 fn card_count(brain: &mut PagedBrain) -> u64 {
-    brain.due_cards(4_102_444_800, None).unwrap().count
+    brain
+        .due_cards(4_102_444_800, None)
+        .unwrap_or_else(|e| panic!("due cards: {e}"))
+        .count
 }
 
 fn under(today: NodeId) -> Place {

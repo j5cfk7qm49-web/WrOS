@@ -632,7 +632,7 @@ pub(crate) struct PendingRestore {
     pub reference: PdfSourceReference,
 }
 
-pub(super) fn edition_credits(edition: &Edition) -> String {
+pub(crate) fn edition_credits(edition: &Edition) -> String {
     let Some(authors) = edition.bibliography.get("author") else {
         return String::new();
     };

@@ -40,6 +40,7 @@ use lookup::Kind as LookupKind;
 
 #[cfg(target_os = "linux")]
 pub(in crate::app) mod epub;
+pub(in crate::app) mod epub_capture;
 #[cfg(target_os = "linux")]
 pub(crate) mod pdf;
 #[cfg(target_os = "linux")]

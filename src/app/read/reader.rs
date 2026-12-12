@@ -17,6 +17,7 @@ use super::*;
 use state::{BOOKMARKS, LABEL_GRAPHEMES, Record};
 use worker::{Event, Info, Worker};
 
+pub(super) mod capture;
 mod pictures;
 mod state;
 mod worker;
@@ -55,6 +56,12 @@ pub(super) struct Reader {
     draft: Option<Place>,
     open_reference: Option<String>,
     pictures: pictures::Pictures,
+    /// A Brain capture being opened, kept until its passage is shown or the
+    /// writer leaves the recovery flow. The saved record is never changed here.
+    source: Option<capture::SourceRecovery>,
+    /// Choosing a new target for `source`: Enter asks the app to save it.
+    retarget: bool,
+    confirm_retarget: bool,
 }
 
 struct Chapter {
@@ -83,6 +90,7 @@ enum Landing {
     Back(Option<Place>),
     Hit(Hit),
     Link,
+    Source(Box<grimoire_brain::epub_reference::EpubLocator>),
 }
 
 enum Navigation {
@@ -126,6 +134,8 @@ enum Panel {
     Bookmarks(usize),
     Label(Editor, Option<usize>),
     Remove(usize),
+    /// The saved passage could not be shown. Offer Contents or a new target.
+    Recover,
 }
 
 #[derive(Default)]
@@ -176,6 +186,9 @@ impl Reader {
             draft: None,
             open_reference: None,
             pictures: pictures::Pictures::default(),
+            source: None,
+            retarget: false,
+            confirm_retarget: false,
         })
     }
 
@@ -385,6 +398,9 @@ impl Reader {
     }
 
     fn initial_chapter(&mut self) {
+        if self.open_source() {
+            return;
+        }
         if let Some(last) = self.record.last.clone()
             && let Some(index) = self.find_href(&last.href)
         {
@@ -434,6 +450,9 @@ impl Reader {
                                 self.fit_window();
                                 self.save_place();
                                 notice = rendered.notice.or(notice);
+                                if let Some(found) = rendered.source {
+                                    notice = self.show_source(found).or(notice);
+                                }
                             }
                             Err(error) => {
                                 self.clear_selection();
@@ -795,12 +814,31 @@ impl Reader {
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return false;
         }
+        if matches!(self.panel, Some(Panel::Recover)) {
+            self.recover_key(key.code, msg);
+            return false;
+        }
         if self.panel.is_some() {
             self.panel_key(key.code, msg);
             return false;
         }
         if self.caret.is_some() && self.selection_key(key) {
             return false;
+        }
+        if self.retarget {
+            match key.code {
+                KeyCode::Enter if self.link.is_none() => {
+                    self.confirm_retarget = true;
+                    return false;
+                }
+                KeyCode::Esc => {
+                    self.retarget = false;
+                    self.source = None;
+                    *msg = "Kept the saved source as it was.".into();
+                    return false;
+                }
+                _ => {}
+            }
         }
         match key.code {
             KeyCode::Esc => {
@@ -1186,6 +1224,7 @@ impl Reader {
             Some(Panel::Label(_, Some(_))) => "Rename bookmark…",
             Some(Panel::Label(_, None)) => "Add bookmark…",
             Some(Panel::Remove(_)) => "Remove bookmark?",
+            Some(Panel::Recover) => "Open source",
             None if self.chapter.as_ref().is_some_and(|c| c.note) => "Note",
             None => self.title(),
         };
@@ -1236,7 +1275,9 @@ impl Reader {
                 status,
             );
         }
-        let hint = if self.chapter.as_ref().is_some_and(|c| c.note) {
+        let hint = if self.retarget && self.caret.is_none() {
+            "Choose a new target · t Contents · v Select · Enter Save new target · Esc Keep the old one"
+        } else if self.chapter.as_ref().is_some_and(|c| c.note) {
             "↑↓ Scroll · Backspace or Esc Return from note"
         } else if self.selection.is_some() {
             "Arrows Move caret · Shift+arrows Select · q Quote into draft · Esc Clear selection"
@@ -1367,6 +1408,10 @@ impl Reader {
                 "Enter Jump · e Rename · Delete Remove · Esc Back",
             ),
             Some(Panel::Label(..)) => (Vec::new(), 0, "Enter Save · Esc Cancel"),
+            Some(Panel::Recover) => {
+                self.draw_recover(frame, body, foot, theme);
+                return;
+            }
             Some(Panel::Remove(at)) => (
                 self.record
                     .bookmarks

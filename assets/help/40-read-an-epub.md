@@ -107,6 +107,40 @@ preview and move the cursor outside the note. An unmatched `%%` can also stop
 WrOS from inserting a chapter locator. Add the closing `%%` or remove the
 stray `%%` in Write. Then return to read and open **Quote into draft…** again.
 
+## Save highlights and notes to Brain
+
+Select up to 2 KiB of text within one section, open Ctrl-K and choose
+**Save highlight to Brain**. Without a selection, choose **Add note to
+Brain…** to save the place you are reading. With a selection, it saves the passage too.
+Review the note, quote, title, author and section, then press Tab and
+Shift-Tab to move between fields. Enter or Ctrl-S saves, and Esc cancels.
+Each save makes one Brain note under today with a normal link to the work.
+These notes never make study cards, even if the quote or your note looks
+like card syntax. If a save fails, the box stays open, and saving again
+doesn't make a second note.
+
+The note remembers the passage itself, not the screen, so it still finds
+the words after you resize read or change your type. In Outline, the note
+shows its section. Press Shift-O for **Open source** to go back to the
+passage with the words selected, or to the saved place.
+
+WrOS never moves a saved passage on its own. **Open source** asks you
+first when:
+
+- The edition's EPUB is a different file now.
+- The saved words could fit more than one place in the section.
+- The saved section is no longer in the book.
+
+The **Open source** box shows the saved quote. Press **t** for **Contents**,
+or **n** to **Choose a new target** where you are. Select the passage, or
+put the caret at the place, then press Enter to save the new target. Esc
+keeps the old one, and the note stays as it was.
+
+If the stored EPUB is missing, your note, quote and Library link stay
+readable in Outline, and the message names the file it needs. Bring the
+EPUB back with **Find the EPUB again…**, then press Shift-O again. WrOS
+never picks a book by its title.
+
 ## Find a passage
 
 Press Ctrl-F for **Find in book…**. Type a phrase and press Enter to search this

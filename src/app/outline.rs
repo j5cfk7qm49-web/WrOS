@@ -1357,7 +1357,17 @@ impl App {
                 KeyCode::Char('O') | KeyCode::Char('E') | KeyCode::Char('R')
             ) {
                 match key.code {
-                    KeyCode::Char('O') => self.open_selected_pdf_source(false),
+                    KeyCode::Char('O') => {
+                        let row = self
+                            .commonplace
+                            .outline
+                            .as_ref()
+                            .and_then(Outline::selected);
+                        let row = row.map(|row| (row.id, row.body.clone()));
+                        if !row.is_some_and(|(id, body)| self.open_epub_source(id, &body)) {
+                            self.open_selected_pdf_source(false);
+                        }
+                    }
                     KeyCode::Char('R') => self.open_selected_pdf_source(true),
                     KeyCode::Char('E') => self.edit_selected_pdf_source(),
                     _ => {}
@@ -1683,7 +1693,12 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
                 };
                 let bullet = if row.has_children { "▸ " } else { "• " };
                 let display = match parse_note_body(&row.body) {
-                    ParsedNote::Plain(_) => note_title(&row.body).to_owned(),
+                    ParsedNote::Plain(_) => {
+                        match super::read::epub_capture::outline_line(&row.body) {
+                            Some((words, source)) => format!("{} · {source}", note_title(&words)),
+                            None => note_title(&row.body).to_owned(),
+                        }
+                    }
                     ParsedNote::Valid {
                         visible_text,
                         reference,

@@ -226,7 +226,9 @@ pub(super) fn describe(store: &mut PagedBrain, node: NodeId) -> anyhow::Result<V
     let mut lines = vec![format!("Note ID  {}", node.external_id())];
     if let Some(body) = store.note(node).map_err(anyhow::Error::msg)? {
         match parse_note_body(&body) {
-            ParsedNote::Plain(_) => {}
+            ParsedNote::Plain(_) => {
+                lines.extend(crate::app::read::epub_capture::describe(store, &body)?)
+            }
             ParsedNote::Invalid { reason, .. } => {
                 lines.push(format!("Unresolved source  {reason}"));
             }

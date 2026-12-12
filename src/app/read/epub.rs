@@ -28,6 +28,8 @@ pub(super) struct ReadEpub {
     drop_entry: Option<crate::app::overlays::import::inbox::DropEntry>,
     dialog: Option<Dialog>,
     pub(crate) book: Option<super::reader::Reader>,
+    /// **Save highlight to Brain** or **Add note to Brain…** over the book.
+    pub(super) capture: Option<super::reader::capture::EpubCaptureForm>,
     #[cfg(test)]
     pub(super) test_data: Option<PathBuf>,
     pub(super) project: PathBuf,
@@ -64,6 +66,9 @@ impl ReadEpub {
     }
 
     pub(super) fn editing(&self) -> bool {
+        if self.capture.is_some() {
+            return true;
+        }
         if let Some(book) = &self.book {
             return book.editing();
         }
@@ -74,6 +79,10 @@ impl ReadEpub {
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
+        if let Some(form) = &mut self.capture {
+            form.paste(text);
+            return true;
+        }
         if let Some(book) = &mut self.book {
             book.edit_field(KeyCode::Null, Some(text));
             return true;
@@ -106,6 +115,15 @@ impl ReadEpub {
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) -> bool {
+        if let Some(form) = &mut self.capture {
+            let (editor, _) = form.active_editor();
+            if redo {
+                editor.redo();
+            } else {
+                editor.undo();
+            }
+            return true;
+        }
         if let Some(book) = &mut self.book {
             book.field_history(redo);
             return true;
@@ -123,6 +141,10 @@ impl ReadEpub {
         self.active()
     }
 
+    pub(super) fn close_dialog(&mut self) {
+        self.dialog = None;
+    }
+
     fn show(&mut self, dialog: Dialog) {
         self.dialog = Some(dialog);
         self.selected = 0;
@@ -136,6 +158,10 @@ impl ReadEpub {
         pictures: Option<&mut crate::display::FramePictures>,
         visible: bool,
     ) -> bool {
+        if let (Some(form), Some(_)) = (&mut self.capture, &self.book) {
+            form.draw(frame, area, theme);
+            return true;
+        }
         if let Some(book) = &mut self.book {
             book.draw(frame, area, theme, pictures, visible);
             return true;
@@ -291,7 +317,7 @@ impl ReadDesk {
         Ok(true)
     }
 
-    fn select_epub_edition(
+    pub(super) fn select_epub_edition(
         &mut self,
         store: &mut PagedBrain,
         key: EditionKey,
@@ -310,7 +336,7 @@ impl ReadDesk {
         Ok(())
     }
 
-    fn open_attached_epub(
+    pub(super) fn open_attached_epub(
         &mut self,
         store: &mut PagedBrain,
         key: EditionKey,
@@ -593,6 +619,10 @@ impl App {
     }
 
     pub(super) fn on_read_epub_key(&mut self, key: KeyEvent) -> bool {
+        if self.commonplace.read.epub.capture.is_some() {
+            self.on_epub_capture_key(key);
+            return true;
+        }
         if let Some(book) = &self.commonplace.read.epub.book
             && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
             && key.code == KeyCode::Char('q')
@@ -604,7 +634,12 @@ impl App {
         }
         if let Some(book) = &mut self.commonplace.read.epub.book {
             self.msg.clear();
-            if book.key(key, &mut self.msg) {
+            let close = book.key(key, &mut self.msg);
+            if !close && let Some(retarget) = book.take_retarget() {
+                self.save_epub_retarget(retarget);
+                return true;
+            }
+            if close {
                 if let Some(notice) = book.suspend() {
                     self.msg = notice;
                 } else {
