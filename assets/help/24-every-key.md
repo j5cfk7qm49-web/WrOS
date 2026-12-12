@@ -139,7 +139,7 @@ A click on the grip leaves the divider in place. The keyboard can move
 dividers with more views open, including nested splits.
 When you open a view beside or below the current one, the keyboard stays
 with the current view.
-In Foot and on the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves
+On the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves
 the current view open, and Ctrl-D toggles Write's focus mode.
 
 Type @ at the start of a word in Outline to link a Commonplace edition, or in

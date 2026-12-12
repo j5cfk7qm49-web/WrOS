@@ -1422,6 +1422,45 @@ fn closing_the_focused_view_of_two_shows_the_one_that_stays() {
     assert_eq!(desk.app.desk_view, DeskView::Write);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_k_in_the_read_view_opens_the_palette_and_opens_a_third_view() {
+    use crate::app::outline::DeskView;
+    use crate::app::pair::Command;
+
+    let mut desk = Desk::open(book("paired-read-palette", true), 120, 35);
+    let fixture = tempfile::tempdir().unwrap();
+    desk.app.commonplace.set_paths(
+        fixture.path().join("Commonplace"),
+        fixture.path().join("cache"),
+    );
+    desk.app.pair.available = true;
+    desk.app.pair_command(Command::OpenBeside(DeskView::Read));
+    // Move to read the way the writer does, with Ctrl+Alt+Right.
+    desk.press(KeyEvent::new(
+        KeyCode::Right,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    desk.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert!(
+        matches!(desk.app.overlay, Overlay::Palette { .. }),
+        "Ctrl-K in read opened {:?}",
+        desk.app.overlay
+    );
+    for c in "Open Outline below".chars() {
+        desk.key(KeyCode::Char(c));
+    }
+    desk.key(KeyCode::Enter);
+    let layout = desk.app.pair.saved.as_ref().unwrap();
+    assert_eq!(
+        layout.views(),
+        vec![DeskView::Write, DeskView::Read, DeskView::Outline],
+        "msg: {}",
+        desk.app.msg
+    );
+}
+
 #[test]
 fn pair_shortcuts_route_through_the_app_without_taking_over_view_keys() {
     use crate::app::outline::DeskView;
@@ -14146,6 +14185,16 @@ fn every_menu_row_is_in_the_menu_help() {
         d.app.commonplace.side_visible = on;
         d.app.history_in_book = on;
         d.app.cloud = on.then_some(grimoire_core::cloud::Client::Dropbox);
+        d.app.pair.available = on;
+        if on {
+            d.app.pair.command(
+                crate::app::pair::Command::OpenBeside(crate::app::outline::DeskView::Read),
+                crate::app::outline::DeskView::Write,
+            );
+        } else {
+            d.app.pair.saved = None;
+            d.app.pair.mode = crate::app::pair::Mode::Solo;
+        }
         let rows = Title::ALL
             .into_iter()
             .flat_map(|title| d.app.bar_rows(title))

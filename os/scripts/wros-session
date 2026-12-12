@@ -18,7 +18,6 @@ import time
 GRIMOIRE = '/usr/bin/grimoire'
 SWAY = '/run/current-system/sw/bin/sway'
 SWAY_WRITING_CONFIG = '/etc/wros/sway-writing.conf'
-FOOT = '/usr/bin/foot'
 # The windowed (wgpu) renderer loads this at start; rc12 images lacked it.
 WAYLAND_EGL = '/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1'
 LOGGER = '/usr/bin/logger'
@@ -174,7 +173,7 @@ class Launcher:
         if self.settings_path.exists() and settings is None:
             return 'console', None
         settings = settings or {}
-        if settings.get('session', 'graphical') != 'graphical' or self.login_console:
+        if settings.get('session', 'graphical') not in ('graphical', 'foot') or self.login_console:
             return 'console', None
         if self.console_asked():
             return 'console', RECOVERY_CHOSE
@@ -185,9 +184,8 @@ class Launcher:
             return 'drm-native', WINDOW_UNAVAILABLE
         if not (self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG) and self.runtime_dir):
             return 'console', None
-        if backend == 'foot' and not self.exists(FOOT):
-            return 'console', None
-        kind = backend if backend in ('foot', 'wgpu') else 'wayland'
+        # Saved 'foot' (dropped in rc36) starts the graphical desk ('wayland').
+        kind = 'wgpu' if backend == 'wgpu' else 'wayland'
         if self.failures(kind) >= MAX_FAILURES:
             return 'console', FAILED_TWICE
         return kind, None
@@ -317,7 +315,7 @@ class Launcher:
                 env['WROS_SESSION_NOTICE'] = notice
             self.execve(GRIMOIRE, [GRIMOIRE], env)
             return 1
-        if kind in ('foot', 'wgpu', 'wayland'):
+        if kind in ('wgpu', 'wayland'):
             if self.graphical(kind) or self.entered_graphical:
                 self.set_failures(0, kind)
                 return 0

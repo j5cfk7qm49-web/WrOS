@@ -8,6 +8,10 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- The Foot writing session is dropped; writers whose saved session was `foot`
+  start on the graphical desk at the next sign-in, while the text console
+  stays available as a fallback.
+
 - Open and read long EPUB sections on the HP Stream. End goes to the last
   screen of the current section even if the pane resizes during the jump.
   Scroll and selection keys apply in order as text loads, and closing during a
@@ -68,6 +72,10 @@
   layout file fills up, WrOS makes room by dropping layouts it saved least
   recently.
   Going back to rc35 ignores the new layout file cleanly.
+- Group the graphical desk's View menu rows into two submenus — **Open a view**
+  and **Arrange views** — so View stays within its twelve-row cap with up to
+  four views open, while directional focus and divider moves stay on their keys
+  and in Find anything (`Ctrl-K`).
 - Follow the visible tiles when moving focus with Ctrl-Alt-Arrows. View offers
   split directions that fit. A view switch, click or key that moves focus
   cancels a split that is still checking the screens. Close requests
@@ -94,8 +102,8 @@
 - Widen a narrow tile with Ctrl-D before pressing F1 for help. Widening a
   tile with a box open keeps the insertion point. Writing time pauses when
   a narrow Write tile loses focus.
-- Keep the keyboard with an open box when you click another view. Foot and
-  the text console show one view and leave out the graphical desk commands.
+- Keep the keyboard with an open box when you click another view. The text
+  console shows one view and leaves out the graphical desk commands.
 - Open a split beside the view on screen and keep its keyboard focus.
   When a split cannot open, WrOS
   tries the last arrangement it applied. If that also fails, one view stays

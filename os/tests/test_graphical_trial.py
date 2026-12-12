@@ -35,10 +35,10 @@ class Trial(unittest.TestCase):
         self.assertEqual(measured['frame_pixels'], [16, 48])
 
     def test_only_the_headless_compositor_fixture_can_skip_the_native_colour_handoff(self):
-        for headless, backend in ((True, 'wgpu'), (True, 'foot'), (False, 'wgpu'), (False, 'drm')):
+        for headless, backend in ((True, 'wgpu'), (False, 'wgpu'), (False, 'drm')):
             with self.subTest(headless=headless, backend=backend), tempfile.TemporaryDirectory() as temp:
                 env = trial.environment(Path(temp), headless, backend)
-                if headless and backend in ('wgpu', 'foot'):
+                if headless and backend == 'wgpu':
                     self.assertEqual(env.get('WROS_COMPOSITOR_WARMTH'), 'ready')
                 else:
                     self.assertNotIn('WROS_COMPOSITOR_WARMTH', env)
@@ -63,8 +63,6 @@ class Trial(unittest.TestCase):
                              ['sway', '--unsupported-gpu', '--config', str(config)])
             self.assertIn("exec '/trial app/grimoire' '/trial book'", config.read_text())
             self.assertEqual(trial.command('drm', binary, book, directory), [str(binary), str(book)])
-            trial.command('foot', binary, book, directory)
-            self.assertIn('--config=' + str(ROOT / 'os/config/foot.ini'), config.read_text())
 
     def test_memory_excludes_another_writing_sessions_process_group(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -78,7 +76,7 @@ class Trial(unittest.TestCase):
                 (path / 'stat').write_text(f'{pid} (app with spaces) ' + ' '.join(fields))
                 (path / 'smaps_rollup').write_text('Pss: 10 kB\n')
             result = trial.process_memory(100, proc)
-            # foot's editor owns a new PTY group; its colour child counts too.
+            # A child process in a new group and its own child count too.
             self.assertEqual(len(result['processes']), 4)
             self.assertEqual(result['pss_kib'], 40)
             self.assertEqual(result['rss_kib'], 26 * trial.os.sysconf('SC_PAGE_SIZE') // 1024)
