@@ -632,3 +632,59 @@ coverage as it lands. Cover pane, focus and reopen behavior in
 reader and Write open, including a query timeout and a cold index rebuild.
 These are implementation and release checks. This design change itself
 has no VM dependency.
+
+## Contracts for parallel sessions
+
+Paths in the table are relative to `crates/grimoire-brain/src/`. Each builder
+owns their implementation and tests. A new sibling file under an owned module
+keeps SQL, parsing, or replay helpers with their respective implementation.
+
+| Session | Owns | Contract to preserve |
+| --- | --- | --- |
+| 1 | `graph/mod.rs`, `graph/publication.rs`, `model/legacy.rs`, `loro_store/graph.rs`, `tests/graph_publication.rs` in the Brain crate | v1 record keys and replay, the library and operation namespaces, graph envelope, mirror roles, and one checked publication per command. |
+| 2 | `graph/items.rs` and `graph/items/` | `NodeId` and its external strings, one permanent legacy placement per item, shared child lists, and independent item and placement lifecycles. |
+| 3 | `graph/edges.rs` and `graph/edges/` | Directed endpoints, stable legacy pair and created edge IDs, causal alternatives, and references to unavailable items. |
+| 4 | `graph/taxonomy.rs` and `graph/taxonomy/` | Stable type and tag definitions, separate extension and parentage graphs, observed removal, and the legacy tag's separately identifiable companion type. |
+| 5 | `graph/fields.rs` and `graph/fields/` | Existing `FieldId` values, typed equality and ordering, original strings, collection entry IDs, and originating operations. |
+| 6 | `graph/projection.rs`, `graph/conformance.rs`, and `graph/projection/sqlite.rs` with its own helpers | Domain reads at a pinned revision, scoped cursors, atomic changes and stamp, and the same sorted facts and errors across implementations. |
+| 7 | `graph/projection/rebuild.rs` and its helpers | Rebuild and activation use a pinned journal revision and keep prior generations available to readers. |
+| 8 | `graph/query.rs`, `graph/query/parser.rs`, `graph/query/check.rs`, and `graph/query/sql.rs` | Versioned, engine-independent definitions, picker-bound IDs, and every v1 match and ranking rule. |
+| 9 | `graph/query/rules.rs`, `graph/query/runner.rs`, and their helpers | The same checked AST and pinned read, with complete or explicitly incomplete, bounded execution. |
+
+Use separate integration test files under the Brain crate's `tests/`: session 2
+owns `graph_items.rs`, session 3 `graph_edges.rs`, session 4 `graph_taxonomy.rs`,
+session 5 `graph_fields.rs`, session 6 `graph_projection.rs`, session 7
+`graph_rebuild.rs`, session 8 `graph_query.rs`, and session 9 `graph_rules.rs`.
+
+The graph envelope lives in `brain-graph-commands-v1` in the same Loro document
+as the v1 pages. A command records its library, namespaced operation ID,
+explicit causal dependencies, ordered and versioned domain payloads, and the
+v1 members published with it. Canonical members still carry meaning in v1.
+Mirror members repeat a graph change for Go back. Compatibility-only members
+maintain the old forest. Replay applies the canonical graph meaning once and
+uses the member mapping to interpret the v1 side. The same clock and device
+pair can occur in both namespaces. An ordinary v1 write from Go back has no
+member link and observes v1 dependencies only.
+
+The first graph publication assigns the library ID. Coordinate that assignment
+before exchanging graph operations from a legacy-only library. Restore keeps
+that ID and uses a fresh device ID. The reference lift reads the original
+v1 replay and keeps raw legacy queries, field strings, causal alternatives,
+and aliases. Legacy edge IDs use the original directed pair, including when
+an endpoint resolves through an alias. Legacy choice IDs use the original
+label within the field, because v1 choices had no separate identity.
+
+The current full-history lift and staging path serve the reference model and
+qualification fixtures. Session 7 supplies the bounded path before normal
+graph operation. Domain readers check payload versions before applying a
+revision. Go back and checkpoint can carry an unknown graph envelope, and
+activation reports it when the graph reader needs its meaning.
+
+Keep edits to `lib.rs`, `loro_store.rs`, `storage.rs`, `model.rs`,
+`replica.rs` and `bounded_store.rs` to small hooks. The existing v1 projection,
+schema, search, Library and Review modules may forward or share a narrowly
+scoped helper when the integrator approves it. When parallel work needs to
+change a public contract, wire data, common fixture, or a file another
+session owns, send the proposed change and its compatibility effect to the
+integrator. The integrator lands the shared contract and gives the same
+revision to every affected builder.

@@ -8,6 +8,7 @@ pub mod automerge_store;
 pub mod benchmark;
 #[cfg(feature = "runtime")]
 pub mod bounded_store;
+pub mod graph;
 pub mod library;
 #[cfg(feature = "runtime")]
 mod library_projection;

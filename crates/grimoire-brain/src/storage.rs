@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::loro_store::LoroStore;
+use crate::graph::publication::{Command, History};
+use crate::loro_store::{LoroStore, PagedLoroStore};
 use crate::model::{Edit, Snapshot};
 use crate::replica::{Checkpoint, Engine, Replica, StoreError};
 
@@ -319,6 +320,32 @@ impl<S: Replica> Journal<S> {
             return Err(StorageError::ReopenRequired);
         }
         Ok(())
+    }
+}
+
+impl Journal<PagedLoroStore> {
+    pub fn graph_history(&self) -> Result<History, StorageError> {
+        self.require_healthy()?;
+        Ok(self.store.graph_history()?)
+    }
+
+    /// A whole graph command and any v1 counterparts share one checked
+    /// journal file. The live replica sees the update only after publication.
+    pub fn append_graph(
+        &mut self,
+        command: &Command,
+        legacy: &[Edit],
+    ) -> Result<Vec<u8>, StorageError> {
+        self.require_healthy()?;
+        let bytes = self.store.prepare_graph(command, legacy)?;
+        if !bytes.is_empty() {
+            self.save_update(&bytes)?;
+            if let Err(error) = self.store.import(&bytes) {
+                self.failed = true;
+                return Err(error.into());
+            }
+        }
+        Ok(bytes)
     }
 }
 

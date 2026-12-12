@@ -8,9 +8,12 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+use crate::graph::Creation;
 use crate::library::{Edition, EditionKey};
 use crate::review::{Card, Review};
 use crate::schema::{FieldSpec, SavedQuery, default_fields};
+
+pub mod legacy;
 
 /// A Lamport clock followed by a stable device ID for deterministic ties.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -42,6 +45,7 @@ pub enum NodeId {
 pub enum FieldId {
     Custom(OpId),
     Builtin { tag: Builtin, slot: u16 },
+    Graph(Creation),
 }
 
 /// A missing or stale sibling anchor appends to the destination.
@@ -159,6 +163,7 @@ pub enum ModelError {
     InvalidReview,
     InvalidCards,
     InvalidEdition,
+    GraphFieldInLegacyEdit,
 }
 
 #[derive(Debug, Default)]
@@ -189,6 +194,22 @@ impl Edit {
             return Err(ModelError::InvalidDependency);
         }
         match &self.change {
+            Change::SetField {
+                field: FieldId::Graph(_),
+                ..
+            }
+            | Change::DefineField {
+                field: FieldId::Graph(_),
+                ..
+            }
+            | Change::SetSearch {
+                query:
+                    Some(SavedQuery::Field {
+                        field: FieldId::Graph(_),
+                        ..
+                    }),
+                ..
+            } => return Err(ModelError::GraphFieldInLegacyEdit),
             Change::CreateWork { edition, .. } | Change::PutEdition { edition, .. }
                 if !edition.is_valid() =>
             {

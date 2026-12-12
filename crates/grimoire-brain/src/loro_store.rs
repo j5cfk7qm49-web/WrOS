@@ -11,6 +11,8 @@ use loro::{
     ExportMode, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId, ValueOrContainer,
 };
 
+mod graph;
+
 const EDITS: &str = "brain-edits-v1";
 const EDIT_PAGES: &str = "brain-edit-pages-v1";
 const EDITS_PER_PAGE: u64 = 4096;
@@ -101,6 +103,16 @@ impl<const PAGED: bool> Replica for LoroReplica<PAGED> {
 
     fn project(&self) -> Result<Snapshot, StoreError> {
         let mut model = Model::default();
+        self.visit_edits(|edit| Ok(model.insert(edit)?))?;
+        Ok(model.snapshot())
+    }
+}
+
+impl<const PAGED: bool> LoroReplica<PAGED> {
+    fn visit_edits(
+        &self,
+        mut visit: impl FnMut(Edit) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         for edits in self.edit_maps()? {
             let LoroValue::Map(records) = edits.get_value() else {
                 return Err(StoreError::InvalidDocument);
@@ -113,14 +125,12 @@ impl<const PAGED: bool> Replica for LoroReplica<PAGED> {
                 if *key != edit_key(edit.id) {
                     return Err(StoreError::InvalidDocument);
                 }
-                model.insert(edit)?;
+                visit(edit)?;
             }
         }
-        Ok(model.snapshot())
+        Ok(())
     }
-}
 
-impl<const PAGED: bool> LoroReplica<PAGED> {
     #[cfg(feature = "runtime")]
     pub(crate) fn projection_stamp(&self) -> Vec<u8> {
         let version = self.doc.oplog_vv();
