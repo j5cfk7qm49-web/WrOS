@@ -21,6 +21,7 @@ use crate::model::{FieldId, NodeId, OpId};
 use crate::review::{Card, CardKey, Review};
 
 mod codec;
+pub mod rebuild;
 mod reference;
 #[cfg(feature = "runtime")]
 pub mod sqlite;
