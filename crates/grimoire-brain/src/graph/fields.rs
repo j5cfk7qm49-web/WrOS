@@ -11,6 +11,25 @@ use crate::graph::taxonomy::TypeId;
 use crate::graph::{Creation, Lifecycle, NotBuiltYet, Version};
 use crate::model::{FieldId, NodeId};
 
+pub mod commands;
+pub mod preview;
+pub mod store;
+pub mod validate;
+
+pub use commands::{FIELDS_PAYLOAD_VERSION, FieldCommand, MultiValueRegister};
+pub use preview::{
+    PinnedSchemaPreview, PreviewConfirmError, PreviewSummary, confirm_preview, preview_schema,
+    refresh_preview,
+};
+pub use store::{FieldStore, FieldValidator, TextSaveOutcome};
+pub use validate::{
+    DetailedValidation, EffectiveCardinality, EffectiveField, EffectiveRestrictions, FieldLabel,
+    ProvisionalValue, RestrictionOrigin, SchemaConflictDetail, StaticTaxonomy, TaxonomyView,
+    WriteRejection, disambiguate_fields, is_entry_active, is_valid_url, parse_stored_value,
+    parse_value, provisional_value, resolve_effective_field, validate_entries, validate_new_value,
+    validate_typed_value,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 // Decode the round-trippable decimal directly so JSON parser rounding does
 // not change a stored query literal or an equality key.
@@ -85,6 +104,31 @@ pub enum Value {
     FileHash([u8; 32]),
 }
 
+impl Value {
+    pub fn kind(&self) -> ValueKind {
+        match self {
+            Self::Text(_) => ValueKind::Text,
+            Self::Number(_) => ValueKind::Number,
+            Self::Date(_) => ValueKind::Date,
+            Self::Url(_) => ValueKind::Url,
+            Self::Choice(_) => ValueKind::Choice,
+            Self::Link(_) => ValueKind::Link,
+            Self::FileHash(_) => ValueKind::FileHash,
+        }
+    }
+
+    pub fn is_blank(&self) -> bool {
+        match self {
+            Self::Text(s) | Self::Url(s) => s.trim().is_empty(),
+            Self::Number(_)
+            | Self::Date(_)
+            | Self::Choice(_)
+            | Self::Link(_)
+            | Self::FileHash(_) => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ValueKind {
     Text,
@@ -117,6 +161,17 @@ pub struct FieldDefinition {
     pub restrictions: Restrictions,
     pub choices: Vec<Choice>,
     pub lifecycle: Lifecycle,
+}
+
+impl FieldDefinition {
+    /// Look up a choice's display label by stable `ChoiceId`, including retired
+    /// choices so old assignments remain readable.
+    pub fn choice_label(&self, id: &ChoiceId) -> Option<&str> {
+        self.choices
+            .iter()
+            .find(|choice| choice.id == *id)
+            .map(|choice| choice.label.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

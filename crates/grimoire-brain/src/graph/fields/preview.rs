@@ -1,0 +1,378 @@
+//! Revision-pinned schema change previews, cancellation/limit checks,
+//! dependent query detection, and stale-preview refresh handling.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use thiserror::Error;
+
+use crate::graph::fields::store::FieldStore;
+use crate::graph::fields::validate::TaxonomyView;
+use crate::graph::fields::{Diagnostic, DiagnosticKind};
+use crate::graph::projection::{FactChange, ProjectionError, Revision, SchemaPreview};
+use crate::graph::query::{
+    Atom, CancelHandle, Cell, Clause, Limit, Limits, Query, QueryDefinition, SavedDefinition, Term,
+};
+use crate::graph::taxonomy::TypeId;
+use crate::graph::{GraphOpId, Lifecycle, OperationId};
+use crate::model::{FieldId, NodeId};
+use crate::schema::SavedQuery;
+
+/// Categorized counts of newly introduced impacts in a schema preview.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreviewSummary {
+    pub missing_essential: usize,
+    pub excess_values: usize,
+    pub changed_validity: usize,
+    pub schema_conflicts: usize,
+    pub value_conflicts: usize,
+    pub affected_items: BTreeSet<NodeId>,
+    pub truncated: bool,
+}
+
+/// A schema preview pinned to a specific read `Revision`.
+///
+/// Before confirming and publishing the schema change, callers check freshness
+/// against the current authoritative revision; if data changed, the preview
+/// reports that it must be refreshed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedSchemaPreview {
+    pub pinned_revision: Revision,
+    pub preview: SchemaPreview,
+    pub summary: PreviewSummary,
+    pub proposal: Vec<FactChange>,
+}
+
+impl PinnedSchemaPreview {
+    /// Returns `true` when the authoritative revision has moved past the
+    /// revision this preview was computed against.
+    pub fn needs_refresh(&self, current_revision: &Revision) -> bool {
+        self.pinned_revision != *current_revision
+    }
+}
+
+/// Error returned when confirming a schema preview whose pinned revision is
+/// stale.
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum PreviewConfirmError {
+    #[error("Schema preview is stale and must be refreshed before confirmation")]
+    RefreshRequired { pinned: Revision, current: Revision },
+}
+
+/// Overlay taxonomy that reflects proposed `FactChange::Type` retirements or
+/// reactivations without mutating the caller's taxonomy.
+struct OverlayTaxonomy<'a> {
+    base: &'a dyn TaxonomyView,
+    type_overrides: BTreeMap<TypeId, Lifecycle>,
+}
+
+impl TaxonomyView for OverlayTaxonomy<'_> {
+    fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
+        self.base
+            .effective_types(item)
+            .into_iter()
+            .filter(|ty| self.is_type_live(*ty))
+            .collect()
+    }
+
+    fn is_type_live(&self, ty: TypeId) -> bool {
+        match self.type_overrides.get(&ty) {
+            Some(Lifecycle::Live) => true,
+            Some(Lifecycle::Removed) => false,
+            None => self.base.is_type_live(ty),
+        }
+    }
+
+    fn is_item_live(&self, item: NodeId) -> bool {
+        self.base.is_item_live(item)
+    }
+
+    fn type_display_name(&self, ty: TypeId) -> Option<String> {
+        self.base.type_display_name(ty)
+    }
+}
+
+/// Compute a cancellable, limit-bounded schema change preview pinned to
+/// `revision`.
+///
+/// Never mutates `store` or converts any stored values.
+pub fn preview_schema(
+    store: &FieldStore,
+    taxonomy: &dyn TaxonomyView,
+    items: &[NodeId],
+    revision: Revision,
+    proposal: &[FactChange],
+    limits: Limits,
+    cancel: &CancelHandle,
+) -> Result<PinnedSchemaPreview, ProjectionError> {
+    let started = Instant::now();
+    check_budget(cancel, started, limits, 0)?;
+
+    // Build proposed overlay state without mutating the base store.
+    let mut proposed = store.clone();
+    let mut type_overrides = BTreeMap::new();
+    let mut touched_fields = BTreeSet::new();
+    let mut touched_types = BTreeSet::new();
+
+    for (index, change) in proposal.iter().enumerate() {
+        check_budget(cancel, started, limits, index)?;
+        let preview_op = OperationId::Graph(GraphOpId {
+            clock: u64::MAX,
+            device: index as u64,
+        });
+        proposed.apply_fact_change(preview_op, change);
+        match change {
+            FactChange::Field(field, _) => {
+                touched_fields.insert(*field);
+            }
+            FactChange::Binding(owner, field, _) => {
+                touched_types.insert(*owner);
+                touched_fields.insert(*field);
+            }
+            FactChange::Type(ty, Some(def)) => {
+                touched_types.insert(*ty);
+                type_overrides.insert(*ty, def.lifecycle);
+            }
+            FactChange::Type(ty, None) => {
+                touched_types.insert(*ty);
+                type_overrides.insert(*ty, Lifecycle::Removed);
+            }
+            FactChange::Entry(_, Some(entry)) => {
+                touched_fields.insert(entry.field);
+            }
+            _ => {}
+        }
+    }
+
+    let overlay_taxonomy = OverlayTaxonomy {
+        base: taxonomy,
+        type_overrides,
+    };
+
+    let mut summary = PreviewSummary::default();
+    let mut examples = Vec::new();
+    let mut candidates_checked = 0usize;
+
+    let mut sorted_items: Vec<NodeId> = items.to_vec();
+    sorted_items.sort();
+    sorted_items.dedup();
+
+    for item in sorted_items {
+        check_budget(cancel, started, limits, candidates_checked)?;
+        if !taxonomy.is_item_live(item) {
+            continue;
+        }
+
+        let mut candidate_fields = store.relevant_field_ids(taxonomy, item);
+        candidate_fields.extend(proposed.relevant_field_ids(&overlay_taxonomy, item));
+
+        for field in candidate_fields {
+            candidates_checked += 1;
+            check_budget(cancel, started, limits, candidates_checked)?;
+
+            let before = store.validate_field_detailed(taxonomy, item, field);
+            let after = proposed.validate_field_detailed(&overlay_taxonomy, item, field);
+
+            let before_diags: BTreeSet<(Option<_>, DiagnosticKind)> = before
+                .validation
+                .diagnostics
+                .iter()
+                .map(|d| (d.entry, d.kind))
+                .collect();
+
+            let new_diags: Vec<Diagnostic> = after
+                .validation
+                .diagnostics
+                .into_iter()
+                .filter(|d| !before_diags.contains(&(d.entry, d.kind)))
+                .collect();
+
+            let validity_changed = before.validation.agreed != after.validation.agreed;
+
+            if !new_diags.is_empty() || validity_changed {
+                summary.affected_items.insert(item);
+            }
+
+            for diag in new_diags {
+                match diag.kind {
+                    DiagnosticKind::MissingEssential => summary.missing_essential += 1,
+                    DiagnosticKind::ExcessValues => summary.excess_values += 1,
+                    DiagnosticKind::Unparseable
+                    | DiagnosticKind::DisallowedValue
+                    | DiagnosticKind::InvalidTarget => summary.changed_validity += 1,
+                    DiagnosticKind::SchemaConflict => summary.schema_conflicts += 1,
+                    DiagnosticKind::ValueConflict => summary.value_conflicts += 1,
+                }
+                if examples.len() < limits.rows {
+                    examples.push(diag);
+                } else {
+                    summary.truncated = true;
+                }
+            }
+        }
+    }
+
+    let dependent_queries =
+        find_dependent_queries(store.saved_queries(), &touched_fields, &touched_types);
+
+    let preview = SchemaPreview {
+        affected: summary.affected_items.len(),
+        examples,
+        dependent_queries,
+    };
+
+    Ok(PinnedSchemaPreview {
+        pinned_revision: revision,
+        preview,
+        summary,
+        proposal: proposal.to_vec(),
+    })
+}
+
+/// Confirm a pinned schema preview against `current_revision`.
+///
+/// If data changed since the preview was computed, returns
+/// `PreviewConfirmError::RefreshRequired` so the caller refreshes the preview
+/// before publishing the schema change.
+pub fn confirm_preview(
+    preview: &PinnedSchemaPreview,
+    current_revision: &Revision,
+) -> Result<(), PreviewConfirmError> {
+    if preview.needs_refresh(current_revision) {
+        return Err(PreviewConfirmError::RefreshRequired {
+            pinned: preview.pinned_revision.clone(),
+            current: current_revision.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Recompute a stale preview against `current_revision` using its original
+/// proposal.
+pub fn refresh_preview(
+    store: &FieldStore,
+    taxonomy: &dyn TaxonomyView,
+    items: &[NodeId],
+    current_revision: Revision,
+    stale: &PinnedSchemaPreview,
+    limits: Limits,
+    cancel: &CancelHandle,
+) -> Result<PinnedSchemaPreview, ProjectionError> {
+    preview_schema(
+        store,
+        taxonomy,
+        items,
+        current_revision,
+        &stale.proposal,
+        limits,
+        cancel,
+    )
+}
+
+fn check_budget(
+    cancel: &CancelHandle,
+    started: Instant,
+    limits: Limits,
+    candidates: usize,
+) -> Result<(), ProjectionError> {
+    if cancel.is_cancelled() {
+        return Err(ProjectionError::Cancelled);
+    }
+    if candidates > limits.candidates {
+        return Err(ProjectionError::LimitReached(Limit::StagedCandidates));
+    }
+    if started.elapsed() > limits.wall_time {
+        return Err(ProjectionError::LimitReached(Limit::WallTime));
+    }
+    Ok(())
+}
+
+fn find_dependent_queries(
+    queries: &BTreeMap<NodeId, SavedDefinition>,
+    touched_fields: &BTreeSet<FieldId>,
+    touched_types: &BTreeSet<TypeId>,
+) -> Vec<NodeId> {
+    if touched_fields.is_empty() && touched_types.is_empty() {
+        return Vec::new();
+    }
+    queries
+        .iter()
+        .filter(|(_, saved)| query_depends_on(&saved.definition, touched_fields, touched_types))
+        .map(|(&node, _)| node)
+        .collect()
+}
+
+fn query_depends_on(
+    definition: &QueryDefinition,
+    touched_fields: &BTreeSet<FieldId>,
+    touched_types: &BTreeSet<TypeId>,
+) -> bool {
+    match definition {
+        QueryDefinition::Legacy(legacy) => match legacy {
+            SavedQuery::Field { field, .. } => touched_fields.contains(field),
+            SavedQuery::Tagged(tag) => touched_types.contains(&TypeId::LegacyCompanion(*tag)),
+            SavedQuery::Text(_) | SavedQuery::LinksTo(_) | SavedQuery::LinksFrom(_) => false,
+        },
+        QueryDefinition::Advanced(query) => {
+            advanced_query_depends_on(query, touched_fields, touched_types)
+        }
+    }
+}
+
+fn advanced_query_depends_on(
+    query: &Query,
+    touched_fields: &BTreeSet<FieldId>,
+    touched_types: &BTreeSet<TypeId>,
+) -> bool {
+    query
+        .columns
+        .iter()
+        .any(|t| term_depends_on(t, touched_fields, touched_types))
+        || query
+            .body
+            .iter()
+            .any(|c| clause_depends_on(c, touched_fields, touched_types))
+        || query.rules.iter().any(|r| {
+            r.body
+                .iter()
+                .any(|c| clause_depends_on(c, touched_fields, touched_types))
+        })
+}
+
+fn clause_depends_on(
+    clause: &Clause,
+    touched_fields: &BTreeSet<FieldId>,
+    touched_types: &BTreeSet<TypeId>,
+) -> bool {
+    match clause {
+        Clause::Positive(atom) | Clause::Negative(atom) => {
+            atom_depends_on(atom, touched_fields, touched_types)
+        }
+        Clause::Compare { left, right, .. } => {
+            term_depends_on(left, touched_fields, touched_types)
+                || term_depends_on(right, touched_fields, touched_types)
+        }
+    }
+}
+
+fn atom_depends_on(
+    atom: &Atom,
+    touched_fields: &BTreeSet<FieldId>,
+    touched_types: &BTreeSet<TypeId>,
+) -> bool {
+    atom.terms
+        .iter()
+        .any(|t| term_depends_on(t, touched_fields, touched_types))
+}
+
+fn term_depends_on(
+    term: &Term,
+    touched_fields: &BTreeSet<FieldId>,
+    touched_types: &BTreeSet<TypeId>,
+) -> bool {
+    match term {
+        Term::Literal(Cell::Field(field)) => touched_fields.contains(field),
+        Term::Literal(Cell::Type(ty)) => touched_types.contains(ty),
+        _ => false,
+    }
+}
