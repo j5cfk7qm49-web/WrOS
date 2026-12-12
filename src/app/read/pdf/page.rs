@@ -331,6 +331,7 @@ pub(super) fn hit_test_glyph(glyphs: &[Glyph], pdf_x: f32, pdf_y: f32) -> Option
 }
 
 /// Extract text for a source glyph offset range `[start, end]`, matching fitted-text hyphen rules.
+#[cfg(test)]
 pub(super) fn selected_text(glyphs: &[Glyph], start: u32, end: u32) -> String {
     let mut text = String::new();
     let mut hyphen = false;

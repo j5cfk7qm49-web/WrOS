@@ -179,7 +179,8 @@ impl CommonplaceDesk {
 
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn store_for_test(&mut self) -> &mut PagedBrain {
-        self.open_store().expect("open test Brain store")
+        self.open_store()
+            .unwrap_or_else(|error| panic!("open test Brain store: {error}"))
     }
 
     pub(crate) fn commonplace_path(&self) -> PathBuf {
@@ -1496,6 +1497,12 @@ impl App {
                         .iter()
                         .any(|file| file.sha256 == reference.target.media_sha256)
                     {
+                        store
+                            .ensure_media_available(
+                                reference.target.edition,
+                                &reference.target.media_sha256,
+                            )
+                            .map_err(anyhow::Error::msg)?;
                         let root = store.library_root().map_err(anyhow::Error::msg)?;
                         if !root
                             .join("files")
@@ -1523,7 +1530,7 @@ impl App {
                             let pending = super::read::pdf::capture::ReattachPending {
                                 node: row.id,
                                 user_note,
-                                old_reference: reference,
+                                old_reference: *reference,
                             };
                             self.commonplace
                                 .read

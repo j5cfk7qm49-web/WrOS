@@ -549,12 +549,14 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn parse_xmp(xml: &str) -> XmpMetadata {
-    let mut xmp = XmpMetadata::default();
-    xmp.title = xmp_list(xml, "dc:title")
-        .into_iter()
-        .next()
-        .or_else(|| xmp_attr(xml, "dc:title"));
-    xmp.creators = xmp_list(xml, "dc:creator");
+    let mut xmp = XmpMetadata {
+        title: xmp_list(xml, "dc:title")
+            .into_iter()
+            .next()
+            .or_else(|| xmp_attr(xml, "dc:title")),
+        creators: xmp_list(xml, "dc:creator"),
+        ..Default::default()
+    };
     if xmp.creators.is_empty()
         && let Some(creator) = xmp_attr(xml, "dc:creator")
     {
@@ -655,10 +657,11 @@ fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
                 || search.as_bytes()[pos - 1].is_ascii_whitespace()
                 || search.as_bytes()[pos - 1] == b'<';
             let rest = &search[pos + needle.len()..];
-            if preceded_ok && let Some(end) = rest.find(quote) {
-                if let Some(cleaned) = clean_meta_string(&decode_xml_entities(&rest[..end])) {
-                    return Some(cleaned);
-                }
+            if preceded_ok
+                && let Some(end) = rest.find(quote)
+                && let Some(cleaned) = clean_meta_string(&decode_xml_entities(&rest[..end]))
+            {
+                return Some(cleaned);
             }
             search = rest;
         }

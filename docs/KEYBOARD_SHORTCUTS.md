@@ -32,6 +32,11 @@ The View menu also offers Swap with next view and Equalise views.
 In a PDF, Left/Right or [ and ] turn file pages. Up/Down and Page Up/Page
 Down scroll within the page. Press g for **Go to page…**, b for **Bookmarks**,
 or Shift-B to save the current page. F1 opens the PDF help.
+On the graphical desk, o switches views, + and - zoom, and 0 fits the page.
+Use [ and ] at any zoom. Ctrl-F searches and n and Shift-N step through
+results. Press v then Shift with an arrow to select, or drag on the original
+page. Ctrl-C copies, h highlights, a adds a Brain note, q quotes and c cites.
+In Outline, Shift-O opens the source, Shift-E edits and Shift-R reattaches.
 
 ## Custom aliases
 

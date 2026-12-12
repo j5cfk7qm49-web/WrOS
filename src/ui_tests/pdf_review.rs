@@ -67,6 +67,9 @@ fn wait_for_msg_or_screen(desk: &mut Desk, needle: &str) {
 
 #[test]
 fn review_existing_edition_preserves_credits_untouched() {
+    let _serial = super::pdf::PDF_UI_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let data = tempfile::tempdir().unwrap();
     let library = data.path().join("Commonplace");
     let cache = data.path().join("cache");
@@ -81,6 +84,15 @@ fn review_existing_edition_preserves_credits_untouched() {
     );
     let key = store
         .create_work(Place::default(), Edition::new(bib, 0))
+        .unwrap();
+    let second = store
+        .create_work(
+            Place::default(),
+            Edition::new(
+                bibliography_for_work(Builtin::Book, "Second edition", &[]),
+                1,
+            ),
+        )
         .unwrap();
     drop(store);
 
@@ -99,11 +111,30 @@ fn review_existing_edition_preserves_credits_untouched() {
 
     desk.key(KeyCode::Char('S'));
     desk.draw();
+    assert!(desk.app.msg.contains("saved"), "{}", desk.app.msg);
+    let staged = stage_local_media(&library, &pdf_path, &AtomicBool::new(false)).unwrap();
+    desk.app.review_staged_media(
+        MediaTarget {
+            project: desk.root.clone(),
+            purpose: MediaPurpose::Add(Some(second)),
+        },
+        staged,
+    );
+    desk.key(KeyCode::Enter);
+    assert!(desk.shows("Attach a reference to the same file"));
+    desk.key(KeyCode::Down);
+    desk.key(KeyCode::Enter);
 
     drop(desk);
     let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+    let shared = store.edition(second).unwrap().unwrap();
     let edition = store.edition(key).unwrap().unwrap();
     assert_eq!(edition.files.len(), 1);
+    assert_eq!(shared.files, edition.files);
+    let files = store.media_attachments(key).unwrap();
+    let readable = files[0].filed_path.as_ref().unwrap();
+    assert!(readable.starts_with("Books/"));
+    assert_eq!(fs::read(library.join(readable)).unwrap(), minimal_pdf());
     assert_eq!(edition.files[0].name, "attachment.pdf");
     assert_eq!(edition.files[0].kind, MediaKind::Pdf);
     assert_eq!(
@@ -121,6 +152,9 @@ fn review_existing_edition_preserves_credits_untouched() {
 
 #[test]
 fn review_blocked_pdf_requires_explicit_keep_file_before_saving() {
+    let _serial = super::pdf::PDF_UI_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let data = tempfile::tempdir().unwrap();
     let library = data.path().join("Commonplace");
     let cache = data.path().join("cache");
@@ -166,6 +200,9 @@ fn review_blocked_pdf_requires_explicit_keep_file_before_saving() {
 
 #[test]
 fn review_cancel_and_lookup_preview_opt_in_make_zero_requests_and_save_nothing() {
+    let _serial = super::pdf::PDF_UI_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let data = tempfile::tempdir().unwrap();
     let library = data.path().join("Commonplace");
     let cache = data.path().join("cache");
@@ -230,6 +267,9 @@ fn review_cancel_and_lookup_preview_opt_in_make_zero_requests_and_save_nothing()
 
 #[test]
 fn review_explicit_lookup_fills_blanks_and_f1_opens_pdf_help() {
+    let _serial = super::pdf::PDF_UI_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let data = tempfile::tempdir().unwrap();
     let library = data.path().join("Commonplace");
     let cache = data.path().join("cache");

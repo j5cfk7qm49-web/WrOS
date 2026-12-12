@@ -6,12 +6,46 @@ edition. If the edition holds more than one attachment, choose by format
 and filename and press Enter. The chooser marks audio files as unavailable.
 To attach a local PDF, choose an edition, press M and enter the full path.
 
+## Bring in a file
+
+Put a PDF, EPUB or audio file in `~/Documents/Library Drop` or in
+`WrOS/Library Drop` on Google Drive. In Library, choose **File › Review drops…**.
+Press r to refresh or n and p to change pages. WrOS checks the top level
+of each folder. If two Drive files share a name, rename one and refresh.
+
+Press Enter on a file to check a copy. For a PDF or audio file, choose
+**Review details…**. Choose a new work or an existing edition. An existing
+edition keeps its credits. For a new work, check the suggestions from the
+filename or PDF. Press Tab to switch between conflicting PDF Info and XMP
+values. Press e to edit a field and Enter to finish editing. The date
+someone made the file may differ from the publication date.
+
+With online catalogues on, press l for **Look up details…**. Check the
+query and providers before you press Enter to send it. The file stays
+here. Press c to see candidates. Your own edits take priority.
+
+Press Enter or s to save. Esc backs out. For a damaged or password-protected
+PDF, press k for **Keep file** first. You can keep it even if it won't open.
+If another edition already has the file, you can open that edition or
+attach a reference to the same copy. The original stays in the drop folder. Your copy stays in Commonplace,
+even offline. If you change an edition's title or author, you can check
+the new filename before saving. See *On disk* and *Read an EPUB*.
+
+## Choose a view
+
+On the graphical desk you start with **Original page**. Press o to switch
+to **Fitted text** and back. WrOS remembers your choice for this PDF on
+this laptop. The text console always shows Fitted text.
+
+Press + or = to zoom in, - to zoom out and 0 to fit the original page
+to the pane. Use the arrows or scroll wheel to look around. Page Up,
+Page Down, Home and End move through a zoomed page.
+
 ## Move through a PDF
 
-The reader shows one file page at a time in **Fitted text**. Press Left
-or Right, or [ and ], to turn pages. Up and Down scroll within the page.
-Page Up and Page Down scroll a screen. Home and End go to the first and
-last lines of the page.
+Press [ and ] to turn pages at any zoom. In Fitted text you can also
+use Left and Right. Up and Down scroll a line. Page Up and Page Down
+scroll a screen. Home and End go to the first and last lines.
 
 Press g for **Go to page…**. Enter a number to go to that file page,
 counting from 1. You can also enter a PDF page label such as `iv`. For a
@@ -31,7 +65,7 @@ search the PDF, starting on the current page and continuing through the
 rest in order. Partial results appear as pages finish, showing the file
 page, any PDF page label and a short snippet. Use the arrows and Enter
 to jump to a match. Outside the box, press n and Shift-N to step through
-matches. Esc cancels a running search or closes the box.
+matches after clearing any selection. Esc cancels a running search or closes the box.
 
 Search matches words broken by a line-end hyphen whether you type the
 hyphen or leave it out. Ordinary hyphens inside a line stay literal.
@@ -41,7 +75,8 @@ When pages have no usable text, search reports how many it skipped.
 
 Press v to place the reading caret on the current page. Use the arrows,
 Home and End to move it, and hold Shift with an arrow to select text.
-Selections stay on one page. Press Ctrl-C to copy the selected words.
+Selections stay on one page. You can also drag across words on the
+original page. Press Ctrl-C or y to copy.
 Copy keeps visible line-end hyphens and joins the broken word. Press Esc
 to clear the selection.
 
@@ -66,56 +101,9 @@ Your place and bookmarks follow the same PDF bytes, even if the
 attachment has a different name. See *On disk* for where WrOS keeps
 them.
 
-When you attach a PDF in Library, WrOS files a readable copy under
-`Books/<Author>/<Title>.pdf` alongside the backup link in `files/`. If you
-edit the edition details later, Library shows the new filename before saving
-so you can confirm or cancel.
-## Original page on the graphical desk
-
-On the graphical desk, a PDF opens in **Original page**, fitted to the pane.
-In Foot and on the text console, it opens in **Fitted text**. Press o to switch
-between **Original page** and **Fitted text**. WrOS remembers your graphical
-choice per PDF on this laptop, and a terminal visit leaves it alone.
-
-In **Original page**, press + or = to zoom in, - to zoom out, and 0 to fit the
-page back to the pane. When zoomed in, the arrow keys, Page Up, Page Down, Home,
-End and the scroll wheel pan across the page. Press [ and ] to turn file pages
-at any zoom level.
-
-Drag with the pointer on **Original page** to select text, or press v and hold
-Shift with an arrow key to select by keyboard in either view. Press y or Ctrl-C
-to copy the selection. Switching views keeps your page and selection, and Esc
-clears a selection before leaving the PDF.
-## Review details before saving
-
-When you attach or import a PDF or audio file, WrOS stages a copy and
-opens a review screen before saving it to Library. Nothing is saved until
-you press **S** to save. Press **Esc** to cancel without keeping the file.
-
-For a PDF, WrOS reads local PDF Info and XMP tags offline first. Each
-field shows where its value came from, such as PDF Info, XMP or the
-filename. If PDF Info and XMP disagree on a field, select it and press
-**Tab** to switch between them. Press **Enter** on any field to edit it.
-The PDF creation date is shown for reference and is not treated as the
-publication date.
-
-If a PDF is password-protected, damaged or appears to be image-only,
-review warns you before saving. Password-protected and damaged PDFs need
-**K** (**Keep file**) before **S** will save them.
-
-To fill missing details from online catalogues, press **L** for
-**Look up details…**. WrOS shows the provider (Crossref for DOIs, Open
-Library for ISBNs or title searches) and the exact query before making
-any network request. It never sends the file, its path or its hash.
-Press **Enter** to run the lookup, and **C** to pick from matching
-candidates or editions. Your typed fields are never overwritten.
 ## Save highlights and notes to Brain
 
-Press v to place the reading caret on the current page. Use the arrows to
-move it and Shift with an arrow to select words within the page. Press Esc
-to clear the selection.
-
-With text selected, press h for **Save highlight to Brain**. Press n for
+With text selected, press h for **Save highlight to Brain**. Press a for
 **Add note to Brain…** with a selection or on the current page without one.
 Review the note, quote, title, author and PDF page label, then press Tab to
 move between fields and Enter or Ctrl-S to save. If a word broke across a
@@ -137,21 +125,3 @@ preview suggests it as **PDF page label**. On an unlabelled PDF, the locator
 starts blank so you can type a printed page or leave it empty. Press H
 in a quote preview to remove or keep line-end discretionary hyphens. Saving
 the preview is one undoable edit in Write.
-## Review drops
-
-Drop a PDF, EPUB or supported audio file directly into `~/Documents/Library Drop`
-on this laptop or `WrOS/Library Drop` on Google Drive. While in read, choose
-**File › Review drops…** (or search for **Review drops…** in `Ctrl-K`) to scan
-both inboxes.
-
-Only files directly inside each drop folder are listed. Press `r` to refresh the
-list, or `n` and `p` to move between pages. Rows that are missing, unreadable,
-too large or share a duplicate Drive name stay visible with a reason. Files you
-already confirmed show as **Already in Library** while their source version
-matches.
-
-Select a row and press Enter to stage and review that one file. Confirm to add
-it as a new work or attach it to the selected edition, or press Esc to cancel.
-The source file stays untouched in the drop folder, and your confirmed copy in
-Commonplace stays available even if the drop file is later removed or Drive is
-offline.

@@ -65,7 +65,7 @@ pub enum Reply {
     Page(PageFacts),
     Text(Vec<Glyph>),
     Tile(#[allow(dead_code)] Vec<u8>),
-    Metadata(DocumentMetadata),
+    Metadata(Box<DocumentMetadata>),
 }
 
 pub struct Session {
@@ -174,7 +174,9 @@ impl Session {
                     read_data(&mut pipe, len).map(Reply::Tile)
                 }
                 Request::Tile(_, _) => Err(Error::InvalidReply),
-                Request::Metadata => read_metadata(&mut pipe, len).map(Reply::Metadata),
+                Request::Metadata => read_metadata(&mut pipe, len)
+                    .map(Box::new)
+                    .map(Reply::Metadata),
             }
         })();
         worker.check_alive(&check)?;

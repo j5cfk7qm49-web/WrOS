@@ -28,6 +28,7 @@ pub(super) struct WrappedLine {
 pub(super) struct CachedPage {
     pub index: u32,
     pub label: Option<String>,
+    pub facts: Option<PageFacts>,
     pub layer: PageTextLayer,
     pub fitted: FittedText,
     pub notice: &'static str,
@@ -36,6 +37,9 @@ pub(super) struct CachedPage {
 }
 
 impl CachedPage {
+    pub fn mapped(&self) -> Option<super::capture::MappedPage> {
+        Some(super::capture::MappedPage::from_page(self.facts.as_ref()?, &self.layer.glyphs).1)
+    }
     pub fn from_result(index: u32, facts: PageFacts, text: Result<Vec<Glyph>, Error>) -> Self {
         let label = facts.label.clone();
         let (layer, fitted, notice) = match text {
@@ -67,6 +71,7 @@ impl CachedPage {
         };
         Self {
             index,
+            facts: Some(facts),
             label,
             layer,
             fitted,
@@ -93,6 +98,7 @@ impl CachedPage {
         let fitted = FittedText::project(&layer);
         Self {
             index,
+            facts: None,
             label: None,
             layer,
             fitted,
@@ -516,6 +522,7 @@ pub(super) fn render_page_lines(
     page: &CachedPage,
     selection: Option<&SelectionState>,
     highlight: Option<(u32, usize, usize)>,
+    marks: &[(usize, usize)],
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let base = Style::default().fg(theme.text);
@@ -556,6 +563,8 @@ pub(super) fn render_page_lines(
                 sel_style
             } else if hit_range.is_some_and(|(lo, hi)| idx >= lo && idx < hi) {
                 hit_style
+            } else if marks.iter().any(|&(a, b)| idx >= a && idx < b) {
+                base.fg(theme.accent)
             } else if caret_pos == Some(idx) {
                 caret_style
             } else {

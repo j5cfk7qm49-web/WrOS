@@ -67,7 +67,8 @@ Use the **read** tile or Super+2 to find the editions and EPUB or PDF attachment
 kept in Commonplace. Use **File › Add an EPUB…** to bring in a book. If you
 have an open editor in another view, finish that edit first. See
 *Read an EPUB* for filing, edition details and the copy from Google Drive.
-See *Read a PDF* for opening and attaching PDFs, page jumps and bookmarks.
+Use **File › Review drops…** for PDFs, audio and EPUBs in Library Drop.
+See *Read a PDF* for filing a copy, taking notes and citing a page.
 Use View to open up to four views on the graphical desk. Each project
 remembers its arrangement on this laptop for each screen setup. If you close
 down to one view, that view opens the next time you return to the project on

@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static PDF_UI_TEST: Mutex<()> = Mutex::new(());
+pub(super) static PDF_UI_TEST: Mutex<()> = Mutex::new(());
 
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::library::{Edition, bibliography_for_work};
@@ -491,7 +491,7 @@ fn wait_for_tile(desk: &mut Desk) -> crate::display::FramePictures {
 
 #[test]
 fn pdf_original_page_renders_rotated_tile_selects_and_switches_views() {
- let _serial = PDF_UI_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = PDF_UI_TEST.lock().unwrap_or_else(|e| e.into_inner());
     if option_env!("WROS_PDFIUM_LIB").is_none() {
         return;
     }
@@ -598,6 +598,16 @@ fn pdf_original_page_renders_rotated_tile_selects_and_switches_views() {
     );
     let selected = desk.app.pdf_selected_text().unwrap_or_default();
     assert!(!selected.is_empty());
+
+    let quote = desk
+        .app
+        .pdf_quote_context(true)
+        .expect("selected PDF passage");
+    let snap = quote
+        .selection
+        .expect("capture should use the same source span");
+    assert_eq!(snap.rotation, 90);
+    assert_eq!(snap.raw_quote, selected);
 
     // Selection overlay tint appears on Original page.
     let pictures = draw_graphical(&mut desk);

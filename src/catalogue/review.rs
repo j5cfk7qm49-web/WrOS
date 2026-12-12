@@ -1,7 +1,7 @@
 //! Local PDF/audio metadata extraction, provenance, and explicit catalogue lookup for Library review.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc::Receiver};
@@ -10,13 +10,9 @@ use std::time::Instant;
 use grimoire_brain::library::{Edition, Media, MediaKind};
 use grimoire_core::sources;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::query::{self, Query};
 use super::{Fetch, Hit, Search, SearchStatus};
-
-/// Maximum staged file size (256 MiB, matching the PDF reader limit).
-pub const MAX_STAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtractedInfo {
@@ -121,18 +117,13 @@ impl FileStatus {
 
 #[derive(Debug)]
 pub struct StagedMedia {
-    temp: Option<tempfile::NamedTempFile>,
+    pub(crate) staged: Option<grimoire_brain::library::filing::StagedMedia>,
     pub media: Media,
     pub status: FileStatus,
     pub metadata: Option<ExtractedMetadata>,
 }
 
 impl StagedMedia {
-    pub fn path(&self) -> Option<&Path> {
-        self.temp.as_ref().map(tempfile::NamedTempFile::path)
-    }
-
-    #[cfg(test)]
     #[cfg(test)]
     pub fn synthetic(
         media: Media,
@@ -140,7 +131,7 @@ impl StagedMedia {
         metadata: Option<ExtractedMetadata>,
     ) -> Self {
         Self {
-            temp: None,
+            staged: None,
             media,
             status,
             metadata,
@@ -172,113 +163,25 @@ pub fn stage_local_media(
     source: &Path,
     cancel: &AtomicBool,
 ) -> Result<StagedMedia, String> {
-    let kind = media_kind_for_path(source)
-        .ok_or_else(|| "Choose a PDF or supported audio file".to_owned())?;
-    let name = source
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "Choose a file with a readable name".to_owned())?
-        .to_owned();
-    if name.is_empty()
-        || name.len() > 1024
-        || name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-    {
-        return Err("The file has an unsafe or unsupported name".into());
-    }
-    let meta = fs::symlink_metadata(source)
-        .map_err(|error| format!("Could not inspect {}: {error}", source.display()))?;
-    if !meta.is_file() {
-        return Err("Choose a regular file (symlinks and folders are not staged)".into());
-    }
-    if meta.len() == 0 {
-        return Err("This file is empty".into());
-    }
-    if meta.len() > MAX_STAGE_BYTES {
-        return Err("This file exceeds the 256 MiB limit".into());
-    }
-
-    fs::create_dir_all(library).map_err(|error| error.to_string())?;
-    let mut reader = File::open(source).map_err(|error| format!("Could not open file: {error}"))?;
-    let at_open = reader
-        .metadata()
-        .map_err(|error| format!("Could not inspect file: {error}"))?;
-    let suffix = source
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| format!(".{}", ext.to_ascii_lowercase()))
-        .unwrap_or_default();
-    let mut pending = tempfile::Builder::new()
-        .prefix(".wros-stage-media-")
-        .suffix(&suffix)
-        .tempfile_in(library)
-        .map_err(|error| format!("Could not create staging copy: {error}"))?;
-
-    let mut hasher = Sha256::new();
-    let mut total: u64 = 0;
-    let mut header = Vec::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Import cancelled".into());
-        }
-        let read = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(format!("Could not read file: {error}")),
-        };
-        total = total
-            .checked_add(read as u64)
-            .ok_or_else(|| "This file exceeds the 256 MiB limit".to_owned())?;
-        if total > MAX_STAGE_BYTES {
-            return Err("This file exceeds the 256 MiB limit".into());
-        }
-        if header.len() < 1024 {
-            let take = (1024 - header.len()).min(read);
-            header.extend_from_slice(&buf[..take]);
-        }
-        hasher.update(&buf[..read]);
-        pending
-            .write_all(&buf[..read])
-            .map_err(|error| format!("Could not write staging copy: {error}"))?;
-    }
-    pending
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("Could not flush staging copy: {error}"))?;
-
-    let after = reader
-        .metadata()
-        .map_err(|error| format!("Could not re-check file: {error}"))?;
-    if total != at_open.len()
-        || after.len() != at_open.len()
-        || after.modified().ok() != at_open.modified().ok()
-    {
-        return Err("The file changed while staging. Refresh and try again.".into());
-    }
-
-    if kind == MediaKind::Pdf && !header.windows(5).any(|w| w == b"%PDF-") {
-        return Err("This file does not start like a PDF".into());
-    }
-
-    let digest = format!("{:x}", hasher.finalize());
-    let media = Media {
-        sha256: digest,
-        size: total,
-        name,
-        kind,
-    };
-
+    fs::create_dir_all(library).map_err(|e| e.to_string())?;
+    let pending = grimoire_brain::library::filing::stage_local_media(
+        library,
+        source.parent().ok_or("Choose a file")?,
+        source,
+        cancel,
+        |_, _| {},
+    )
+    .map_err(|e| e.to_string())?;
+    let media = pending.media().clone();
+    let kind = media.kind;
     let (status, metadata) = match kind {
         MediaKind::Audio => (FileStatus::Audio, None),
-        MediaKind::Pdf => inspect_staged_pdf(pending.path(), cancel)?,
+        MediaKind::Pdf => inspect_staged_pdf(pending.file(), cancel)?,
         MediaKind::Epub => return Err("Use the EPUB flow for EPUB files".into()),
     };
 
     Ok(StagedMedia {
-        temp: Some(pending),
+        staged: Some(pending),
         media,
         status,
         metadata,
@@ -287,20 +190,18 @@ pub fn stage_local_media(
 
 #[cfg(target_os = "linux")]
 fn inspect_staged_pdf(
-    staged_path: &Path,
+    file: &File,
     cancel: &AtomicBool,
 ) -> Result<(FileStatus, Option<ExtractedMetadata>), String> {
     use crate::pdf_reader::{Error, Failure, Reply, Request, Session};
 
-    let file =
-        File::open(staged_path).map_err(|error| format!("Could not reopen staged PDF: {error}"))?;
     let cancelled = || cancel.load(Ordering::Relaxed);
-    match Session::open(&file, cancelled) {
+    match Session::open(file, cancelled) {
         Ok(mut session) => {
             let pages = session.page_count();
             match session.request(Request::Metadata, cancelled) {
                 Ok(Reply::Metadata(meta)) => {
-                    let extracted = ExtractedMetadata::from(meta);
+                    let extracted = ExtractedMetadata::from(*meta);
                     let status = if extracted.image_only {
                         FileStatus::ImageOnly { pages }
                     } else {
@@ -340,7 +241,7 @@ fn inspect_staged_pdf(
 
 #[cfg(not(target_os = "linux"))]
 fn inspect_staged_pdf(
-    _staged_path: &Path,
+    _file: &File,
     _cancel: &AtomicBool,
 ) -> Result<(FileStatus, Option<ExtractedMetadata>), String> {
     Ok((
@@ -458,6 +359,9 @@ pub struct ReviewForm {
     pub author: ReviewField,
     pub issued: ReviewField,
     pub publisher: ReviewField,
+    // The form shares one row for a publisher or a journal title. Keep the
+    // source field so a DOI alone never turns a publisher into a journal.
+    container_title: Option<String>,
     pub edition: ReviewField,
     pub doi: ReviewField,
     pub isbn: ReviewField,
@@ -475,6 +379,7 @@ impl ReviewForm {
             author: ReviewField::blank(),
             issued: ReviewField::blank(),
             publisher: ReviewField::blank(),
+            container_title: meta.and_then(|m| m.xmp.container.clone()),
             edition: ReviewField::blank(),
             doi: ReviewField::blank(),
             isbn: ReviewField::blank(),
@@ -699,7 +604,10 @@ impl ReviewForm {
         }
 
         if !self.publisher.value.trim().is_empty() {
-            let key = if source_type.starts_with("article") || source_type == "paper-conference" {
+            let key = if self.container_title.as_deref() == Some(self.publisher.value.as_str())
+                || (self.publisher.source == FieldSource::Edited
+                    && (source_type.starts_with("article") || source_type == "paper-conference"))
+            {
                 "container-title"
             } else {
                 "publisher"
@@ -1087,6 +995,7 @@ impl ReviewLookup {
 /// - ALWAYS preserves fields with `FieldSource::Edited`.
 /// - When `overwrite_untyped` is false (auto-prefill on exact ID match), fills ONLY blank fields.
 /// - When `overwrite_untyped` is true (explicit candidate choice), fills blank and non-edited fields.
+///
 /// Returns the number of fields updated.
 pub fn apply_record(
     form: &mut ReviewForm,
@@ -1122,6 +1031,11 @@ pub fn apply_record(
             }
             field.value = value;
             field.source = FieldSource::Catalogue(provider);
+            if kind == FieldKind::Publisher
+                && let Some(container) = record.get("container-title").and_then(Value::as_str)
+            {
+                form.container_title = Some(container.to_owned());
+            }
             updated += 1;
         }
     }
@@ -1331,9 +1245,7 @@ pub fn filename_title_suggestion(filename: &str) -> Option<String> {
     let cleaned: String = stem
         .chars()
         .map(|ch| {
-            if matches!(ch, '_' | '-') {
-                ' '
-            } else if ch.is_control() {
+            if matches!(ch, '_' | '-') || ch.is_control() {
                 ' '
             } else {
                 ch
@@ -1557,7 +1469,9 @@ mod tests {
         assert_eq!(staged.media.kind, MediaKind::Audio);
         assert_eq!(staged.media.name, "lecture.mp3");
         assert_eq!(
-            staged.path().unwrap().extension().and_then(|e| e.to_str()),
+            Path::new(&staged.staged.unwrap().media().name)
+                .extension()
+                .and_then(|e| e.to_str()),
             Some("mp3")
         );
     }

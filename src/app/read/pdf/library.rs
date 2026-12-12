@@ -191,7 +191,18 @@ impl ReadDesk {
         }
     }
 
-    fn select_filed_edition(
+    pub(super) fn offer_shared_file(
+        &mut self,
+        staged: StagedMedia,
+        target: EditionKey,
+        existing: EditionKey,
+        title: String,
+    ) {
+        self.filing
+            .show(FilingDialog::Duplicate(staged, target, existing, title));
+    }
+
+    pub(in crate::app) fn select_filed_edition(
         &mut self,
         store: &mut PagedBrain,
         key: EditionKey,

@@ -125,16 +125,17 @@ zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,
 Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the
 pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
 and Esc to clear a selection before leaving the PDF.
-In a PDF, Ctrl-F opens **Find in book…**, Enter searches or jumps to the
-chosen match, and n and Shift-N step through matches. Press v to place
-the reading caret, move with the arrows, hold Shift with an arrow to
-select within the page, and press Ctrl-C to copy. Esc cancels a running
-search or clears the selection.
-In a PDF, press v to place the caret and Shift with an arrow to select words
-on the current page. Press h for **Save highlight to Brain**, n for **Add
-note to Brain…**, q for **Quote into draft…** and c for **Cite this page…**.
-Ctrl-H removes or keeps line-end discretionary hyphens in the capture and
-quote previews. See *Read a PDF*.
+
+Press Ctrl-F for **Find in book…** and Enter to search or open a result.
+With no selection, n and Shift-N step through results. Press h to save a
+highlight, a to add a Brain note, q to quote or c to cite a page. With no
+results or with a selection, n also adds a note. Ctrl-H toggles line-end
+hyphens in a capture. Use Shift-H in a quote preview.
+
+In **File › Review drops…**, r refreshes, n and p change pages and Enter
+reviews a copy. When reviewing a new work, e edits a field, Tab changes
+its source, l previews a lookup and c shows candidates. Press k to keep
+a blocked PDF. Enter or s saves the review. See *Read a PDF*.
 
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile

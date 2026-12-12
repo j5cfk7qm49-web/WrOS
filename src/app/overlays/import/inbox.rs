@@ -13,13 +13,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
 
-use grimoire_brain::bounded_store::{EpubDestination, EpubImport, PagedBrain};
-use grimoire_brain::library::{Edition, EditionKey, MediaKind, bibliography_for_work};
+use grimoire_brain::bounded_store::PagedBrain;
+#[cfg(test)]
+use grimoire_brain::library::{Edition, bibliography_for_work};
+use grimoire_brain::library::{EditionKey, MediaKind};
+#[cfg(test)]
 use grimoire_brain::model::{Builtin, Place};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::app::outline::DeskView;
 
 pub(crate) const DROP_PAGE_SIZE: usize = 50;
 pub(crate) const MAX_DIRECT_CHILDREN: usize = 1000;
@@ -990,7 +994,7 @@ fn stage_drop_entry_with_reserve(
             let pin = entry.drive.as_ref();
             let temp = tempfile::Builder::new()
                 .prefix(".wros-drive-drop-")
-                .tempdir_in(library)
+                .tempdir_in(&backup_state)
                 .map_err(|error| error.to_string())?;
             let output = temp.path().join(&entry.name);
             let request = Request::DriveLibraryDownload {
@@ -1080,9 +1084,9 @@ pub(crate) struct DropReview {
 impl DropReview {
     pub(crate) fn actions(&self) -> Vec<&'static str> {
         if self.existing.is_some() {
-            vec!["Open existing copy in Library", "Cancel"]
+            vec!["Open existing copy in Library", "Review details…", "Cancel"]
         } else {
-            vec!["Import as new work", "Cancel"]
+            vec!["Review details…", "Cancel"]
         }
     }
 }
@@ -1148,6 +1152,16 @@ impl App {
     }
 
     pub(crate) fn open_library_drops(&mut self) {
+        self.overlay = Overlay::None;
+        self.switch_desk_view(DeskView::Read);
+        if self.desk_view != DeskView::Read
+            || self.commonplace.read.has_panel()
+            || self.pdf_book_open()
+            || self.epub_book_open()
+        {
+            self.msg = "Return to Library before reviewing drops.".into();
+            return;
+        }
         if self.commonplace.store.is_none() {
             self.msg = "Commonplace is unavailable.".into();
             return;
@@ -1447,89 +1461,8 @@ impl App {
         }
         match result {
             Ok(StagedDropResult::Epub { entry, staged }) => {
-                let sha = staged.media().sha256.clone();
-                let proposed_title = staged
-                    .package
-                    .metadata
-                    .titles
-                    .iter()
-                    .map(String::as_str)
-                    .map(str::trim)
-                    .find(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| title_from_filename(&entry.name));
-                let existing = self
-                    .commonplace
-                    .store
-                    .as_mut()
-                    .and_then(|store| find_edition_by_hash(store, &sha));
-                if let Some((_key, title)) = existing {
-                    if let Some(lib) = library.as_deref() {
-                        let mut receipts = ReceiptStore::load(lib);
-                        receipts.record(&entry, &sha);
-                        let _ = receipts.save(lib);
-                    }
-                    self.msg = format!("Already in Library: {title}");
-                    let next = self.scan_inboxes(0, 0);
-                    self.overlay = Overlay::Import(ImportState {
-                        stage: ImportStage::DropInbox(Box::new(next)),
-                        open_on_enter: None,
-                        sel: 0,
-                    });
-                    return;
-                }
-                let now = chrono::Utc::now().timestamp();
-                let bib = bibliography_for_work(Builtin::Book, &proposed_title, &[]);
-                let edition = Edition::new(bib, now);
-                let imported = self.commonplace.store.as_mut().map(|store| {
-                    store
-                        .import_epub(EpubDestination::New(edition), &staged, false)
-                        .map_err(|error| error.to_string())
-                });
-                match imported {
-                    Some(Ok(EpubImport::Saved { .. })) => {
-                        if let Some(lib) = library.as_deref() {
-                            let mut receipts = ReceiptStore::load(lib);
-                            receipts.record(&entry, &sha);
-                            let _ = receipts.save(lib);
-                        }
-                        self.msg = format!(
-                            "Imported {proposed_title} into Library. Source file left in inbox."
-                        );
-                        let next = self.scan_inboxes(0, 0);
-                        self.overlay = Overlay::Import(ImportState {
-                            stage: ImportStage::DropInbox(Box::new(next)),
-                            open_on_enter: None,
-                            sel: 0,
-                        });
-                    }
-                    Some(Ok(EpubImport::Duplicate { title, .. })) => {
-                        if let Some(lib) = library.as_deref() {
-                            let mut receipts = ReceiptStore::load(lib);
-                            receipts.record(&entry, &sha);
-                            let _ = receipts.save(lib);
-                        }
-                        self.msg = format!("Already in Library: {title}");
-                        let next = self.scan_inboxes(0, 0);
-                        self.overlay = Overlay::Import(ImportState {
-                            stage: ImportStage::DropInbox(Box::new(next)),
-                            open_on_enter: None,
-                            sel: 0,
-                        });
-                    }
-                    Some(Err(error)) => {
-                        if let Overlay::Import(ImportState {
-                            stage: ImportStage::DropInbox(inbox),
-                            ..
-                        }) = &mut self.overlay
-                        {
-                            inbox.error = Some((error, Some(entry)));
-                        }
-                    }
-                    None => {
-                        self.msg = "Commonplace is unavailable.".into();
-                    }
-                }
+                self.overlay = Overlay::None;
+                self.review_drop_epub(entry, *staged);
             }
             Ok(StagedDropResult::Media(staged)) => {
                 let existing = self
@@ -1574,67 +1507,64 @@ impl App {
         };
         let library = store.library_root().ok().map(Path::to_path_buf);
 
-        let now = chrono::Utc::now().timestamp();
-        let result: Result<(EditionKey, String), String> = match chosen {
-            "Open existing copy in Library" => {
-                if let Some((key, title)) = review.existing {
-                    Ok((key, format!("Already in Library: {title}")))
-                } else {
-                    Err("Existing edition is no longer available.".into())
+        if chosen == "Open existing copy in Library"
+            && let Some((key, title)) = review.existing
+        {
+            self.msg = match store
+                .ensure_media_available(key, &review.staged.sha256)
+                .map_err(anyhow::Error::msg)
+                .and_then(|()| self.commonplace.read.select_filed_edition(store, key))
+            {
+                Ok(()) => {
+                    self.overlay = Overlay::None;
+                    review
+                        .staged
+                        .entry
+                        .record_saved(store, &review.staged.sha256);
+                    format!("Already in Library · {title}")
                 }
-            }
-            "Import as new work" => {
-                let kind_tag = if review.staged.kind == MediaKind::Audio {
-                    Builtin::Audio
-                } else {
-                    Builtin::Book
-                };
-                let bib = bibliography_for_work(kind_tag, &review.staged.proposed_title, &[]);
-                let edition = Edition::new(bib, now);
-                store
-                    .create_work(Place::default(), edition)
-                    .and_then(|key| {
-                        store
-                            .attach_media(key, &review.staged.staged_path)
-                            .map(|_| {
-                                (
-                                    key,
-                                    format!(
-                                        "Imported {} into Library. Source file left in inbox.",
-                                        review.staged.proposed_title
-                                    ),
-                                )
-                            })
-                    })
-                    .map_err(|error| error.to_string())
-            }
-            _ => Err("Unknown drop action.".into()),
+                Err(e) => e.to_string(),
+            };
+            return;
+        }
+        let Some(library) = library else {
+            return;
         };
-
-        match result {
-            Ok((_key, message)) => {
-                if let Some(lib) = library.as_deref() {
-                    let mut receipts = ReceiptStore::load(lib);
-                    receipts.record(&review.staged.entry, &review.staged.sha256);
-                    let _ = receipts.save(lib);
-                }
-                self.msg = message;
-                let next = self.scan_inboxes(0, 0);
+        let staged = review.staged;
+        let name = staged.entry.name.clone();
+        let entry = Some(Box::new(staged.entry.clone()));
+        let job = service::spawn_work("Media import", move |cancel, _| {
+            let media =
+                crate::catalogue::review::stage_local_media(&library, &staged.staged_path, cancel)?;
+            if media.media.sha256 != staged.sha256 {
+                return Err("The staged copy changed. Refresh and try again.".into());
+            }
+            drop(staged);
+            Ok(media)
+        });
+        match job {
+            Ok(job) => {
+                use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
+                self.import_media.media = Some(MediaTarget {
+                    project: self.project.root.clone(),
+                    purpose: MediaPurpose::Add(None),
+                });
                 self.overlay = Overlay::Import(ImportState {
-                    stage: ImportStage::DropInbox(Box::new(next)),
+                    stage: ImportStage::CopyingMedia { job, name, entry },
                     open_on_enter: None,
                     sel: 0,
                 });
             }
-            Err(error) => {
-                if let Overlay::Import(ImportState {
-                    stage: ImportStage::DropInbox(inbox),
-                    ..
-                }) = &mut self.overlay
-                {
-                    inbox.error = Some((error, Some(review.staged.entry)));
-                }
-            }
+            Err(error) => self.msg = error,
+        }
+    }
+}
+impl DropEntry {
+    pub(in crate::app) fn record_saved(&self, store: &PagedBrain, hash: &str) {
+        if let Ok(lib) = store.library_root() {
+            let mut receipts = ReceiptStore::load(lib);
+            receipts.record(self, hash);
+            let _ = receipts.save(lib);
         }
     }
 }

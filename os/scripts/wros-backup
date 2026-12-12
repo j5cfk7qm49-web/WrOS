@@ -1792,7 +1792,7 @@ class Service:
             escaped = re.sub(r'([\\*?\[\]{}])', r'\\\1', only)
             arguments += ['--dirs-only', '--include', '/' + escaped + '/']
         arguments.append('wros-google:' + folder)
-        with tempfile.TemporaryFile() as errors:
+        with tempfile.TemporaryFile(dir=self.state) as errors:
             with subprocess.Popen(['/usr/bin/rclone', *arguments], env=self.env,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=errors) as process:
@@ -2000,6 +2000,7 @@ class Service:
         sub = self._epub_remote(remote)
         require('/' in sub, 'Choose one file in Google Drive.')
         folder, name = sub.rsplit('/', 1)
+        require(folder == LIBRARY_DROP_FOLDER and not name.startswith('.'), 'Choose a file in Library Drop.')
         kind = library_media_kind(name)
         require(kind != 'ticket',
                 'This is a DRM download ticket. WrOS needs the actual DRM-free EPUB.')
@@ -2026,8 +2027,10 @@ class Service:
         if expected_md5 and not digest:
             raise ValueError(changed)
         target = safe_new_path(destination)
-        require(not target.is_relative_to(self.state.resolve()),
-                'Choose a destination outside backup state and credentials.')
+        require(target.parent.parent == self.state.resolve()
+                and re.fullmatch(r'\.wros-drive-drop-[a-zA-Z0-9_-]+', target.parent.name)
+                and target.name == name and not any(target.parent.iterdir()),
+                'Choose an empty Library Drop staging directory.')
         require(shutil.disk_usage(target.parent).free >= MEDIA_FREE_BYTES + size,
                 'Keep at least 512 MiB free in Commonplace to add a file.')
         received = 0
@@ -2035,7 +2038,7 @@ class Service:
         hashed_sha256 = hashlib.sha256()
         arguments = ['cat', '--count', str(max_bytes + 1), '--drive-skip-gdocs',
                      '--drive-skip-shortcuts', 'wros-google:' + sub]
-        with tempfile.TemporaryFile() as errors, tempfile.NamedTemporaryFile(dir=target.parent) as staging:
+        with tempfile.TemporaryFile(dir=self.state) as errors, tempfile.NamedTemporaryFile(dir=target.parent) as staging:
             with subprocess.Popen(['/usr/bin/rclone', *arguments], env=self.env,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=errors) as process:

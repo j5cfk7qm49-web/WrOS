@@ -313,7 +313,7 @@ impl<'a> Directory<'a> {
         self.file.sync_all()
     }
 
-    pub(crate) const DIFFERS: &'static str = "The stored EPUB differs from its fingerprint";
+    pub(crate) const DIFFERS: &'static str = "The stored attachment differs from its fingerprint";
 
     pub(crate) fn verify(&self, name: &str, media: &Media) -> Result<File> {
         self.verify_with_limit_until(name, media, MAX_ARCHIVE_BYTES, || false)

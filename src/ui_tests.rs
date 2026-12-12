@@ -17,9 +17,9 @@ use std::fs;
 #[cfg(target_os = "linux")]
 mod pdf;
 #[cfg(target_os = "linux")]
-mod pdf_review;
-#[cfg(target_os="linux")]
 mod pdf_capture;
+#[cfg(target_os = "linux")]
+mod pdf_review;
 
 struct Desk {
     app: App,

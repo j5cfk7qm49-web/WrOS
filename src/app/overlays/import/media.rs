@@ -55,7 +55,11 @@ impl App {
         match job {
             Ok(job) => {
                 self.overlay = Overlay::Import(ImportState {
-                    stage: ImportStage::CopyingMedia { job, name },
+                    stage: ImportStage::CopyingMedia {
+                        job,
+                        name,
+                        entry: None,
+                    },
                     open_on_enter: None,
                     sel: 0,
                 });
@@ -68,7 +72,7 @@ impl App {
         let Overlay::Import(state) = &mut self.overlay else {
             return;
         };
-        let ImportStage::CopyingMedia { job, .. } = &state.stage else {
+        let ImportStage::CopyingMedia { job, entry, .. } = &mut state.stage else {
             return;
         };
         let result: Result<StagedMedia, String> = match job.result.try_recv() {
@@ -85,9 +89,13 @@ impl App {
         }
         match result {
             Ok(staged) => {
+                let entry = entry.take();
                 self.overlay = Overlay::None;
                 if let Some(target) = self.import_media.media.take() {
                     self.review_staged_media(target, staged);
+                    if let Some(entry) = entry {
+                        self.set_pdf_drop(*entry);
+                    }
                 }
             }
             Err(error) => {

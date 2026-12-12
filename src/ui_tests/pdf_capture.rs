@@ -88,6 +88,9 @@ fn shift(desk: &mut Desk, code: KeyCode) {
 
 #[test]
 fn pdf_capture_reopen_missing_bytes_same_hash_recovery_and_reattach() {
+    let _serial = super::pdf::PDF_UI_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if !has_pdfium() {
         return;
     }
@@ -236,6 +239,9 @@ fn pdf_capture_reopen_missing_bytes_same_hash_recovery_and_reattach() {
 
 #[test]
 fn pdf_quote_and_cite_roman_label_unlabeled_stale_and_one_step_undo() {
+    let _serial = super::pdf::PDF_UI_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if !has_pdfium() {
         return;
     }

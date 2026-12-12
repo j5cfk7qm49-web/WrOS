@@ -152,8 +152,11 @@ impl PdfSourceReference {
         {
             return Err("Invalid PDF page label");
         }
-        if let Some(count) = self.display.page_count
-            && count == 0
+        if self.target.page_index >= u32::from(u16::MAX)
+            || self
+                .display
+                .page_count
+                .is_some_and(|count| self.target.page_index >= count || count > u32::from(u16::MAX))
         {
             return Err("Invalid PDF page count");
         }
@@ -214,7 +217,7 @@ impl PdfSourceReference {
         if !credits.is_empty() {
             parts.push(credits.to_owned());
         }
-        let page_num = self.target.page_index + 1;
+        let page_num = self.target.page_index.saturating_add(1);
         let file_page = match self.display.page_count {
             Some(count) => format!("File page {page_num} of {count}"),
             None => format!("File page {page_num}"),
@@ -239,7 +242,7 @@ pub enum ParsedNote {
     Valid {
         visible_text: String,
         user_note: String,
-        reference: PdfSourceReference,
+        reference: Box<PdfSourceReference>,
     },
     Invalid {
         visible_text: String,
@@ -258,7 +261,6 @@ pub fn compose_note_body(
         return Err("PDF source record exceeds size limit");
     }
 
-    let note_trimmed = user_note.trim();
     let quote_trimmed = reference
         .display
         .quote
@@ -267,14 +269,14 @@ pub fn compose_note_body(
         .filter(|q| !q.is_empty());
 
     let mut body = String::new();
-    match (note_trimmed.is_empty(), quote_trimmed) {
+    match (user_note.is_empty(), quote_trimmed) {
         (false, Some(quote)) => {
-            body.push_str(note_trimmed);
+            body.push_str(user_note);
             body.push_str("\n\n");
             push_blockquote(&mut body, quote);
         }
         (false, None) => {
-            body.push_str(note_trimmed);
+            body.push_str(user_note);
         }
         (true, Some(quote)) => {
             push_blockquote(&mut body, quote);
@@ -319,7 +321,10 @@ pub fn parse_note_body(body: &str) -> ParsedNote {
         return ParsedNote::Plain(body.to_owned());
     };
 
-    let before = body[..start].trim_end_matches('\n').to_owned();
+    let before = body[..start]
+        .strip_suffix("\n\n")
+        .unwrap_or(&body[..start])
+        .to_owned();
     let tail = &body[start..];
     let (record_line, after) = match tail.find('\n') {
         Some(nl) => (&tail[..nl], tail[nl + 1..].trim()),
@@ -365,7 +370,7 @@ pub fn parse_note_body(body: &str) -> ParsedNote {
     ParsedNote::Valid {
         visible_text,
         user_note,
-        reference,
+        reference: Box::new(reference),
     }
 }
 
@@ -757,7 +762,19 @@ mod tests {
             visible_text,
             "Key observation.\n\n> The tide turns quietly."
         );
-        assert_eq!(decoded, reference);
+        assert_eq!(*decoded, reference);
+    }
+
+    #[test]
+    fn source_edits_preserve_note_spacing_and_refuse_invalid_pages() {
+        let mut reference = sample_ref(true);
+        let note = "  notes\n\n  with indentation\n";
+        let body = compose_note_body(note, &reference).unwrap();
+        assert!(
+            matches!(parse_note_body(&body),ParsedNote::Valid{user_note,..} if user_note==note)
+        );
+        reference.target.page_index = u32::MAX;
+        assert!(reference.validate().is_err());
     }
 
     #[test]

@@ -11,10 +11,11 @@ use grimoire_brain::pdf_reference::{
 };
 
 fn setup_brain() -> (tempfile::TempDir, PagedBrain) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temporary directory: {e}"));
     let library = dir.path().join("Commonplace");
     let cache = dir.path().join("cache");
-    let brain = PagedBrain::open_library(&library, &cache).unwrap();
+    let brain =
+        PagedBrain::open_library(&library, &cache).unwrap_or_else(|e| panic!("test Library: {e}"));
     (dir, brain)
 }
 
@@ -106,7 +107,7 @@ fn one_save_creates_note_and_work_backlink_and_projection() {
         panic!("expected valid PDF source note");
     };
     assert_eq!(user_note, "Key observation on estuary tides.");
-    assert_eq!(decoded, reference);
+    assert_eq!(*decoded, reference);
 
     // Indexed projection exposes the mark on the exact hash + page.
     let page_marks = brain.pdf_references_for_page(&hash, 3).unwrap();

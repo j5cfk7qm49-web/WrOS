@@ -182,7 +182,12 @@ class DriveLibraryDropTests(unittest.TestCase):
             self.assertFalse((self.base / 'twin.pdf').exists())
 
             # Downloading the unique sibling succeeds and preserves exact bytes.
-            dest = self.base / 'unique.pdf'
+            with self.assertRaisesRegex(ValueError, 'staging directory'):
+                self.service.drive_library_download(
+                    'drive:WrOS/Library Drop/Unique.pdf', str(self.base / 'Unique.pdf'))
+            self.assertFalse((self.base / 'Unique.pdf').exists())
+            dest = self.service.state / '.wros-drive-drop-test' / 'Unique.pdf'
+            dest.parent.mkdir(mode=0o700)
             reply = self.service.drive_library_download(
                 'drive:WrOS/Library Drop/Unique.pdf',
                 str(dest),
@@ -200,8 +205,8 @@ class DriveLibraryDropTests(unittest.TestCase):
         v1 = b'%PDF-1.7\nversion-one'
         v2 = b'%PDF-1.7\nversion-two-updated'
         self.fake.put_file(drop, 'Draft.pdf', v2, file_id='id-v2', modified='2026-12-11T11:00:00Z')
-        out_dir = self.base / 'rev-out'
-        out_dir.mkdir()
+        out_dir = self.service.state / '.wros-drive-drop-rev'
+        out_dir.mkdir(mode=0o700)
 
         # 1. Pre-transfer pin mismatch (remote changed before download started).
         with mock.patch.object(module.subprocess, 'Popen', side_effect=self.fake.popen):
@@ -240,8 +245,8 @@ class DriveLibraryDropTests(unittest.TestCase):
         self.fake.put_file(drop, 'Essay.pdf', payload, file_id='essay-1')
         # Unrelated Drive file in another folder.
         self.fake.put_file('WrOS', 'KeepMe.txt', b'untouched', file_id='keep-1')
-        out_dir = self.base / 'retry-out'
-        out_dir.mkdir()
+        out_dir = self.service.state / '.wros-drive-drop-retry'
+        out_dir.mkdir(mode=0o700)
         target = out_dir / 'Essay.pdf'
 
         # 1. Disconnection mid-stream (rclone exits with offline error).

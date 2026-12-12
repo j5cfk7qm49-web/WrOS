@@ -13,8 +13,7 @@ use grimoire_core::editor::Editor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::outline::draw_draft;
@@ -128,14 +127,10 @@ impl MappedPage {
             text,
             Self {
                 crop,
-                rotation: facts.rotation % 360,
+                rotation: facts.rotation * 90,
                 chars,
             },
         )
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.chars.len()
     }
 
     pub(super) fn page_chars(&self) -> Vec<PageChar> {
@@ -330,11 +325,9 @@ pub(crate) struct CaptureForm {
 
 impl CaptureForm {
     pub(crate) fn for_new_capture(
-        edition_key: EditionKey,
+        target: PdfSourceTarget,
         edition: Option<&Edition>,
-        media_sha256: String,
         fallback_title: &str,
-        page_index: u32,
         page_count: Option<u32>,
         page_label: Option<&str>,
         selection: Option<SelectionSnapshot>,
@@ -387,11 +380,7 @@ impl CaptureForm {
 
         Self {
             existing_node: None,
-            target: PdfSourceTarget {
-                edition: edition_key,
-                media_sha256,
-                page_index,
-            },
+            target,
             page_count,
             anchor,
             heading: if highlight_only {
@@ -650,75 +639,6 @@ pub(crate) struct PendingRestore {
     pub reference: PdfSourceReference,
 }
 
-/// Build styled lines for Fitted text showing active selection, caret, and saved
-/// Brain highlight marks on the current page.
-pub(super) fn styled_fitted_lines<'a>(
-    mapped: &MappedPage,
-    selection: Option<TextSelection>,
-    mark_ranges: &[(usize, usize)],
-    theme: &Theme,
-) -> Vec<Line<'a>> {
-    let normal = Style::default().fg(theme.text);
-    let sel_style = Style::default().fg(theme.text).bg(theme.sel);
-    let mark_style = Style::default()
-        .fg(theme.accent)
-        .add_modifier(Modifier::UNDERLINED);
-    let caret_style = Style::default()
-        .fg(theme.text)
-        .bg(theme.accent)
-        .add_modifier(Modifier::BOLD);
-
-    let sel_range = selection.map(TextSelection::range);
-    let caret = selection.map(|s| s.focus);
-
-    let mut lines = Vec::new();
-    let mut spans: Vec<Span<'a>> = Vec::new();
-    let mut run_text = String::new();
-    let mut run_style = normal;
-
-    let flush = |spans: &mut Vec<Span<'a>>, text: &mut String, style: Style| {
-        if !text.is_empty() {
-            spans.push(Span::styled(std::mem::take(text), style));
-        }
-    };
-
-    for (idx, item) in mapped.chars.iter().enumerate() {
-        if item.ch == '\n' {
-            if caret == Some(idx) {
-                flush(&mut spans, &mut run_text, run_style);
-                spans.push(Span::styled(" ", caret_style));
-            } else {
-                flush(&mut spans, &mut run_text, run_style);
-            }
-            lines.push(Line::from(std::mem::take(&mut spans)));
-            run_style = normal;
-            continue;
-        }
-        let in_sel = sel_range.is_some_and(|(s, e)| idx >= s && idx < e);
-        let in_mark = mark_ranges.iter().any(|&(s, e)| idx >= s && idx < e);
-        let style = if caret == Some(idx) && sel_range.is_some_and(|(s, e)| s == e) {
-            caret_style
-        } else if in_sel {
-            sel_style
-        } else if in_mark {
-            mark_style
-        } else {
-            normal
-        };
-        if style != run_style {
-            flush(&mut spans, &mut run_text, run_style);
-            run_style = style;
-        }
-        run_text.push(item.ch);
-    }
-    flush(&mut spans, &mut run_text, run_style);
-    if caret == Some(mapped.chars.len()) {
-        spans.push(Span::styled(" ", caret_style));
-    }
-    lines.push(Line::from(spans));
-    lines
-}
-
 pub(super) fn edition_credits(edition: &Edition) -> String {
     let Some(authors) = edition.bibliography.get("author") else {
         return String::new();
@@ -745,30 +665,6 @@ pub(super) fn edition_credits(edition: &Edition) -> String {
             .join(", "),
         _ => String::new(),
     }
-}
-
-/// Move a character index vertically by one line in `mapped.chars`.
-pub(super) fn move_vertical(mapped: &MappedPage, pos: usize, down: bool) -> usize {
-    let mut line_starts = vec![0usize];
-    for (idx, item) in mapped.chars.iter().enumerate() {
-        if item.ch == '\n' {
-            line_starts.push(idx + 1);
-        }
-    }
-    let cur_line = line_starts
-        .partition_point(|&start| start <= pos)
-        .saturating_sub(1);
-    let col = pos.saturating_sub(line_starts[cur_line]);
-    let next_line = if down {
-        (cur_line + 1).min(line_starts.len().saturating_sub(1))
-    } else {
-        cur_line.saturating_sub(1)
-    };
-    let line_start = line_starts[next_line];
-    let line_end = line_starts
-        .get(next_line + 1)
-        .map_or(mapped.chars.len(), |&next| next.saturating_sub(1));
-    (line_start + col).min(line_end)
 }
 
 pub(super) fn mark_ranges_for_page(

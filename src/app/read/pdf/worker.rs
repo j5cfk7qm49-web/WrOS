@@ -132,6 +132,7 @@ fn run_loop(
     cancelled: &impl Fn() -> bool,
 ) {
     let mut active_search: Option<ActiveSearch> = None;
+    let mut pending_tile = None;
     let mut pending_page: Option<u32> = None;
     let mut pending_label: Option<(String, Arc<AtomicBool>)> = None;
 
@@ -147,6 +148,7 @@ fn run_loop(
                 Ok(job) => ingest_job(
                     job,
                     session.page_count(),
+                    &mut pending_tile,
                     &mut pending_page,
                     &mut pending_label,
                     &mut active_search,
@@ -170,6 +172,25 @@ fn run_loop(
             continue;
         }
 
+        if let Some(Job::Tile(index, tile, generation, skip)) = pending_tile.take() {
+            let result = if skip.load(Ordering::Relaxed) {
+                Err(Error::Cancelled)
+            } else {
+                session
+                    .request(Request::Tile(index, tile), cancelled)
+                    .and_then(|reply| match reply {
+                        Reply::Tile(bytes) => Ok(bytes),
+                        _ => Err(Error::InvalidReply),
+                    })
+            };
+            if replies
+                .send(Event::Tile(index, tile, generation, result))
+                .is_err()
+            {
+                return;
+            }
+            continue;
+        }
         if let Some((label, skip)) = pending_label.take() {
             let reply = labels(session, &label, cancelled, || skip.load(Ordering::Relaxed));
             if replies.send(Event::Labels(reply)).is_err() {
@@ -218,7 +239,6 @@ fn run_loop(
 
             let started = Instant::now();
             let result = page(session, index, cancelled);
-            search.active_time += started.elapsed();
 
             match result {
                 Ok((facts, Ok(glyphs))) => {
@@ -265,6 +285,7 @@ fn run_loop(
                     return;
                 }
             }
+            search.active_time += started.elapsed();
             active_search = Some(search);
             continue;
         }
@@ -274,6 +295,7 @@ fn run_loop(
             Ok(job) => ingest_job(
                 job,
                 session.page_count(),
+                &mut pending_tile,
                 &mut pending_page,
                 &mut pending_label,
                 &mut active_search,
@@ -286,11 +308,13 @@ fn run_loop(
 fn ingest_job(
     job: Job,
     page_count: u32,
+    pending_tile: &mut Option<Job>,
     pending_page: &mut Option<u32>,
     pending_label: &mut Option<(String, Arc<AtomicBool>)>,
     active_search: &mut Option<ActiveSearch>,
 ) {
     match job {
+        Job::Tile(..) => *pending_tile = Some(job),
         Job::Page(index) => *pending_page = Some(index),
         Job::Label(label, skip) => *pending_label = Some((label, skip)),
         Job::Search {

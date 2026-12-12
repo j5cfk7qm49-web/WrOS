@@ -982,7 +982,7 @@ impl App {
 
     pub(super) fn on_read_key(&mut self, key: KeyEvent) {
         #[cfg(target_os = "linux")]
-        if self.on_read_filing_key(key) || self.on_read_pdf_key(key) || self.on_read_epub_key(key) {
+        if self.on_read_pdf_key(key) || self.on_read_filing_key(key) || self.on_read_epub_key(key) {
             return;
         }
         if key.code == KeyCode::Esc && self.commonplace.read.can_open_menu() {
@@ -1095,10 +1095,10 @@ pub(crate) fn draw(
 ) {
     let desk = &mut app.commonplace.read;
     #[cfg(target_os = "linux")]
-    if desk.filing.draw(frame, area, theme)
-        || desk.pdf.draw(frame, area, theme)
-        || desk.epub.draw(frame, area, theme, pictures, visible)
-    {
+    if desk.filing.draw(frame, area, theme) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
     if desk.pdf.active() {
         desk.pdf.draw(frame, area, theme, pictures, visible);
         return;

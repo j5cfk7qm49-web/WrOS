@@ -12,8 +12,9 @@ use wros_sys::{ImportStick, Request as SystemRequest};
 #[cfg(target_os = "linux")]
 mod epub;
 #[cfg(target_os = "linux")]
+pub(in crate::app) mod inbox;
+#[cfg(target_os = "linux")]
 mod media;
-mod inbox;
 
 const HISTORY_PROGRESS: &str = "Bringing in the project's history…";
 const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
@@ -130,8 +131,10 @@ pub(crate) enum ImportStage {
     #[cfg(target_os = "linux")]
     CopyingMedia {
         job: Job<crate::catalogue::review::StagedMedia>,
+        entry: Option<Box<inbox::DropEntry>>,
         name: String,
     },
+    #[cfg(target_os = "linux")]
     DropInbox(Box<inbox::DropInboxState>),
     Done(String),
 }
@@ -1371,7 +1374,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             }
         }
         #[cfg(target_os = "linux")]
-        ImportStage::CopyingMedia { job, name } => {
+        ImportStage::CopyingMedia { job, name, .. } => {
             say(format!("Checking {name}"));
             say(job.status_line());
             hint = " esc cancel";
@@ -1380,6 +1383,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 hint = " please wait for cleanup";
             }
         }
+        #[cfg(target_os = "linux")]
         ImportStage::DropInbox(_) => {}
         ImportStage::Done(text) => {
             say(text.clone());

@@ -7,8 +7,8 @@ use std::time::Instant;
 use anyhow::Context;
 use chrono::Utc;
 use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::bounded_store::{MediaDestination as FilingDestination, MediaImport};
 use grimoire_brain::library::{Edition, EditionKey, MediaKind};
-use grimoire_brain::model::Place;
 use grimoire_core::editor::Editor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -36,6 +36,7 @@ pub(crate) enum MediaPurpose {
 }
 
 pub(super) struct PdfReview {
+    drop_entry: Option<crate::app::overlays::import::inbox::DropEntry>,
     project: PathBuf,
     staged: StagedMedia,
     stage: Stage,
@@ -123,6 +124,7 @@ impl PdfReview {
             }
         };
         Ok(Self {
+            drop_entry: None,
             project,
             staged,
             stage,
@@ -596,6 +598,14 @@ fn media_word(kind: MediaKind) -> &'static str {
 }
 
 impl App {
+    pub(in crate::app) fn set_pdf_drop(
+        &mut self,
+        entry: crate::app::overlays::import::inbox::DropEntry,
+    ) {
+        if let Some(review) = &mut self.commonplace.read.pdf.review {
+            review.drop_entry = Some(entry);
+        }
+    }
     pub(crate) fn review_staged_media(&mut self, target: MediaTarget, staged: StagedMedia) {
         if target.project != self.project.root {
             self.msg = "Project changed. Import cancelled.".into();
@@ -881,7 +891,7 @@ impl App {
                     destination,
                     editing: None,
                 },
-                KeyCode::Enter,
+                KeyCode::Enter | KeyCode::Char('s' | 'S'),
             ) => {
                 if review.staged.status.requires_keep_confirmation()
                     && !destination.keep_confirmed()
@@ -894,13 +904,21 @@ impl App {
                         editing: None,
                     }
                 } else {
+                    self.commonplace
+                        .read
+                        .filing
+                        .project
+                        .clone_from(&review.project);
                     match commit_staged_media(
                         store,
                         &mut self.commonplace.read,
-                        &review.staged,
+                        &mut review.staged,
                         &destination,
                     ) {
                         Ok(notice) => {
+                            if let Some(entry) = review.drop_entry {
+                                entry.record_saved(store, &review.staged.media.sha256);
+                            }
                             review.lookup.close();
                             self.msg = notice;
                             return Ok(());
@@ -1051,39 +1069,41 @@ impl App {
 fn commit_staged_media(
     store: &mut PagedBrain,
     read: &mut ReadDesk,
-    staged: &StagedMedia,
+    staged: &mut StagedMedia,
     destination: &MediaDestination,
 ) -> Result<String, String> {
-    let staged_path = staged
-        .path()
-        .ok_or_else(|| "Staged file is no longer available".to_owned())?;
-    let key = match destination {
+    let pending = staged
+        .staged
+        .as_ref()
+        .ok_or("Staged file is no longer available")?;
+    let dest = match destination {
         MediaDestination::New(form) => {
-            let edition = form.to_edition(Utc::now().timestamp())?;
-            store
-                .create_work(Place::default(), edition)
-                .map_err(|error| error.to_string())?
+            FilingDestination::New(form.to_edition(Utc::now().timestamp())?)
         }
-        MediaDestination::Existing(key, _, _) => *key,
+        MediaDestination::Existing(key, _, _) => FilingDestination::Existing(*key),
     };
-    let media = store
-        .attach_media(key, staged_path)
-        .map_err(|error| error.to_string())?;
-    // Restore the original filename if attach_media recorded the temp file name.
-    if media.name != staged.media.name
-        && let Ok(Some(mut edition)) = store.edition(key)
-        && let Some(entry) = edition
-            .files
-            .iter_mut()
-            .find(|file| file.sha256 == media.sha256)
+    let key = match store
+        .import_media_staged(dest, pending, false)
+        .map_err(|e| e.to_string())?
     {
-        entry.name.clone_from(&staged.media.name);
-        entry.kind = staged.media.kind;
-        store
-            .save_edition(key, edition)
-            .map_err(|error| error.to_string())?;
-    }
-    let _ = read.refresh(store);
+        MediaImport::Duplicate { key, title } => {
+            if let MediaDestination::Existing(target, _, _) = destination {
+                read.offer_shared_file(
+                    staged.staged.take().ok_or("The staged copy is missing")?,
+                    *target,
+                    key,
+                    title,
+                );
+                return Ok("This file is already in Commonplace".into());
+            }
+            read.select_filed_edition(store, key)
+                .map_err(|e| e.to_string())?;
+            return Ok(format!("Already in Library · {title}"));
+        }
+        MediaImport::Saved { key, .. } => key,
+    };
+    read.select_filed_edition(store, key)
+        .map_err(|e| e.to_string())?;
     let kind = media_word(staged.media.kind);
     Ok(format!("{kind} saved · {}", staged.media.name))
 }
