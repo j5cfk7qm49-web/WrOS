@@ -6,11 +6,29 @@ use serde::{Deserialize, Serialize};
 use crate::graph::{Creation, Lifecycle, NotBuiltYet, OperationId, Version};
 use crate::model::NodeId;
 
+mod commands;
+mod read;
+mod replay;
+
+pub use commands::{EDGE_PAYLOAD_VERSION, EdgeCommand, EdgeError, PromotedEdgeId};
+pub use read::{
+    DirectedEdge, EndpointDirectory, EndpointInfo, EndpointState, RecoveryPath, ResolvedEndpoint,
+};
+pub use replay::{EdgeGraph, EdgeState};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeId {
     Legacy { from: NodeId, to: NodeId },
     Created(Creation),
+}
+
+impl EdgeId {
+    /// Reserve a deterministic item identity derived from this edge's ID for
+    /// future promotion without rewriting references to the original edge.
+    pub const fn reserved_item_id(self) -> PromotedEdgeId {
+        PromotedEdgeId(self)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -32,6 +50,17 @@ pub struct NamedKind {
     pub lifecycle: Lifecycle,
 }
 
+impl NamedKind {
+    /// Return the deterministic provisional display label (highest operation ID).
+    pub fn label(&self) -> Option<&str> {
+        self.labels.last().map(|version| version.value.as_str())
+    }
+
+    pub fn has_label_conflict(&self) -> bool {
+        self.labels.len() > 1
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edge {
     pub id: EdgeId,
@@ -46,6 +75,40 @@ pub struct Edge {
 pub struct EdgeRecord {
     pub edge: Edge,
     pub alternatives: EdgeAlternatives,
+}
+
+impl EdgeRecord {
+    pub fn is_live(&self) -> bool {
+        self.edge.lifecycle == Lifecycle::Live
+    }
+
+    pub fn has_from_conflict(&self) -> bool {
+        self.alternatives.from.len() > 1
+    }
+
+    pub fn has_to_conflict(&self) -> bool {
+        self.alternatives.to.len() > 1
+    }
+
+    pub fn has_kind_conflict(&self) -> bool {
+        self.alternatives.kind.len() > 1
+    }
+
+    pub fn has_details_conflict(&self) -> bool {
+        self.alternatives.details.len() > 1
+    }
+
+    pub fn has_presence_conflict(&self) -> bool {
+        self.alternatives.presence.len() > 1
+    }
+
+    pub fn has_conflicts(&self) -> bool {
+        self.has_from_conflict()
+            || self.has_to_conflict()
+            || self.has_kind_conflict()
+            || self.has_details_conflict()
+            || self.has_presence_conflict()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
