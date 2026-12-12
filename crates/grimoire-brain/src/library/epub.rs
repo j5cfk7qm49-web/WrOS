@@ -41,10 +41,56 @@ pub fn is_download_ticket(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("acsm"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalPin {
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: i64,
+    pub ctime_secs: i64,
+    pub ctime_nanos: i64,
+    pub ino: u64,
+    pub dev: u64,
+}
+
+impl LocalPin {
+    pub fn from_meta(meta: &fs::Metadata) -> Self {
+        Self {
+            size: meta.len(),
+            mtime_secs: meta.mtime(),
+            mtime_nanos: meta.mtime_nsec(),
+            ctime_secs: meta.ctime(),
+            ctime_nanos: meta.ctime_nsec(),
+            ino: meta.ino(),
+            dev: meta.dev(),
+        }
+    }
+
+    fn matches(&self, meta: &fs::Metadata) -> bool {
+        meta.len() == self.size
+            && meta.mtime() == self.mtime_secs
+            && meta.mtime_nsec() == self.mtime_nanos
+            && meta.ctime() == self.ctime_secs
+            && meta.ctime_nsec() == self.ctime_nanos
+            && meta.ino() == self.ino
+            && meta.dev() == self.dev
+    }
+}
+
 pub fn stage_local(
     library: &Path,
     source_root: &Path,
     input: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<StagedEpub> {
+    stage_local_pinned(library, source_root, input, None, cancel, progress)
+}
+
+pub fn stage_local_pinned(
+    library: &Path,
+    source_root: &Path,
+    input: &Path,
+    expected: Option<LocalPin>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<StagedEpub> {
@@ -59,6 +105,13 @@ pub fn stage_local(
     }
     let mut source = parent.open_file(name)?;
     let before = source.metadata()?;
+    if let Some(pin) = expected
+        && !pin.matches(&before)
+    {
+        return Err(
+            "This file changed since the list was loaded. Refresh and review it again.".into(),
+        );
+    }
     stage_stream(
         library,
         name,
@@ -354,4 +407,50 @@ fn directory(path: &Path) -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_local_pinned_rejects_swapped_epub_before_copying_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let drop_dir = temp.path().join("drop");
+        let library = temp.path().join("library");
+        fs::create_dir_all(&drop_dir).unwrap();
+        fs::create_dir_all(&library).unwrap();
+
+        let original = drop_dir.join("book.epub");
+        fs::write(&original, b"original-epub-bytes").unwrap();
+        let pin = LocalPin::from_meta(&fs::metadata(&original).unwrap());
+
+        // Replace the path with a different file (new inode) after the pin was captured.
+        let replacement = drop_dir.join("replacement.epub");
+        fs::write(&replacement, b"replacement-epub-bytes-longer").unwrap();
+        fs::rename(&replacement, &original).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut progress_calls = 0usize;
+        let err = stage_local_pinned(
+            &library,
+            &drop_dir,
+            &original,
+            Some(pin),
+            &cancel,
+            |_, _| {
+                progress_calls += 1;
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("changed since the list was loaded"),
+            "{err}"
+        );
+        assert_eq!(
+            progress_calls, 0,
+            "no bytes should be copied on pin mismatch"
+        );
+    }
 }

@@ -159,6 +159,18 @@ impl LocalFingerprint {
     fn modified_key(&self) -> String {
         format!("{}:{}", self.mtime_secs, self.mtime_nanos)
     }
+
+    fn to_epub_pin(&self) -> grimoire_brain::library::epub::LocalPin {
+        grimoire_brain::library::epub::LocalPin {
+            size: self.size,
+            mtime_secs: self.mtime_secs,
+            mtime_nanos: self.mtime_nanos,
+            ctime_secs: self.ctime_secs,
+            ctime_nanos: self.ctime_nanos,
+            ino: self.ino,
+            dev: self.dev,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -855,25 +867,7 @@ fn stage_drop_entry_with_reserve(
     match entry.source {
         DropSource::Local => {
             if kind == MediaKind::Epub {
-                // Verify pin before handing off to the existing EPUB staging path.
-                verify_local_pin(&entry)?;
-                let parent = entry
-                    .path
-                    .parent()
-                    .ok_or_else(|| "Choose an EPUB file.".to_owned())?;
-                let staged = grimoire_brain::library::epub::stage_local(
-                    library,
-                    parent,
-                    &entry.path,
-                    cancel,
-                    |copied, total| {
-                        set_phase(
-                            "Checking the local EPUB copy",
-                            (total > 0).then(|| (copied as f64 / total as f64).min(1.0)),
-                        );
-                    },
-                )
-                .map_err(|error| error.to_string())?;
+                let staged = stage_local_epub(library, &entry, cancel, &progress)?;
                 return Ok(StagedDropResult::Epub {
                     entry,
                     staged: Box::new(staged),
@@ -1058,20 +1052,34 @@ fn stage_drop_entry_with_reserve(
     }
 }
 
-fn verify_local_pin(entry: &DropEntry) -> Result<(), String> {
-    let meta = fs::symlink_metadata(&entry.path)
-        .map_err(|_| "This file could not be found. Refresh and try again.".to_owned())?;
-    if !meta.is_file() {
-        return Err("Choose a regular file in Library Drop.".into());
-    }
-    if let Some(pinned) = &entry.local
-        && *pinned != LocalFingerprint::from_meta(&meta)
-    {
-        return Err(
-            "This file changed since the list was loaded. Refresh and review it again.".into(),
-        );
-    }
-    Ok(())
+fn stage_local_epub(
+    library: &Path,
+    entry: &DropEntry,
+    cancel: &AtomicBool,
+    progress: &service::Shared,
+) -> Result<grimoire_brain::library::epub::StagedEpub, String> {
+    let parent = entry
+        .path
+        .parent()
+        .ok_or_else(|| "Choose an EPUB file.".to_owned())?;
+    let pin = entry.local.as_ref().map(LocalFingerprint::to_epub_pin);
+    grimoire_brain::library::epub::stage_local_pinned(
+        library,
+        parent,
+        &entry.path,
+        pin,
+        cancel,
+        |copied, total| {
+            if let Ok(mut shared) = progress.lock() {
+                *shared = Some(Progress {
+                    phase: "Checking the local EPUB copy".into(),
+                    percent: (total > 0).then(|| (copied as f64 / total as f64).min(1.0)),
+                    offer: None,
+                });
+            }
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1928,5 +1936,37 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let err = ensure_free_space_with_reserve(temp.path(), 0, u64::MAX).unwrap_err();
         assert!(err.contains("512 MiB"), "{err}");
+    }
+
+    #[test]
+    fn swapped_local_epub_after_pin_check_is_rejected_before_copying() {
+        let temp = tempfile::tempdir().unwrap();
+        let drop_dir = temp.path().join("Library Drop");
+        let library = temp.path().join("Commonplace");
+        fs::create_dir_all(&drop_dir).unwrap();
+        fs::create_dir_all(&library).unwrap();
+
+        let original = drop_dir.join("book.epub");
+        fs::write(&original, b"original-epub-bytes").unwrap();
+        let scan = scan_local_inbox(&drop_dir, Some(&library), 0, 50);
+        let entry = scan.entries[0].clone();
+        assert!(entry.local.is_some());
+
+        // After the list was scanned, another EPUB replaces the path.
+        let replacement = drop_dir.join("replacement.epub");
+        fs::write(&replacement, b"replacement-epub-bytes-longer").unwrap();
+        fs::rename(&replacement, &original).unwrap();
+
+        let progress = service::Shared::default();
+        let err =
+            stage_local_epub(&library, &entry, &AtomicBool::new(false), &progress).unwrap_err();
+        assert!(
+            err.contains("changed since the list was loaded"),
+            "expected pin mismatch error, got: {err}"
+        );
+        assert!(
+            progress.lock().unwrap().is_none(),
+            "no bytes should be copied when the opened EPUB does not match the pinned fingerprint"
+        );
     }
 }
