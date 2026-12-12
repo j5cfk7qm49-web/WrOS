@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -6,15 +7,25 @@ use std::time::{Duration, Instant};
 use grimoire_brain::library::{Media, open_hashed_media};
 
 use crate::pdf_reader::{
-    Error, Failure, Glyph, MAX_FILE_BYTES, PageFacts, Reply, Request, Session, Tile,
+    Error, Failure, FittedText, Glyph, MAX_FILE_BYTES, MAX_SEARCH_HITS, PageFacts, PageTextLayer,
+    Reply, Request, Session, Tile,
 };
 
+use super::text::{SearchHit, SearchStatus};
+
 const LABEL_SCAN_LIMIT: Duration = Duration::from_secs(30);
+const SEARCH_SCAN_LIMIT: Duration = Duration::from_secs(30);
 
 pub(super) enum Job {
     Page(u32),
     Label(String, Arc<AtomicBool>),
     Tile(u32, Tile, u64, Arc<AtomicBool>),
+    Search {
+        id: u64,
+        query: String,
+        start_page: u32,
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 pub(super) enum Event {
@@ -22,6 +33,18 @@ pub(super) enum Event {
     Page(u32, Result<PageData, Error>),
     Labels(Result<Vec<u32>, String>),
     Tile(u32, Tile, u64, Result<Vec<u8>, Error>),
+    SearchHits {
+        id: u64,
+        hits: Vec<SearchHit>,
+        skipped_no_text: u32,
+        failed_pages: u32,
+    },
+    SearchDone {
+        id: u64,
+        status: SearchStatus,
+        skipped_no_text: u32,
+        failed_pages: u32,
+    },
     Failed(String),
 }
 
@@ -31,10 +54,45 @@ pub(super) struct Worker {
     closed: Arc<AtomicBool>,
 }
 
+struct ActiveSearch {
+    id: u64,
+    query: String,
+    order: VecDeque<u32>,
+    cancel: Arc<AtomicBool>,
+    active_time: Duration,
+    hits_found: usize,
+    skipped_no_text: u32,
+    failed_pages: u32,
+}
+
+impl ActiveSearch {
+    fn new(id: u64, query: String, start_page: u32, count: u32, cancel: Arc<AtomicBool>) -> Self {
+        let mut order = VecDeque::with_capacity(count as usize);
+        if start_page < count {
+            order.push_back(start_page);
+        }
+        for page in 0..count {
+            if page != start_page {
+                order.push_back(page);
+            }
+        }
+        Self {
+            id,
+            query,
+            order,
+            cancel,
+            active_time: Duration::ZERO,
+            hits_found: 0,
+            skipped_no_text: 0,
+            failed_pages: 0,
+        }
+    }
+}
+
 impl Worker {
     pub fn start(root: PathBuf, media: Media) -> std::io::Result<Self> {
-        let (jobs, requests) = mpsc::sync_channel(1);
-        let (replies, events) = mpsc::sync_channel(1);
+        let (jobs, requests) = mpsc::sync_channel(8);
+        let (replies, events) = mpsc::sync_channel(32);
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&closed);
         std::thread::Builder::new()
@@ -51,37 +109,7 @@ impl Worker {
                 if replies.send(Event::Opened(session.page_count())).is_err() {
                     return;
                 }
-                while let Ok(job) = requests.recv() {
-                    if cancelled() {
-                        return;
-                    }
-                    let event = match job {
-                        Job::Page(index) => {
-                            Event::Page(index, page(&mut session, index, cancelled))
-                        }
-                        Job::Label(label, skip) => {
-                            Event::Labels(labels(&mut session, &label, cancelled, || {
-                                skip.load(Ordering::Relaxed)
-                            }))
-                        }
-                        Job::Tile(index, tile, generation, skip) => {
-                            let result = if skip.load(Ordering::Relaxed) {
-                                Err(Error::Cancelled)
-                            } else {
-                                session
-                                    .request(Request::Tile(index, tile), cancelled)
-                                    .and_then(|reply| match reply {
-                                        Reply::Tile(bytes) => Ok(bytes),
-                                        _ => Err(Error::InvalidReply),
-                                    })
-                            };
-                            Event::Tile(index, tile, generation, result)
-                        }
-                    };
-                    if replies.send(event).is_err() {
-                        return;
-                    }
-                }
+                run_loop(&mut session, &requests, &replies, &cancelled);
             })?;
         Ok(Self {
             jobs,
@@ -94,6 +122,185 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Relaxed);
+    }
+}
+
+fn run_loop(
+    session: &mut Session,
+    requests: &mpsc::Receiver<Job>,
+    replies: &mpsc::SyncSender<Event>,
+    cancelled: &impl Fn() -> bool,
+) {
+    let mut active_search: Option<ActiveSearch> = None;
+    let mut pending_page: Option<u32> = None;
+    let mut pending_label: Option<(String, Arc<AtomicBool>)> = None;
+
+    loop {
+        if cancelled() {
+            return;
+        }
+
+        // Drain any queued jobs so visible page requests coalesce and preempt search.
+        let mut disconnected = false;
+        loop {
+            match requests.try_recv() {
+                Ok(job) => ingest_job(
+                    job,
+                    session.page_count(),
+                    &mut pending_page,
+                    &mut pending_label,
+                    &mut active_search,
+                ),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            return;
+        }
+
+        if let Some(index) = pending_page.take() {
+            let reply = page(session, index, cancelled);
+            if replies.send(Event::Page(index, reply)).is_err() {
+                return;
+            }
+            continue;
+        }
+
+        if let Some((label, skip)) = pending_label.take() {
+            let reply = labels(session, &label, cancelled, || skip.load(Ordering::Relaxed));
+            if replies.send(Event::Labels(reply)).is_err() {
+                return;
+            }
+            continue;
+        }
+
+        if let Some(mut search) = active_search.take() {
+            if search.cancel.load(Ordering::Relaxed) {
+                let _ = replies.send(Event::SearchDone {
+                    id: search.id,
+                    status: SearchStatus::Cancelled,
+                    skipped_no_text: search.skipped_no_text,
+                    failed_pages: search.failed_pages,
+                });
+                continue;
+            }
+            if search.active_time >= SEARCH_SCAN_LIMIT {
+                let _ = replies.send(Event::SearchDone {
+                    id: search.id,
+                    status: SearchStatus::TimedOut,
+                    skipped_no_text: search.skipped_no_text,
+                    failed_pages: search.failed_pages,
+                });
+                continue;
+            }
+            if search.hits_found >= MAX_SEARCH_HITS {
+                let _ = replies.send(Event::SearchDone {
+                    id: search.id,
+                    status: SearchStatus::Capped,
+                    skipped_no_text: search.skipped_no_text,
+                    failed_pages: search.failed_pages,
+                });
+                continue;
+            }
+            let Some(index) = search.order.pop_front() else {
+                let _ = replies.send(Event::SearchDone {
+                    id: search.id,
+                    status: SearchStatus::Finished,
+                    skipped_no_text: search.skipped_no_text,
+                    failed_pages: search.failed_pages,
+                });
+                continue;
+            };
+
+            let started = Instant::now();
+            let result = page(session, index, cancelled);
+            search.active_time += started.elapsed();
+
+            match result {
+                Ok((facts, Ok(glyphs))) => {
+                    let layer = PageTextLayer::from_page(&facts, glyphs);
+                    let fitted = FittedText::project(&layer);
+                    if !fitted.is_usable() {
+                        search.skipped_no_text = search.skipped_no_text.saturating_add(1);
+                    } else {
+                        let room = MAX_SEARCH_HITS.saturating_sub(search.hits_found);
+                        let found = fitted.search(&search.query, room);
+                        if !found.is_empty() {
+                            search.hits_found += found.len();
+                            let hits: Vec<SearchHit> = found
+                                .into_iter()
+                                .map(|m| SearchHit {
+                                    page: index,
+                                    label: facts.label.clone(),
+                                    fitted_start: m.fitted_start,
+                                    fitted_end: m.fitted_end,
+                                    source_start: m.source_start,
+                                    source_end: m.source_end,
+                                    snippet: m.snippet,
+                                })
+                                .collect();
+                            if replies
+                                .send(Event::SearchHits {
+                                    id: search.id,
+                                    hits,
+                                    skipped_no_text: search.skipped_no_text,
+                                    failed_pages: search.failed_pages,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                }
+                Ok((_, Err(Error::Pdf(_)))) | Err(Error::Pdf(_)) => {
+                    search.failed_pages = search.failed_pages.saturating_add(1);
+                }
+                Ok((_, Err(error))) | Err(error) => {
+                    let _ = replies.send(Event::Failed(message(error).into()));
+                    return;
+                }
+            }
+            active_search = Some(search);
+            continue;
+        }
+
+        // Idle: wait for the next job.
+        match requests.recv() {
+            Ok(job) => ingest_job(
+                job,
+                session.page_count(),
+                &mut pending_page,
+                &mut pending_label,
+                &mut active_search,
+            ),
+            Err(_) => return,
+        }
+    }
+}
+
+fn ingest_job(
+    job: Job,
+    page_count: u32,
+    pending_page: &mut Option<u32>,
+    pending_label: &mut Option<(String, Arc<AtomicBool>)>,
+    active_search: &mut Option<ActiveSearch>,
+) {
+    match job {
+        Job::Page(index) => *pending_page = Some(index),
+        Job::Label(label, skip) => *pending_label = Some((label, skip)),
+        Job::Search {
+            id,
+            query,
+            start_page,
+            cancel,
+        } => {
+            *active_search = Some(ActiveSearch::new(id, query, start_page, page_count, cancel));
+        }
     }
 }
 
@@ -134,7 +341,7 @@ fn facts(
     }
 }
 
-type PageData = (PageFacts, Result<Vec<Glyph>, Error>);
+pub(super) type PageData = (PageFacts, Result<Vec<Glyph>, Error>);
 
 fn page(
     session: &mut Session,

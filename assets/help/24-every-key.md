@@ -121,6 +121,11 @@ zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,
 Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the
 pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
 and Esc to clear a selection before leaving the PDF.
+In a PDF, Ctrl-F opens **Find in book…**, Enter searches or jumps to the
+chosen match, and n and Shift-N step through matches. Press v to place
+the reading caret, move with the arrows, hold Shift with an arrow to
+select within the page, and press Ctrl-C to copy. Esc cancels a running
+search or clears the selection.
 
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile

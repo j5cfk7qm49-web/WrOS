@@ -24,13 +24,35 @@ The file page counts from the first page in the PDF. The **PDF page
 label**, when supplied by the file, can differ from the number printed
 on the page.
 
+## Find in a PDF
+
+Press Ctrl-F for **Find in book…**. Type a phrase and press Enter to
+search the PDF, starting on the current page and continuing through the
+rest in order. Partial results appear as pages finish, showing the file
+page, any PDF page label and a short snippet. Use the arrows and Enter
+to jump to a match. Outside the box, press n and Shift-N to step through
+matches. Esc cancels a running search or closes the box.
+
+Search matches words broken by a line-end hyphen whether you type the
+hyphen or leave it out. Ordinary hyphens inside a line stay literal.
+When pages have no usable text, search reports how many it skipped.
+
+## Select and copy text
+
+Press v to place the reading caret on the current page. Use the arrows,
+Home and End to move it, and hold Shift with an arrow to select text.
+Selections stay on one page. Press Ctrl-C to copy the selected words.
+Copy keeps visible line-end hyphens and joins the broken word. Press Esc
+to clear the selection.
+
 ## Pages without usable text
 
-Fitted text shows the available words. Columns, tables and figures can
-lose their layout. A page can be blank, appear to be a scan, or contain
-content the reader cannot turn into text. You can still turn pages and
-bookmark those pages. Password-protected PDFs show an encrypted-file
-message. Press Esc to go back to the edition.
+Fitted text shows the available words. Columns, tables, vertical text
+and figures can lose their layout, and the status line tells you when
+reading order is uncertain. A page can be blank, appear to be a scan, or
+contain content the reader cannot turn into text. You can still turn
+pages and bookmark those pages. Password-protected PDFs show an
+encrypted-file message. Press Esc to go back to the edition.
 
 ## Keep your place
 

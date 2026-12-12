@@ -216,3 +216,367 @@ fn partial_reply_followed_by_exit_allows_an_explicit_reopen() {
     ));
     healthy();
 }
+
+use pdf_reader::{
+    FittedText, Glyph, LayoutNotice, LayoutOrder, MAX_ANCHOR_RECTS, MAX_SEARCH_HITS, PageFacts,
+    PageTextLayer, Rect, TEXT_LAYER_VERSION, crop_relative_rect,
+};
+
+fn fixture_pdf_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/superpowers/specs/pdf-fixtures")
+        .join(name)
+}
+
+fn has_pdfium() -> bool {
+    std::env::var_os("WROS_PDFIUM_LIB").is_some() || option_env!("WROS_PDFIUM_LIB").is_some()
+}
+
+fn open_fixture_page(name: &str, page: u32) -> (PageFacts, Vec<Glyph>) {
+    let file = File::open(fixture_pdf_path(name)).expect("fixture pdf should exist");
+    let mut session = Session::open(&file, || false).expect("helper should open fixture pdf");
+    let Reply::Page(facts) = session
+        .request(Request::Page(page), || false)
+        .expect("page facts")
+    else {
+        panic!("expected Page reply");
+    };
+    let Reply::Text(glyphs) = session
+        .request(Request::Text(page), || false)
+        .expect("page text")
+    else {
+        panic!("expected Text reply");
+    };
+    (facts, glyphs)
+}
+
+fn assert_valid_anchor(
+    fitted: &FittedText,
+    layer: &PageTextLayer,
+    start: usize,
+    end: usize,
+) -> pdf_reader::AnchorGeometry {
+    let anchor = fitted
+        .anchor_geometry(layer, start, end)
+        .expect("matched span must have anchor geometry");
+    assert_eq!(anchor.layer_version, TEXT_LAYER_VERSION);
+    assert!(!anchor.rects.is_empty());
+    assert!(anchor.rects.len() <= MAX_ANCHOR_RECTS);
+    let crop_w = layer.crop.right - layer.crop.left;
+    let crop_h = layer.crop.top - layer.crop.bottom;
+    for rect in &anchor.rects {
+        assert!(rect.left >= -0.01 && rect.bottom >= -0.01);
+        assert!(rect.right <= crop_w + 0.01 && rect.top <= crop_h + 0.01);
+        assert!(rect.right > rect.left && rect.top > rect.bottom);
+    }
+    anchor
+}
+
+#[test]
+fn real_fixtures_preserve_order_accents_ligatures_tables_hanzi_rotation_and_hyphens() {
+    if !has_pdfium() {
+        return;
+    }
+    let _serial = TEST_WORKER.lock().unwrap();
+
+    // 01: LaTeX single column with accents, ligatures, and soft hyphens.
+    {
+        let (facts, glyphs) = open_fixture_page("01-latex-single.pdf", 0);
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert!(fitted.is_usable());
+        let text = fitted.copy_span(0, fitted.units.len());
+        for needle in ["café", "résumé", "niño", "fi", "fl", "ffi"] {
+            let hits = fitted.search(needle, MAX_SEARCH_HITS);
+            assert!(!hits.is_empty(), "01 missing {needle:?} in {text:?}");
+            assert_valid_anchor(&fitted, &layer, hits[0].fitted_start, hits[0].fitted_end);
+        }
+        // Soft hyphen break in 01: both spellings resolve to the same source span.
+        let joined = fitted.search("narrow", MAX_SEARCH_HITS);
+        let hyphenated = fitted.search("nar-row", MAX_SEARCH_HITS);
+        assert!(!joined.is_empty() && !hyphenated.is_empty());
+        assert_eq!(joined[0].source_start, hyphenated[0].source_start);
+        assert_eq!(joined[0].source_end, hyphenated[0].source_end);
+    }
+
+    // 02: LaTeX two-column layout orders left column strictly before right column.
+    {
+        let (facts, glyphs) = open_fixture_page("02-latex-twocolumn.pdf", 0);
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert!(fitted.is_usable());
+        let text = fitted.copy_span(0, fitted.units.len());
+        let left_hits = fitted.search("Left column", MAX_SEARCH_HITS);
+        let right_hits = fitted.search("Right column", MAX_SEARCH_HITS);
+        assert!(!left_hits.is_empty(), "02 missing Left column in {text:?}");
+        assert!(
+            !right_hits.is_empty(),
+            "02 missing Right column in {text:?}"
+        );
+        assert!(
+            left_hits[0].fitted_start < right_hits[0].fitted_start,
+            "left column must precede right column"
+        );
+        assert_valid_anchor(
+            &fitted,
+            &layer,
+            right_hits[0].fitted_start,
+            right_hits[0].fitted_end,
+        );
+    }
+
+    // 03: LibreOffice Word document with bullets and a 3-column table.
+    {
+        let (facts, glyphs) = open_fixture_page("03-libreoffice-word.pdf", 0);
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert!(fitted.is_usable());
+        for needle in ["PDFium", "hayro", "Apache-2.0"] {
+            let hits = fitted.search(needle, MAX_SEARCH_HITS);
+            assert!(!hits.is_empty(), "03 missing {needle:?}");
+            assert_valid_anchor(&fitted, &layer, hits[0].fitted_start, hits[0].fitted_end);
+        }
+    }
+
+    // 04: Simplified Chinese (wide Hanzi) + English + digits.
+    {
+        let (facts, glyphs) = open_fixture_page("04-zh-hans-cid.pdf", 0);
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert!(fitted.is_usable());
+        let text = fitted.copy_span(0, fitted.units.len());
+        let hits = fitted.search("中文", MAX_SEARCH_HITS);
+        assert!(!hits.is_empty(), "04 missing 中文 in {text:?}");
+        assert_valid_anchor(&fitted, &layer, hits[0].fitted_start, hits[0].fitted_end);
+    }
+
+    // 05: Vertical Traditional Chinese.
+    {
+        let (facts, glyphs) = open_fixture_page("05-zh-hant-vertical.pdf", 0);
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert!(fitted.is_usable());
+        assert_eq!(fitted.order, LayoutOrder::Uncertain(LayoutNotice::Vertical));
+        let text = fitted.copy_span(0, fitted.units.len());
+        assert!(
+            text.chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)),
+            "05 expected vertical Hanzi in {text:?}"
+        );
+        let first_hanzi = fitted
+            .units
+            .iter()
+            .position(|u| ('\u{4E00}'..='\u{9FFF}').contains(&u.ch))
+            .expect("hanzi unit");
+        assert_valid_anchor(&fitted, &layer, first_hanzi, first_hanzi + 1);
+    }
+
+    // 06: 90-degree rotated page keeps reading order and crop-relative anchors.
+    {
+        let (facts, glyphs) = open_fixture_page("06-rotated-90.pdf", 0);
+        assert_eq!(facts.rotation, 1);
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert!(fitted.is_usable());
+        let text = fitted.copy_span(0, fitted.units.len());
+        let hits = fitted.search("rotated", MAX_SEARCH_HITS);
+        assert!(!hits.is_empty(), "06 missing rotated in {text:?}");
+        assert_valid_anchor(&fitted, &layer, hits[0].fitted_start, hits[0].fitted_end);
+    }
+
+    // 07: Hard vs. soft hyphen breaks, search aliases, conservative copy, unchanged mid-line
+    // hyphens, deduplication, and equal crop-relative anchor geometry.
+    {
+        let (facts, glyphs) = open_fixture_page("07-hard-hyphen-break.pdf", 0);
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert!(fitted.is_usable());
+
+        let i18n_joined = fitted.search("internationalization", MAX_SEARCH_HITS);
+        let i18n_hyphen = fitted.search("interna-tionalization", MAX_SEARCH_HITS);
+        assert_eq!(i18n_joined.len(), 1);
+        assert_eq!(i18n_hyphen.len(), 1);
+        assert_eq!(i18n_joined[0].source_start, i18n_hyphen[0].source_start);
+        assert_eq!(i18n_joined[0].source_end, i18n_hyphen[0].source_end);
+        assert_eq!(
+            fitted.copy_span(i18n_joined[0].fitted_start, i18n_joined[0].fitted_end),
+            "interna-tionalization"
+        );
+        let anchor_a = assert_valid_anchor(
+            &fitted,
+            &layer,
+            i18n_joined[0].fitted_start,
+            i18n_joined[0].fitted_end,
+        );
+        let anchor_b = assert_valid_anchor(
+            &fitted,
+            &layer,
+            i18n_hyphen[0].fitted_start,
+            i18n_hyphen[0].fitted_end,
+        );
+        assert_eq!(anchor_a, anchor_b);
+
+        let wk_hyphen = fitted.search("well-known", MAX_SEARCH_HITS);
+        let wk_joined = fitted.search("wellknown", MAX_SEARCH_HITS);
+        assert_eq!(wk_hyphen.len(), 1);
+        assert_eq!(wk_joined.len(), 1);
+        assert_eq!(wk_hyphen[0].source_start, wk_joined[0].source_start);
+        assert_eq!(wk_hyphen[0].source_end, wk_joined[0].source_end);
+        assert_eq!(
+            fitted.copy_span(wk_hyphen[0].fitted_start, wk_hyphen[0].fitted_end),
+            "well-known"
+        );
+        let wk_anchor_a = assert_valid_anchor(
+            &fitted,
+            &layer,
+            wk_hyphen[0].fitted_start,
+            wk_hyphen[0].fitted_end,
+        );
+        let wk_anchor_b = assert_valid_anchor(
+            &fitted,
+            &layer,
+            wk_joined[0].fitted_start,
+            wk_joined[0].fitted_end,
+        );
+        assert_eq!(wk_anchor_a, wk_anchor_b);
+
+        // Literal mid-line hyphens stay literal and do not alias to unhyphenated spellings.
+        assert_eq!(fitted.search("self-contained", MAX_SEARCH_HITS).len(), 1);
+        assert!(fitted.search("selfcontained", MAX_SEARCH_HITS).is_empty());
+        assert_eq!(fitted.search("read-only", MAX_SEARCH_HITS).len(), 1);
+        assert!(fitted.search("readonly", MAX_SEARCH_HITS).is_empty());
+    }
+}
+
+#[test]
+fn synthetic_crop_uncertain_order_bounded_hyphens_and_anchor_coalescing() {
+    // Cropped page clamping.
+    let crop = Rect {
+        left: 50.0,
+        bottom: 100.0,
+        right: 250.0,
+        top: 400.0,
+    };
+    let clipped = crop_relative_rect(
+        Rect {
+            left: 40.0,
+            bottom: 120.0,
+            right: 80.0,
+            top: 140.0,
+        },
+        crop,
+    )
+    .expect("partially overlapping rect should clamp");
+    assert_eq!(clipped.left, 0.0);
+    assert_eq!(clipped.bottom, 20.0);
+    assert_eq!(clipped.right, 30.0);
+    assert_eq!(clipped.top, 40.0);
+    assert!(
+        crop_relative_rect(
+            Rect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 40.0,
+                top: 40.0,
+            },
+            crop
+        )
+        .is_none()
+    );
+
+    // Uncertain order when multiple source lines jump wildly in Y without clean columns.
+    let facts = PageFacts {
+        crop: Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        },
+        width: 600.0,
+        height: 800.0,
+        rotation: 0,
+        label: None,
+        images: false,
+        other_content: false,
+    };
+    let mut glyphs = Vec::new();
+    let mut off = 0u32;
+    for (idx, y) in [200.0f32, 700.0, 150.0, 650.0, 100.0, 600.0]
+        .iter()
+        .enumerate()
+    {
+        for (c_idx, ch) in format!("Line{idx}").chars().enumerate() {
+            glyphs.push(Glyph {
+                offset: off,
+                value: ch,
+                generated: false,
+                bounds: Some(Rect {
+                    left: 50.0 + (c_idx as f32) * 30.0,
+                    bottom: *y,
+                    right: 78.0 + (c_idx as f32) * 30.0,
+                    top: *y + 14.0,
+                }),
+            });
+            off += 1;
+        }
+        glyphs.push(Glyph {
+            offset: off,
+            value: '\n',
+            generated: true,
+            bounds: None,
+        });
+        off += 1;
+    }
+    let layer = PageTextLayer::from_page(&facts, glyphs);
+    let fitted = FittedText::project(&layer);
+    assert_eq!(
+        fitted.order,
+        LayoutOrder::Uncertain(LayoutNotice::UncertainOrder)
+    );
+    let (src_start, src_end) = fitted
+        .source_span(0, fitted.units.len())
+        .expect("source span");
+    assert!(fitted.fitted_span_for_source(src_start, src_end).is_some());
+    assert!(layer.approx_bytes() > 0 && fitted.approx_bytes() > 0);
+    assert!(!LayoutNotice::UncertainOrder.message().is_empty());
+
+    // Bounded hyphen search: 64 consecutive U+0002 markers finish quickly and cap anchor rects.
+    let mut hyp_glyphs = Vec::new();
+    let mut offset = 0u32;
+    for line in 0..80u32 {
+        let y = 780.0 - (line as f32) * 9.0;
+        hyp_glyphs.push(Glyph {
+            offset,
+            value: 'a',
+            generated: false,
+            bounds: Some(Rect {
+                left: 20.0,
+                bottom: y,
+                right: 28.0,
+                top: y + 7.0,
+            }),
+        });
+        offset += 1;
+        hyp_glyphs.push(Glyph {
+            offset,
+            value: '\u{2}',
+            generated: false,
+            bounds: Some(Rect {
+                left: 28.0,
+                bottom: y,
+                right: 34.0,
+                top: y + 7.0,
+            }),
+        });
+        offset += 1;
+    }
+    let hyp_layer = PageTextLayer::from_page(&facts, hyp_glyphs);
+    let hyp_fitted = FittedText::project(&hyp_layer);
+    let start_time = Instant::now();
+    let _ = hyp_fitted.search("aaaaaaaaaaaaaaaab", MAX_SEARCH_HITS);
+    assert!(start_time.elapsed() < Duration::from_secs(1));
+    let anchor = hyp_fitted
+        .anchor_geometry(&hyp_layer, 0, hyp_fitted.units.len())
+        .expect("anchor");
+    assert!(anchor.rects.len() <= MAX_ANCHOR_RECTS);
+}

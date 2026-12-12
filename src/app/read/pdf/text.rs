@@ -1,0 +1,659 @@
+//! Reader-side fitted text cache, wrapping, streaming search state, and single-page selection.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use grimoire_core::unicode_width::UnicodeWidthChar;
+use ratatui::crossterm::event::KeyCode;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::pdf_reader::{
+    AnchorGeometry, Error, FittedText, FittedUnit, Glyph, LayoutOrder, MAX_SEARCH_HITS, PageFacts,
+    PageTextLayer, UnitKind,
+};
+use crate::theme::Theme;
+
+use super::worker::message;
+
+pub(super) const MAX_RETAINED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CACHED_PAGES: usize = 2;
+
+#[derive(Clone, Debug)]
+pub(super) struct WrappedLine {
+    pub start: usize,
+    pub end: usize,
+}
+
+pub(super) struct CachedPage {
+    pub index: u32,
+    pub label: Option<String>,
+    pub layer: PageTextLayer,
+    pub fitted: FittedText,
+    pub notice: &'static str,
+    wrapped_width: u16,
+    lines: Vec<WrappedLine>,
+}
+
+impl CachedPage {
+    pub fn from_result(index: u32, facts: PageFacts, text: Result<Vec<Glyph>, Error>) -> Self {
+        let label = facts.label.clone();
+        let (layer, fitted, notice) = match text {
+            Ok(glyphs) => {
+                let layer = PageTextLayer::from_page(&facts, glyphs);
+                let fitted = FittedText::project(&layer);
+                let notice = if fitted.is_usable() {
+                    match fitted.order {
+                        LayoutOrder::Uncertain(reason) => reason.message(),
+                        LayoutOrder::Confident if facts.images => {
+                            "Fitted text · This page also contains images."
+                        }
+                        LayoutOrder::Confident => "Fitted text",
+                    }
+                } else if facts.images && !facts.other_content {
+                    "This appears to be an image-only page."
+                } else if !facts.images && !facts.other_content {
+                    "Blank page."
+                } else {
+                    "No usable text on this page."
+                };
+                (layer, fitted, notice)
+            }
+            Err(error) => {
+                let layer = PageTextLayer::from_page(&facts, Vec::new());
+                let fitted = FittedText::project(&layer);
+                (layer, fitted, message(error))
+            }
+        };
+        Self {
+            index,
+            label,
+            layer,
+            fitted,
+            notice,
+            wrapped_width: 0,
+            lines: Vec::new(),
+        }
+    }
+
+    pub fn from_error(index: u32, error: Error) -> Self {
+        let empty_rect = crate::pdf_reader::Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 1.0,
+            top: 1.0,
+        };
+        let layer = PageTextLayer {
+            version: crate::pdf_reader::TEXT_LAYER_VERSION,
+            crop: empty_rect,
+            width: 1.0,
+            rotation: 0,
+            glyphs: Vec::new(),
+        };
+        let fitted = FittedText::project(&layer);
+        Self {
+            index,
+            label: None,
+            layer,
+            fitted,
+            notice: message(error),
+            wrapped_width: 0,
+            lines: Vec::new(),
+        }
+    }
+
+    pub fn ensure_wrapped(&mut self, width: u16) -> &[WrappedLine] {
+        let width = width.max(1);
+        if self.wrapped_width != width {
+            self.lines = wrap_units(&self.fitted.units, width);
+            self.wrapped_width = width;
+        }
+        &self.lines
+    }
+
+    pub fn wrapped_lines(&self) -> &[WrappedLine] {
+        &self.lines
+    }
+
+    pub fn approx_bytes(&self) -> usize {
+        self.layer.approx_bytes()
+            + self.fitted.approx_bytes()
+            + self.lines.len() * std::mem::size_of::<WrappedLine>()
+            + self.label.as_ref().map_or(0, String::capacity)
+    }
+
+    pub fn row_for_unit(&self, unit_idx: usize) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        for (row, line) in self.lines.iter().enumerate() {
+            if unit_idx >= line.start && unit_idx <= line.end {
+                return row;
+            }
+            if unit_idx < line.start {
+                return row.saturating_sub(1);
+            }
+        }
+        self.lines.len().saturating_sub(1)
+    }
+
+    pub fn col_for_unit(&self, row: usize, unit_idx: usize) -> usize {
+        let Some(line) = self.lines.get(row) else {
+            return 0;
+        };
+        let end = unit_idx.min(line.end);
+        let mut col = 0;
+        for unit in &self.fitted.units[line.start..end] {
+            col += char_cells(unit.ch);
+        }
+        col
+    }
+
+    pub fn unit_for_row_col(&self, row: usize, target_col: usize) -> usize {
+        let Some(line) = self.lines.get(row) else {
+            return self.fitted.units.len();
+        };
+        let mut col = 0;
+        for (idx, unit) in self
+            .fitted
+            .units
+            .iter()
+            .enumerate()
+            .take(line.end)
+            .skip(line.start)
+        {
+            let w = char_cells(unit.ch);
+            if col + w > target_col {
+                return idx;
+            }
+            col += w;
+        }
+        line.end
+    }
+}
+
+/// Bounded cache holding at most the current page and one adjacent page within 16 MiB.
+#[derive(Default)]
+pub(super) struct PageCache {
+    pages: Vec<CachedPage>,
+}
+
+impl PageCache {
+    pub fn get(&self, index: u32) -> Option<&CachedPage> {
+        self.pages.iter().find(|page| page.index == index)
+    }
+
+    pub fn get_mut(&mut self, index: u32) -> Option<&mut CachedPage> {
+        self.pages.iter_mut().find(|page| page.index == index)
+    }
+
+    pub fn insert(&mut self, page: CachedPage, current: u32, search_bytes: usize) {
+        self.pages.retain(|existing| existing.index != page.index);
+        self.pages.push(page);
+        self.enforce_budget(current, search_bytes);
+    }
+
+    pub fn enforce_budget(&mut self, current: u32, search_bytes: usize) {
+        // Keep only the current page and adjacent pages (distance <= 1).
+        self.pages
+            .retain(|page| page.index == current || page.index.abs_diff(current) == 1);
+        // Never keep more than current + one adjacent page.
+        while self.pages.len() > MAX_CACHED_PAGES {
+            if let Some(pos) = self.pages.iter().position(|page| page.index != current) {
+                self.pages.remove(pos);
+            } else {
+                self.pages.remove(0);
+            }
+        }
+        // Respect the 16 MiB combined retained budget, evicting the adjacent page first.
+        while self.total_bytes() + search_bytes > MAX_RETAINED_BYTES && self.pages.len() > 1 {
+            if let Some(pos) = self.pages.iter().position(|page| page.index != current) {
+                self.pages.remove(pos);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.pages.iter().map(CachedPage::approx_bytes).sum()
+    }
+
+    #[cfg(test)]
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.pages.len()
+    }
+
+    #[cfg(test)]
+    #[cfg(test)]
+    pub fn evict_non_current(&mut self, current: u32) {
+        self.pages.retain(|page| page.index == current);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SearchHit {
+    pub page: u32,
+    pub label: Option<String>,
+    pub fitted_start: usize,
+    pub fitted_end: usize,
+    pub source_start: u32,
+    pub source_end: u32,
+    pub snippet: String,
+}
+
+impl SearchHit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.snippet.capacity()
+            + self.label.as_ref().map_or(0, String::capacity)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SearchStatus {
+    #[default]
+    Idle,
+    Running,
+    Finished,
+    Cancelled,
+    TimedOut,
+    Capped,
+}
+
+#[derive(Default)]
+pub(super) struct SearchState {
+    pub id: u64,
+    pub query: String,
+    pub hits: Vec<SearchHit>,
+    pub current: Option<usize>,
+    pub running: Option<Arc<AtomicBool>>,
+    pub status: SearchStatus,
+    pub skipped_no_text: u32,
+    pub failed_pages: u32,
+    pub active_highlight: Option<(u32, usize, usize)>,
+}
+
+impl SearchState {
+    pub fn start(&mut self, query: String, cancel: Arc<AtomicBool>) -> u64 {
+        self.cancel();
+        self.id = self.id.wrapping_add(1).max(1);
+        self.query = query;
+        self.hits.clear();
+        self.current = None;
+        self.running = Some(cancel);
+        self.status = SearchStatus::Running;
+        self.skipped_no_text = 0;
+        self.failed_pages = 0;
+        self.active_highlight = None;
+        self.id
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(flag) = self.running.take() {
+            flag.store(true, Ordering::Relaxed);
+            if self.status == SearchStatus::Running {
+                self.status = SearchStatus::Cancelled;
+            }
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    pub fn approx_bytes(&self) -> usize {
+        self.query.capacity() + self.hits.iter().map(SearchHit::approx_bytes).sum::<usize>()
+    }
+
+    pub fn summary_line(&self) -> String {
+        let count = self.hits.len();
+        let plural = if count == 1 { "match" } else { "matches" };
+        let base = match self.status {
+            SearchStatus::Idle => "Type a phrase and press Enter to search.".into(),
+            SearchStatus::Running => format!("Searching… {count} {plural} so far"),
+            SearchStatus::Finished if count == 0 => "No matches found.".into(),
+            SearchStatus::Finished => format!("{count} {plural}"),
+            SearchStatus::Cancelled => format!("Search cancelled · {count} {plural} found"),
+            SearchStatus::TimedOut => format!("Search timed out · {count} {plural} found"),
+            SearchStatus::Capped => {
+                format!("Showing first {MAX_SEARCH_HITS} matches (limit reached)")
+            }
+        };
+        let mut out = base;
+        if self.skipped_no_text > 0 {
+            let p = if self.skipped_no_text == 1 {
+                "page"
+            } else {
+                "pages"
+            };
+            out.push_str(&format!(
+                " · {} {p} without usable text skipped",
+                self.skipped_no_text
+            ));
+        }
+        if self.failed_pages > 0 {
+            let p = if self.failed_pages == 1 {
+                "page"
+            } else {
+                "pages"
+            };
+            out.push_str(&format!(" · {} {p} could not be read", self.failed_pages));
+        }
+        out
+    }
+
+    pub fn row_label(&self, index: usize, page_count: u32) -> Option<String> {
+        let hit = self.hits.get(index)?;
+        let loc = match &hit.label {
+            Some(label) => format!("File page {} of {page_count} (label {label})", hit.page + 1),
+            None => format!("File page {} of {page_count}", hit.page + 1),
+        };
+        Some(format!("{loc} · {}", hit.snippet))
+    }
+}
+
+/// Single-page keyboard caret and text selection state.
+#[derive(Clone, Debug)]
+pub(super) struct SelectionState {
+    pub page: u32,
+    pub caret: usize,
+    pub anchor: Option<usize>,
+    pub source_span: Option<(u32, u32)>,
+    pub cached_copy: Option<String>,
+    pub cached_anchor: Option<AnchorGeometry>,
+    pub boundary_hit: bool,
+}
+
+impl SelectionState {
+    pub fn enter(page: &CachedPage, top_row: usize) -> Option<Self> {
+        if !page.fitted.is_usable() || page.fitted.units.is_empty() {
+            return None;
+        }
+        let caret = page
+            .wrapped_lines()
+            .get(top_row)
+            .map_or(0, |line| line.start)
+            .min(page.fitted.units.len().saturating_sub(1));
+        Some(Self {
+            page: page.index,
+            caret,
+            anchor: None,
+            source_span: None,
+            cached_copy: None,
+            cached_anchor: None,
+            boundary_hit: false,
+        })
+    }
+
+    pub fn range(&self) -> Option<(usize, usize)> {
+        let anchor = self.anchor?;
+        let lo = anchor.min(self.caret);
+        let hi = anchor.max(self.caret);
+        (lo < hi).then_some((lo, hi))
+    }
+
+    pub fn move_caret(&mut self, page: &CachedPage, key: KeyCode, shift: bool) -> bool {
+        let len = page.fitted.units.len();
+        if len == 0 || page.index != self.page {
+            return false;
+        }
+        self.boundary_hit = false;
+        let old_caret = self.caret.min(len);
+        let new_caret = match key {
+            KeyCode::Left => {
+                if old_caret == 0 {
+                    if shift {
+                        self.boundary_hit = true;
+                    }
+                    0
+                } else {
+                    old_caret - 1
+                }
+            }
+            KeyCode::Right => {
+                if old_caret >= len {
+                    if shift {
+                        self.boundary_hit = true;
+                    }
+                    len
+                } else {
+                    old_caret + 1
+                }
+            }
+            KeyCode::Up => {
+                let row = page.row_for_unit(old_caret);
+                if row == 0 {
+                    if shift {
+                        self.boundary_hit = true;
+                    }
+                    0
+                } else {
+                    let col = page.col_for_unit(row, old_caret);
+                    page.unit_for_row_col(row - 1, col)
+                }
+            }
+            KeyCode::Down => {
+                let row = page.row_for_unit(old_caret);
+                let last_row = page.wrapped_lines().len().saturating_sub(1);
+                if row >= last_row {
+                    if shift {
+                        self.boundary_hit = true;
+                    }
+                    len
+                } else {
+                    let col = page.col_for_unit(row, old_caret);
+                    page.unit_for_row_col(row + 1, col)
+                }
+            }
+            KeyCode::Home => {
+                let row = page.row_for_unit(old_caret);
+                page.wrapped_lines().get(row).map_or(0, |l| l.start)
+            }
+            KeyCode::End => {
+                let row = page.row_for_unit(old_caret);
+                page.wrapped_lines().get(row).map_or(len, |l| l.end)
+            }
+            _ => return false,
+        };
+
+        if shift {
+            self.anchor.get_or_insert(old_caret);
+        } else {
+            self.anchor = None;
+        }
+        self.caret = new_caret;
+        self.refresh_cached(page);
+        true
+    }
+
+    pub fn refresh_cached(&mut self, page: &CachedPage) {
+        if page.index != self.page {
+            return;
+        }
+        if let Some((lo, hi)) = self.range() {
+            self.source_span = page.fitted.source_span(lo, hi);
+            self.cached_copy = Some(page.fitted.copy_span(lo, hi));
+            self.cached_anchor = page.fitted.anchor_geometry(&page.layer, lo, hi);
+        } else {
+            self.source_span = None;
+            self.cached_copy = None;
+            self.cached_anchor = None;
+        }
+    }
+
+    /// Restore fitted indices from canonical source offsets after page eviction and reload.
+    pub fn rehydrate(&mut self, page: &CachedPage) {
+        if page.index != self.page {
+            return;
+        }
+        if let Some((src_start, src_end)) = self.source_span
+            && let Some((lo, hi)) = page.fitted.fitted_span_for_source(src_start, src_end)
+        {
+            self.anchor = Some(lo);
+            self.caret = hi;
+            self.refresh_cached(page);
+        } else {
+            let len = page.fitted.units.len();
+            self.caret = self.caret.min(len);
+            self.anchor = self.anchor.map(|a| a.min(len));
+        }
+    }
+
+    pub fn copy_text(&self, page: Option<&CachedPage>) -> Option<String> {
+        if let Some(page) = page
+            && page.index == self.page
+            && let Some((lo, hi)) = self.range()
+        {
+            return Some(page.fitted.copy_span(lo, hi));
+        }
+        self.cached_copy.clone()
+    }
+}
+
+pub(super) fn render_page_lines(
+    page: &CachedPage,
+    selection: Option<&SelectionState>,
+    highlight: Option<(u32, usize, usize)>,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let base = Style::default().fg(theme.text);
+    let sel_style = Style::default().fg(theme.text).bg(theme.sel);
+    let hit_style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::REVERSED);
+    let caret_style = Style::default()
+        .fg(theme.text)
+        .add_modifier(Modifier::REVERSED);
+
+    let sel_range = selection
+        .filter(|s| s.page == page.index)
+        .and_then(SelectionState::range);
+    let caret_pos = selection
+        .filter(|s| s.page == page.index && s.range().is_none())
+        .map(|s| s.caret);
+    let hit_range = highlight
+        .filter(|(p, _, _)| *p == page.index)
+        .map(|(_, lo, hi)| (lo, hi));
+
+    let mut out = Vec::with_capacity(page.wrapped_lines().len());
+    for line in page.wrapped_lines() {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let mut current_style = base;
+        let mut buf = String::new();
+
+        for (idx, unit) in page
+            .fitted
+            .units
+            .iter()
+            .enumerate()
+            .take(line.end)
+            .skip(line.start)
+        {
+            let ch = unit.ch;
+            let style = if sel_range.is_some_and(|(lo, hi)| idx >= lo && idx < hi) {
+                sel_style
+            } else if hit_range.is_some_and(|(lo, hi)| idx >= lo && idx < hi) {
+                hit_style
+            } else if caret_pos == Some(idx) {
+                caret_style
+            } else {
+                base
+            };
+            if style != current_style {
+                if !buf.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut buf), current_style));
+                }
+                current_style = style;
+            }
+            buf.push(ch);
+        }
+        if !buf.is_empty() {
+            spans.push(Span::styled(buf, current_style));
+        }
+        if caret_pos == Some(line.end) && line.start == line.end {
+            spans.push(Span::styled(" ", caret_style));
+        }
+        out.push(Line::from(spans));
+    }
+    out
+}
+
+fn char_cells(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(0).max(1)
+}
+
+fn wrap_units(units: &[FittedUnit], width: u16) -> Vec<WrappedLine> {
+    let max_cols = usize::from(width).max(1);
+    let mut lines = Vec::new();
+    let mut i = 0;
+
+    while i < units.len() {
+        if units[i].kind == UnitKind::LineBreak {
+            lines.push(WrappedLine { start: i, end: i });
+            i += 1;
+            continue;
+        }
+        // Find end of logical line (up to next LineBreak or EOF).
+        let mut line_end = i;
+        while line_end < units.len() && units[line_end].kind != UnitKind::LineBreak {
+            line_end += 1;
+        }
+
+        let mut seg_start = i;
+        while seg_start < line_end {
+            let mut cols = 0usize;
+            let mut idx = seg_start;
+            let mut last_break: Option<usize> = None;
+
+            while idx < line_end {
+                let w = char_cells(units[idx].ch);
+                if cols + w > max_cols {
+                    break;
+                }
+                cols += w;
+                idx += 1;
+                if units[idx - 1].ch.is_whitespace() {
+                    last_break = Some(idx);
+                }
+            }
+
+            if idx == seg_start {
+                // Single wide character wider than max_cols (e.g. width == 1): emit 1 char.
+                lines.push(WrappedLine {
+                    start: seg_start,
+                    end: seg_start + 1,
+                });
+                seg_start += 1;
+            } else if idx < line_end
+                && let Some(brk) = last_break
+                && brk > seg_start
+            {
+                lines.push(WrappedLine {
+                    start: seg_start,
+                    end: brk,
+                });
+                seg_start = brk;
+            } else {
+                lines.push(WrappedLine {
+                    start: seg_start,
+                    end: idx,
+                });
+                seg_start = idx;
+            }
+        }
+
+        // Advance past the terminating LineBreak (if any).
+        i = if line_end < units.len() {
+            line_end + 1
+        } else {
+            line_end
+        };
+    }
+
+    if lines.is_empty() {
+        lines.push(WrappedLine { start: 0, end: 0 });
+    }
+    lines
+}

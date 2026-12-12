@@ -1,4 +1,7 @@
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+static PDF_UI_TEST: Mutex<()> = Mutex::new(());
 
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::library::{Edition, bibliography_for_work};
@@ -99,6 +102,7 @@ fn jump(desk: &mut Desk, destination: &str) {
 
 #[test]
 fn pdf_library_opens_navigates_and_resumes_in_the_terminal() {
+    let _serial = PDF_UI_TEST.lock().unwrap_or_else(|e| e.into_inner());
     // Nix builds both this desk and the real sandboxed helper with the pinned library.
     if option_env!("WROS_PDFIUM_LIB").is_none() {
         return;
@@ -269,6 +273,146 @@ fn pdf_library_opens_navigates_and_resumes_in_the_terminal() {
     );
 }
 
+#[test]
+fn pdf_search_selection_copy_and_eviction_in_the_terminal() {
+    let _serial = PDF_UI_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    if option_env!("WROS_PDFIUM_LIB").is_none() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let cache = data.path().join("cache");
+    let profile = data.path().join("profile");
+
+    let sampler = data.path().join("Sampler.pdf");
+    fs::write(&sampler, sample_pdf(true)).unwrap();
+
+    let hyphens = data.path().join("HardHyphens.pdf");
+    fs::write(
+        &hyphens,
+        include_bytes!("../../docs/superpowers/specs/pdf-fixtures/07-hard-hyphen-break.pdf"),
+    )
+    .unwrap();
+
+    let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+    for (title, file) in [("A PDF sampler", &sampler), ("Hyphen fixture", &hyphens)] {
+        let key = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, title, &[]), 0),
+            )
+            .unwrap();
+        store.attach_media(key, file).unwrap();
+    }
+    drop(store);
+
+    let mut desk = Desk::open(book("pdf-text", true), 80, 24);
+    desk.app
+        .commonplace
+        .set_paths(library.clone(), cache.clone());
+    desk.app.commonplace.set_epub_data_dir(profile.clone());
+    desk.app.set_pdf_data_dir(profile.clone());
+    desk.press(key_named("Super+2"));
+
+    // Open Sampler.pdf and jump to page 4 (Mixed page text.).
+    desk.keys(&[KeyCode::Enter, KeyCode::Enter]);
+    wait_for(&mut desk, "Text on the first page.");
+    jump(&mut desk, "4");
+    wait_for(&mut desk, "Mixed page text.");
+    assert!(desk.app.pdf_cache_len() <= 2);
+
+    // Ctrl-F searches starting on the current page (page 4) and reports skipped no-text pages.
+    desk.press(key_named("Ctrl-F"));
+    assert!(desk.shows("Find in book"));
+    desk.typed("page");
+    desk.key(KeyCode::Enter);
+    wait_for(&mut desk, "3 pages without usable text skipped");
+    // Enter jumps to the first match (on page 4), n steps forward to page 1, Shift-N steps back.
+    desk.key(KeyCode::Enter);
+    wait_for(&mut desk, "Mixed page text.");
+    desk.key(KeyCode::Char('n'));
+    wait_for(&mut desk, "Text on the first page.");
+    assert!(desk.app.pdf_cache_len() <= 2);
+    desk.press(key_named("Shift-N"));
+    wait_for(&mut desk, "Mixed page text.");
+    assert!(desk.app.pdf_cache_len() <= 2);
+
+    // Return to library and open Hyphen fixture (07-hard-hyphen-break.pdf).
+    desk.keys(&[
+        KeyCode::Esc,
+        KeyCode::Esc,
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Enter,
+    ]);
+    wait_for(&mut desk, "self-contained");
+
+    // Search alias: "internationalization" matches "interna-tionalization".
+    desk.press(key_named("Ctrl-F"));
+    desk.typed("internationalization");
+    desk.key(KeyCode::Enter);
+    wait_for(&mut desk, "1 match");
+    desk.key(KeyCode::Enter);
+    wait_for(&mut desk, "interna-tionalization");
+
+    // Mid-line literal hyphen does NOT match unhyphenated "selfcontained".
+    desk.press(key_named("Ctrl-F"));
+    desk.typed("selfcontained");
+    desk.key(KeyCode::Enter);
+    wait_for(&mut desk, "No matches");
+    desk.key(KeyCode::Esc);
+
+    // Enter select mode (v), test one-page boundary at start of page, then select text and copy.
+    desk.key(KeyCode::Char('v'));
+    desk.press(key_named("Shift-←"));
+    assert!(
+        desk.app.msg.contains("Selection is limited to one page."),
+        "expected boundary notice: {:?}",
+        desk.rows()
+    );
+    // Select across several words with Shift+Down and Shift+Right.
+    desk.press(key_named("Shift-↓"));
+    desk.press(key_named("Shift-→"));
+    desk.press(key_named("Shift-→"));
+    let selected = desk
+        .app
+        .pdf_selection_copy()
+        .expect("selection should copy text");
+    assert!(!selected.is_empty());
+    let anchor_before = desk
+        .app
+        .pdf_selection_anchor()
+        .expect("selection should have anchor geometry");
+    assert!(!anchor_before.rects.is_empty());
+
+    // Ctrl-C copies selection to clipboard.
+    desk.press(key_named("Ctrl-C"));
+    assert!(
+        desk.app.msg.contains("Copied"),
+        "expected copy confirmation, got {:?}",
+        desk.app.msg
+    );
+
+    // Opening and cancelling search with Esc leaves the active selection and anchor intact.
+    desk.press(key_named("Ctrl-F"));
+    desk.typed("well-known");
+    desk.key(KeyCode::Esc);
+    assert_eq!(
+        desk.app.pdf_selection_copy().as_deref(),
+        Some(selected.as_str())
+    );
+    assert_eq!(desk.app.pdf_selection_anchor(), Some(anchor_before.clone()));
+
+    // Evicting cached pages and redrawing/reloading keeps selection stable.
+    desk.app.pdf_evict_non_current_pages();
+    assert!(desk.app.pdf_cache_len() <= 1);
+    assert_eq!(
+        desk.app.pdf_selection_copy().as_deref(),
+        Some(selected.as_str())
+    );
+    assert_eq!(desk.app.pdf_selection_anchor(), Some(anchor_before));
+}
+
 fn rotated_cropped_pdf() -> Vec<u8> {
     use std::fmt::Write;
 
@@ -347,6 +491,7 @@ fn wait_for_tile(desk: &mut Desk) -> crate::display::FramePictures {
 
 #[test]
 fn pdf_original_page_renders_rotated_tile_selects_and_switches_views() {
+ let _serial = PDF_UI_TEST.lock().unwrap_or_else(|e| e.into_inner());
     if option_env!("WROS_PDFIUM_LIB").is_none() {
         return;
     }

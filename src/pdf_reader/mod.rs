@@ -2,6 +2,7 @@
 
 #[allow(dead_code)] // Worker and host each compile the protocol independently.
 mod protocol;
+pub mod text;
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -14,8 +15,15 @@ use std::time::{Duration, Instant};
 use crate::worker_pipe::Pipe;
 use protocol::*;
 pub use protocol::{Failure, MAX_FILE_BYTES, Request};
-#[allow(unused_imports)] // Mapped text and Original page use geometry and tiles.
+#[allow(unused_imports)] // Original page uses tiles; mapped text uses geometry.
 pub use protocol::{Rect, Tile};
+#[allow(unused_imports)]
+// Re-exported for reader views, anchor consumers, and integration tests.
+pub use text::{
+    AnchorGeometry, FittedText, FittedUnit, LayoutNotice, LayoutOrder, MAX_ANCHOR_RECTS,
+    MAX_QUERY_CHARS, MAX_SEARCH_HITS, PageMatch, PageTextLayer, TEXT_LAYER_VERSION, UnitKind,
+    crop_relative_rect,
+};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -31,24 +39,19 @@ pub enum Error {
     InvalidReply,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PageFacts {
-    #[allow(dead_code)] // Geometry is used by the mapped text and Original page views.
     pub crop: Rect,
-    #[allow(dead_code)]
     pub width: f32,
-    #[allow(dead_code)]
     pub height: f32,
-    #[allow(dead_code)]
     pub rotation: u32,
     pub label: Option<String>,
     pub images: bool,
     pub other_content: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Glyph {
-    #[allow(dead_code)] // Source positions are used by the mapped text view.
     pub offset: u32,
     pub value: char,
     pub generated: bool,
