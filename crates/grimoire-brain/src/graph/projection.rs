@@ -2,6 +2,7 @@
 //! SQLite. Session 7 owns rebuild and activation. Keep SQL behind this trait.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -18,6 +19,32 @@ use crate::graph::{LibraryId, NotBuiltYet, OperationId};
 use crate::library::{Edition, EditionKey};
 use crate::model::{FieldId, NodeId, OpId};
 use crate::review::{Card, CardKey, Review};
+
+mod codec;
+mod reference;
+#[cfg(feature = "runtime")]
+pub mod sqlite;
+
+pub use reference::{ReferenceProjection, ReferenceRead};
+#[cfg(feature = "runtime")]
+pub use sqlite::{SqliteProjection, SqliteRead};
+
+/// Schema version for the Brain graph projection index.
+pub const GRAPH_PROJECTION_SCHEMA: u32 = 1;
+
+/// Subdirectory inside the Brain cache directory reserved for the versioned
+/// graph projection, kept distinct from legacy `live.sqlite` so Go back can
+/// rebuild its own view independently.
+pub const GRAPH_CACHE_SUBDIR: &str = "graph-v1";
+
+/// Database filename inside [`GRAPH_CACHE_SUBDIR`].
+pub const GRAPH_CACHE_DB: &str = "projection.sqlite";
+
+/// Returns the distinct versioned cache path for the Brain graph SQLite index
+/// under a Brain cache root, separate from legacy `live.sqlite`.
+pub fn graph_cache_path(cache_root: &Path) -> PathBuf {
+    cache_root.join(GRAPH_CACHE_SUBDIR).join(GRAPH_CACHE_DB)
+}
 
 /// The complete logical frontier identifies authority; the schema identifies
 /// the meaning of the index rows.
@@ -185,7 +212,7 @@ pub trait ReadRevision {
     }
 }
 
-fn check_cancelled(cancel: &CancelHandle) -> Result<(), ProjectionError> {
+pub(crate) fn check_cancelled(cancel: &CancelHandle) -> Result<(), ProjectionError> {
     if cancel.is_cancelled() {
         return Err(ProjectionError::Cancelled);
     }
