@@ -1,0 +1,1096 @@
+//! PDF and audio metadata review UI in the Read desk.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::Context;
+use chrono::Utc;
+use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::library::{Edition, EditionKey, MediaKind};
+use grimoire_brain::model::Place;
+use grimoire_core::editor::Editor;
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Wrap};
+
+use super::super::epub::edit;
+use super::super::{App, CataloguePick, ReadDesk, Theme, draw_draft};
+use crate::catalogue::review::{
+    FieldKind, LookupPlan, ReviewForm, ReviewLookup, StagedMedia, apply_record,
+};
+use crate::catalogue::{Fetch, SearchStatus};
+
+#[derive(Clone, Debug)]
+pub(crate) struct MediaTarget {
+    pub(crate) project: PathBuf,
+    pub(crate) purpose: MediaPurpose,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum MediaPurpose {
+    Add(Option<EditionKey>),
+}
+
+pub(super) struct PdfReview {
+    project: PathBuf,
+    staged: StagedMedia,
+    stage: Stage,
+    lookup: ReviewLookup,
+    online: bool,
+    selected: usize,
+    refresh_dest: bool,
+    notice: String,
+}
+
+enum Stage {
+    Destination {
+        filter: Editor,
+        editions: Vec<(EditionKey, Edition)>,
+    },
+    Review {
+        destination: MediaDestination,
+        editing: Option<(FieldKind, Editor)>,
+    },
+    LookupPreview {
+        destination: MediaDestination,
+        editor: Editor,
+        plan: Result<LookupPlan, String>,
+    },
+    LookupResults {
+        destination: MediaDestination,
+    },
+}
+
+enum MediaDestination {
+    New(Box<ReviewForm>),
+    Existing(EditionKey, Box<Edition>, bool),
+}
+
+impl MediaDestination {
+    fn form_mut(&mut self) -> Option<&mut ReviewForm> {
+        match self {
+            Self::New(form) => Some(form),
+            Self::Existing(..) => None,
+        }
+    }
+
+    fn keep_confirmed(&self) -> bool {
+        match self {
+            Self::New(form) => form.keep_blocked_confirmed,
+            Self::Existing(_, _, confirmed) => *confirmed,
+        }
+    }
+
+    fn confirm_keep(&mut self) {
+        match self {
+            Self::New(form) => form.keep_blocked_confirmed = true,
+            Self::Existing(_, _, confirmed) => *confirmed = true,
+        }
+    }
+}
+
+impl PdfReview {
+    pub(super) fn new(
+        project: PathBuf,
+        staged: StagedMedia,
+        purpose: MediaPurpose,
+        store: &mut PagedBrain,
+        fetch: Arc<dyn Fetch>,
+        online: bool,
+    ) -> anyhow::Result<Self> {
+        let lookup = ReviewLookup::new(fetch, online, staged.media.sha256.clone());
+        let stage = match purpose {
+            MediaPurpose::Add(Some(key)) => {
+                let edition = store
+                    .edition(key)
+                    .map_err(anyhow::Error::msg)?
+                    .context("The selected edition is gone")?;
+                Stage::Review {
+                    destination: MediaDestination::Existing(key, Box::new(edition), false),
+                    editing: None,
+                }
+            }
+            MediaPurpose::Add(None) => {
+                let editions = store.find_editions("", 120).map_err(anyhow::Error::msg)?;
+                Stage::Destination {
+                    filter: Editor::from_text(""),
+                    editions,
+                }
+            }
+        };
+        Ok(Self {
+            project,
+            staged,
+            stage,
+            lookup,
+            online,
+            selected: 0,
+            refresh_dest: false,
+            notice: String::new(),
+        })
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Destination { .. }
+                | Stage::Review {
+                    editing: Some(_),
+                    ..
+                }
+                | Stage::LookupPreview { .. }
+        )
+    }
+
+    fn active_editor(&mut self) -> Option<&mut Editor> {
+        match &mut self.stage {
+            Stage::Destination { filter, .. } => Some(filter),
+            Stage::Review {
+                editing: Some((_, editor)),
+                ..
+            } => Some(editor),
+            Stage::LookupPreview { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(super) fn title(&self) -> &str {
+        &self.staged.media.name
+    }
+
+    pub(super) fn paste(&mut self, text: &str) {
+        let is_dest = matches!(self.stage, Stage::Destination { .. });
+        let is_preview = matches!(self.stage, Stage::LookupPreview { .. });
+        if let Some(editor) = self.active_editor() {
+            let clean: String = text.chars().filter(|ch| !ch.is_control()).collect();
+            editor.insert_str(&clean);
+            self.refresh_dest |= is_dest;
+        }
+        if is_preview {
+            self.refresh_preview_plan();
+        }
+    }
+
+    pub(super) fn edit_history(&mut self, redo: bool) {
+        let is_dest = matches!(self.stage, Stage::Destination { .. });
+        let is_preview = matches!(self.stage, Stage::LookupPreview { .. });
+        if let Some(editor) = self.active_editor() {
+            if redo {
+                editor.redo();
+            } else {
+                editor.undo();
+            }
+            self.refresh_dest |= is_dest;
+        }
+        if is_preview {
+            self.refresh_preview_plan();
+        }
+    }
+
+    pub(super) fn scroll(&mut self, down: bool) {
+        match &mut self.stage {
+            Stage::Destination { editions, .. } => {
+                let len = editions.len() + 1;
+                move_sel(&mut self.selected, len, down);
+            }
+            Stage::Review {
+                destination: MediaDestination::New(_),
+                editing: None,
+            } => {
+                move_sel(&mut self.selected, FieldKind::ALL.len(), down);
+            }
+            Stage::LookupResults { .. } => {
+                self.lookup.move_selection(down);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
+        if std::mem::take(&mut self.refresh_dest)
+            && let Stage::Destination { filter, editions } = &mut self.stage
+            && let Ok(found) = store.find_editions(&filter.text(), 120)
+        {
+            *editions = found;
+            self.selected = 0;
+        }
+
+        let sha = self.staged.media.sha256.clone();
+        let ticked = match &mut self.stage {
+            Stage::Review { destination, .. }
+            | Stage::LookupPreview { destination, .. }
+            | Stage::LookupResults { destination } => {
+                if let Some(form) = destination.form_mut() {
+                    self.lookup.tick(form, &sha, Instant::now())
+                } else {
+                    false
+                }
+            }
+            Stage::Destination { .. } => false,
+        };
+        if ticked && let Some(msg) = self.lookup.take_notice() {
+            self.notice = msg.clone();
+            return Some(msg);
+        }
+        None
+    }
+
+    fn refresh_preview_plan(&mut self) {
+        if let Stage::LookupPreview { editor, plan, .. } = &mut self.stage {
+            *plan = LookupPlan::from_input(&editor.text());
+        }
+    }
+
+    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let (title, lines, footer, selectable, sel_pos): (&str, Vec<String>, String, bool, usize) =
+            match &self.stage {
+                Stage::Destination { editions, .. } => {
+                    let kind = media_word(self.staged.media.kind);
+                    let mut rows = vec!["New work and edition".into()];
+                    rows.extend(
+                        editions
+                            .iter()
+                            .map(|(_, edition)| format!("{} · {}", edition.title(), edition.label)),
+                    );
+                    (
+                        if kind == "PDF" {
+                            "Add a PDF to…"
+                        } else {
+                            "Add an audio file to…"
+                        },
+                        rows,
+                        "Type to filter editions · ↑↓ Choose · Enter Continue · Esc Cancel".into(),
+                        true,
+                        self.selected,
+                    )
+                }
+                Stage::Review {
+                    destination: MediaDestination::Existing(_, edition, confirmed),
+                    ..
+                } => {
+                    let kind = media_word(self.staged.media.kind);
+                    let mut rows = vec![
+                        format!("File · {}", self.staged.media.name),
+                        format!("Status · {}", self.staged.status.summary()),
+                        format!("Edition · {} ({})", edition.title(), edition.label),
+                        "Existing edition credits stay unchanged unless edited in Library.".into(),
+                    ];
+                    if self.staged.status.requires_keep_confirmation() {
+                        rows.push(if *confirmed {
+                            "Keep file · Confirmed".into()
+                        } else {
+                            "Keep file · Press K to confirm keeping this blocked PDF".into()
+                        });
+                    }
+                    let footer = if self.staged.status.requires_keep_confirmation() && !*confirmed {
+                        "K Keep file · Esc Cancel".into()
+                    } else {
+                        format!("Enter Attach {kind} · Esc Cancel")
+                    };
+                    (
+                        if kind == "PDF" {
+                            "Review PDF attachment"
+                        } else {
+                            "Review audio attachment"
+                        },
+                        rows,
+                        footer,
+                        false,
+                        0,
+                    )
+                }
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing,
+                } => {
+                    let kind = media_word(self.staged.media.kind);
+                    let mut rows = Vec::new();
+                    for field_kind in FieldKind::ALL {
+                        let field = form.field(field_kind);
+                        let val = if field.value.is_empty() {
+                            "(blank)"
+                        } else {
+                            &field.value
+                        };
+                        let mut row =
+                            format!("{} · {val} [{}]", field_kind.label(), field.source.label());
+                        if let Some((alt_src, alt_val)) = field.alternatives.first() {
+                            row.push_str(&format!(" · also {}: {alt_val}", alt_src.label()));
+                        }
+                        rows.push(row);
+                    }
+                    rows.push(format!("File · {}", self.staged.media.name));
+                    rows.push(format!("Status · {}", self.staged.status.summary()));
+                    if let Some(file_date) = &form.file_date {
+                        rows.push(format!(
+                            "File created · {file_date} (describes file, not publication)"
+                        ));
+                    }
+                    if self.staged.status.requires_keep_confirmation() {
+                        rows.push(if form.keep_blocked_confirmed {
+                            "Keep file · Confirmed".into()
+                        } else {
+                            "Keep file · Press K to confirm keeping this blocked PDF".into()
+                        });
+                    }
+                    if let Some(status_line) = self.lookup_status_line() {
+                        rows.push(status_line);
+                    }
+                    let footer = if let Some((field_kind, _)) = editing {
+                        format!("Editing {} · Enter Apply · Esc Back", field_kind.label())
+                    } else {
+                        let mut parts = vec!["↑↓ Field", "E Edit"];
+                        if form
+                            .field(FieldKind::ALL[self.selected.min(FieldKind::ALL.len() - 1)])
+                            .has_disagreement()
+                        {
+                            parts.push("Tab Swap source");
+                        }
+                        parts.push("L Look up details…");
+                        if !self.lookup.candidates().is_empty() {
+                            parts.push("C Candidates");
+                        }
+                        if self.staged.status.requires_keep_confirmation()
+                            && !form.keep_blocked_confirmed
+                        {
+                            parts.push("K Keep file");
+                        }
+                        parts.push("Enter Save");
+                        parts.push("Esc Cancel");
+                        parts.join(" · ")
+                    };
+                    (
+                        if kind == "PDF" {
+                            "Review PDF details"
+                        } else {
+                            "Review audio details"
+                        },
+                        rows,
+                        footer,
+                        editing.is_none(),
+                        self.selected,
+                    )
+                }
+                Stage::LookupPreview { plan, .. } => {
+                    let mut rows = vec!["Confirm what goes online before searching:".into()];
+                    match plan {
+                        Ok(plan) => {
+                            rows.push(format!("Provider · {}", plan.providers));
+                            rows.push(format!("Fields sent · {}", plan.sent_fields));
+                        }
+                        Err(error) => {
+                            rows.push(format!("Query · {error}"));
+                        }
+                    }
+                    rows.push(
+                        "File bytes, local paths, hashes, notes and selections stay on this laptop."
+                            .into(),
+                    );
+                    (
+                        "Look up details…",
+                        rows,
+                        "Edit query · Enter Look up · Esc Back".into(),
+                        false,
+                        0,
+                    )
+                }
+                Stage::LookupResults { .. } => {
+                    if let Some((work, editions, loading)) = self.lookup.editions() {
+                        let mut rows: Vec<String> = editions
+                            .iter()
+                            .map(|hit| {
+                                let title = hit
+                                    .record
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("Untitled");
+                                let year = hit
+                                    .record
+                                    .get("issued")
+                                    .and_then(|v| v["date-parts"][0][0].as_i64())
+                                    .map(|y| format!(" ({y})"))
+                                    .unwrap_or_default();
+                                let pub_name = hit
+                                    .record
+                                    .get("publisher")
+                                    .and_then(|v| v.as_str())
+                                    .map(|p| format!(" · {p}"))
+                                    .unwrap_or_default();
+                                format!("{title}{year}{pub_name}")
+                            })
+                            .collect();
+                        if rows.is_empty() {
+                            rows.push(if loading {
+                                "Loading editions from Open Library…".into()
+                            } else {
+                                "No editions returned.".into()
+                            });
+                        }
+                        let work_title = work
+                            .record
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Editions");
+                        let _ = work_title;
+                        (
+                            "Choose an Open Library edition",
+                            rows,
+                            "↑↓ Choose · Enter Apply · Esc Back".into(),
+                            !editions.is_empty(),
+                            self.lookup.edition_selected(),
+                        )
+                    } else {
+                        let rows: Vec<String> = self
+                            .lookup
+                            .candidates()
+                            .iter()
+                            .map(|cand| {
+                                let title = cand
+                                    .hit
+                                    .record
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("Untitled");
+                                let tag = if cand.conflicting_id {
+                                    "conflicting ID"
+                                } else if cand.exact_id_match {
+                                    "exact ID"
+                                } else {
+                                    cand.provider
+                                };
+                                let diffs = if cand.differences.is_empty() {
+                                    "matches current fields".into()
+                                } else {
+                                    let names: Vec<_> = cand
+                                        .differences
+                                        .iter()
+                                        .map(|d| format!("{}: {}", d.field.label(), d.suggested))
+                                        .collect();
+                                    format!("differs · {}", names.join("; "))
+                                };
+                                let editions_note = cand
+                                    .hit
+                                    .work
+                                    .as_ref()
+                                    .map(|_| " · → editions")
+                                    .unwrap_or("");
+                                format!("{title} [{tag}] · {diffs}{editions_note}")
+                            })
+                            .collect();
+                        (
+                            "Catalogue candidates",
+                            if rows.is_empty() {
+                                vec!["No candidates to choose.".into()]
+                            } else {
+                                rows
+                            },
+                            "↑↓ Choose · → Editions · Enter Apply (keeps typed fields) · Esc Back"
+                                .into(),
+                            !self.lookup.candidates().is_empty(),
+                            self.lookup.selected(),
+                        )
+                    }
+                }
+            };
+
+        let [head, body, field, foot] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(1),
+            Constraint::Length(u16::from(self.editing())),
+            Constraint::Length(2),
+        ])
+        .areas(area);
+
+        frame.render_widget(
+            Paragraph::new(title).style(Style::default().fg(theme.accent)),
+            head,
+        );
+        let room = usize::from(body.height).max(1);
+        let start = if selectable {
+            sel_pos.saturating_add(1).saturating_sub(room)
+        } else {
+            0
+        };
+        let rendered: Vec<Line> = lines
+            .into_iter()
+            .enumerate()
+            .skip(start)
+            .take(room)
+            .map(|(index, text)| {
+                let style = if selectable && index == sel_pos {
+                    Style::default().fg(theme.accent).bg(theme.sel)
+                } else {
+                    Style::default().fg(theme.text)
+                };
+                Line::styled(text, style)
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(rendered), body);
+        frame.render_widget(
+            Paragraph::new(footer)
+                .wrap(Wrap { trim: true })
+                .style(Style::default().fg(theme.dim)),
+            foot,
+        );
+        if let Some(editor) = self.active_editor() {
+            draw_draft(frame, editor, field, Style::default().fg(theme.text), true);
+        }
+    }
+
+    fn lookup_status_line(&self) -> Option<String> {
+        if self.lookup.is_resolving() {
+            return Some("Catalogue · Resolving author names…".into());
+        }
+        match self.lookup.status() {
+            SearchStatus::Off => Some("Catalogue · Online lookup is off".into()),
+            SearchStatus::Idle => None,
+            SearchStatus::Searching => Some(format!(
+                "Catalogue · Searching {}…",
+                self.lookup
+                    .active_plan()
+                    .map_or("catalogues", |p| p.providers)
+            )),
+            SearchStatus::Offline => {
+                Some("Catalogue · Offline; local form is still ready to save".into())
+            }
+            SearchStatus::Error(err) => Some(format!("Catalogue · {err}")),
+            SearchStatus::Done => {
+                let count = self.lookup.candidates().len();
+                if count == 0 {
+                    Some("Catalogue · No matches found; local form is ready to save".into())
+                } else if count == 1 && !self.notice.is_empty() {
+                    Some(format!("Catalogue · {} (press C to inspect)", self.notice))
+                } else {
+                    Some(format!(
+                        "Catalogue · {count} candidate{} found (press C to review)",
+                        if count == 1 { "" } else { "s" }
+                    ))
+                }
+            }
+        }
+    }
+}
+
+fn move_sel(sel: &mut usize, len: usize, down: bool) {
+    if len == 0 {
+        *sel = 0;
+        return;
+    }
+    *sel = if down {
+        sel.saturating_add(1).min(len - 1)
+    } else {
+        sel.saturating_sub(1)
+    };
+}
+
+fn media_word(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Pdf => "PDF",
+        MediaKind::Audio => "audio file",
+        MediaKind::Epub => "EPUB",
+    }
+}
+
+impl App {
+    pub(crate) fn review_staged_media(&mut self, target: MediaTarget, staged: StagedMedia) {
+        if target.project != self.project.root {
+            self.msg = "Project changed. Import cancelled.".into();
+            return;
+        }
+        let Some(store) = &mut self.commonplace.store else {
+            self.msg = "Commonplace is unavailable".into();
+            return;
+        };
+        match PdfReview::new(
+            target.project,
+            staged,
+            target.purpose,
+            store,
+            Arc::clone(&self.catalogue_fetch),
+            self.catalogue_on,
+        ) {
+            Ok(review) => {
+                self.commonplace.read.pdf.review = Some(review);
+                self.msg.clear();
+            }
+            Err(error) => self.msg = error.to_string(),
+        }
+    }
+
+    pub(super) fn on_pdf_review_key(&mut self, key: KeyEvent) -> bool {
+        if self.commonplace.read.pdf.review.is_none() {
+            return false;
+        }
+        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+            return true;
+        }
+        let result = self.handle_pdf_review_key(key.code);
+        if let Err(error) = result {
+            self.msg = error.to_string();
+        }
+        true
+    }
+
+    fn handle_pdf_review_key(&mut self, code: KeyCode) -> anyhow::Result<()> {
+        let Some(mut review) = self.commonplace.read.pdf.review.take() else {
+            return Ok(());
+        };
+        if !review.project.as_os_str().is_empty() && review.project != self.project.root {
+            review.lookup.close();
+            self.msg = "Project changed. Import cancelled.".into();
+            return Ok(());
+        }
+        let store = self
+            .commonplace
+            .store
+            .as_mut()
+            .context("Commonplace is unavailable")?;
+        let fetch = Arc::clone(&self.catalogue_fetch);
+        let book_root = self.project.root.clone();
+        self.msg.clear();
+
+        let keep = match (review.stage, code) {
+            // Destination picker
+            (Stage::Destination { .. }, KeyCode::Esc) => {
+                review.lookup.close();
+                self.msg = "Import cancelled".into();
+                return Ok(());
+            }
+            (Stage::Destination { filter, editions }, KeyCode::Enter) => {
+                let destination = if review.selected == 0 {
+                    let form = ReviewForm::from_local(
+                        &review.staged.media.name,
+                        review.staged.media.kind,
+                        review.staged.metadata.as_ref(),
+                    );
+                    MediaDestination::New(Box::new(form))
+                } else {
+                    let (key, edition) = editions
+                        .get(review.selected - 1)
+                        .cloned()
+                        .context("Choose an edition")?;
+                    MediaDestination::Existing(key, Box::new(edition), false)
+                };
+                review.selected = 0;
+                let _ = filter;
+                Stage::Review {
+                    destination,
+                    editing: None,
+                }
+            }
+            (Stage::Destination { filter, editions }, KeyCode::Up | KeyCode::Down) => {
+                move_sel(
+                    &mut review.selected,
+                    editions.len() + 1,
+                    code == KeyCode::Down,
+                );
+                Stage::Destination { filter, editions }
+            }
+            (
+                Stage::Destination {
+                    mut filter,
+                    mut editions,
+                },
+                code,
+            ) => {
+                let before = filter.text();
+                edit(&mut filter, code);
+                if filter.text() != before {
+                    editions = store
+                        .find_editions(&filter.text(), 120)
+                        .map_err(anyhow::Error::msg)?;
+                    review.selected = 0;
+                }
+                Stage::Destination { filter, editions }
+            }
+
+            // Inline field editing in Review
+            (
+                Stage::Review {
+                    destination,
+                    editing: Some(_),
+                },
+                KeyCode::Esc,
+            ) => Stage::Review {
+                destination,
+                editing: None,
+            },
+            (
+                Stage::Review {
+                    mut destination,
+                    editing: Some((field_kind, editor)),
+                },
+                KeyCode::Enter,
+            ) => {
+                if let Some(form) = destination.form_mut()
+                    && let Err(error) = form.edit_field(field_kind, &editor.text())
+                {
+                    self.msg = error;
+                    review.stage = Stage::Review {
+                        destination,
+                        editing: Some((field_kind, editor)),
+                    };
+                    self.commonplace.read.pdf.review = Some(review);
+                    return Ok(());
+                }
+                Stage::Review {
+                    destination,
+                    editing: None,
+                }
+            }
+            (
+                Stage::Review {
+                    destination,
+                    editing: Some((field_kind, mut editor)),
+                },
+                code,
+            ) => {
+                edit(&mut editor, code);
+                Stage::Review {
+                    destination,
+                    editing: Some((field_kind, editor)),
+                }
+            }
+
+            // Main Review screen
+            (Stage::Review { .. }, KeyCode::Esc) => {
+                review.lookup.close();
+                self.msg = "Import cancelled".into();
+                return Ok(());
+            }
+            (
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing: None,
+                },
+                KeyCode::Up | KeyCode::Down,
+            ) => {
+                move_sel(
+                    &mut review.selected,
+                    FieldKind::ALL.len(),
+                    code == KeyCode::Down,
+                );
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing: None,
+                }
+            }
+            (
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing: None,
+                },
+                KeyCode::Char('e' | 'E'),
+            ) => {
+                let kind = FieldKind::ALL[review.selected.min(FieldKind::ALL.len() - 1)];
+                let initial = form.field(kind).value.clone();
+                let mut editor = Editor::from_text(&initial);
+                editor.scene_end();
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing: Some((kind, editor)),
+                }
+            }
+            (
+                Stage::Review {
+                    destination: MediaDestination::New(mut form),
+                    editing: None,
+                },
+                KeyCode::Tab,
+            ) => {
+                let kind = FieldKind::ALL[review.selected.min(FieldKind::ALL.len() - 1)];
+                if form.cycle_alternative(kind) {
+                    self.msg = format!(
+                        "{} switched to {}",
+                        kind.label(),
+                        form.field(kind).source.label()
+                    );
+                }
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing: None,
+                }
+            }
+            (
+                Stage::Review {
+                    mut destination,
+                    editing: None,
+                },
+                KeyCode::Char('k' | 'K'),
+            ) => {
+                if review.staged.status.requires_keep_confirmation() {
+                    destination.confirm_keep();
+                    self.msg = "Keep file confirmed. Press Enter to save.".into();
+                }
+                Stage::Review {
+                    destination,
+                    editing: None,
+                }
+            }
+            (
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing: None,
+                },
+                KeyCode::Char('l' | 'L'),
+            ) => {
+                if !review.online {
+                    self.msg =
+                        "Online catalogue lookup is off · Settings › Writing › Manuscript".into();
+                    Stage::Review {
+                        destination: MediaDestination::New(form),
+                        editing: None,
+                    }
+                } else {
+                    let plan = LookupPlan::from_form(&form);
+                    let mut editor = Editor::from_text(&plan.query);
+                    editor.scene_end();
+                    let validated = LookupPlan::from_input(&plan.query);
+                    Stage::LookupPreview {
+                        destination: MediaDestination::New(form),
+                        editor,
+                        plan: validated,
+                    }
+                }
+            }
+            (
+                Stage::Review {
+                    destination: MediaDestination::New(form),
+                    editing: None,
+                },
+                KeyCode::Char('c' | 'C'),
+            ) => {
+                if review.lookup.candidates().is_empty() {
+                    self.msg = "No catalogue candidates yet. Press L to look up details.".into();
+                    Stage::Review {
+                        destination: MediaDestination::New(form),
+                        editing: None,
+                    }
+                } else {
+                    Stage::LookupResults {
+                        destination: MediaDestination::New(form),
+                    }
+                }
+            }
+            (
+                Stage::Review {
+                    destination,
+                    editing: None,
+                },
+                KeyCode::Enter,
+            ) => {
+                if review.staged.status.requires_keep_confirmation()
+                    && !destination.keep_confirmed()
+                {
+                    self.msg =
+                        "Reading is blocked for this PDF. Press K to confirm Keep file first."
+                            .into();
+                    Stage::Review {
+                        destination,
+                        editing: None,
+                    }
+                } else {
+                    match commit_staged_media(
+                        store,
+                        &mut self.commonplace.read,
+                        &review.staged,
+                        &destination,
+                    ) {
+                        Ok(notice) => {
+                            review.lookup.close();
+                            self.msg = notice;
+                            return Ok(());
+                        }
+                        Err(error) => {
+                            self.msg = error;
+                            Stage::Review {
+                                destination,
+                                editing: None,
+                            }
+                        }
+                    }
+                }
+            }
+            (
+                Stage::Review {
+                    destination,
+                    editing: None,
+                },
+                _,
+            ) => Stage::Review {
+                destination,
+                editing: None,
+            },
+
+            // LookupPreview (explicit opt-in before network)
+            (Stage::LookupPreview { destination, .. }, KeyCode::Esc) => Stage::Review {
+                destination,
+                editing: None,
+            },
+            (
+                Stage::LookupPreview {
+                    destination,
+                    editor,
+                    plan,
+                },
+                KeyCode::Enter,
+            ) => match plan {
+                Ok(plan) => {
+                    let providers = plan.providers;
+                    match review.lookup.start(plan, Instant::now()) {
+                        Ok(()) => {
+                            self.msg = format!("Looking up details in {providers}…");
+                            Stage::Review {
+                                destination,
+                                editing: None,
+                            }
+                        }
+                        Err(error) => {
+                            self.msg = error;
+                            Stage::Review {
+                                destination,
+                                editing: None,
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.msg = error.clone();
+                    Stage::LookupPreview {
+                        destination,
+                        editor,
+                        plan: Err(error),
+                    }
+                }
+            },
+            (
+                Stage::LookupPreview {
+                    destination,
+                    mut editor,
+                    ..
+                },
+                code,
+            ) => {
+                edit(&mut editor, code);
+                let plan = LookupPlan::from_input(&editor.text());
+                Stage::LookupPreview {
+                    destination,
+                    editor,
+                    plan,
+                }
+            }
+
+            // LookupResults (candidate selection + Open Library edition picking)
+            (Stage::LookupResults { destination }, KeyCode::Esc) => {
+                if review.lookup.close_editions() {
+                    Stage::LookupResults { destination }
+                } else {
+                    Stage::Review {
+                        destination,
+                        editing: None,
+                    }
+                }
+            }
+            (Stage::LookupResults { destination }, KeyCode::Up | KeyCode::Down) => {
+                review.lookup.move_selection(code == KeyCode::Down);
+                Stage::LookupResults { destination }
+            }
+            (Stage::LookupResults { destination }, KeyCode::Right) => {
+                if !review.lookup.open_editions(Instant::now()) {
+                    self.msg = "No separate editions list for this result".into();
+                }
+                Stage::LookupResults { destination }
+            }
+            (Stage::LookupResults { mut destination }, KeyCode::Enter) => {
+                if let Some((hit, provider)) = review.lookup.selected_hit() {
+                    match CataloguePick::start(hit, &fetch, &book_root) {
+                        Ok(CataloguePick::Ready(record)) => {
+                            if let Some(form) = destination.form_mut() {
+                                apply_record(form, &record, provider, true);
+                                self.msg =
+                                    format!("Applied {provider} details (typed fields kept)");
+                            }
+                            Stage::Review {
+                                destination,
+                                editing: None,
+                            }
+                        }
+                        Ok(CataloguePick::Resolving(rx)) => {
+                            review.lookup.begin_resolve(provider, rx);
+                            self.msg = "Resolving author names…".into();
+                            Stage::Review {
+                                destination,
+                                editing: None,
+                            }
+                        }
+                        Err(error) => {
+                            self.msg = error.to_string();
+                            Stage::LookupResults { destination }
+                        }
+                    }
+                } else {
+                    Stage::Review {
+                        destination,
+                        editing: None,
+                    }
+                }
+            }
+            (Stage::LookupResults { destination }, _) => Stage::LookupResults { destination },
+        };
+
+        review.stage = keep;
+        self.commonplace.read.pdf.review = Some(review);
+        Ok(())
+    }
+}
+
+fn commit_staged_media(
+    store: &mut PagedBrain,
+    read: &mut ReadDesk,
+    staged: &StagedMedia,
+    destination: &MediaDestination,
+) -> Result<String, String> {
+    let staged_path = staged
+        .path()
+        .ok_or_else(|| "Staged file is no longer available".to_owned())?;
+    let key = match destination {
+        MediaDestination::New(form) => {
+            let edition = form.to_edition(Utc::now().timestamp())?;
+            store
+                .create_work(Place::default(), edition)
+                .map_err(|error| error.to_string())?
+        }
+        MediaDestination::Existing(key, _, _) => *key,
+    };
+    let media = store
+        .attach_media(key, staged_path)
+        .map_err(|error| error.to_string())?;
+    // Restore the original filename if attach_media recorded the temp file name.
+    if media.name != staged.media.name
+        && let Ok(Some(mut edition)) = store.edition(key)
+        && let Some(entry) = edition
+            .files
+            .iter_mut()
+            .find(|file| file.sha256 == media.sha256)
+    {
+        entry.name.clone_from(&staged.media.name);
+        entry.kind = staged.media.kind;
+        store
+            .save_edition(key, edition)
+            .map_err(|error| error.to_string())?;
+    }
+    let _ = read.refresh(store);
+    let kind = media_word(staged.media.kind);
+    Ok(format!("{kind} saved · {}", staged.media.name))
+}
+
+/// Check whether `path` is an absolute path to a reviewable PDF or audio file.
+pub(super) fn reviewable_attach_path(input: &str) -> Option<PathBuf> {
+    let path = Path::new(input.trim());
+    (path.is_absolute() && crate::catalogue::review::is_reviewable_media(path))
+        .then(|| path.to_path_buf())
+}

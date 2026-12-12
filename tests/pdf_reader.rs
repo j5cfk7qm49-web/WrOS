@@ -54,8 +54,12 @@ while request := pipe.read(36):
     elif op == 2:
         glyph = struct.pack("<3I4f", 7, 2, 2, 10, 20, 15, 30)
         reply(op, glyph + struct.pack("<7I", 8, 10, 1, 0, 0, 0, 0))
+    elif mode == "bad-metadata":
+        reply(op, b'{"info":{"title":"bad\u0007ctrl"},"xmp":{},"image_only":false}')
     elif op == 3:
         reply(op, bytes([0x14, 0x64, 0xe0, 0xff]) * tile[-2] * tile[-1])
+    elif op == 4:
+        reply(op, b'{"info":{"title":"Info Title","author":"Ada Lovelace","creation_date":"D:20240501120000Z"},"xmp":{"title":"XMP Title","creators":["Ada Lovelace"],"doi":"10.1000/xyz"},"image_only":false}')
 "#;
 
 fn python() -> PathBuf {
@@ -579,4 +583,163 @@ fn synthetic_crop_uncertain_order_bounded_hyphens_and_anchor_coalescing() {
         .anchor_geometry(&hyp_layer, 0, hyp_fitted.units.len())
         .expect("anchor");
     assert!(anchor.rects.len() <= MAX_ANCHOR_RECTS);
+}
+#[test]
+fn metadata_request_accepts_valid_json_and_rejects_control_chars() {
+    let _serial = TEST_WORKER.lock().unwrap();
+    let mut session = fixture("ok", NORMAL).unwrap();
+    let Reply::Metadata(meta) = session.request(Request::Metadata, || false).unwrap() else {
+        panic!("missing metadata reply");
+    };
+    assert_eq!(meta.info.title.as_deref(), Some("Info Title"));
+    assert_eq!(meta.info.author.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(
+        meta.info.creation_date.as_deref(),
+        Some("D:20240501120000Z")
+    );
+    assert_eq!(meta.xmp.title.as_deref(), Some("XMP Title"));
+    assert_eq!(meta.xmp.doi.as_deref(), Some("10.1000/xyz"));
+    assert!(!meta.image_only);
+    drop(session);
+
+    let mut bad = fixture("bad-metadata", NORMAL).unwrap();
+    assert!(matches!(
+        bad.request(Request::Metadata, || false),
+        Err(Error::InvalidReply)
+    ));
+    drop(bad);
+    healthy();
+}
+
+fn synthetic_pdf_with_metadata(info: Option<&str>, xmp: Option<&str>, image_only: bool) -> Vec<u8> {
+    use std::fmt::Write;
+
+    let mut objects: Vec<String> = Vec::new();
+    let xmp_ref = if xmp.is_some() {
+        " /Metadata 6 0 R"
+    } else {
+        ""
+    };
+    objects.push(format!("<< /Type /Catalog /Pages 2 0 R{xmp_ref} >>"));
+    objects.push("<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into());
+    objects.push(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] \
+         /Resources << /Font << /F1 4 0 R >> /XObject << /Im 5 0 R >> >> \
+         /Contents 7 0 R >>"
+            .into(),
+    );
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+    let img_data = "00>";
+    objects.push(format!(
+        "<< /Length {} /Type /XObject /Subtype /Image /Width 1 /Height 1 \
+         /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode >>\nstream\n{img_data}\nendstream",
+        img_data.len()
+    ));
+    if let Some(packet) = xmp {
+        objects.push(format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
+            packet.len()
+        ));
+    } else {
+        objects.push("<< >>".into());
+    }
+    let content = if image_only {
+        "q 40 0 0 40 30 300 cm /Im Do Q"
+    } else {
+        "BT /F1 14 Tf 30 360 Td (Hello from WrOS PDF metadata test.) Tj ET"
+    };
+    objects.push(format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    ));
+    let info_ref = if let Some(dict) = info {
+        objects.push(format!("<< {dict} >>"));
+        format!(" /Info {} 0 R", objects.len())
+    } else {
+        String::new()
+    };
+
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut offsets = Vec::new();
+    for (i, obj) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{obj}\nendobj", i + 1).unwrap();
+    }
+    let xref = pdf.len();
+    let count = offsets.len() + 1;
+    writeln!(pdf, "xref\n0 {count}\n0000000000 65535 f ").unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        pdf,
+        "trailer\n<< /Size {count} /Root 1 0 R{info_ref} >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    pdf.into_bytes()
+}
+
+#[test]
+fn real_helper_reads_info_xmp_contradictions_and_image_only_flag() {
+    let _serial = TEST_WORKER.lock().unwrap();
+    if std::env::var_os("WROS_PDFIUM_LIB").is_none() {
+        return;
+    }
+    let xmp = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+          xmlns:dc="http://purl.org/dc/elements/1.1/"
+          xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+          xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/">
+  <rdf:Description rdf:about="">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">XMP Book &amp; Notes</rdf:li></rdf:Alt></dc:title>
+   <dc:creator><rdf:Seq><rdf:li>Octavia Butler</rdf:li></rdf:Seq></dc:creator>
+   <dc:publisher>Beacon Press</dc:publisher>
+   <dc:date>1979</dc:date>
+   <xmp:CreateDate>2024-03-10T09:00:00Z</xmp:CreateDate>
+   <prism:doi>10.1234/kindred.1979</prism:doi>
+   <prism:isbn>9780807083697</prism:isbn>
+   <prism:edition>25th Anniversary</prism:edition>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+    let bytes = synthetic_pdf_with_metadata(
+        Some("/Title (Info Book Title) /Author (O. E. Butler) /CreationDate (D:20240310090000Z)"),
+        Some(xmp),
+        false,
+    );
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), &bytes).unwrap();
+    let ro = File::open(tmp.path()).unwrap();
+    let mut session = Session::open(&ro, || false).unwrap();
+    let Reply::Metadata(meta) = session.request(Request::Metadata, || false).unwrap() else {
+        panic!("expected metadata reply");
+    };
+    assert_eq!(meta.info.title.as_deref(), Some("Info Book Title"));
+    assert_eq!(meta.info.author.as_deref(), Some("O. E. Butler"));
+    assert_eq!(
+        meta.info.creation_date.as_deref(),
+        Some("D:20240310090000Z")
+    );
+    assert_eq!(meta.xmp.title.as_deref(), Some("XMP Book & Notes"));
+    assert_eq!(meta.xmp.creators, vec!["Octavia Butler"]);
+    assert_eq!(meta.xmp.publisher.as_deref(), Some("Beacon Press"));
+    assert_eq!(meta.xmp.date.as_deref(), Some("1979"));
+    assert_eq!(meta.xmp.doi.as_deref(), Some("10.1234/kindred.1979"));
+    assert_eq!(meta.xmp.isbn.as_deref(), Some("9780807083697"));
+    assert_eq!(meta.xmp.edition.as_deref(), Some("25th Anniversary"));
+    assert!(!meta.image_only);
+    drop(session);
+
+    let scan_bytes = synthetic_pdf_with_metadata(None, None, true);
+    let scan_tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(scan_tmp.path(), &scan_bytes).unwrap();
+    let scan_ro = File::open(scan_tmp.path()).unwrap();
+    let mut scan_session = Session::open(&scan_ro, || false).unwrap();
+    let Reply::Metadata(scan_meta) = scan_session.request(Request::Metadata, || false).unwrap()
+    else {
+        panic!("expected metadata reply");
+    };
+    assert!(scan_meta.image_only);
 }

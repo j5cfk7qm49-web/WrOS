@@ -4,16 +4,22 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 
+use serde::{Deserialize, Serialize};
+
 pub const VERSION: u32 = 2;
 pub const OPEN: u32 = 0;
 pub const PAGE: u32 = 1;
 pub const TEXT: u32 = 2;
 pub const TILE: u32 = 3;
+pub const METADATA: u32 = 4;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_PAGES: u32 = u16::MAX as u32;
 pub const MAX_LABEL_BYTES: usize = 1024;
 pub const MAX_CHARS: usize = 65_536;
 pub const GLYPH_BYTES: usize = 28;
+pub const MAX_METADATA_BYTES: usize = 64 * 1024;
+pub const MAX_METADATA_FIELD_BYTES: usize = 4096;
+pub const MAX_METADATA_LIST: usize = 64;
 const MAX_POINT: f32 = 10_000_000.0;
 const MAX_PAGE_PIXELS: u32 = 1_048_576;
 const MAX_TILE_EDGE: u32 = 512;
@@ -32,6 +38,73 @@ pub enum Failure {
     InvalidPage = 5,
     Text = 6,
     Render = 7,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InfoMetadata {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
+    pub creator: Option<String>,
+    pub producer: Option<String>,
+    pub creation_date: Option<String>,
+    pub mod_date: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct XmpMetadata {
+    pub title: Option<String>,
+    pub creators: Vec<String>,
+    pub publisher: Option<String>,
+    pub date: Option<String>,
+    pub create_date: Option<String>,
+    pub doi: Option<String>,
+    pub isbn: Option<String>,
+    pub container: Option<String>,
+    pub edition: Option<String>,
+    pub identifiers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DocumentMetadata {
+    pub info: InfoMetadata,
+    pub xmp: XmpMetadata,
+    pub image_only: bool,
+}
+
+impl DocumentMetadata {
+    pub fn valid(&self) -> bool {
+        let ok = |value: &str| {
+            !value.is_empty()
+                && value.len() <= MAX_METADATA_FIELD_BYTES
+                && !value.chars().any(char::is_control)
+        };
+        let opt = |field: &Option<String>| field.as_deref().is_none_or(ok);
+        opt(&self.info.title)
+            && opt(&self.info.author)
+            && opt(&self.info.subject)
+            && opt(&self.info.keywords)
+            && opt(&self.info.creator)
+            && opt(&self.info.producer)
+            && opt(&self.info.creation_date)
+            && opt(&self.info.mod_date)
+            && opt(&self.xmp.title)
+            && self.xmp.creators.len() <= MAX_METADATA_LIST
+            && self.xmp.creators.iter().all(|v| ok(v))
+            && opt(&self.xmp.publisher)
+            && opt(&self.xmp.date)
+            && opt(&self.xmp.create_date)
+            && opt(&self.xmp.doi)
+            && opt(&self.xmp.isbn)
+            && opt(&self.xmp.container)
+            && opt(&self.xmp.edition)
+            && self.xmp.identifiers.len() <= MAX_METADATA_LIST
+            && self.xmp.identifiers.iter().all(|v| ok(v))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,6 +189,7 @@ pub enum Request {
     Page(u32),
     Text(u32),
     Tile(u32, Tile),
+    Metadata,
 }
 
 impl Request {
@@ -134,6 +208,7 @@ impl Request {
                 tile.width,
                 tile.height,
             ],
+            Self::Metadata => [VERSION, METADATA, 0, 0, 0, 0, 0, 0, 0],
         }
     }
 
@@ -162,6 +237,7 @@ impl Request {
                     height,
                 },
             ),
+            [VERSION, METADATA, 0, 0, 0, 0, 0, 0, 0] => Self::Metadata,
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
     }

@@ -15,6 +15,7 @@ use worker::{Event, Job, Worker, message};
 
 pub(super) mod library;
 mod page;
+pub(crate) mod review;
 mod state;
 mod text;
 mod worker;
@@ -23,6 +24,7 @@ mod worker;
 pub(super) struct ReadPdf {
     chooser: Option<Attachments>,
     book: Option<Reader>,
+    review: Option<review::PdfReview>,
     #[cfg(test)]
     data: Option<PathBuf>,
 }
@@ -35,15 +37,17 @@ struct Attachments {
 
 impl ReadPdf {
     pub(super) fn active(&self) -> bool {
-        self.book.is_some() || self.chooser.is_some()
+        self.review.is_some() || self.book.is_some() || self.chooser.is_some()
     }
 
     pub(super) fn has_panel(&self) -> bool {
-        self.chooser.is_some() || self.book.as_ref().is_some_and(|book| book.panel.is_some())
+        self.review.is_some()
+            || self.chooser.is_some()
+            || self.book.as_ref().is_some_and(|book| book.panel.is_some())
     }
 
     pub(super) fn editing(&self) -> bool {
-        self.book.as_ref().is_some_and(|book| {
+        self.review.as_ref().is_some_and(review::PdfReview::editing) || self.book.as_ref().is_some_and(|book| {
             matches!(
                 book.panel,
                 Some(Panel::Jump(_) | Panel::Name(..) | Panel::Search(..))
@@ -52,13 +56,17 @@ impl ReadPdf {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        if let Some(book) = &mut self.book {
+        if let Some(review) = &mut self.review {
+            review.paste(text);
+        } else if let Some(book) = &mut self.book {
             book.edit_field(KeyCode::Null, Some(text));
         }
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) {
-        if let Some(book) = &mut self.book
+        if let Some(review) = &mut self.review {
+            review.edit_history(redo);
+        } else if let Some(book) = &mut self.book
             && let Some((editor, _)) = book.field()
         {
             if redo {
@@ -70,16 +78,24 @@ impl ReadPdf {
     }
 
     pub(super) fn scroll(&mut self, down: bool) {
-        if let Some(book) = &mut self.book {
+        if let Some(review) = &mut self.review {
+            review.scroll(down);
+        } else if let Some(book) = &mut self.book {
             book.scroll(down, 1);
         }
     }
 
-    pub(super) fn poll(&mut self) -> Option<String> {
+    pub(super) fn poll(&mut self, store: &mut PagedBrain) -> Option<String> {
+        if let Some(review) = &mut self.review {
+            return review.poll(store);
+        }
         self.book.as_mut()?.poll()
     }
 
     pub(super) fn title(&self) -> Option<&str> {
+        if let Some(review) = &self.review {
+            return Some(review.title());
+        }
         self.book.as_ref().map(|book| book.title.as_str())
     }
 
@@ -94,6 +110,7 @@ impl ReadPdf {
     }
 
     pub(super) fn clear(&mut self) {
+        self.review = None;
         self.chooser = None;
         self.book = None;
     }
@@ -128,7 +145,7 @@ impl ReadPdf {
         pictures: Option<&mut crate::display::FramePictures>,
         visible: bool,
     ) -> bool {
-        if let Some(book) = &mut self.book {
+        if let Some(review) = &mut self.review {review.draw(frame,area,theme);} else if let Some(book) = &mut self.book {
             book.draw(frame, area, theme, pictures, visible);
         } else if let Some(chooser) = &self.chooser {
             let [head, body, foot] = panel_areas(area);
@@ -281,6 +298,23 @@ impl App {
             } else {
                 self.msg = "Select text with v and Shift+arrows before copying.".into();
             }
+return true; }
+        if self.commonplace.read.pdf.review.is_some() {
+            return self.on_pdf_review_key(key);
+        }
+        // Route manual PDF/audio attach prompts through the metadata review step.
+        if key.code == KeyCode::Enter
+            && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+            && let Some((Input::Attach(edition_key), editor)) = &self.commonplace.read.prompt
+            && let Some(path) = review::reviewable_attach_path(&editor.text())
+        {
+            let target = review::MediaTarget {
+                project: self.project.root.clone(),
+                purpose: review::MediaPurpose::Add(Some(*edition_key)),
+            };
+            self.commonplace.read.prompt = None;
+            self.msg.clear();
+            self.copy_media_at_path(target, path);
             return true;
         }
         let read = &mut self.commonplace.read;

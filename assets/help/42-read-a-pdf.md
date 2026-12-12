@@ -86,3 +86,26 @@ Drag with the pointer on **Original page** to select text, or press v and hold
 Shift with an arrow key to select by keyboard in either view. Press y or Ctrl-C
 to copy the selection. Switching views keeps your page and selection, and Esc
 clears a selection before leaving the PDF.
+## Review details before saving
+
+When you attach or import a PDF or audio file, WrOS stages a copy and
+opens a review screen before saving it to Library. Nothing is saved until
+you press **S** to save. Press **Esc** to cancel without keeping the file.
+
+For a PDF, WrOS reads local PDF Info and XMP tags offline first. Each
+field shows where its value came from, such as PDF Info, XMP or the
+filename. If PDF Info and XMP disagree on a field, select it and press
+**Tab** to switch between them. Press **Enter** on any field to edit it.
+The PDF creation date is shown for reference and is not treated as the
+publication date.
+
+If a PDF is password-protected, damaged or appears to be image-only,
+review warns you before saving. Password-protected and damaged PDFs need
+**K** (**Keep file**) before **S** will save them.
+
+To fill missing details from online catalogues, press **L** for
+**Look up details…**. WrOS shows the provider (Crossref for DOIs, Open
+Library for ISBNs or title searches) and the exact query before making
+any network request. It never sends the file, its path or its hash.
+Press **Enter** to run the lookup, and **C** to pick from matching
+candidates or editions. Your typed fields are never overwritten.

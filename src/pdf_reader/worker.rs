@@ -133,7 +133,9 @@ fn serve(pdfium: &Pdfium, doc: *mut c_void, source: Source<'_>, pipe: &mut File)
             Err(error) => return Err(error),
         };
         let [_, op, index, ..] = request.words();
-        let reply = if index >= count as u32 {
+        let reply = if matches!(request, Request::Metadata) {
+            document_metadata(b, doc, source, count as u32)
+        } else if index >= count as u32 {
             Err(Failure::InvalidPage)
         } else {
             let page = unsafe { b.FPDF_LoadPage(doc.cast(), index as i32) };
@@ -156,6 +158,7 @@ fn serve(pdfium: &Pdfium, doc: *mut c_void, source: Source<'_>, pipe: &mut File)
                             (_, Err(_)) => Err(Failure::Text),
                         }
                     }
+                    Request::Metadata => unreachable!(),
                 };
                 unsafe { b.FPDF_ClosePage(page) };
                 result
@@ -375,4 +378,327 @@ fn render(
         b.FPDFBitmap_Destroy(bitmap);
     }
     Ok(pixels)
+}
+
+fn document_metadata(
+    b: &dyn PdfiumLibraryBindings,
+    doc: *mut c_void,
+    source: Source<'_>,
+    page_count: u32,
+) -> Result<Vec<u8>, Failure> {
+    let info = InfoMetadata {
+        title: meta_text(b, doc, "Title"),
+        author: meta_text(b, doc, "Author"),
+        subject: meta_text(b, doc, "Subject"),
+        keywords: meta_text(b, doc, "Keywords"),
+        creator: meta_text(b, doc, "Creator"),
+        producer: meta_text(b, doc, "Producer"),
+        creation_date: meta_text(b, doc, "CreationDate"),
+        mod_date: meta_text(b, doc, "ModDate"),
+    };
+    let xmp = read_xmp(source);
+    let image_only = is_image_only(b, doc, page_count);
+    let meta = DocumentMetadata {
+        info,
+        xmp,
+        image_only,
+    };
+    let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+    if encoded.len() > MAX_METADATA_BYTES {
+        return Err(Failure::Limit);
+    }
+    Ok(encoded)
+}
+
+fn meta_text(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, tag: &str) -> Option<String> {
+    let len = unsafe { b.FPDF_GetMetaText(doc.cast(), tag, std::ptr::null_mut(), 0) };
+    if len <= 2 || len as usize > MAX_METADATA_FIELD_BYTES * 2 || len % 2 != 0 {
+        return None;
+    }
+    let mut units = vec![0u16; len as usize / 2];
+    let written = unsafe { b.FPDF_GetMetaText(doc.cast(), tag, units.as_mut_ptr().cast(), len) };
+    if written != len || units.pop() != Some(0) {
+        return None;
+    }
+    clean_meta_string(&String::from_utf16_lossy(&units))
+}
+
+fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u32) -> bool {
+    let checked = page_count.min(3);
+    if checked == 0 {
+        return false;
+    }
+    let mut saw_image = false;
+    for index in 0..checked {
+        let page = unsafe { b.FPDF_LoadPage(doc.cast(), index as i32) };
+        if page.is_null() {
+            return false;
+        }
+        let flags = page_content(b, page.cast());
+        let has_text = page_has_visible_text(b, page.cast());
+        unsafe { b.FPDF_ClosePage(page) };
+        if has_text || flags & PAGE_OTHER_CONTENT != 0 {
+            return false;
+        }
+        if flags & PAGE_IMAGES != 0 {
+            saw_image = true;
+        }
+    }
+    saw_image
+}
+
+fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> bool {
+    let text_page = unsafe { b.FPDFText_LoadPage(page.cast()) };
+    if text_page.is_null() {
+        return false;
+    }
+    let count = unsafe { b.FPDFText_CountChars(text_page) };
+    let limit = count.clamp(0, 4096);
+    let mut visible = false;
+    for index in 0..limit {
+        let scalar = unsafe { b.FPDFText_GetUnicode(text_page, index) };
+        if let Some(ch) = char::from_u32(scalar)
+            && !ch.is_whitespace()
+            && !ch.is_control()
+        {
+            visible = true;
+            break;
+        }
+    }
+    unsafe { b.FPDFText_ClosePage(text_page) };
+    visible
+}
+
+fn clean_meta_string(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut last_space = true;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() || ch.is_whitespace() {
+            ' '
+        } else {
+            ch
+        };
+        if mapped == ' ' {
+            if !last_space {
+                if out.len() + 1 > MAX_METADATA_FIELD_BYTES {
+                    break;
+                }
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            if out.len() + mapped.len_utf8() > MAX_METADATA_FIELD_BYTES {
+                break;
+            }
+            out.push(mapped);
+            last_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn read_xmp(source: Source<'_>) -> XmpMetadata {
+    const WINDOW: u64 = 2 * 1024 * 1024;
+    const MAX_PACKET: usize = 256 * 1024;
+    let ranges: Vec<(u64, usize)> = if source.len <= WINDOW * 2 {
+        vec![(0, source.len as usize)]
+    } else {
+        vec![(0, WINDOW as usize), (source.len - WINDOW, WINDOW as usize)]
+    };
+    for (offset, size) in ranges {
+        let mut buf = Vec::new();
+        if buf.try_reserve_exact(size).is_err() {
+            continue;
+        }
+        buf.resize(size, 0);
+        if source.file.read_exact_at(&mut buf, offset).is_err() {
+            continue;
+        }
+        if let Some(packet) = extract_xmp_packet(&buf, MAX_PACKET) {
+            return parse_xmp(packet);
+        }
+    }
+    XmpMetadata::default()
+}
+
+fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<&str> {
+    let start_markers: &[&[u8]] = &[b"<x:xmpmeta", b"<rdf:RDF"];
+    let end_markers: &[&[u8]] = &[b"</x:xmpmeta>", b"</rdf:RDF>"];
+    for (start_tag, end_tag) in start_markers.iter().zip(end_markers.iter()) {
+        if let Some(start) = find_bytes(haystack, start_tag) {
+            let tail = &haystack[start..haystack.len().min(start + max_len)];
+            if let Some(rel_end) = find_bytes(tail, end_tag) {
+                let slice = &tail[..rel_end + end_tag.len()];
+                if let Ok(text) = std::str::from_utf8(slice) {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_xmp(xml: &str) -> XmpMetadata {
+    let mut xmp = XmpMetadata::default();
+    xmp.title = xmp_list(xml, "dc:title")
+        .into_iter()
+        .next()
+        .or_else(|| xmp_attr(xml, "dc:title"));
+    xmp.creators = xmp_list(xml, "dc:creator");
+    if xmp.creators.is_empty()
+        && let Some(creator) = xmp_attr(xml, "dc:creator")
+    {
+        xmp.creators.push(creator);
+    }
+    xmp.publisher = xmp_list(xml, "dc:publisher")
+        .into_iter()
+        .next()
+        .or_else(|| xmp_attr(xml, "dc:publisher"));
+    xmp.date = xmp_list(xml, "dc:date")
+        .into_iter()
+        .next()
+        .or_else(|| xmp_attr(xml, "dc:date"));
+    xmp.create_date = xmp_scalar(xml, "xmp:CreateDate");
+    xmp.doi = xmp_scalar(xml, "prism:doi")
+        .or_else(|| xmp_scalar(xml, "pdfx:doi"))
+        .or_else(|| xmp_scalar(xml, "crossmark:DOI"));
+    xmp.isbn = xmp_scalar(xml, "prism:isbn");
+    xmp.container = xmp_scalar(xml, "prism:publicationName");
+    xmp.edition = xmp_scalar(xml, "prism:edition").or_else(|| xmp_scalar(xml, "bibo:edition"));
+    xmp.identifiers = xmp_list(xml, "dc:identifier");
+    if xmp.identifiers.is_empty()
+        && let Some(id) = xmp_attr(xml, "dc:identifier")
+    {
+        xmp.identifiers.push(id);
+    }
+    xmp.creators.truncate(MAX_METADATA_LIST);
+    xmp.identifiers.truncate(MAX_METADATA_LIST);
+    xmp
+}
+
+fn xmp_scalar(xml: &str, tag: &str) -> Option<String> {
+    xmp_list(xml, tag)
+        .into_iter()
+        .next()
+        .or_else(|| xmp_attr(xml, tag))
+}
+
+fn xmp_list(xml: &str, tag: &str) -> Vec<String> {
+    let Some(body) = element_body(xml, tag) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let mut rest = body;
+    while let Some((item, after)) = next_element_body(rest, "rdf:li") {
+        if let Some(cleaned) = clean_meta_string(&decode_xml_entities(item)) {
+            items.push(cleaned);
+            if items.len() >= MAX_METADATA_LIST {
+                break;
+            }
+        }
+        rest = after;
+    }
+    if items.is_empty()
+        && !body.contains('<')
+        && let Some(cleaned) = clean_meta_string(&decode_xml_entities(body))
+    {
+        items.push(cleaned);
+    }
+    items
+}
+
+fn element_body<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    next_element_body(xml, tag).map(|(body, _)| body)
+}
+
+fn next_element_body<'a>(xml: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut search = xml;
+    while let Some(pos) = search.find(&open) {
+        let after_tag = &search[pos + open.len()..];
+        let next_byte = after_tag.as_bytes().first().copied();
+        if !matches!(next_byte, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+            search = after_tag;
+            continue;
+        }
+        let open_end = after_tag.find('>')?;
+        if after_tag[..open_end].trim_end().ends_with('/') {
+            search = &after_tag[open_end + 1..];
+            continue;
+        }
+        let content = &after_tag[open_end + 1..];
+        let close_pos = content.find(&close)?;
+        let body = &content[..close_pos];
+        let remaining = &content[close_pos + close.len()..];
+        return Some((body, remaining));
+    }
+    None
+}
+
+fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr}={quote}");
+        let mut search = xml;
+        while let Some(pos) = search.find(&needle) {
+            let preceded_ok = pos == 0
+                || search.as_bytes()[pos - 1].is_ascii_whitespace()
+                || search.as_bytes()[pos - 1] == b'<';
+            let rest = &search[pos + needle.len()..];
+            if preceded_ok && let Some(end) = rest.find(quote) {
+                if let Some(cleaned) = clean_meta_string(&decode_xml_entities(&rest[..end])) {
+                    return Some(cleaned);
+                }
+            }
+            search = rest;
+        }
+    }
+    None
+}
+
+fn decode_xml_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';') {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }

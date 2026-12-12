@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::worker_pipe::Pipe;
 use protocol::*;
+#[allow(unused_imports)]
+pub use protocol::{DocumentMetadata, InfoMetadata, XmpMetadata};
 pub use protocol::{Failure, MAX_FILE_BYTES, Request};
 #[allow(unused_imports)] // Original page uses tiles; mapped text uses geometry.
 pub use protocol::{Rect, Tile};
@@ -63,6 +65,7 @@ pub enum Reply {
     Page(PageFacts),
     Text(Vec<Glyph>),
     Tile(#[allow(dead_code)] Vec<u8>),
+    Metadata(DocumentMetadata),
 }
 
 pub struct Session {
@@ -152,7 +155,7 @@ impl Session {
         worker.check_alive(&check)?;
         let words = request.words();
         let [_, op, page, ..] = words;
-        if page >= self.page_count {
+        if !matches!(request, Request::Metadata) && page >= self.page_count {
             return Err(Error::Pdf(Failure::InvalidPage));
         }
         let tile_len = if let Request::Tile(_, tile) = request {
@@ -171,6 +174,7 @@ impl Session {
                     read_data(&mut pipe, len).map(Reply::Tile)
                 }
                 Request::Tile(_, _) => Err(Error::InvalidReply),
+                Request::Metadata => read_metadata(&mut pipe, len).map(Reply::Metadata),
             }
         })();
         worker.check_alive(&check)?;
@@ -267,6 +271,18 @@ fn read_data(pipe: &mut impl Read, len: usize) -> Result<Vec<u8>, Error> {
     data.resize(len, 0);
     pipe.read_exact(&mut data).map_err(transport_error)?;
     Ok(data)
+}
+
+fn read_metadata(pipe: &mut impl Read, len: usize) -> Result<DocumentMetadata, Error> {
+    if len == 0 || len > MAX_METADATA_BYTES {
+        return Err(Error::InvalidReply);
+    }
+    let data = read_data(pipe, len)?;
+    let meta: DocumentMetadata = serde_json::from_slice(&data).map_err(|_| Error::InvalidReply)?;
+    if !meta.valid() {
+        return Err(Error::InvalidReply);
+    }
+    Ok(meta)
 }
 
 fn read_page(pipe: &mut impl Read, len: usize) -> Result<PageFacts, Error> {

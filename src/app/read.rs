@@ -41,7 +41,7 @@ use lookup::Kind as LookupKind;
 #[cfg(target_os = "linux")]
 pub(in crate::app) mod epub;
 #[cfg(target_os = "linux")]
-mod pdf;
+pub(crate) mod pdf;
 #[cfg(target_os = "linux")]
 mod reader;
 
@@ -748,7 +748,7 @@ impl ReadDesk {
             return Some(result);
         }
         #[cfg(target_os = "linux")]
-        if let Some(notice) = self.pdf.poll() {
+        if let Some(notice) = self.pdf.poll(store) {
             return Some(Ok(notice));
         }
         #[cfg(target_os = "linux")]

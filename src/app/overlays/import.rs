@@ -11,6 +11,8 @@ use wros_sys::{ImportStick, Request as SystemRequest};
 
 #[cfg(target_os = "linux")]
 mod epub;
+#[cfg(target_os = "linux")]
+mod media;
 
 const HISTORY_PROGRESS: &str = "Bringing in the project's history…";
 const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
@@ -19,6 +21,8 @@ const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
 pub(crate) struct ImportMedia {
     #[cfg(target_os = "linux")]
     epub: Option<crate::app::read::epub::Target>,
+    #[cfg(target_os = "linux")]
+    media: Option<crate::app::read::pdf::review::MediaTarget>,
     sticks: Vec<ImportStick>,
     pending: Option<SystemRequest>,
     refresh: bool,
@@ -120,6 +124,11 @@ pub(crate) enum ImportStage {
     #[cfg(target_os = "linux")]
     CopyingEpub {
         job: Job<grimoire_brain::library::epub::StagedEpub>,
+        name: String,
+    },
+    #[cfg(target_os = "linux")]
+    CopyingMedia {
+        job: Job<crate::catalogue::review::StagedMedia>,
         name: String,
     },
     Done(String),
@@ -294,13 +303,24 @@ impl App {
         }
     }
 
+    pub(crate) fn importing_media(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.import_media.media.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     fn copying_epub(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
             matches!(
                 self.overlay,
                 Overlay::Import(ImportState {
-                    stage: ImportStage::CopyingEpub { .. },
+                    stage: ImportStage::CopyingEpub { .. } | ImportStage::CopyingMedia { .. },
                     ..
                 })
             )
@@ -315,6 +335,7 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             self.import_media.epub = None;
+            self.import_media.media = None;
         }
         self.import_media.sticks.clear();
         self.import_media.error = None;
@@ -637,6 +658,13 @@ impl App {
             }
             #[cfg(target_os = "linux")]
             ImportStage::CopyingEpub { job, .. } => {
+                if key == Key::Esc {
+                    job.cancel();
+                    state.sel = 3;
+                }
+            }
+            #[cfg(target_os = "linux")]
+            ImportStage::CopyingMedia { job, .. } => {
                 if key == Key::Esc {
                     job.cancel();
                     state.sel = 3;
@@ -1023,6 +1051,7 @@ impl App {
             if !matches!(&self.overlay, Overlay::Help { back: Some(back), .. } if matches!(**back, Overlay::Import(_)))
             {
                 self.import_media.epub = None;
+                self.import_media.media = None;
             }
         }
         self.import_media.open = importing;
@@ -1057,6 +1086,11 @@ impl App {
             ImportStage::ReadingEpubDrive { .. } | ImportStage::CopyingEpub { .. }
         ) {
             self.tick_epub_import();
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if matches!(state.stage, ImportStage::CopyingMedia { .. }) {
+            self.tick_media_import();
             return;
         }
         if let ImportStage::ReadingDrive { dir, job, selected } = &state.stage {
@@ -1309,6 +1343,16 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         }
         #[cfg(target_os = "linux")]
         ImportStage::CopyingEpub { job, name } => {
+            say(format!("Checking {name}"));
+            say(job.status_line());
+            hint = " esc cancel";
+            if state.sel == 3 {
+                say("Removing the unfinished copy…".into());
+                hint = " please wait for cleanup";
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ImportStage::CopyingMedia { job, name } => {
             say(format!("Checking {name}"));
             say(job.status_line());
             hint = " esc cancel";
