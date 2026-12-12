@@ -207,10 +207,12 @@ impl Viewport {
         let mut tiles = Vec::new();
         for row in row_start..=row_end {
             for col in col_start..=col_end {
-                let x = col * MAX_TILE_EDGE;
-                let y = row * MAX_TILE_EDGE;
-                let width = (self.page_width - x).min(MAX_TILE_EDGE);
-                let height = (self.page_height - y).min(MAX_TILE_EDGE);
+                let x = (col * MAX_TILE_EDGE).max(vis_x0);
+                let y = (row * MAX_TILE_EDGE).max(vis_y0);
+                let x1 = ((col + 1) * MAX_TILE_EDGE).min(vis_x1);
+                let y1 = ((row + 1) * MAX_TILE_EDGE).min(vis_y1);
+                let width = x1.saturating_sub(x);
+                let height = y1.saturating_sub(y);
                 if width > 0 && height > 0 {
                     tiles.push(Tile {
                         page_width: self.page_width,
@@ -1048,6 +1050,115 @@ mod tests {
             assert!(Bitmap::available() <= BITMAP_BUDGET);
         }
         // Retiring drops all cached tiles and returns every byte to the shared 8 MiB budget.
+        layer.clear();
+        view.retire();
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+    }
+
+    #[test]
+    fn four_x_zoom_panned_edge_tiles_draw_every_visible_pixel_within_budget() {
+        use wros_wayland::image::PlacementKind;
+
+        let _guard = BUDGET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+
+        // Square page in a 1360x704 px pane (170x44 cells at 8x16) at 4x zoom, panned to (432, 432).
+        // Unclipped 512x512 tiles would intersect 4x3 = 12 tiles (12 MiB > 8 MiB budget).
+        let facts = PageFacts {
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 500.0,
+                top: 500.0,
+            },
+            width: 500.0,
+            height: 500.0,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: false,
+        };
+        let glyphs = Vec::new();
+        let mut view = PageView::default();
+        let area = Rect::new(0, 4, 170, 44);
+        assert_eq!(i32::from(area.width) * cell_w(), 1360);
+        assert_eq!(i32::from(area.height) * cell_h(), 704);
+
+        let mut layer = Vec::new();
+        let _ = view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, true);
+        while view.zoom() < 4.0 {
+            view.zoom_in(&facts);
+        }
+        assert_eq!(view.zoom(), 4.0);
+        view.pan = (432, 432);
+
+        for _ in 0..64 {
+            layer.clear();
+            let Some(req) =
+                view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, false)
+            else {
+                break;
+            };
+            let len = req.tile.byte_len().unwrap_or(0);
+            let bgra = vec![240u8; len];
+            assert!(view.complete_tile(req.page, req.tile, req.generation, Ok(bgra)));
+        }
+
+        // One final frame to populate `layer` with all completed tiles.
+        layer.clear();
+        let next = view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, false);
+        assert!(next.is_none(), "all visible tiles should be drawn");
+        assert!(
+            !view.budget_full,
+            "8 MiB bitmap budget should not be exhausted"
+        );
+        assert!(view.render_error.is_none());
+        assert!(!view.tile_pending());
+
+        let Some(vp) = view.last_viewport else {
+            panic!("viewport must be recorded");
+        };
+        assert_eq!((vp.vp_w, vp.vp_h), (1360, 704));
+        assert_eq!((vp.pan_x, vp.pan_y), (432, 432));
+
+        let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
+        let mut covered_pixels: u64 = 0;
+        for placement in &layer {
+            if let PlacementKind::Tile { x, y, bitmap } = &placement.kind {
+                let (w, h) = bitmap.size();
+                let x0 = *x;
+                let y0 = *y;
+                let x1 = x0 + w.cast_signed();
+                let y1 = y0 + h.cast_signed();
+                assert!(
+                    x0 >= vp.vp_x
+                        && y0 >= vp.vp_y
+                        && x1 <= vp.vp_x + vp.vp_w
+                        && y1 <= vp.vp_y + vp.vp_h,
+                    "tile ({x0}, {y0})..({x1}, {y1}) extends outside viewport ({}, {})..({}, {})",
+                    vp.vp_x,
+                    vp.vp_y,
+                    vp.vp_x + vp.vp_w,
+                    vp.vp_y + vp.vp_h
+                );
+                for &(ox0, oy0, ox1, oy1) in &rects {
+                    let overlaps = x0 < ox1 && x1 > ox0 && y0 < oy1 && y1 > oy0;
+                    assert!(!overlaps, "placed tiles must not overlap");
+                }
+                rects.push((x0, y0, x1, y1));
+                covered_pixels += u64::from(w) * u64::from(h);
+            }
+        }
+        assert_eq!(
+            covered_pixels,
+            1360 * 704,
+            "every visible pixel in the 1360x704 viewport must be drawn"
+        );
+        assert!(
+            BITMAP_BUDGET - Bitmap::available() <= 1360 * 704 * 4,
+            "bitmap budget must not be spent on off-screen pixels"
+        );
+
         layer.clear();
         view.retire();
         assert_eq!(Bitmap::available(), BITMAP_BUDGET);
