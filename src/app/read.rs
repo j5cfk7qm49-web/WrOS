@@ -43,6 +43,11 @@ pub(in crate::app) mod epub;
 pub(in crate::app) mod epub_capture;
 #[cfg(target_os = "linux")]
 pub(crate) mod pdf;
+
+/// Tests that allocate from the process-wide bitmap budget, or check that it
+/// is full, hold this so they don't see each other's bitmaps.
+#[cfg(test)]
+pub(crate) static BITMAP_BUDGET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "linux")]
 mod reader;
 

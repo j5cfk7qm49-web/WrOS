@@ -853,10 +853,9 @@ impl Drop for PageView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use wros_wayland::image::BITMAP_BUDGET;
 
-    static BUDGET_TEST_LOCK: Mutex<()> = Mutex::new(());
+    use crate::app::read::BITMAP_BUDGET_TEST_LOCK as BUDGET_TEST_LOCK;
 
     fn sample_facts(rotation: u32) -> PageFacts {
         let crop = PdfRect {

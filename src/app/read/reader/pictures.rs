@@ -307,6 +307,9 @@ mod tests {
 
     #[test]
     fn a_retired_picture_reply_cannot_populate_the_new_frame() {
+        let _guard = crate::app::read::BITMAP_BUDGET_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut pictures = Pictures::default();
         let job = Request {
             path: "bank.png".into(),
