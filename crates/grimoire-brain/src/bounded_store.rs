@@ -24,6 +24,7 @@ use crate::schema::{FieldSpec, SavedQuery};
 use crate::search;
 use crate::storage::{Journal, sync_directory};
 
+mod connections;
 #[cfg(target_os = "linux")]
 mod epub;
 #[cfg(target_os = "linux")]
@@ -39,6 +40,9 @@ pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
 pub use crate::search::NoteDetails;
+pub use connections::{
+    ConnectionChange, Direction, EndpointLine, OutlineConnection, RelationshipDetails, edge_id_text,
+};
 pub use placements::{
     DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
 };
