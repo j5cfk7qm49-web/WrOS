@@ -616,7 +616,7 @@ pub(super) fn domains(cache: &GraphCache) -> Result<Domains> {
     }
     let mut view = StaticTaxonomy::default();
     let mut items = Vec::new();
-    for (&item, _) in cache.items.items() {
+    for &item in cache.items.items().keys() {
         match cache.items.status(item) {
             ItemStatus::Live | ItemStatus::Unfiled => items.push(item),
             _ => view.mark_item_not_live(item),

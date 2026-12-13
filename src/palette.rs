@@ -10,6 +10,8 @@ pub enum Action {
     OutlineBeside,
     /// One of the Outline's placement rows, while the Outline has the keys.
     Outline(crate::app::outline::OutlineAction),
+    /// One of the Outline's connection, schema and query rows.
+    OutlineConnection(crate::app::outline::ConnectionAction),
     DeskPair(crate::app::pair::Command),
     SwitchDeskView(crate::app::outline::DeskView),
     OpenWidget(crate::gauges::Widget),
@@ -565,6 +567,17 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             crate::app::outline::OutlineAction::ALL
                 .into_iter()
                 .map(|action| Entry::new(action.label(), action.key(), Action::Outline(action))),
+        );
+        v.extend(
+            crate::app::outline::ConnectionAction::ALL
+                .into_iter()
+                .map(|action| {
+                    Entry::new(
+                        action.label(),
+                        action.key(),
+                        Action::OutlineConnection(action),
+                    )
+                }),
         );
     }
     v.extend(

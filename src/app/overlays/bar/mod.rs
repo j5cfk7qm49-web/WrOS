@@ -137,6 +137,18 @@ impl App {
                     rows.extend(crate::app::outline::OutlineAction::ALL.into_iter().map(
                         |action| BarRow::new(action.label(), action.key(), Action::Outline(action)),
                     ));
+                    // The menu holds twelve rows, so the rest of these are in Ctrl-K.
+                    rows.extend(
+                        crate::app::outline::ConnectionAction::IN_MENU
+                            .into_iter()
+                            .map(|action| {
+                                BarRow::new(
+                                    action.label(),
+                                    action.key(),
+                                    Action::OutlineConnection(action),
+                                )
+                            }),
+                    );
                 }
                 rows
             }

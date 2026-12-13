@@ -234,7 +234,7 @@ impl PagedBrain {
             let mut store = ReferenceStore::default();
             let mut catalog = NameCatalog::new();
             let mut titles = std::collections::BTreeMap::new();
-            for (&item, _) in cache.items.items() {
+            for &item in cache.items.items().keys() {
                 let status = cache.items.status(item);
                 if status == ItemStatus::Missing {
                     continue;

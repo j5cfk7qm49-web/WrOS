@@ -362,6 +362,7 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         Action::Tutorial => ("Opens replayable, event-verified lessons.", "wros"),
         Action::ToggleOutline => ("Shows or hides the outline independently.", "wros"),
         Action::Outline(action) => (action.description(), "outline-notes"),
+        Action::OutlineConnection(action) => (action.description(), "outline-connections"),
         Action::OutlineBeside => (
             "Opens the project's tagged notes beside the manuscript.",
             "keys",

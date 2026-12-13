@@ -1,0 +1,75 @@
+# Connections, types and queries
+
+Your Outline notes can point at each other, carry a type with its own
+fields, and be found again by a query. None of it changes your words, and
+everything here can be undone or tidied later. The Edit menu has
+**Connections** and **Add relationship…**; press `Ctrl-K` and type a name for
+the rest. See *Outline notes and their
+places* for moving notes around.
+
+## Connections
+
+Choose a note and press `C` for **Connections** (or *Edit › Connections*). It
+lists every link and relationship the note has, both ways: `←` marks one that
+points at this note and `→` one that goes from it.
+
+- `Enter` opens the other note. If that note was deleted or hasn't arrived
+  from another device yet, `Enter` shows why and how to get it back instead.
+  Its ID stays on the connection, so nothing is lost.
+- `I` shows the relationship's details: both notes, why you added it, and,
+  if two devices changed it at once, both versions.
+- `A` adds a relationship. `Delete` takes one connection away and leaves the
+  notes and any other connections between them alone. `Ctrl-Z` brings it back.
+- `@` still adds a plain link from the list, as before.
+
+**Edit › Add relationship…** records how two notes relate, like *this
+interview supports that claim*. Type the relationship, `>` and the other
+note's title, such as `supports > Remote work helps focus`. Use `<` to turn
+it round: `supports < Survey of 400 writers` means the survey supports this
+note. Add `|` and a few words to say why. You can add the same kind twice
+between two notes; each one is its own connection.
+
+## Types and fields
+
+**Add type…** (in `Ctrl-K`) gives the chosen note a type, like *Interview*. A note can
+have more than one. A name you haven't used before makes a new page for that
+type.
+
+**Types and fields** (in `Ctrl-K`) shows the note's types and every field they give
+it. `Enter` fills in the chosen field. `T` adds another type. `F` adds a field
+to a type: type `Interview / Interview date = date!`. The kinds are text,
+number, date and url, and `!` makes the field essential. A field you add here
+starts out shown.
+
+You can save a quick note without its essential values. **Incomplete items**
+(in `Ctrl-K`) lists every note still missing one, and `Enter` opens it to fill in.
+
+`P` on a field limits it to a few permitted values, separated by commas.
+First you see every note it touches and which values wouldn't fit. Those
+values are kept as you wrote them and flagged, never changed. `Enter` saves
+the change and `Esc` leaves it. If your notes changed while you looked, the
+Outline asks you to look again before saving.
+
+## Conflicts
+
+If two devices change the same value before they sync, both versions are
+kept. **Conflicts** (in `Ctrl-K`) lists them, one row for each version. Choose the
+one to keep and press `Enter`. A version written since you looked stays open
+for next time.
+
+## Queries
+
+**Edit query…** (in `Ctrl-K`) opens a box for a query that joins types, fields and
+relationships, such as
+
+`return (?i) where type(?i, @Interview), incomplete(?i).`
+
+`Enter` runs it. Name a note, type, field or relationship with `@`, and put a
+name with spaces in quotes, like `@"Interview date"`. A long query runs in the
+background, and `Esc` stops it. A stopped or timed-out query keeps its words
+so you can change it and run it again.
+
+Results are notes. `↓` moves into them, `Enter` opens one, and `I` (or
+**Show placements** in `Ctrl-K`) shows every place it sits in the Outline. `↑` from
+the first result goes back to the query. `/` still searches by phrase, `#tag`
+or `field=value` the quick way.
