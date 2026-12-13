@@ -116,6 +116,13 @@ link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
 
+While you reattach, select text with v to link the note to that passage, or
+select nothing to link it to the page alone. Press Enter to confirm. If the
+selection can't be saved as a highlight, WrOS says so and keeps the old
+source. Select a shorter passage, or press Esc to clear the selection and
+press Enter again to reattach to the page only. Esc with nothing selected
+cancels and keeps the old source.
+
 ## Quote and cite a page
 
 With text selected, press q for **Quote into draft…**. On any page, press c
