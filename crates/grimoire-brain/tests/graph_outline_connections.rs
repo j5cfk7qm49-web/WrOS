@@ -476,3 +476,35 @@ fn a_text_query_finds_words_below_a_notes_first_line() {
     assert_eq!(rows.len(), 1, "the word is in the note's second line");
     assert_eq!(rows[0].items, vec![(note, "Field notes".to_owned())]);
 }
+
+/// Measures how long starting a query takes on the caller's thread in a
+/// large library. Run with `--release --ignored` and `--nocapture`.
+#[test]
+#[ignore]
+fn starting_a_query_in_a_large_library_is_measured() {
+    let mut f = Fixture::new();
+    let mut after = Some(f.source);
+    for n in 0..5_000 {
+        after = Some(
+            f.brain
+                .create_note_with_text(
+                    Place {
+                        parent: Some(f.today),
+                        after,
+                    },
+                    &format!("Note {n}\nSome words about item {n} and the tide"),
+                )
+                .unwrap(),
+        );
+    }
+    f.brain
+        .add_relationship(f.claim, f.source, Direction::Incoming, "supports", None)
+        .unwrap();
+    let mut run = QueryRun::new("return (?i) where text(?i, \"tide\").".to_owned());
+    let started = std::time::Instant::now();
+    run.start(&mut f.brain).unwrap();
+    let start = started.elapsed();
+    run.wait(Duration::from_secs(60));
+    eprintln!("start on caller: {start:?}, total: {:?}", started.elapsed());
+    assert!(matches!(run.state, QueryState::Done { .. }), "{:?}", run.state);
+}
