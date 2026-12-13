@@ -1,7 +1,9 @@
 # WrOS, Neon round 110: EPUB Brain marks and retargeting from Outline
 
-New branch `neon/epub-marks-r110` from `neon/epub-capture-r107` (fetch first; it is at `6669faf`,
-on top of the PDF reader PR #249's branch). Push that branch when done; open no PR and merge
+New branch `neon/epub-marks-r110` from `sprint/epub-capture` (fetch first; it is at `27e7e3f`: round
+107's EPUB capture, cherry-picked onto `development` after the PDF reader #249 merged as `fce3134`).
+Before you push, check that nobody else has pushed `neon/epub-marks-r110`; never force-push. Push that
+branch when done; open no PR and merge
 nothing (the coordinator assembles). Put the report in `neon-r110/NEON_REPORT.md` with `logs/`.
 
 ## Context
@@ -14,8 +16,11 @@ Brain marks and handles Shift-E and Shift-R from Outline. Round 107 added EPUB c
 `crates/grimoire-brain/src/epub_reference.rs`, the `epub_references` projection,
 `src/app/read/epub_capture.rs`, `src/app/read/reader/capture.rs`, and Shift-O Open source.
 
-Two other workers run at the same time on Brain files (`bounded_store/` and the Outline
-connection UI); stay inside your files.
+Other workers run at the same time on Brain files (round 108: `bounded_store/connections.rs`,
+`schema.rs`, `queries.rs` and the Outline connection UI; round 111: `open_at`, `prime_view`,
+`refresh_view`, `append` and `advance_projection` in `bounded_store.rs`); stay inside your files.
+The PDF reader is now on `development` as merged, including its reattach change: reattach refuses a
+selection it can't save. Match that behaviour for EPUB retargeting.
 
 ## Your work
 
@@ -60,8 +65,11 @@ rewritten, and rc35 must still read what this writes.
 
 `cargo fmt --all`; `cargo clippy -p grimoire-brain -p grimoire-tui --all-targets --locked -- -D warnings`;
 `cargo test -p grimoire-brain --locked` and again with `--features runtime`; `cargo test -p grimoire-tui --locked`
-(known sandbox-only failures: 7 lexicon, 10 prose, 2 unreadable-file tests as root, and
+(known sandbox-only failures: 7 lexicon, 10 prose, 2 unreadable-file tests as root,
 `colour_process::preview_expires_while_its_parent_is_stopped_and_pipe_loss_ends_the_colour_owner`
-if it also fails on your base; say whether it does). PDFium-gated tests need `WROS_PDFIUM_LIB`; say
+(also fails on plain development), 5 `compositor_warmth` tests without `wayland-scanner`, and
+`app::read::pdf::page::tests::stale_and_retired_tile_replies...`, which can flake in parallel and
+passes alone). PDFium-gated tests need `WROS_PDFIUM_LIB`; say
 if it was missing. `NEON_REPORT.md`: what you built, tests, files touched, notes for the
-integrator. No credentials.
+integrator. No credentials. Do not call `mcp__hearthbot__` tools; push only your own `neon/*`
+branch.

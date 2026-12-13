@@ -1,7 +1,9 @@
 # WrOS, Neon round 108: Brain session 11, connections, schema details and the query editor in the terminal
 
-New branch `neon/brain-s11-r108` from `neon/brain-s10-r107` (fetch first; it is at `f8fef7f`). Push
-that branch when done; open no PR and merge nothing (the coordinator assembles). Put the report in
+New branch `neon/brain-s11-r108` from `sprint/brain-outliner` (fetch first; it is at `ef8d222`, the
+head of PR #250: Brain sessions 1 to 10, round 109, and development with the PDF reader #249 merged
+in). If PR #250 has merged by the time you start, branch from `development` instead. Before you push,
+check that nobody else has pushed `neon/brain-s11-r108`; never force-push. Push that branch when done; open no PR and merge nothing (the coordinator assembles). Put the report in
 `NEON_REPORT.md` at the branch root's `neon-r108/` folder with `logs/`.
 
 ## Context
@@ -15,8 +17,13 @@ graph commands into `PagedBrain` (`crates/grimoire-brain/src/bounded_store/place
 terminal Outline (`src/app/outline/placements.rs`). Follow the same publish path for edges, types,
 tags and fields (sessions 3, 4, 5) and the query runner (sessions 8, 9).
 
-Two other workers run at the same time: round 109 owns `graph/items/`, `graph/projection/rebuild*`
-and `bounded_store/placements.rs`; round 110 owns the EPUB reader files. Stay inside your files.
+Other workers run at the same time: round 111 owns `open_at`, `prime_view`, `refresh_view`,
+`append` and `advance_projection` in `bounded_store.rs`, the `GraphCache` part of
+`bounded_store/placements.rs`, `graph/items/replay.rs` and `graph/projection/rebuild*`; round 110 owns
+the EPUB reader and capture files. Stay inside your files. Since round 109, `publish` in
+`placements.rs` takes `&mut GraphCache` and must run inside `with_graph_mut`; use the same path. The
+Outline now also routes Shift-O, Shift-E and Shift-R to PDF (and EPUB) sources before `browse`, so
+pick keys that don't clash with those or with the placement keys in help page 43.
 
 ## Your session
 
@@ -34,7 +41,7 @@ actions from placement actions (Show placements).
 New: `crates/grimoire-brain/src/bounded_store/connections.rs`, `crates/grimoire-brain/src/bounded_store/schema.rs`,
 `crates/grimoire-brain/src/bounded_store/queries.rs`, `src/app/outline/connections.rs`,
 `src/app/outline/schema.rs`, `src/app/outline/query_editor.rs`, `crates/grimoire-brain/tests/graph_outline_connections.rs`,
-`src/outline_connection_ui_tests.rs`, `assets/help/43-outline-connections.md`.
+`src/outline_connection_ui_tests.rs`, `assets/help/44-outline-connections.md`.
 Small hooks only: `crates/grimoire-brain/src/bounded_store.rs` (mod lines, re-exports),
 `src/app/outline.rs` (key dispatch), `src/palette.rs`, `src/app.rs`, `src/app/overlays/menu.rs`,
 `src/app/overlays/bar/mod.rs`, `src/app/overlays/help.rs`, `src/help.rs`, `src/ui_tests.rs`
@@ -60,6 +67,9 @@ work. Saved data must never be lost or silently rewritten.
 `cargo fmt --all`; `cargo clippy -p grimoire-brain -p grimoire-tui --all-targets --locked -- -D warnings`;
 `cargo test -p grimoire-brain --locked` and again with `--features runtime`; `cargo test -p grimoire-tui --locked`.
 Known sandbox-only failures: 7 lexicon tests (no WordNet), 10 prose tests (no pinned Python), 2
-unreadable-file tests when running as root. Report any other failure with its log tail.
+unreadable-file tests when running as root, the `colour_process` preview test, 5 `compositor_warmth`
+tests without `wayland-scanner`, and `app::read::pdf::page::tests::stale_and_retired_tile_replies...`
+can flake when tests run in parallel (it passes alone). Report any other failure with its log tail.
 `NEON_REPORT.md`: what you built, commits, test counts, every file outside your list and why,
-contract changes, what is left. No credentials.
+contract changes, what is left. No credentials. Do not call `mcp__hearthbot__` tools; push only your
+own `neon/*` branch.
