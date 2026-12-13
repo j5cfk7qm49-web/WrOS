@@ -1,0 +1,190 @@
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling zerocopy v0.8.66
+   Compiling stable_deref_trait v1.2.1
+   Compiling bytemuck v1.25.2
+   Compiling serde_json v1.0.151
+   Compiling memchr v2.8.3
+   Compiling heapless v0.9.4
+   Compiling serde_derive v1.0.229
+   Compiling darling_core v0.20.11
+   Compiling thiserror-impl v2.0.20
+   Compiling thiserror-impl v1.0.69
+   Compiling thiserror v2.0.20
+   Compiling cobs v0.3.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling derive_arbitrary v1.5.0
+   Compiling serde v1.0.229
+   Compiling darling_macro v0.20.11
+   Compiling thiserror v1.0.69
+   Compiling rand_chacha v0.3.1
+   Compiling darling v0.20.11
+   Compiling serde_columnar_derive v0.3.7
+   Compiling arbitrary v1.5.0
+   Compiling smallvec v1.16.1
+   Compiling heapless v0.7.17
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling postcard v1.2.0
+   Compiling loro-rle v1.6.0
+   Compiling enum-as-inner v0.6.1
+   Compiling tracing-attributes v0.1.31
+   Compiling ahash v0.8.15
+   Compiling serde_columnar v0.3.14
+   Compiling safe_arch v0.7.4
+   Compiling rand_core v0.9.5
+   Compiling hashbrown v0.16.1
+   Compiling wide v0.7.33
+   Compiling loro-common v1.20.0
+   Compiling quick_cache v0.6.24
+   Compiling tracing v0.1.44
+   Compiling generic-btree v0.10.9
+   Compiling rand_xoshiro v0.7.0
+   Compiling rand v0.8.8
+   Compiling heapless v0.8.0
+   Compiling loro-kv-store v1.20.0
+   Compiling loro-delta v1.20.0
+   Compiling imbl v7.0.2
+   Compiling loro_fractional_index v1.18.0
+   Compiling enum_dispatch v0.3.13
+   Compiling snafu-derive v0.9.2
+   Compiling safe_arch v1.2.0
+   Compiling loro-internal v1.20.0
+   Compiling wide v1.7.1
+   Compiling bitflags v2.13.2
+   Compiling rustix v1.1.4
+   Compiling snafu v0.9.2
+   Compiling chrono v0.4.45
+   Compiling tempfile v3.27.0
+   Compiling fsrs v7.0.0
+   Compiling loro v1.20.0
+   Compiling grimoire-brain v0.9.1 (/home/user/wros/crates/grimoire-brain)
+warning: methods `author` and `year` are never used
+   --> crates/grimoire-brain/src/library.rs:171:19
+    |
+119 | impl Edition {
+    | ------------ methods in this implementation
+...
+171 |     pub(crate) fn author(&self) -> String {
+    |                   ^^^^^^
+...
+186 |     pub(crate) fn year(&self) -> Option<i64> {
+    |                   ^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `grimoire-brain` (lib) generated 1 warning
+warning: `grimoire-brain` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.92s
+     Running unittests src/lib.rs (target/debug/deps/grimoire_brain-a0b6c714516cbfee)
+
+running 13 tests
+test epub_reference::tests::epub_and_pdf_markers_never_read_each_other ... ok
+test epub_reference::tests::the_point_serializes_like_the_reader_place ... ok
+test epub_reference::tests::a_broken_record_keeps_the_note_text_and_reports_why ... ok
+test epub_reference::tests::highlight_and_point_round_trip_through_the_note_body ... ok
+test epub_reference::tests::validation_bounds_every_field ... ok
+test pdf_reference::tests::corrupted_record_preserves_text_as_invalid ... ok
+test pdf_reference::tests::disjoint_char_spans_round_trip_and_restore_without_middle_column ... ok
+test pdf_reference::tests::resolve_anchor_checks_crop_rotation_and_unique_relocation ... ok
+test pdf_reference::tests::legacy_v1_record_without_char_spans_reopens_cleanly ... ok
+test pdf_reference::tests::round_trip_highlight_and_note_body ... ok
+test pdf_reference::tests::source_edits_preserve_note_spacing_and_refuse_invalid_pages ... ok
+test pdf_reference::tests::relocation_still_finds_a_single_match_among_unrelated_text ... ok
+test pdf_reference::tests::relocation_stops_at_the_second_match_on_a_dense_page ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/benchmark.rs (target/debug/deps/benchmark-927ebfff529a59b5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bounded_store.rs (target/debug/deps/bounded_store-a02ef1211d308839)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/convergence.rs (target/debug/deps/convergence-a3956e34ba70b198)
+
+running 3 tests
+test native_tree_retains_both_nodes_when_concurrent_moves_form_a_cycle ... ok
+test paged_loro_peers_converge_with_pending_dependencies ... ok
+test three_peers_converge_with_pending_dependencies ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+
+     Running tests/epub_capture.rs (target/debug/deps/epub_capture-481a04739d94af22)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/library.rs (target/debug/deps/library-113be74e40e30d76)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/model.rs (target/debug/deps/model-b7090a3896b7204e)
+
+running 7 tests
+test a_field_conflict_keeps_its_alternative_and_undo_is_local ... ok
+test delete_hides_a_concurrent_split_but_keeps_a_split_it_already_saw ... ok
+test duplicate_today_and_builtin_initialization_preserves_both_peers ... ok
+test renamed_field_and_link_keep_their_targets_and_failed_conversion_keeps_text ... ok
+test model_preserves_visible_and_recoverable_content ... ok
+test split_and_join_follow_tokens_through_edits_and_undo ... ok
+test undoing_origins_preserves_other_peers_work_and_moves_cannot_form_cycles ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pdf_capture.rs (target/debug/deps/pdf_capture-d054b668e9f5d131)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/recovery.rs (target/debug/deps/recovery-77da14e355d8b311)
+
+running 3 tests
+test a_failed_save_cannot_serve_or_acknowledge_its_transient_edit ... ok
+test a_damaged_latest_checkpoint_uses_the_previous_one_and_replays_saves ... ok
+test interrupted_checkpoint_keeps_pending_update ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/review.rs (target/debug/deps/review-f4d1481493cc0dc1)
+
+running 6 tests
+test edited_and_reordered_cards_keep_their_ids ... ok
+test removing_one_of_two_identical_cloze_answers_preserves_the_other_grade_history ... ok
+test two_way_and_outline_answers_keep_their_roles ... ok
+test original_grade_and_local_day_survive_a_clock_reversal ... ok
+test merged_replay_deduplicates_and_ignores_arrival_order ... ok
+test fsrs7_replay_is_deterministic_and_schedule_json_is_compatible_with_rc35 ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/runtime_store.rs (target/debug/deps/runtime_store-360f2c170fc40357)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/writer_lock.rs (target/debug/deps/writer_lock-b361b2f2019f435b)
+
+running 1 test
+test only_one_process_can_open_the_writer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests grimoire_brain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit 0

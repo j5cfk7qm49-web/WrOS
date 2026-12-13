@@ -1,0 +1,297 @@
+    Checking grimoire-tui v0.9.1 (/home/user/wros)
+error: used `unwrap()` on a `Result` value
+  --> tests/epub_pictures.rs:33:21
+   |
+33 |       let mut child = Command::new(env!("CARGO_BIN_EXE_wros-epub-picture"))
+   |  _____________________^
+34 | |         .env_clear()
+35 | |         .stdin(Stdio::piped())
+36 | |         .stdout(Stdio::piped())
+37 | |         .stderr(Stdio::null())
+38 | |         .spawn()
+39 | |         .unwrap();
+   | |_________________^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+   = note: `-D clippy::unwrap-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::unwrap_used)]`
+
+error: used `unwrap()` on an `Option` value
+  --> tests/epub_pictures.rs:54:23
+   |
+54 |     let mut request = child.stdin.take().unwrap();
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on an `Option` value
+  --> tests/epub_pictures.rs:74:13
+   |
+74 |     let _ = child.stdout.take().unwrap().read_to_end(&mut response);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+  --> tests/epub_pictures.rs:75:18
+   |
+75 |     let status = child.wait().unwrap();
+   |                  ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:104:5
+    |
+104 | /     PngEncoder::new(&mut out)
+105 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgb8)
+106 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:137:5
+    |
+137 | /     PngEncoder::new(&mut out)
+138 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
+139 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:147:5
+    |
+147 | /     PngEncoder::new(&mut out)
+148 | |         .write_image(&pixels, w, h, ExtendedColorType::L16)
+149 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:160:5
+    |
+160 | /     PngEncoder::new(&mut out)
+161 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba16)
+162 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:169:5
+    |
+169 | /     JpegEncoder::new_with_quality(&mut out, 80)
+170 | |         .encode(&pixels, w, h, ExtendedColorType::Rgb8)
+171 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:178:5
+    |
+178 | /     GifEncoder::new(&mut out)
+179 | |         .encode(&pixels, w, h, ExtendedColorType::Rgba8)
+180 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on an `Option` value
+   --> tests/epub_pictures.rs:191:9
+    |
+191 |         RgbaImage::from_raw(fw, h, pixels).unwrap(),
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:197:5
+    |
+197 |     GifEncoder::new(&mut out).encode_frame(frame).unwrap();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:205:5
+    |
+205 | /     WebPEncoder::new_lossless(&mut out)
+206 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
+207 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: could not compile `grimoire-tui` (test "epub_pictures") due to 13 previous errors
+warning: build failed, waiting for other jobs to finish...
+    Checking grimoire-brain v0.9.1 (/home/user/wros/crates/grimoire-brain)
+error: used `expect()` on an `Option` value
+  --> tests/pdf_reader.rs:75:5
+   |
+75 | /     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+76 | |         .map(|dir| dir.join("python3"))
+77 | |         .find(|path| path.is_file())
+78 | |         .expect("Python from the WrOS test environment")
+   | |________________________________________________________^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+   = note: `-D clippy::expect-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::expect_used)]`
+
+error: used `unwrap()` on a `Result` value
+  --> tests/pdf_reader.rs:82:5
+   |
+82 |     File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+   = note: `-D clippy::unwrap-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::unwrap_used)]`
+
+error: used `unwrap()` on a `Result` value
+  --> tests/pdf_reader.rs:92:23
+   |
+92 |     let mut session = fixture("ok", NORMAL).unwrap();
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:244:16
+    |
+244 |     let file = File::open(fixture_pdf_path(name)).expect("fixture pdf should exist");
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:245:23
+    |
+245 |     let mut session = Session::open(&file, || false).expect("helper should open fixture pdf");
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:246:30
+    |
+246 |       let Reply::Page(facts) = session
+    |  ______________________________^
+247 | |         .request(Request::Page(page), || false)
+248 | |         .expect("page facts")
+    | |_____________________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:252:31
+    |
+252 |       let Reply::Text(glyphs) = session
+    |  _______________________________^
+253 | |         .request(Request::Text(page), || false)
+254 | |         .expect("page text")
+    | |____________________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> tests/pdf_reader.rs:267:18
+    |
+267 |       let anchor = fitted
+    |  __________________^
+268 | |         .anchor_geometry(layer, start, end)
+269 | |         .expect("matched span must have anchor geometry");
+    | |_________________________________________________________^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:682:9
+    |
+682 |         writeln!(pdf, "{} 0 obj\n{obj}\nendobj", i + 1).unwrap();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:686:5
+    |
+686 |     writeln!(pdf, "xref\n0 {count}\n0000000000 65535 f ").unwrap();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:688:9
+    |
+688 |         writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:690:5
+    |
+690 | /     writeln!(
+691 | |         pdf,
+692 | |         "trailer\n<< /Size {count} /Root 1 0 R{info_ref} >>\nstartxref\n{xref}\n%%EOF"
+693 | |     )
+694 | |     .unwrap();
+    | |_____________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: could not compile `grimoire-tui` (test "pdf_reader") due to 12 previous errors
+error: this `if` can be collapsed into the outer `match`
+   --> src/display/backend.rs:279:21
+    |
+279 | /                     if lost_window.take() == Some(window) {
+280 | |                         keep_from = index;
+281 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#collapsible_match
+    = note: `-D clippy::collapsible-match` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::collapsible_match)]`
+help: collapse nested if block
+    |
+276 ~                 WindowEvent::FocusGained { window }
+277 |                     // Returning to the same window marks the boundary. A later
+278 |                     // paired switch moves focus to a different window.
+279 ~                     if lost_window.take() == Some(window) => {
+280 |                         keep_from = index;
+281 ~                     }
+    |
+
+error: could not compile `grimoire-tui` (bin "grimoire") due to 1 previous error
+error: could not compile `grimoire-tui` (bin "grimoire" test) due to 1 previous error
+exit 101

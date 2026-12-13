@@ -67,8 +67,10 @@ set a field's type, or `book / ISBN -> Book number = text` to rename it.
 On a note captured from a PDF, press Shift-O for **Open source**, Shift-E to
 edit the saved source details, or Shift-R to reattach after the PDF bytes
 change. See *Read a PDF*. On a note saved from an EPUB, Shift-O opens the
-saved passage, and asks you before it uses a different file. See *Read an
-EPUB*.
+saved passage, and asks you before it uses a different file. Shift-E edits
+the note and its labels without moving it, and Shift-R opens the passage so
+you can choose a new target. Enter saves it, and Esc keeps the old one. See
+*Read an EPUB*.
 
 ## read
 
@@ -101,6 +103,9 @@ the selected bookmark. Press `v` to place the reading caret. Arrows move
 it and Shift with an arrow selects. Press `q` to open **Quote into draft…** for
 the selection after any queued arrow presses. The quote goes in at your Write
 cursor, and *Read an EPUB* walks through the preview and its choices.
+`m` lists the Brain marks saved on the book. In that list, Enter goes to
+the passage and `o` opens its note in Outline. With the caret on a mark,
+`o` opens its note too.
 Esc closes a box, cancels a
 search, clears the selection, returns
 from a jump or leaves the book.

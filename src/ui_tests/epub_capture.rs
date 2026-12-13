@@ -329,3 +329,342 @@ fn epub_capture_opens_its_source_and_every_unsure_case_asks_the_writer() {
     assert!(!place.reference.is_highlight());
     assert_eq!(place.reference.saved_quote(), None);
 }
+
+/// The reader's non-colour cue for a saved Brain mark, in the margin of its line.
+const MARK: char = '▌';
+
+fn marked(desk: &Desk, text: &str) -> bool {
+    desk.rows().iter().any(|row| {
+        row.find(text)
+            .is_some_and(|at| row[..at].trim_end().ends_with(MARK))
+    })
+}
+
+struct Shelf {
+    /// Keeps the Library and the EPUB on disk until the test ends.
+    _data: tempfile::TempDir,
+    edition: grimoire_brain::library::EditionKey,
+    hash: String,
+}
+
+/// One book in a fresh Library, open in read with its first section showing.
+fn open_estuary(name: &str, desk_size: (u16, u16)) -> (Shelf, Desk) {
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let cache = data.path().join("cache");
+    let epub = data.path().join("estuary.epub");
+    write_test_epub(
+        &epub,
+        "Along the Estuary",
+        "Rao, Mira",
+        "",
+        &[
+            (
+                "ch1.xhtml",
+                &format!("{PASSAGE}<p>The tide turned along the mill race.</p>"),
+            ),
+            ("ch2.xhtml", "<p>Second chapter.</p>"),
+        ],
+    );
+    let (edition, hash) = {
+        let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+        let key = store
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, "Along the Estuary", &[]),
+                    1_700_000_000,
+                ),
+            )
+            .unwrap();
+        (key, store.attach_media(key, &epub).unwrap().sha256)
+    };
+    let mut desk = Desk::open(book(name, true), desk_size.0, desk_size.1);
+    desk.app.commonplace.set_paths(library, cache);
+    desk.app
+        .commonplace
+        .set_epub_data_dir(data.path().join("profile"));
+    desk.app.switch_desk_view(DeskView::Read);
+    desk.draw();
+    desk.key(KeyCode::Enter);
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    (
+        Shelf {
+            _data: data,
+            edition,
+            hash,
+        },
+        desk,
+    )
+}
+
+/// Ctrl-K › Save highlight to Brain on "The tide", with a note.
+fn save_tide_highlight(
+    desk: &mut Desk,
+    shelf: &Shelf,
+) -> grimoire_brain::epub_reference::IndexedEpubReference {
+    select_words(desk, 7);
+    palette(desk, "Save highlight to Brain");
+    desk.typed("Tide note");
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.msg, "Saved to Brain.");
+    let rows = desk
+        .app
+        .commonplace
+        .store_for_test()
+        .epub_references_for_media(&shelf.hash)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].reference.target.edition, shelf.edition);
+    rows[0].clone()
+}
+
+fn saved_reference(
+    desk: &mut Desk,
+    node: grimoire_brain::model::NodeId,
+) -> (String, grimoire_brain::epub_reference::EpubSourceReference) {
+    let body = desk
+        .app
+        .commonplace
+        .store_for_test()
+        .note(node)
+        .unwrap()
+        .unwrap();
+    let ParsedEpubNote::Valid {
+        user_note,
+        reference,
+        ..
+    } = parse_note_body(&body)
+    else {
+        panic!("expected a valid EPUB note: {body}");
+    };
+    (user_note, *reference)
+}
+
+#[test]
+fn saved_epub_marks_follow_their_note_and_open_it_in_outline() {
+    let (shelf, mut desk) = open_estuary("epub-marks-follow", (100, 30));
+    assert!(!marked(&desk, "The tide turned"));
+    let saved = save_tide_highlight(&mut desk, &shelf);
+    settle(&mut desk);
+    assert!(
+        marked(&desk, "The tide turned along the bank"),
+        "{:?}",
+        desk.rows()
+    );
+    // The other paragraph with the same words is not marked.
+    assert!(!marked(&desk, "The tide turned along the mill"));
+    assert!(desk.shows("1 Brain mark"), "{:?}", desk.rows());
+
+    // Close the book and open it again at another width: the mark is still there.
+    desk.key(KeyCode::Esc);
+    desk.term.backend_mut().resize(80, 24);
+    desk.draw();
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    settle(&mut desk);
+    assert!(marked(&desk, "The tide turned along"), "{:?}", desk.rows());
+
+    // The mark is underlined too, where the graphical session shows style.
+    let buf = desk.term.backend().buffer();
+    let (row, text) = desk
+        .rows()
+        .into_iter()
+        .enumerate()
+        .find(|(_, row)| row.contains("The tide turned along the bank"))
+        .unwrap();
+    let x = text[..text.find("The tide").unwrap()].chars().count() as u16;
+    assert!(
+        buf[(x, row as u16)]
+            .modifier
+            .contains(ratatui::style::Modifier::UNDERLINED)
+    );
+
+    // m lists the book's Brain marks with their words; o opens the note in Outline.
+    desk.key(KeyCode::Char('m'));
+    assert!(desk.shows("Brain marks"), "{:?}", desk.rows());
+    assert!(desk.shows("The tide"));
+    assert!(desk.shows("o Open note in Outline"));
+    desk.key(KeyCode::Char('o'));
+    assert_eq!(desk.app.desk_view, DeskView::Outline, "{}", desk.app.msg);
+    assert!(desk.shows("Tide note"), "{:?}", desk.rows());
+
+    // Removing the note from one place leaves the mark.
+    let other = {
+        let store = desk.app.commonplace.store_for_test();
+        let other = store
+            .create_note_with_text(Place::default(), "Estuary reading")
+            .unwrap();
+        store
+            .move_note(
+                saved.node,
+                Place {
+                    parent: Some(other),
+                    after: None,
+                },
+            )
+            .unwrap();
+        other
+    };
+    assert!(other != saved.node);
+    desk.app.switch_desk_view(DeskView::Read);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    settle(&mut desk);
+    assert!(marked(&desk, "The tide turned along"), "{:?}", desk.rows());
+
+    // Deleting the note hides its mark, and restoring brings it back.
+    let deletion = desk
+        .app
+        .commonplace
+        .store_for_test()
+        .delete_note(saved.node)
+        .unwrap();
+    settle(&mut desk);
+    assert!(!marked(&desk, "The tide turned along"), "{:?}", desk.rows());
+    assert!(!desk.shows("Brain mark"));
+    desk.app
+        .commonplace
+        .store_for_test()
+        .restore_deletion(deletion)
+        .unwrap();
+    settle(&mut desk);
+    assert!(marked(&desk, "The tide turned along"), "{:?}", desk.rows());
+}
+
+#[test]
+fn a_mark_that_no_longer_fits_its_words_is_not_drawn_and_offers_its_quote() {
+    let (shelf, mut desk) = open_estuary("epub-marks-lost", (100, 30));
+    let saved = save_tide_highlight(&mut desk, &shelf);
+    settle(&mut desk);
+    assert!(marked(&desk, "The tide turned along the bank"));
+
+    // Another text projection, and context that fits both paragraphs.
+    let mut stale = saved.reference.clone();
+    stale.locator.start.version += 1;
+    if let Some(span) = &mut stale.locator.span {
+        span.end.version += 1;
+        span.suffix = " turned along the".into();
+    }
+    desk.app
+        .commonplace
+        .store_for_test()
+        .update_epub_capture(saved.node, &saved.user_note, &stale)
+        .unwrap();
+    settle(&mut desk);
+    assert!(!marked(&desk, "The tide turned"), "{:?}", desk.rows());
+    assert!(
+        desk.shows("1 Brain mark not found here"),
+        "{:?}",
+        desk.rows()
+    );
+
+    desk.key(KeyCode::Char('m'));
+    assert!(desk.shows("> The tide"), "{:?}", desk.rows());
+    assert!(desk.shows("Not found exactly once in this section"));
+    // Going to it never guesses a place: the writer decides.
+    desk.key(KeyCode::Enter);
+    wait_for_epub_text(&mut desk, "Could not find the saved passage exactly once");
+    assert!(desk.shows("> The tide"));
+    desk.key(KeyCode::Esc);
+    assert_eq!(desk.app.msg, "Kept the saved source as it was.");
+    assert!(!marked(&desk, "The tide turned"), "{:?}", desk.rows());
+}
+
+#[test]
+fn shift_e_edits_an_epub_note_without_moving_its_target() {
+    let (shelf, mut desk) = open_estuary("epub-shift-e", (100, 30));
+    let saved = save_tide_highlight(&mut desk, &shelf);
+    open_in_outline(&mut desk, "Tide note");
+    shift(&mut desk, KeyCode::Char('E'));
+    assert_eq!(desk.app.desk_view, DeskView::Outline);
+    assert!(desk.shows("Edit Brain note"), "{:?}", desk.rows());
+    assert!(desk.shows("EPUB highlight"));
+
+    // Esc leaves the note as it was.
+    desk.key(KeyCode::Esc);
+    assert_eq!(saved_reference(&mut desk, saved.node).1, saved.reference);
+    assert!(desk.shows("Tide note"));
+
+    shift(&mut desk, KeyCode::Char('E'));
+    desk.typed(" edited");
+    desk.keys(&[KeyCode::Tab, KeyCode::Tab]);
+    desk.typed(" (2nd ed.)");
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.msg, "EPUB source note updated.");
+    let (user_note, reference) = saved_reference(&mut desk, saved.node);
+    assert_eq!(user_note, "Tide note edited");
+    assert_eq!(reference.display.title, "Along the Estuary (2nd ed.)");
+    assert_eq!(reference.locator, saved.reference.locator);
+    assert_eq!(reference.target, saved.reference.target);
+    assert_eq!(reference.capture, saved.reference.capture);
+    assert!(desk.shows("Tide note edited"), "{:?}", desk.rows());
+    assert_eq!(
+        desk.app
+            .commonplace
+            .store_for_test()
+            .epub_references_for_media(&shelf.hash)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn shift_r_previews_the_old_target_and_keeps_it_until_enter() {
+    let (shelf, mut desk) = open_estuary("epub-shift-r", (100, 30));
+    let saved = save_tide_highlight(&mut desk, &shelf);
+    open_in_outline(&mut desk, "Tide note");
+    let before = desk
+        .app
+        .commonplace
+        .store_for_test()
+        .note(saved.node)
+        .unwrap();
+
+    // Shift-R opens the saved passage as a preview; nothing moves yet.
+    shift(&mut desk, KeyCode::Char('R'));
+    assert_eq!(desk.app.desk_view, DeskView::Read, "{}", desk.app.msg);
+    wait_for_epub_text(&mut desk, "The tide turned");
+    settle(&mut desk);
+    assert!(
+        desk.app.msg.contains("Choose a new target"),
+        "{}",
+        desk.app.msg
+    );
+    assert!(desk.shows("Enter Save new target"), "{:?}", desk.rows());
+    assert!(marked(&desk, "The tide turned along the bank"));
+    assert_eq!(
+        desk.app
+            .commonplace
+            .store_for_test()
+            .note(saved.node)
+            .unwrap(),
+        before
+    );
+    desk.key(KeyCode::Esc);
+    assert_eq!(desk.app.msg, "Kept the saved source as it was.");
+    assert_eq!(
+        desk.app
+            .commonplace
+            .store_for_test()
+            .note(saved.node)
+            .unwrap(),
+        before
+    );
+
+    // Enter saves the new target: here the caret's place, with no words.
+    open_in_outline(&mut desk, "Tide note");
+    shift(&mut desk, KeyCode::Char('R'));
+    wait_for_epub_text(&mut desk, "The tide turned");
+    settle(&mut desk);
+    desk.key(KeyCode::Char('v'));
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.msg, "Saved the Brain note's new target.");
+    let (user_note, reference) = saved_reference(&mut desk, saved.node);
+    assert_eq!(user_note, "Tide note");
+    assert!(!reference.is_highlight());
+    assert_eq!(reference.target, saved.reference.target);
+    assert_eq!(reference.capture, saved.reference.capture);
+    assert_eq!(reference.display.title, saved.reference.display.title);
+}

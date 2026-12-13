@@ -1,0 +1,615 @@
+   Compiling unicode-ident v1.0.24
+    Checking cfg-if v1.0.4
+    Checking serde_core v1.0.229
+    Checking libc v0.2.189
+    Checking scopeguard v1.2.0
+   Compiling proc-macro2 v1.0.107
+    Checking equivalent v1.0.2
+    Checking allocator-api2 v0.2.21
+    Checking log v0.4.34
+    Checking libm v0.2.16
+   Compiling quote v1.0.47
+    Checking itoa v1.0.18
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+    Checking num-traits v0.2.19
+    Checking lock_api v0.4.14
+    Checking bitflags v2.13.2
+    Checking either v1.18.0
+    Checking foldhash v0.2.0
+    Checking stable_deref_trait v1.2.1
+   Compiling strsim v0.11.1
+    Checking memchr v2.8.3
+    Checking hashbrown v0.17.1
+   Compiling unicode-segmentation v1.13.3
+    Checking hashbrown v0.16.1
+   Compiling convert_case v0.10.0
+    Checking getrandom v0.3.4
+    Checking once_cell v1.21.4
+    Checking rand_core v0.9.5
+    Checking rand_core v0.10.1
+    Checking getrandom v0.4.3
+    Checking pin-project-lite v0.2.17
+    Checking unicode-width v0.2.2
+    Checking zmij v1.0.23
+    Checking num-integer v0.1.47
+    Checking linux-raw-sys v0.12.1
+    Checking simd-adler32 v0.3.10
+    Checking lru v0.18.4
+    Checking ryu v1.0.23
+    Checking fastrand v2.5.0
+   Compiling synstructure v0.13.2
+   Compiling darling_core v0.20.11
+    Checking rustix v1.1.4
+   Compiling zerocopy-derive v0.8.66
+   Compiling serde_derive v1.0.229
+   Compiling bytemuck_derive v1.12.1
+    Checking zerocopy v0.8.66
+   Compiling thiserror-impl v2.0.20
+    Checking bytemuck v1.25.2
+   Compiling derive_more-impl v2.1.1
+    Checking serde v1.0.229
+    Checking thiserror v2.0.20
+    Checking smallvec v1.16.1
+   Compiling zerofrom-derive v0.1.7
+    Checking parking_lot_core v0.9.12
+    Checking parking_lot v0.12.5
+   Compiling yoke-derive v0.8.2
+    Checking zerofrom v0.1.8
+   Compiling zerovec-derive v0.11.6
+    Checking derive_more v2.1.1
+    Checking yoke v0.8.3
+   Compiling displaydoc v0.2.7
+   Compiling strum_macros v0.28.0
+    Checking ppv-lite86 v0.2.21
+    Checking zerovec v0.11.8
+   Compiling darling_macro v0.20.11
+    Checking rand_chacha v0.9.0
+    Checking adler2 v2.0.1
+    Checking writeable v0.6.4
+   Compiling darling v0.20.11
+    Checking crc32fast v1.5.2
+    Checking rand v0.9.5
+    Checking portable-atomic v1.15.0
+    Checking serde_json v1.0.151
+    Checking tinystr v0.8.4
+    Checking half v2.7.1
+   Compiling derive-new v0.7.0
+    Checking parking v2.2.1
+    Checking strum v0.28.0
+    Checking byteorder v1.5.1
+    Checking foldhash v0.1.5
+    Checking futures-io v0.3.34
+    Checking arrayvec v0.7.8
+    Checking web-time v1.1.0
+    Checking futures-core v0.3.34
+    Checking hashbrown v0.15.5
+    Checking float8 v0.4.2
+    Checking futures-lite v2.7.0
+    Checking spin v0.10.1
+    Checking miniz_oxide v0.9.1
+    Checking num-complex v0.4.6
+    Checking serde_bytes v0.11.19
+    Checking embassy-futures v0.1.2
+    Checking litemap v0.8.3
+    Checking zlib-rs v0.6.7
+    Checking ahash v0.8.15
+    Checking cubecl-common v0.8.1
+    Checking icu_locale_core v2.3.0
+    Checking potential_utf v0.1.6
+    Checking zerotrie v0.2.5
+    Checking utf8_iter v1.0.4
+    Checking siphasher v1.0.3
+    Checking icu_provider v2.3.1
+    Checking flate2 v1.1.10
+    Checking icu_collections v2.3.0
+   Compiling phf_shared v0.14.0
+    Checking cubecl-quant v0.8.1
+    Checking burn-common v0.19.1
+    Checking rand_distr v0.5.1
+   Compiling thiserror-impl v1.0.69
+    Checking colored v3.1.1
+   Compiling phf_generator v0.14.0
+    Checking crossbeam-utils v0.8.23
+    Checking aho-corasick v1.1.5
+    Checking burn-tensor v0.19.1
+    Checking getrandom v0.2.17
+    Checking utf_types v1.0.0
+    Checking anstyle v1.0.15
+    Checking regex-syntax v0.8.11
+    Checking utf16_iter v1.1.0
+    Checking thiserror v1.0.69
+    Checking crossbeam-epoch v0.9.21
+    Checking icu_properties_data v2.3.0
+    Checking icu_normalizer_data v2.3.0
+    Checking rmp v0.8.15
+    Checking rawpointer v0.2.1
+    Checking rustc-hash v2.1.3
+    Checking unty v0.0.4
+    Checking write16 v1.0.0
+    Checking utf8parse v0.2.2
+    Checking bytes v1.12.1
+    Checking anstyle-parse v1.0.1
+    Checking rmp-serde v1.3.1
+    Checking icu_normalizer v2.3.0
+    Checking bincode v2.0.1
+    Checking matrixmultiply v0.3.11
+    Checking crossbeam-deque v0.8.8
+    Checking icu_properties v2.3.0
+    Checking regex-automata v0.4.18
+   Compiling phf_codegen v0.14.0
+   Compiling string_cache_codegen v0.11.2
+   Compiling burn-derive v0.19.1
+    Checking num-bigint v0.4.8
+    Checking typenum v1.20.1
+    Checking new_debug_unreachable v1.0.6
+    Checking colorchoice v1.0.6
+    Checking is_terminal_polyfill v1.70.2
+    Checking anstyle-query v1.1.6
+    Checking data-encoding v2.11.1
+    Checking uuid v1.26.1
+    Checking generic-array v0.14.7
+    Checking anstream v1.0.1
+    Checking num-rational v0.4.2
+    Checking regex v1.13.1
+   Compiling web_atoms v0.3.0
+    Checking burn-core v0.19.1
+    Checking rayon-core v1.13.0
+    Checking hash32 v0.2.1
+    Checking itertools v0.11.0
+    Checking spin v0.9.9
+    Checking clap_lex v1.1.2
+    Checking percent-encoding v2.3.2
+    Checking precomputed-hash v0.1.1
+    Checking string_cache v0.11.0
+    Checking clap_builder v4.6.7
+    Checking rayon v1.12.0
+    Checking heapless v0.7.17
+   Compiling const-random-macro v0.1.18
+    Checking idna_adapter v1.2.2
+    Checking phf v0.14.0
+    Checking hash32 v0.3.1
+    Checking cobs v0.3.0
+   Compiling clap_derive v4.6.7
+   Compiling derive_more-impl v1.0.0
+    Checking num-iter v0.1.46
+    Checking itertools v0.15.0
+    Checking same-file v1.0.6
+    Checking walkdir v2.5.0
+    Checking num v0.4.3
+    Checking postcard v1.2.0
+    Checking derive_more v1.0.0
+    Checking idna v1.1.0
+    Checking const-random v0.1.20
+    Checking burn-optim v0.19.1
+    Checking burn-nn v0.19.1
+    Checking clap v4.6.7
+    Checking icu_locale_fallback_data v2.3.0
+    Checking form_urlencoded v1.2.2
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking tendril v0.5.1
+    Checking ndarray v0.16.1
+    Checking burn-ir v0.19.1
+    Checking rand_core v0.6.4
+   Compiling serde_columnar_derive v0.3.7
+   Compiling derive_arbitrary v1.5.0
+    Checking indexmap v2.14.2
+    Checking dtoa v1.0.11
+    Checking atomic_float v1.1.0
+    Checking append-only-bytes v0.1.12
+    Checking burn-ndarray v0.19.1
+    Checking loro-rle v1.6.0
+    Checking dtoa-short v0.3.5
+    Checking arbitrary v1.5.0
+    Checking serde_columnar v0.3.14
+    Checking rand_chacha v0.3.1
+    Checking markup5ever v0.40.0
+    Checking digest v0.10.7
+    Checking url v2.5.8
+    Checking icu_locale_fallback v2.3.0
+    Checking rs-conllu v0.3.0
+   Compiling syn v1.0.109
+    Checking heapless v0.9.4
+    Checking burn v0.19.1
+    Checking fid-rs v0.2.0
+    Checking safe_arch v0.7.4
+   Compiling enum-as-inner v0.6.1
+   Compiling tracing-attributes v0.1.31
+   Compiling is-macro v0.3.8
+    Checking tracing-core v0.1.36
+    Checking cpufeatures v0.2.17
+    Checking twox-hash v2.1.5
+    Checking cpufeatures v0.3.1
+    Checking nonmax v0.5.5
+    Checking loro-thunderdome v0.6.2
+    Checking arref v0.1.0
+    Checking leb128 v0.2.7
+    Checking unscanny v0.1.0
+    Checking bumpalo v3.20.3
+    Checking loro-common v1.20.0
+    Checking zopfli v0.8.4
+    Checking tracing v0.1.44
+    Checking generic-btree v0.10.9
+    Checking lz4_flex v0.11.7
+    Checking chacha20 v0.10.2
+   Compiling enum-as-inner v0.5.1
+    Checking sha2 v0.10.9
+    Checking harper-pos-utils v3.2.0
+    Checking wide v0.7.33
+    Checking louds-rs v0.7.0
+    Checking html5ever v0.40.1
+    Checking rand v0.8.8
+    Checking cssparser v0.38.0
+    Checking fst v0.4.7
+    Checking heapless v0.8.0
+    Checking icu_locale_data v2.3.0
+    Checking icu_collator_data v2.3.0
+    Checking phf_shared v0.12.1
+    Checking quick_cache v0.6.24
+    Checking unic-langid-impl v0.9.6
+   Compiling cached_proc_macro v2.0.0
+    Checking quick-xml v0.38.4
+   Compiling strum_macros v0.27.2
+    Checking getopts v0.2.24
+    Checking rand_xoshiro v0.7.0
+    Checking serde_path_to_error v0.1.20
+    Checking winnow v1.0.4
+    Checking imbl-sized-chunks v0.2.0
+    Checking xxhash-rust v0.8.21
+    Checking pulldown-cmark-escape v0.11.0
+    Checking diff v0.1.13
+    Checking iana-time-zone v0.1.65
+    Checking archery v1.2.3
+    Checking tinyvec v1.13.3
+    Checking typed-path v0.12.3
+    Checking unsafe-libyaml v0.2.11
+    Checking ensure-cov v0.1.0
+    Checking roman-numerals-rs v3.1.0
+    Checking unicase v2.10.0
+    Checking maplit v1.0.2
+    Checking yansi v1.0.1
+    Checking cached_proc_macro_types v1.0.0
+    Checking serde_yaml v0.9.34+deprecated
+    Checking cached v2.0.2
+    Checking pretty_assertions v1.4.1
+   Compiling enum_dispatch v0.3.13
+    Checking zip v8.6.0
+    Checking pulldown-cmark v0.13.6
+    Checking ammonia v4.2.5
+    Checking strum v0.27.2
+    Checking loro-kv-store v1.20.0
+    Checking unicode-normalization v0.1.25
+    Checking imbl v7.0.2
+    Checking chrono v0.4.45
+    Checking toml_parser v1.1.3+spec-1.1.0
+    Checking citationberg v0.7.0
+    Checking unic-langid v0.9.6
+    Checking loro-delta v1.20.0
+    Checking phf v0.12.1
+    Checking icu_collator v2.3.0
+    Checking levenshtein_automata v0.2.1
+    Checking icu_locale v2.3.0
+    Checking loro_fractional_index v1.18.0
+    Checking harper-brill v3.2.0
+    Checking trie-rs v0.4.2
+    Checking rand v0.10.4
+    Checking anyhow v1.0.104
+    Checking castaway v0.2.4
+    Checking ordered-float v5.5.1
+    Checking safe_arch v1.2.0
+    Checking tempfile v3.27.0
+   Compiling blanket v0.4.0
+   Compiling snafu-derive v0.9.2
+   Compiling darling_core v0.24.1
+    Checking itertools v0.12.1
+    Checking serde_spanned v1.1.1
+    Checking toml_datetime v1.1.1+spec-1.1.0
+    Checking thread_local v1.1.10
+    Checking unicode-blocks v0.1.11
+    Checking static_assertions v1.1.0
+    Checking unicode-script v0.5.9
+    Checking similar v2.7.0
+    Checking toml_writer v1.1.2+spec-1.1.0
+    Checking md5 v0.7.0
+    Checking boxcar v0.2.14
+    Checking toml v1.1.6+spec-1.1.0
+    Checking loro-internal v1.20.0
+    Checking harper-core v3.2.0
+    Checking snafu v0.9.2
+    Checking hayagriva v0.10.1
+   Compiling darling_macro v0.24.1
+    Checking rand_distr v0.6.0
+    Checking wide v1.7.1
+    Checking libsqlite3-sys v0.40.0
+    Checking chrono-tz v0.10.4
+    Checking biblatex v0.12.0
+    Checking ndarray v0.17.2
+    Checking hashlink v0.12.2
+    Checking spellbook v0.4.2
+    Checking quick-xml v0.41.0
+    Checking roxmltree v0.21.1
+    Checking itertools v0.14.0
+    Checking fallible-streaming-iterator v0.1.9
+    Checking unicode-bidi v0.3.18
+    Checking fallible-iterator v0.3.0
+    Checking rusqlite v0.43.0
+    Checking unicode-truncate v2.0.1
+    Checking grimoire-core v0.9.1 (/home/user/wros/crates/grimoire-core)
+   Compiling darling v0.24.1
+    Checking compact_str v0.9.1
+    Checking kasuari v0.4.12
+    Checking critical-section v1.2.0
+    Checking fsrs v7.0.0
+    Checking ratatui-core v0.1.2
+    Checking errno v0.3.14
+    Checking signal-hook-registry v1.4.8
+   Compiling multiversion-macros v0.9.0
+    Checking loro v1.20.0
+    Checking bitflags v1.3.2
+    Checking lazy_static v1.5.0
+   Compiling instability v0.3.13
+    Checking symphonia-core v0.5.5
+    Checking multiversion v0.9.0
+    Checking signal-hook v0.3.18
+    Checking mio v1.2.3
+    Checking time-core v0.1.9
+    Checking deranged v0.5.8
+    Checking powerfmt v0.2.0
+    Checking simdutf8 v0.1.5
+    Checking num-conv v0.2.2
+    Checking core_detect v1.0.0
+    Checking num_threads v0.1.7
+    Checking signal-hook-mio v0.2.5
+    Checking encoding_rs v0.8.41
+    Checking line-clipping v0.3.8
+    Checking crossterm v0.29.0 (/home/user/wros/crates/crossterm-upstream)
+    Checking time v0.3.55
+    Checking symphonia-metadata v0.5.5
+    Checking zeroize v1.9.0
+    Checking ratatui-widgets v0.3.2
+    Checking wayland-sys v0.31.11
+    Checking ratatui-macros v0.7.2
+    Checking ratatui-crossterm v0.1.2
+    Checking downcast-rs v1.2.1
+    Checking linux-raw-sys v0.9.4
+    Checking ratatui v0.30.2
+    Checking wayland-backend v0.3.17
+    Checking drm-sys v0.8.1
+   Compiling wayland-scanner v0.31.11
+    Checking rustls-pki-types v1.15.1
+    Checking symphonia-utils-xiph v0.5.5
+   Compiling derive_builder_core v0.20.2
+    Checking linux-raw-sys v0.4.15
+    Checking untrusted v0.9.0
+   Compiling wros-graphics v0.1.0 (/home/user/wros/crates/wros-graphics)
+   Compiling derive_builder_macro v0.20.2
+    Checking wayland-client v0.31.15
+    Checking ring v0.17.14
+    Checking rustix v0.38.44
+   Compiling palette_derive v0.7.7
+    Checking alsa-sys v0.4.0
+    Checking libudev-sys v0.1.4
+    Checking io-lifetimes v1.0.11
+    Checking drm-ffi v0.9.1
+   Compiling prettyplease v0.3.0
+    Checking drm-fourcc v2.2.0
+    Checking miniz_oxide v0.8.9
+    Checking fdeflate v0.3.7
+    Checking byteorder-lite v0.1.0
+    Checking palette_math v0.7.7
+    Checking color_quant v1.1.0
+    Checking quick-error v2.0.1
+    Checking weezl v0.1.12
+    Checking extended v0.1.0
+    Checking pxfm v0.1.30
+    Checking zune-core v0.5.4
+    Checking xkeysym v0.2.1
+    Checking zune-jpeg v0.5.15
+    Checking xkbcommon v0.9.0
+    Checking gif v0.14.2
+    Checking symphonia-format-riff v0.5.5
+    Checking image-webp v0.2.5
+   Compiling bon-macros v3.10.3
+    Checking palette v0.7.7
+    Checking moxcms v0.8.1
+    Checking grimoire-brain v0.9.1 (/home/user/wros/crates/grimoire-brain)
+    Checking png v0.18.1
+    Checking drm v0.14.1
+    Checking udev v0.9.3
+    Checking alsa v0.11.0
+    Checking rustls-webpki v0.103.15
+    Checking httparse v1.10.1
+    Checking wayland-protocols v0.32.13
+    Checking derive_builder v0.20.2
+    Checking input-sys v1.19.0
+    Checking symphonia-codec-vorbis v0.5.5
+    Checking symphonia-bundle-flac v0.5.5
+    Checking symphonia-bundle-mp3 v0.5.5
+    Checking symphonia-codec-pcm v0.5.5
+    Checking soft_ratatui v0.2.0
+    Checking http v1.5.0
+   Compiling async-trait v0.1.92
+    Checking subtle v2.6.1
+    Checking base64 v0.23.1
+    Checking hex v0.4.3
+    Checking piston-float v1.0.1
+    Checking dasp_sample v0.11.0
+    Checking font8x8 v0.3.1
+    Checking wayland-protocols-wlr v0.3.12
+    Checking tui-big-text v0.8.10
+    Checking cpal v0.17.3
+    Checking vecmath v1.0.0
+    Checking sha256 v1.6.0
+    Checking ureq-proto v0.6.2
+    Checking rustls v0.23.44
+    Checking symphonia v0.5.5
+    Checking input v0.10.0
+    Checking termprofile v0.2.5
+    Checking image v0.25.10
+    Checking bon v3.10.3
+    Checking webpki-roots v1.0.9
+    Checking compact_str v0.10.0
+    Checking utf16string v0.2.0
+    Checking memmap2 v0.9.12
+    Checking libloading v0.9.1
+    Checking micromath v2.2.0
+    Checking maybe-owned v0.3.4
+    Checking utf8-zero v0.8.1
+    Checking pdfium-render v0.9.7
+    Checking ratatui-splash-screen v0.1.5
+    Checking tachyonfx v0.25.2
+    Checking ureq v3.4.1
+    Checking wros-input v0.1.0 (/home/user/wros/crates/wros-input)
+    Checking wros-shell v0.1.0 (/home/user/wros/crates/wros-shell)
+    Checking rodio v0.22.2
+    Checking wros-sys v0.1.0 (/home/user/wros/crates/wros-sys)
+    Checking vte v0.15.0
+    Checking console v0.16.7
+    Checking insta v1.49.0
+    Checking vt100 v0.18.1
+    Checking wros-wayland v0.1.0 (/home/user/wros/crates/wros-wayland)
+    Checking grimoire-tui v0.9.1 (/home/user/wros)
+error: used `unwrap()` on a `Result` value
+  --> tests/epub_pictures.rs:33:21
+   |
+33 |       let mut child = Command::new(env!("CARGO_BIN_EXE_wros-epub-picture"))
+   |  _____________________^
+34 | |         .env_clear()
+35 | |         .stdin(Stdio::piped())
+36 | |         .stdout(Stdio::piped())
+37 | |         .stderr(Stdio::null())
+38 | |         .spawn()
+39 | |         .unwrap();
+   | |_________________^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+   = note: `-D clippy::unwrap-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::unwrap_used)]`
+
+error: used `unwrap()` on an `Option` value
+  --> tests/epub_pictures.rs:54:23
+   |
+54 |     let mut request = child.stdin.take().unwrap();
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on an `Option` value
+  --> tests/epub_pictures.rs:74:13
+   |
+74 |     let _ = child.stdout.take().unwrap().read_to_end(&mut response);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+  --> tests/epub_pictures.rs:75:18
+   |
+75 |     let status = child.wait().unwrap();
+   |                  ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:104:5
+    |
+104 | /     PngEncoder::new(&mut out)
+105 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgb8)
+106 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:137:5
+    |
+137 | /     PngEncoder::new(&mut out)
+138 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
+139 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:147:5
+    |
+147 | /     PngEncoder::new(&mut out)
+148 | |         .write_image(&pixels, w, h, ExtendedColorType::L16)
+149 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:160:5
+    |
+160 | /     PngEncoder::new(&mut out)
+161 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba16)
+162 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:169:5
+    |
+169 | /     JpegEncoder::new_with_quality(&mut out, 80)
+170 | |         .encode(&pixels, w, h, ExtendedColorType::Rgb8)
+171 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:178:5
+    |
+178 | /     GifEncoder::new(&mut out)
+179 | |         .encode(&pixels, w, h, ExtendedColorType::Rgba8)
+180 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on an `Option` value
+   --> tests/epub_pictures.rs:191:9
+    |
+191 |         RgbaImage::from_raw(fw, h, pixels).unwrap(),
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:197:5
+    |
+197 |     GifEncoder::new(&mut out).encode_frame(frame).unwrap();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:205:5
+    |
+205 | /     WebPEncoder::new_lossless(&mut out)
+206 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
+207 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: could not compile `grimoire-tui` (test "epub_pictures") due to 13 previous errors
+warning: build failed, waiting for other jobs to finish...
+clippy exit 101
