@@ -16,7 +16,7 @@ use crate::graph::items::{
 };
 use crate::graph::publication::History;
 use crate::graph::{GraphOpId, LibraryId, Lifecycle, OperationId};
-use crate::model::{Change, NodeId, Place};
+use crate::model::{Change, Edit, NodeId, Place};
 use crate::projection::{
     OutlineRow, Result, apply_paged_edit, has_stamp, read_children, read_note, stamp_view,
 };
@@ -33,6 +33,10 @@ thread_local! {
     static VIEW_LEFT_STALE: Cell<u64> = const { Cell::new(0) };
     static GRAPH_ADVANCES: Cell<u64> = const { Cell::new(0) };
     static GRAPH_REPLAYS_IN_MEMORY: Cell<u64> = const { Cell::new(0) };
+    /// Plain v1 edits (typing) applied to the cached graph as a delta, and
+    /// those that left it for the next read to replay.
+    static GRAPH_EDIT_ADVANCES: Cell<u64> = const { Cell::new(0) };
+    static GRAPH_EDITS_LEFT_STALE: Cell<u64> = const { Cell::new(0) };
 }
 
 fn count(counter: &'static std::thread::LocalKey<Cell<u64>>) {
@@ -164,6 +168,8 @@ impl PagedBrain {
             ("view_left_stale", get(&VIEW_LEFT_STALE)),
             ("graph_advances", get(&GRAPH_ADVANCES)),
             ("graph_replays_in_memory", get(&GRAPH_REPLAYS_IN_MEMORY)),
+            ("graph_edit_advances", get(&GRAPH_EDIT_ADVANCES)),
+            ("graph_edits_left_stale", get(&GRAPH_EDITS_LEFT_STALE)),
             (
                 "graph_full_replays",
                 ItemGraph::full_replays_on_this_thread(),
@@ -783,6 +789,39 @@ fn advance_graph(cache: &mut GraphCache, prepared: &PreparedCommand, stamp: Vec<
     }
     cache.stamp = stamp;
     Ok(())
+}
+
+impl GraphCache {
+    /// Move the cache past a plain v1 edit that was just appended, as
+    /// [`advance_graph`] does for a command. `before` is the journal stamp the
+    /// append started from. When the cache was not at that revision, or the
+    /// edit needs a full replay (a create, move, delete and the like), the
+    /// stamp is cleared and the next read replays the journal as before.
+    pub(super) fn advance_edit(&mut self, before: &[u8], edit: &Edit, stamp: Vec<u8>) {
+        if self.stamp == before && self.try_advance_edit(edit, stamp).is_ok() {
+            count(&GRAPH_EDIT_ADVANCES);
+        } else {
+            count(&GRAPH_EDITS_LEFT_STALE);
+            // An empty stamp never matches, so the next read replays.
+            self.stamp.clear();
+        }
+    }
+
+    fn try_advance_edit(&mut self, edit: &Edit, stamp: Vec<u8>) -> Result<()> {
+        self.stamp.clear();
+        if self.history.legacy.contains_key(&edit.id) {
+            return Err("The edit is already in the cached history".into());
+        }
+        let mut legacy = std::mem::take(&mut self.history.legacy);
+        let commands = std::mem::take(&mut self.history.commands);
+        legacy.insert(edit.id, edit.clone());
+        self.history = History::new(legacy, commands)?;
+        if !self.items.advance_legacy(&self.history, edit.id)? {
+            return Err("The edit needs a full replay".into());
+        }
+        self.stamp = stamp;
+        Ok(())
+    }
 }
 
 fn live_placement(items: &ItemGraph, placement: PlacementId) -> Option<&Placement> {

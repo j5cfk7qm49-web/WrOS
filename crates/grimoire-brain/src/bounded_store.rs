@@ -622,11 +622,18 @@ impl PagedBrain {
 
     pub fn append(&mut self, edit: Edit) -> Result<Vec<u8>> {
         let before = self.projection_stamp();
+        let graph_before = self.journal.replica().projection_stamp();
         let update = self.journal.append(edit.clone())?;
         if !update.is_empty() {
             // The edit is already durable. If this derived transaction fails,
             // the old stamp makes the next reader rebuild it from the journal.
             let _ = self.advance_projection(&before, &edit);
+            // Typing keeps the cached placement graph current. An edit it
+            // cannot apply exactly leaves it for the next read to replay.
+            let after = self.journal.replica().projection_stamp();
+            if let Some(cache) = &mut self.graph {
+                cache.advance_edit(&graph_before, &edit, after);
+            }
         }
         Ok(update)
     }
