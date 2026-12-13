@@ -1,0 +1,31 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.81s
+     Running tests/graph_study_r114.rs (/home/claude/wros/target/debug/deps/graph_study_r114-c11bf4a3a927b0c6)
+
+running 2 tests
+test r114_grade_refuses_study_state_from_another_revision ... FAILED
+test r114_legacy_card_conflict_resolution_keeps_prior_grades ... FAILED
+
+failures:
+
+---- r114_grade_refuses_study_state_from_another_revision stdout ----
+
+thread 'r114_grade_refuses_study_state_from_another_revision' (5422) panicked at crates/grimoire-brain/tests/graph_study_r114.rs:201:5:
+a stale study state must not prepare a grade: Ok(Edit { id: OpId { clock: 4, device: 1 }, dependencies: {OpId { clock: 2, device: 1 }}, change: ReviewCard { review: Review { card: CardKey { node: Note(OpId { clock: 1, device: 1 }), id: CardId { created: OpId { clock: 1, device: 1 }, slot: 0 } }, grade: 4, rating_map: 1, observed_at: 2026-11-02T09:00:00-08:00, effective_at: 1793638800 } } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- r114_legacy_card_conflict_resolution_keeps_prior_grades stdout ----
+
+thread 'r114_legacy_card_conflict_resolution_keeps_prior_grades' (5423) panicked at crates/grimoire-brain/tests/graph_study_r114.rs:148:5:
+assertion `left == right` failed: the surviving legacy card must keep its derived identity
+  left: CardId { created: OpId { clock: 4, device: 1 }, slot: 0 }
+ right: CardId { created: OpId { clock: 1, device: 1 }, slot: 0 }
+
+
+failures:
+    r114_grade_refuses_study_state_from_another_revision
+    r114_legacy_card_conflict_resolution_keeps_prior_grades
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p grimoire-brain --test graph_study_r114`
