@@ -777,3 +777,265 @@ fn a_view_write_failure_after_the_save_keeps_the_journal_and_rebuilds() {
     assert!(f.brain.view_is_current().unwrap());
     assert_eq!(f.commands(), commands + 1);
 }
+
+// Round 111: typing while the graph is active keeps the cached graph.
+
+/// The journal's graph history, read with the Brain closed.
+fn graph_history(f: &mut Fixture) -> grimoire_brain::graph::publication::History {
+    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
+    drop(std::mem::replace(&mut f.brain, temporary));
+    let history = Journal::<PagedLoroStore>::open(&f.root, DEVICE)
+        .unwrap()
+        .graph_history()
+        .unwrap();
+    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
+    history
+}
+
+/// The next plain v1 edit this device would append.
+fn next_edit(
+    f: &mut Fixture,
+    change: grimoire_brain::model::Change,
+) -> grimoire_brain::model::Edit {
+    let (id, dependencies) = graph_history(f).next_legacy(DEVICE).unwrap();
+    grimoire_brain::model::Edit {
+        id,
+        dependencies,
+        change,
+    }
+}
+
+#[test]
+fn typing_in_a_note_while_the_graph_is_active_reloads_nothing() {
+    let (mut f, _, _) = published();
+    // A v1 create while the graph is active replays on the next read.
+    let empty = f
+        .brain
+        .create_note(Place {
+            parent: Some(f.project),
+            after: None,
+        })
+        .unwrap();
+    let before = outline(&mut f.brain, f.today, f.project);
+    let start = counts();
+
+    f.brain
+        .set_note(f.interview, "Interview with Ana and Ben")
+        .unwrap();
+    f.brain
+        .set_note(f.interview, "Interview with Ana and Ben, notes")
+        .unwrap();
+    // Typing into an empty note inserts its first text.
+    f.brain.set_note(empty, "A fresh line").unwrap();
+    f.brain.set_link(f.interview, f.project, true).unwrap();
+    assert!(f.brain.view_is_current().unwrap());
+    let typed = outline(&mut f.brain, f.today, f.project);
+    assert_eq!(f.brain.item_status(empty).unwrap(), ItemStatus::Live);
+    let end = counts();
+
+    for key in [
+        "history_loads",
+        "graph_full_replays",
+        "graph_replays_in_memory",
+        "graph_edits_left_stale",
+        "view_left_stale",
+    ] {
+        assert_eq!(end[key], start[key], "{key} changed");
+    }
+    assert_eq!(end["graph_edit_advances"] - start["graph_edit_advances"], 4);
+    assert_eq!(typed.len(), before.len());
+    assert!(
+        typed[0].contains(&"Interview with Ana and Ben, notes".to_owned()),
+        "{typed:?}"
+    );
+    assert!(typed[1].contains(&"A fresh line".to_owned()), "{typed:?}");
+
+    // A full rebuild from the journal shows the same outline, and Go back
+    // shows the same order and text.
+    let today = f.today;
+    let order = go_back_order(&mut f, today);
+    f.reopen();
+    assert_eq!(outline(&mut f.brain, f.today, f.project), typed);
+    assert_eq!(go_back_order(&mut f, today), order);
+    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
+    drop(std::mem::replace(&mut f.brain, temporary));
+    let v1 = Journal::<PagedLoroStore>::open(&f.root, DEVICE)
+        .unwrap()
+        .project()
+        .unwrap();
+    assert_eq!(
+        v1.body(f.interview).as_deref(),
+        Some("Interview with Ana and Ben, notes")
+    );
+    assert_eq!(v1.body(empty).as_deref(), Some("A fresh line"));
+}
+
+#[test]
+fn a_v1_edit_advances_the_graph_only_when_it_matches_a_full_replay() {
+    use grimoire_brain::graph::items::ItemGraph;
+    use grimoire_brain::model::Change;
+
+    let (mut f, _, _) = published();
+    let mut checked = Vec::new();
+    // Run one step, then check the delta against full replays.
+    let mut step = |f: &mut Fixture, name: &str, run: &dyn Fn(&mut Fixture)| {
+        let before = graph_history(f);
+        run(f);
+        let after = graph_history(f);
+        let id = *after.legacy.keys().next_back().unwrap();
+        assert!(!before.legacy.contains_key(&id), "{name} appended nothing");
+        let mut graph = ItemGraph::replay(&before).unwrap();
+        let advanced = graph.advance_legacy(&after, id).unwrap();
+        if advanced {
+            assert_eq!(graph, ItemGraph::replay(&after).unwrap(), "{name}");
+        } else {
+            assert_eq!(graph, ItemGraph::replay(&before).unwrap(), "{name}");
+        }
+        checked.push((name.to_owned(), advanced));
+        id
+    };
+
+    let interview = f.interview;
+    let project = f.project;
+    step(&mut f, "edit text", &|f| {
+        f.brain.set_note(interview, "Interview, edited").unwrap();
+    });
+    let empty = std::cell::Cell::new(None);
+    step(&mut f, "v1 create", &|f| {
+        empty.set(Some(
+            f.brain
+                .create_note(Place {
+                    parent: Some(project),
+                    after: None,
+                })
+                .unwrap(),
+        ));
+    });
+    let empty = empty.get().unwrap();
+    let token = step(&mut f, "insert text", &|f| {
+        f.brain.set_note(empty, "First words").unwrap();
+    });
+    step(&mut f, "link", &|f| {
+        f.brain.set_link(interview, project, true).unwrap();
+    });
+    step(&mut f, "v1 move", &|f| {
+        let edit = next_edit(
+            f,
+            Change::Move {
+                node: empty,
+                place: Place {
+                    parent: Some(interview),
+                    after: None,
+                },
+            },
+        );
+        f.brain.append(edit).unwrap();
+    });
+    let typed = step(&mut f, "edit before delete", &|f| {
+        f.brain.set_note(empty, "Second words").unwrap();
+    });
+    step(&mut f, "v1 delete", &|f| {
+        let edit = next_edit(
+            f,
+            Change::Delete {
+                members: BTreeSet::from([empty]),
+            },
+        );
+        f.brain.append(edit).unwrap();
+    });
+    // Typing that races a deletion is an item conflict: full replay.
+    step(&mut f, "edit a deleted note", &|f| {
+        let edit = next_edit(
+            f,
+            Change::EditText {
+                token,
+                text: "Third words".into(),
+            },
+        );
+        f.brain.append(edit).unwrap();
+    });
+    step(&mut f, "v1 undo", &|f| {
+        let mut edit = next_edit(f, Change::Undo { target: typed });
+        // An undo names its target among its dependencies.
+        edit.dependencies.insert(typed);
+        f.brain.append(edit).unwrap();
+    });
+
+    assert_eq!(
+        checked,
+        [
+            ("edit text", true),
+            ("v1 create", false),
+            ("insert text", true),
+            ("link", true),
+            ("v1 move", false),
+            ("edit before delete", true),
+            ("v1 delete", false),
+            ("edit a deleted note", false),
+            ("v1 undo", false),
+        ]
+        .map(|(name, advanced)| (name.to_owned(), advanced))
+    );
+
+    // The cached outline after the session equals a full rebuild.
+    let shown = outline(&mut f.brain, f.today, f.project);
+    let under = titles(&children(&mut f.brain, Some(interview)));
+    f.reopen();
+    assert_eq!(outline(&mut f.brain, f.today, f.project), shown);
+    assert_eq!(titles(&children(&mut f.brain, Some(interview))), under);
+}
+
+#[test]
+fn a_v1_move_or_delete_with_a_warm_graph_still_matches_a_full_replay() {
+    use grimoire_brain::model::Change;
+
+    let (mut f, _, _) = published();
+    let quote = f
+        .brain
+        .create_note_with_text(
+            Place {
+                parent: Some(f.project),
+                after: None,
+            },
+            "A quote",
+        )
+        .unwrap();
+    let edits: [(&str, Change); 2] = [
+        (
+            "move",
+            Change::Move {
+                node: quote,
+                place: Place {
+                    parent: Some(f.today),
+                    after: None,
+                },
+            },
+        ),
+        (
+            "delete",
+            Change::Delete {
+                members: BTreeSet::from([quote]),
+            },
+        ),
+    ];
+    for (name, change) in edits {
+        let edit = next_edit(&mut f, change);
+        // Warm the cached graph, then append the v1 edit to it.
+        outline(&mut f.brain, f.today, f.project);
+        let start = counts();
+        f.brain.append(edit).unwrap();
+        let shown = outline(&mut f.brain, f.today, f.project);
+        let status = f.brain.item_status(quote).unwrap();
+        let end = counts();
+        assert_eq!(
+            end["graph_edits_left_stale"] - start["graph_edits_left_stale"],
+            1,
+            "{name}"
+        );
+        assert_eq!(end["history_loads"] - start["history_loads"], 1, "{name}");
+        f.reopen();
+        assert_eq!(outline(&mut f.brain, f.today, f.project), shown, "{name}");
+        assert_eq!(f.brain.item_status(quote).unwrap(), status, "{name}");
+    }
+    assert_eq!(f.brain.item_status(quote).unwrap(), ItemStatus::Deleted);
+}

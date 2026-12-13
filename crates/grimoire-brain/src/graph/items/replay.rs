@@ -1344,6 +1344,120 @@ impl ItemGraph {
         }
         Ok(true)
     }
+
+    /// Apply `edit`, a plain v1 edit that is the newest legacy operation in
+    /// `history`, to a graph that was replayed from the same history without
+    /// it. Returns `false`, leaving the graph unchanged, unless the result
+    /// provably equals a full replay of `history`; the caller then replays.
+    ///
+    /// The fast path covers what typing in a note publishes: a text edit or
+    /// an insert into an existing item, and edits the item replay ignores
+    /// (tags, fields, links, searches, reviews and editions). Full replay
+    /// applies v1 edits in `OpId` order, so the newest edit comes last and
+    /// changes only its own token. Its one other effect, an item conflict,
+    /// needs an active deletion of the item, which takes the replay path. A
+    /// create, move, split, join, delete, restore or undo always replays.
+    pub fn advance_legacy(&mut self, history: &History, edit: OpId) -> Result<bool, ItemsError> {
+        if !history.graph_pending.is_empty()
+            || !history.legacy_pending.is_empty()
+            || history.members.contains_key(&edit)
+            || history.legacy.keys().next_back() != Some(&edit)
+            || history
+                .commands
+                .keys()
+                .any(|command| command.clock >= edit.clock)
+        {
+            return Ok(false);
+        }
+        let Some(entry) = history.legacy.get(&edit) else {
+            return Ok(false);
+        };
+        let op = OperationId::Legacy(edit);
+        let item_of = |token: OpId| {
+            self.items
+                .values()
+                .find(|item| item.tokens.iter().any(|found| found.id == token))
+                .map(|item| item.id)
+        };
+        match entry.content() {
+            Change::SetField { .. }
+            | Change::SetTag { .. }
+            | Change::DefineField { .. }
+            | Change::SetLink { .. }
+            | Change::SetSearch { .. }
+            | Change::ReviewCard { .. }
+            | Change::PutEdition { .. } => Ok(true),
+            Change::EditText { token, text } => {
+                let Some(owner) = item_of(*token) else {
+                    return Ok(false);
+                };
+                if self.active_item_deletions.contains_key(&owner) {
+                    return Ok(false);
+                }
+                let causal = CausalGraph { history };
+                let Some(item) = self.items.get_mut(&owner) else {
+                    return Ok(false);
+                };
+                let Some(found) = item.tokens.iter_mut().find(|found| found.id == *token) else {
+                    return Ok(false);
+                };
+                found
+                    .alternatives
+                    .retain(|version| !causal.depends_on(op, version.origin));
+                found.alternatives.push(Version {
+                    origin: op,
+                    value: text.clone(),
+                });
+                item.body = item_body(&item.tokens);
+                Ok(true)
+            }
+            Change::InsertText { node, after, text } => {
+                if item_of(edit).is_some() {
+                    return Ok(false);
+                }
+                let owner = match after {
+                    Some(anchor) => match item_of(*anchor) {
+                        Some(owner) => owner,
+                        None => return Ok(false),
+                    },
+                    None => self.resolve_alias(*node),
+                };
+                if self.active_item_deletions.contains_key(&owner) {
+                    return Ok(false);
+                }
+                let Some(item) = self.items.get_mut(&owner) else {
+                    return Ok(false);
+                };
+                let at = after
+                    .and_then(|anchor| item.tokens.iter().position(|found| found.id == anchor))
+                    .map_or(item.tokens.len(), |position| position + 1);
+                item.tokens.insert(
+                    at,
+                    TextToken {
+                        id: edit,
+                        present: true,
+                        alternatives: vec![Version {
+                            origin: op,
+                            value: text.clone(),
+                        }],
+                    },
+                );
+                item.body = item_body(&item.tokens);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+/// An item's body as full replay builds it: the newest value of each present
+/// token, in order.
+fn item_body(tokens: &[TextToken]) -> String {
+    tokens
+        .iter()
+        .filter(|token| token.present)
+        .filter_map(|token| token.alternatives.last().map(|v| v.value.as_str()))
+        .collect()
 }
 
 impl ItemGraph {
