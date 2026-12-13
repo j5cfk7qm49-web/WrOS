@@ -60,6 +60,30 @@ fn status(store: &mut PagedBrain, reference: &EpubSourceReference) -> anyhow::Re
     Ok(format!("EPUB {}…", short(&reference.target.media_sha256)))
 }
 
+/// **Shift-E** on an EPUB note in Outline: its words and labels, in a form
+/// that keeps the saved target.
+#[cfg(target_os = "linux")]
+pub(in crate::app) struct EpubEdit {
+    node: grimoire_brain::model::NodeId,
+    form: super::reader::capture::EpubCaptureForm,
+}
+
+#[cfg(target_os = "linux")]
+impl EpubEdit {
+    pub(in crate::app) fn draw(
+        &mut self,
+        frame: &mut ratatui::Frame,
+        area: ratatui::layout::Rect,
+        theme: &crate::theme::Theme,
+    ) {
+        self.form.draw(frame, area, theme);
+    }
+
+    pub(in crate::app) fn paste(&mut self, text: &str) {
+        self.form.paste(text);
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod desk {
     use anyhow::Context;
@@ -68,7 +92,7 @@ mod desk {
     use grimoire_brain::model::{NodeId, Place};
     use ratatui::crossterm::event::KeyEvent;
 
-    use super::short;
+    use super::{EpubEdit, short};
     use crate::app::App;
     use crate::app::outline::DeskView;
     use crate::app::read::reader::capture::{
@@ -185,16 +209,41 @@ mod desk {
             }
         }
 
-        /// **Open source** for an Outline note. `false` when it is not an EPUB
-        /// capture, so the caller can try the PDF record.
-        pub(in crate::app) fn open_epub_source(&mut self, node: NodeId, body: &str) -> bool {
-            // The saved note is the authority, not the row's copy of it.
+        /// `o` on a Brain mark: its note, selected among the book's notes in Outline.
+        pub(in crate::app::read) fn open_epub_note(&mut self, node: NodeId) {
+            let Some(book) = &self.commonplace.read.epub.book else {
+                return;
+            };
+            let work = book.edition().work;
+            let title = format!("Notes on {}", book.title());
+            self.switch_desk_view(DeskView::Outline);
+            if self.commonplace.epub_edit().is_none() {
+                return;
+            }
+            match self.commonplace.show_linked_note(work, &title, node) {
+                Ok(true) => self.msg.clear(),
+                Ok(false) => {
+                    self.msg =
+                        "This Brain note is not in Outline now. It may have been deleted.".into();
+                }
+                Err(error) => self.msg = format!("Could not open the note in Outline · {error}"),
+            }
+        }
+
+        /// The saved note for an Outline row: the store's copy, not the row's.
+        fn saved_epub_note(&mut self, node: NodeId, body: &str) -> ParsedEpubNote {
             let saved = self
                 .commonplace
                 .store
                 .as_mut()
                 .and_then(|store| store.note(node).ok().flatten());
-            match parse_note_body(saved.as_deref().unwrap_or(body)) {
+            parse_note_body(saved.as_deref().unwrap_or(body))
+        }
+
+        /// **Shift-E** on an Outline note. `false` when it is not an EPUB
+        /// capture, so the caller can try the PDF record.
+        pub(in crate::app) fn edit_epub_source(&mut self, node: NodeId, body: &str) -> bool {
+            match self.saved_epub_note(node, body) {
                 ParsedEpubNote::Plain(_) => false,
                 ParsedEpubNote::Invalid { reason, .. } => {
                     self.msg = format!("Unresolved source: {reason}. Your note text is intact.");
@@ -205,7 +254,83 @@ mod desk {
                     reference,
                     ..
                 } => {
-                    match self.open_saved_epub(node, user_note, *reference) {
+                    if let Some(slot) = self.commonplace.epub_edit() {
+                        *slot = Some(EpubEdit {
+                            node,
+                            form: EpubCaptureForm::for_existing(&user_note, &reference),
+                        });
+                        self.msg.clear();
+                    }
+                    true
+                }
+            }
+        }
+
+        /// Keys for the Shift-E form over Outline. Saving changes the words and
+        /// labels only. A failed save keeps the form open.
+        pub(in crate::app) fn on_outline_epub_edit_key(&mut self, key: KeyEvent) {
+            let Some(slot) = self.commonplace.epub_edit() else {
+                return;
+            };
+            let Some(edit) = slot else {
+                return;
+            };
+            let Some(save) = edit.form.handle_key(key) else {
+                return;
+            };
+            if !save {
+                *slot = None;
+                self.msg.clear();
+                return;
+            }
+            let node = edit.node;
+            let (note, reference) = edit.form.reference();
+            let result = self
+                .commonplace
+                .store
+                .as_mut()
+                .context("Commonplace is unavailable.")
+                .and_then(|store| {
+                    store
+                        .update_epub_capture(node, &note, &reference)
+                        .map_err(anyhow::Error::msg)
+                });
+            match result {
+                Ok(_) => {
+                    if let Some(slot) = self.commonplace.epub_edit() {
+                        *slot = None;
+                    }
+                    self.msg = match self.commonplace.reload_outline() {
+                        Ok(()) => "EPUB source note updated.".into(),
+                        Err(error) => format!("EPUB source note updated · {error}"),
+                    };
+                }
+                Err(error) => self.msg = format!("Could not update EPUB source note · {error}"),
+            }
+        }
+
+        /// **Open source** (Shift-O), or with `retarget` **Shift-R**: a
+        /// previewed new target. `false` when it is not an EPUB capture, so
+        /// the caller can try the PDF record.
+        pub(in crate::app) fn open_epub_source(
+            &mut self,
+            node: NodeId,
+            body: &str,
+            retarget: bool,
+        ) -> bool {
+            // The saved note is the authority, not the row's copy of it.
+            match self.saved_epub_note(node, body) {
+                ParsedEpubNote::Plain(_) => false,
+                ParsedEpubNote::Invalid { reason, .. } => {
+                    self.msg = format!("Unresolved source: {reason}. Your note text is intact.");
+                    true
+                }
+                ParsedEpubNote::Valid {
+                    user_note,
+                    reference,
+                    ..
+                } => {
+                    match self.open_saved_epub(node, user_note, *reference, retarget) {
                         Ok(Ok(notice)) => {
                             self.switch_desk_view(DeskView::Read);
                             self.msg = notice;
@@ -225,6 +350,7 @@ mod desk {
             node: NodeId,
             user_note: String,
             reference: EpubSourceReference,
+            retarget: bool,
         ) -> anyhow::Result<Result<String, String>> {
             let store = self
                 .commonplace
@@ -286,12 +412,17 @@ mod desk {
                     notice
                 }));
             };
-            book.begin_source(SourceRecovery {
+            let source = SourceRecovery {
                 node,
                 user_note,
                 reference,
                 reason,
-            });
+            };
+            if retarget {
+                book.begin_retarget(source);
+            } else {
+                book.begin_source(source);
+            }
             Ok(Ok(reason.notice().to_owned()))
         }
     }

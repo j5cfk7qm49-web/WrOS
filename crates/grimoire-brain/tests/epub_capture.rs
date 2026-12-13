@@ -236,7 +236,9 @@ fn a_pdf_quote_with_card_syntax_makes_no_card_either() {
         .update_pdf_capture(node, "Writer's note :: still not a card", &reference)
         .unwrap();
     assert_eq!(card_count(&mut brain), 0);
-    let rows = brain.pdf_references_for_media(&reference.target.media_sha256).unwrap();
+    let rows = brain
+        .pdf_references_for_media(&reference.target.media_sha256)
+        .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].reference.display.page_label.as_deref(), Some("iv"));
 }

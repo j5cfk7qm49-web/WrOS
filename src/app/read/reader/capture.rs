@@ -323,6 +323,41 @@ pub(crate) fn new_capture_id(media_sha256: &str) -> String {
         .collect()
 }
 
+/// A Brain note saved on the open file, shown as a mark in the text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedMark {
+    pub node: NodeId,
+    pub user_note: String,
+    pub reference: EpubSourceReference,
+}
+
+/// Where a saved mark falls in one chapter's text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MarkPlace {
+    /// Saved in another spine item.
+    Elsewhere,
+    /// Saved here, but its words are not found exactly once. Never drawn.
+    Lost,
+    /// The first and last marked grapheme, inclusive, as (block, byte).
+    Shown((usize, usize), (usize, usize)),
+}
+
+/// Only an exact or uniquely recovered passage is drawn: the same test
+/// **Open source** uses, so a mark never lands on the wrong words.
+pub(crate) fn place_mark(chapter: &ChapterStream, locator: &EpubLocator) -> MarkPlace {
+    if locator.start.href != chapter.path {
+        return MarkPlace::Elsewhere;
+    }
+    match resolve(chapter, locator) {
+        Resolution::Exact { start, end } => {
+            let end = end.unwrap_or_else(|| start.clone());
+            MarkPlace::Shown(order(&start), order(&end))
+        }
+        Resolution::Recovered { start, end } => MarkPlace::Shown(order(&start), order(&end)),
+        Resolution::Unresolved => MarkPlace::Lost,
+    }
+}
+
 /// A saved EPUB capture the writer asked to open, kept until they confirm a
 /// new target. The old reference stays untouched until then.
 #[derive(Clone, Debug)]
@@ -418,6 +453,29 @@ impl EpubCaptureForm {
             title: field(title, MAX_TITLE_BYTES),
             credits: field(&credits, MAX_CREDITS_BYTES),
             section: field(capture.section.as_deref().unwrap_or(""), MAX_SECTION_BYTES),
+        }
+    }
+
+    /// **Shift-E** in Outline: the saved note's words and labels, with its
+    /// target, place and capture identity kept exactly as they are.
+    pub(crate) fn for_existing(user_note: &str, reference: &EpubSourceReference) -> Self {
+        let field = |text: &str, max: usize| {
+            let mut editor = Editor::from_text(&truncate(text, max));
+            editor.scene_end();
+            editor
+        };
+        let display = &reference.display;
+        Self {
+            target: reference.target.clone(),
+            locator: reference.locator.clone(),
+            capture: reference.capture.clone(),
+            heading: "Edit Brain note",
+            field: 0,
+            note: field(user_note, MAX_QUOTE_BYTES),
+            quote: field(display.quote.as_deref().unwrap_or(""), MAX_QUOTE_BYTES),
+            title: field(&display.title, MAX_TITLE_BYTES),
+            credits: field(&display.credits, MAX_CREDITS_BYTES),
+            section: field(display.section.as_deref().unwrap_or(""), MAX_SECTION_BYTES),
         }
     }
 
@@ -554,6 +612,9 @@ impl EpubCaptureForm {
     }
 }
 
+/// Why a new target was not saved from the selection.
+pub(crate) const REFUSED_SELECTION: &str = "This selection can't be saved as a highlight. Select other words, or press Esc to clear it and save the place only.";
+
 /// What the capture form needs from the open book.
 pub(crate) struct Captured {
     pub locator: EpubLocator,
@@ -571,6 +632,15 @@ impl super::Reader {
         if self.info.is_some() && !self.open_source() {
             self.panel = Some(super::Panel::Recover);
         }
+    }
+
+    /// **Shift-R** in Outline: show the saved passage, marked and unselected,
+    /// and wait for the writer to choose a new one. The old target stays
+    /// saved until Enter.
+    pub(in crate::app::read) fn begin_retarget(&mut self, source: SourceRecovery) {
+        self.clear_selection();
+        self.begin_source(source);
+        self.retarget = true;
     }
 
     /// Start loading the saved place. `false` means the recovery panel is up
@@ -600,6 +670,18 @@ impl super::Reader {
 
     /// Show what the worker found for the saved locator.
     pub(super) fn show_source(&mut self, found: Resolution) -> Option<String> {
+        if self.retarget {
+            // A preview: the old target stays as it is, and nothing is selected.
+            return Some(match found {
+                Resolution::Unresolved => {
+                    if let Some(source) = &mut self.source {
+                        source.reason = Recovery::Ambiguous;
+                    }
+                    "Choose a new target: the saved passage was not found exactly once here. Move to the passage, select it with v if you like, then press Enter. Esc keeps the old target.".into()
+                }
+                _ => "Choose a new target: the saved passage is marked here. Move to the new one, select it with v if you like, then press Enter. Esc keeps the old target.".into(),
+            });
+        }
         match found {
             Resolution::Exact { start, end } => {
                 self.source = None;
@@ -732,7 +814,20 @@ impl super::Reader {
             return None;
         }
         let source = self.source.clone()?;
-        Some(self.capture(false).map(|captured| {
+        if self.selection_pending() {
+            return Some(Err("Wait for the selection to finish, then press Enter."));
+        }
+        // Like PDF reattach: a selection that can't be saved is refused, and
+        // the old target is kept. It is never quietly saved as a place.
+        let selected = self.selection.is_some() && self.caret.is_some();
+        let captured = self.capture(false).map_err(|notice| {
+            if selected && self.chapter.as_ref().is_some_and(|chapter| !chapter.note) {
+                REFUSED_SELECTION
+            } else {
+                notice
+            }
+        });
+        Some(captured.map(|captured| {
             let mut reference = source.reference.clone();
             reference.target.media_sha256.clone_from(&self.record.hash);
             reference.locator = captured.locator;

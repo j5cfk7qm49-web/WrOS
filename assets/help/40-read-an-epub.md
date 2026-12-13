@@ -124,6 +124,33 @@ the words after you resize read or change your type. In Outline, the note
 shows its section. Press Shift-O for **Open source** to go back to the
 passage with the words selected, or to the saved place.
 
+In Outline, Shift-E opens **Edit Brain note** to change the note, quote,
+title, author or section. The saved passage stays where it is. Shift-R
+opens the book at the saved passage so you can **Choose a new target**.
+Nothing changes until you press Enter, and Esc keeps the old one. If the
+selection can't be saved as a highlight, WrOS says so and keeps the old
+target. Select other words, or press Esc to clear the selection and save
+the place only.
+
+## See your Brain marks
+
+Saved highlights are underlined in the book, and a bar in the margin marks
+their lines, so you can spot them on the text console too. A note about a
+place marks its first letter. The status line counts the marks in this
+section. Delete a note in Outline and its mark goes away. Restore it and
+the mark comes back. Moving a note somewhere else in Outline keeps it.
+
+Press **m** for **Brain marks**, every note saved on this book in reading
+order. Choose one with the arrows and press Enter to go to its passage, or
+**o** to **Open note in Outline**. With the caret or a selection on a mark,
+**o** opens its note too.
+
+If the saved words no longer fit exactly one place in the section, WrOS
+leaves them unmarked rather than mark the wrong words. The status line
+says how many marks it couldn't find here, and **Brain marks** shows their
+saved quote. Enter on one opens **Open source**, where you can choose a
+new target.
+
 WrOS never moves a saved passage on its own. **Open source** asks you
 first when:
 

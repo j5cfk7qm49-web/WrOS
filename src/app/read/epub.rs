@@ -100,8 +100,12 @@ impl ReadEpub {
         self.active()
     }
 
-    /// Search the editions again for the destination filter after paste, undo or redo.
+    /// Search the editions again for the destination filter after paste, undo
+    /// or redo, and keep the open book's Brain marks in step with Brain.
     pub(super) fn refresh_destination(&mut self, store: &mut PagedBrain) -> anyhow::Result<()> {
+        if let Some(book) = &mut self.book {
+            book.sync_marks(store);
+        }
         if !std::mem::take(&mut self.refresh) {
             return Ok(());
         }
@@ -637,6 +641,10 @@ impl App {
             let close = book.key(key, &mut self.msg);
             if !close && let Some(retarget) = book.take_retarget() {
                 self.save_epub_retarget(retarget);
+                return true;
+            }
+            if !close && let Some(node) = book.take_open_note() {
+                self.open_epub_note(node);
                 return true;
             }
             if close {
