@@ -13,6 +13,7 @@ pub mod library;
 mod library_projection;
 pub mod loro_store;
 pub mod model;
+pub mod pdf_reference;
 #[cfg(feature = "runtime")]
 mod projection;
 #[cfg(feature = "runtime")]

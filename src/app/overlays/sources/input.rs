@@ -553,7 +553,11 @@ impl App {
         if let Some(quote) = pending_quote {
             match self.insert_quote(&quote, &dialog) {
                 Ok(()) => {
-                    self.msg = "Quote inserted.".into();
+                    self.msg = if quote.is_cite_only() {
+                        "Citation inserted.".into()
+                    } else {
+                        "Quote inserted.".into()
+                    };
                     return;
                 }
                 Err(e) => dialog.notice = format!("{e:#}"),

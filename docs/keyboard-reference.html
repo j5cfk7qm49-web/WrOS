@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="source-sha256" content="2812de80b90d977a3a672b84fbad347d4867a8a86153d92ba6c997b8c01052de">
+<meta name="source-sha256" content="685b5563cc669ddacb0b32ff901b3accd4da3056adc8527af83cfebbb4892f70">
 <title>WrOS — printable keyboard reference</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#edece7;color:#242923;font:14px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:28px auto;padding:32px 40px;background:#fff;border-top:8px solid #365b47}h1{font-size:32px;margin:0}header p{color:#586258;margin:6px 0 18px}.badge{font:700 11px system-ui;letter-spacing:.12em;color:#365b47}aside{padding:12px 15px;background:#edf3ee;border:1px solid #cfdbd1;margin:20px 0}.keys{columns:2;column-gap:32px}h2{font-size:16px;margin:18px 0 5px;break-after:avoid}p{margin:7px 0}table{border-collapse:collapse;width:100%;font-size:12px}tr{break-inside:avoid}td{border-bottom:1px solid #ddd;padding:4px 3px;vertical-align:top}td:first-child{width:34%}tr:first-child{font-weight:bold}kbd{font:inherit;font-weight:600}footer{border-top:1px solid #ddd;padding-top:12px;margin-top:20px;font-size:11px;color:#555}@media(max-width:680px){main{margin:0;padding:20px}.keys{columns:1}}@media print{@page{margin:12mm}body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none;border:0}h1{font-size:24pt}.keys{columns:2;column-gap:7mm}aside{background:white;margin:10px 0}table{font-size:8pt}h2{font-size:11pt}td{padding:2px}footer{font-size:8pt}header p{margin-bottom:8px}}
@@ -66,6 +66,9 @@
 <p>and Shift-Up or Shift-Down to change its order. Press I to see a note&#x27;s fields and</p>
 <p>links. F edits a field and G defines one on a tag. Type <kbd>book / ISBN = text</kbd> to</p>
 <p>set a field&#x27;s type, or <kbd>book / ISBN -&gt; Book number = text</kbd> to rename it.</p>
+<p>On a note captured from a PDF, press Shift-O for **Open source**, Shift-E to</p>
+<p>edit the saved source details, or Shift-R to reattach after the PDF bytes</p>
+<p>change. See *Read a PDF*.</p>
 <h2>read</h2>
 <p>Open read with Super+2 or Find anything. Use the arrow keys to choose</p>
 <p>a work and Enter to see its editions. F filters by title, author, identifier,</p>
@@ -76,8 +79,8 @@
 <p>From a work, B adds an edition, E edits its details, and M attaches a file</p>
 <p>to the selected edition. Enter the full file path.</p>
 <p>Press lowercase <kbd>a</kbd> in the works or editions list to open **Add an EPUB…**.</p>
-<p>Enter on an edition opens its EPUB, asks</p>
-<p>which one to open, or opens the import picker. In the picker, use the arrows</p>
+<p>Enter on an edition opens its PDF or EPUB, asks which attachment to open,</p>
+<p>or opens the EPUB import picker. In the picker, use the arrows</p>
 <p>to choose a source or folder and Enter to continue. Esc cancels the copy</p>
 <p>or goes back. During new edition review, E edits a field and Enter applies</p>
 <p>it. Enter confirms a reviewed import, reference or filename correction.</p>
@@ -102,6 +105,29 @@
 </table>
 <p>The same scrolling keys move through pictures and fixed pages. The text</p>
 <p>console shows the caption or description in the reading flow.</p>
+<p>In a PDF, Left and Right or [ and ] turn file pages. Up and Down scroll</p>
+<p>within a page. Page Up and Page Down scroll a screen, and Home and End</p>
+<p>go to the first and last lines. Press g for **Go to page…**, then enter a</p>
+<p>file page number or a PDF page label. Use the arrows and Enter to choose</p>
+<p>between pages that share a label. Press b for **Bookmarks** and Shift-B</p>
+<p>to add one. In Bookmarks, Enter jumps, e renames and Delete opens a</p>
+<p>confirmation. Ctrl-Z and Ctrl-Y undo and redo typing in the jump and</p>
+<p>bookmark name boxes. Esc cancels a box or goes back to the edition.</p>
+<p>On the graphical desk, a PDF opens in **Original page**. Press o to switch</p>
+<p>between **Original page** and **Fitted text**. Press + or = to zoom in, - to</p>
+<p>zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,</p>
+<p>Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the</p>
+<p>pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,</p>
+<p>and Esc to clear a selection before leaving the PDF.</p>
+<p>Press Ctrl-F for **Find in book…** and Enter to search or open a result.</p>
+<p>With no selection, n and Shift-N step through results. Press h to save a</p>
+<p>highlight, a to add a Brain note, q to quote or c to cite a page. With no</p>
+<p>results or with a selection, n also adds a note. Ctrl-H toggles line-end</p>
+<p>hyphens in a capture. Use Shift-H in a quote preview.</p>
+<p>In **File › Review drops…**, r refreshes, n and p change pages and Enter</p>
+<p>reviews a copy. When reviewing a new work, e edits a field, Tab changes</p>
+<p>its source, l previews a lookup and c shows candidates. Press k to keep</p>
+<p>a blocked PDF. Enter or s saves the review. See *Read a PDF*.</p>
 <p>On the graphical desk with two to four views open, Ctrl-Alt-Left,</p>
 <p>Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile</p>
 <p>in that direction,</p>

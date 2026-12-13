@@ -96,6 +96,7 @@ impl App {
                 #[cfg(target_os = "linux")]
                 if self.desk_view == DeskView::Read {
                     rows.push(BarRow::new("Add an EPUB…", write_key("A"), Action::AddEpub));
+                    rows.push(BarRow::new("Review drops…", "", Action::ReviewDrops));
                 }
                 if !self.conflicts().is_empty() {
                     rows.push(BarRow::new("Settle conflicts…", "", Action::Conflicts));
@@ -200,10 +201,12 @@ impl App {
                     ));
                 }
                 #[cfg(target_os = "linux")]
-                if self.desk_view == DeskView::Read && self.epub_book_open() {
+                if self.desk_view == DeskView::Read
+                    && (self.epub_book_open() || self.pdf_book_open())
+                {
                     rows.push(
                         BarRow::new("Quote into draft…", "q", Action::QuoteIntoDraft).dim_unless(
-                            self.epub_has_selection(),
+                            self.epub_has_selection() || self.pdf_has_selection(),
                             "Select words in the book first (v, then Shift+arrows).",
                         ),
                     );
@@ -560,7 +563,7 @@ impl App {
     /// shows it, so searching teaches the menus).
     pub fn bar_path(&self, action: &Action) -> Option<String> {
         #[cfg(target_os = "linux")]
-        if *action == Action::AddEpub {
+        if *action == Action::AddEpub || *action == Action::ReviewDrops {
             return Some("File in read".into());
         }
         #[cfg(target_os = "linux")]

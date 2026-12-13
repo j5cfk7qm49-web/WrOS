@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::library::MediaKind;
 use grimoire_brain::model::{Builtin, FieldId, NodeId};
+use grimoire_brain::pdf_reference::{ParsedNote, parse_note_body};
 use grimoire_brain::schema::{FieldKind, FieldSpec, SavedQuery};
 
 #[derive(Clone, Copy)]
@@ -222,6 +224,55 @@ fn field_named(fields: &BTreeMap<FieldId, FieldSpec>, name: &str) -> anyhow::Res
 pub(super) fn describe(store: &mut PagedBrain, node: NodeId) -> anyhow::Result<Vec<String>> {
     let details = store.details(node).map_err(anyhow::Error::msg)?;
     let mut lines = vec![format!("Note ID  {}", node.external_id())];
+    if let Some(body) = store.note(node).map_err(anyhow::Error::msg)? {
+        match parse_note_body(&body) {
+            ParsedNote::Plain(_) => {}
+            ParsedNote::Invalid { reason, .. } => {
+                lines.push(format!("Unresolved source  {reason}"));
+            }
+            ParsedNote::Valid { reference, .. } => {
+                lines.push(format!("Source  {}", reference.source_line()));
+                if let Some(quote) = reference
+                    .display
+                    .quote
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|q| !q.is_empty())
+                {
+                    lines.push(format!("Quote  {quote}"));
+                }
+                let status = match store
+                    .edition(reference.target.edition)
+                    .map_err(anyhow::Error::msg)?
+                {
+                    None => "Unresolved · Library edition missing".to_owned(),
+                    Some(edition) => {
+                        if edition
+                            .files
+                            .iter()
+                            .any(|f| f.sha256 == reference.target.media_sha256)
+                        {
+                            let file_ok = store.library_root().ok().is_some_and(|root| {
+                                root.join("files")
+                                    .join(&reference.target.media_sha256)
+                                    .is_file()
+                            });
+                            if file_ok {
+                                "Shift-O Open source · Shift-E Edit source".to_owned()
+                            } else {
+                                "Unresolved · Stored PDF file missing (note intact)".to_owned()
+                            }
+                        } else if edition.files.iter().any(|f| f.kind == MediaKind::Pdf) {
+                            "Unresolved · PDF bytes changed · Shift-R Reattach · Shift-E Edit source".to_owned()
+                        } else {
+                            "Unresolved · PDF attachment missing (note intact)".to_owned()
+                        }
+                    }
+                };
+                lines.push(format!("Source status  {status}"));
+            }
+        }
+    }
     let mut schema = BTreeMap::new();
     for tag in details.tags {
         let label = label(store, tag)?;

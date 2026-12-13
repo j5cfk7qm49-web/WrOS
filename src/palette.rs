@@ -68,6 +68,8 @@ pub enum Action {
     #[cfg(target_os = "linux")]
     AddEpub,
     #[cfg(target_os = "linux")]
+    ReviewDrops,
+    #[cfg(target_os = "linux")]
     QuoteIntoDraft,
     /// Every conflict copy in the book, to settle.
     Conflicts,
@@ -438,6 +440,8 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("Import sources…", "", Action::ImportProjectSources),
         #[cfg(target_os = "linux")]
         Entry::new("Add an EPUB…", "", Action::AddEpub),
+        #[cfg(target_os = "linux")]
+        Entry::new("Review drops…", "", Action::ReviewDrops),
         Entry::new("Footnotes · browse and jump", "", Action::Footnotes),
         Entry::new("Read footnote at caret", "", Action::FootnoteAtCaret),
         Entry::new(

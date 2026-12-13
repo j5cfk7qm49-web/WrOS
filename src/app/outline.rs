@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use chrono::{Local, NaiveDate};
 use grimoire_brain::bounded_store::{OutlineRow, PagedBrain};
-use grimoire_brain::library::EditionKey;
+use grimoire_brain::library::{EditionKey, MediaKind};
 use grimoire_brain::model::{NodeId, Place};
+use grimoire_brain::pdf_reference::{ParsedNote, parse_note_body};
 use grimoire_brain::review::looks_like_card;
 use grimoire_brain::schema::SavedQuery;
 use grimoire_core::editor::Editor;
@@ -90,6 +91,8 @@ struct Outline {
     prompt: Option<Prompt>,
     details: Option<Vec<String>>,
     details_scroll: usize,
+    #[cfg(target_os = "linux")]
+    pdf_edit: Option<super::read::pdf::capture::CaptureForm>,
 }
 
 #[derive(Clone)]
@@ -169,6 +172,17 @@ fn move_legacy_folder(old: &Path, new: &Path) -> anyhow::Result<()> {
 }
 
 impl CommonplaceDesk {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn clear_pdf_for_test(&mut self) {
+        self.read.pdf.clear();
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn store_for_test(&mut self) -> &mut PagedBrain {
+        self.open_store()
+            .unwrap_or_else(|error| panic!("open test Brain store: {error}"))
+    }
+
     pub(crate) fn commonplace_path(&self) -> PathBuf {
         self.paths
             .as_ref()
@@ -280,6 +294,8 @@ impl CommonplaceDesk {
             prompt: None,
             details: None,
             details_scroll: 0,
+            #[cfg(target_os = "linux")]
+            pdf_edit: None,
         });
         Ok(())
     }
@@ -856,6 +872,8 @@ impl App {
                 prompt: None,
                 details: None,
                 details_scroll: 0,
+                #[cfg(target_os = "linux")]
+                pdf_edit: None,
             });
         }
         Ok(())
@@ -1246,6 +1264,16 @@ impl App {
             self.on_study_key(key);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self
+            .commonplace
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.pdf_edit.is_some())
+        {
+            self.on_outline_pdf_edit_key(key);
+            return;
+        }
         if self
             .commonplace
             .outline
@@ -1322,11 +1350,213 @@ impl App {
                     self.open_menu();
                 }
             }
-        } else if let Err(error) = self
+        } else {
+            #[cfg(target_os = "linux")]
+            if matches!(
+                key.code,
+                KeyCode::Char('O') | KeyCode::Char('E') | KeyCode::Char('R')
+            ) {
+                match key.code {
+                    KeyCode::Char('O') => self.open_selected_pdf_source(false),
+                    KeyCode::Char('R') => self.open_selected_pdf_source(true),
+                    KeyCode::Char('E') => self.edit_selected_pdf_source(),
+                    _ => {}
+                }
+                return;
+            }
+            if let Err(error) = self
+                .commonplace
+                .browse(key.code, key.modifiers.contains(KeyModifiers::SHIFT))
+            {
+                self.msg = format!("Could not open Outline notes · {error}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_outline_pdf_edit_key(&mut self, key: KeyEvent) {
+        let decision = self
             .commonplace
-            .browse(key.code, key.modifiers.contains(KeyModifiers::SHIFT))
-        {
-            self.msg = format!("Could not open Outline notes · {error}");
+            .outline
+            .as_mut()
+            .and_then(|outline| outline.pdf_edit.as_mut())
+            .and_then(|form| form.handle_key(key));
+        let Some(save) = decision else {
+            return;
+        };
+        if !save {
+            if let Some(outline) = &mut self.commonplace.outline {
+                outline.pdf_edit = None;
+            }
+            self.msg.clear();
+            return;
+        }
+        let result = (|| -> anyhow::Result<()> {
+            self.commonplace.open_store()?;
+            let store = self
+                .commonplace
+                .store
+                .as_mut()
+                .context("Brain store unavailable")?;
+            let outline = self
+                .commonplace
+                .outline
+                .as_mut()
+                .context("Outline unavailable")?;
+            let form = outline.pdf_edit.as_ref().context("Edit form unavailable")?;
+            form.save(store, Place::default())?;
+            outline.pdf_edit = None;
+            let location = outline.location.clone();
+            outline.load(store, location)?;
+            self.commonplace.read.pdf.refresh_marks(store);
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.msg = "PDF source note updated.".into(),
+            Err(error) => self.msg = format!("Could not update PDF source note · {error}"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn edit_selected_pdf_source(&mut self) {
+        let selected = self
+            .commonplace
+            .outline
+            .as_ref()
+            .and_then(Outline::selected)
+            .cloned();
+        let Some(row) = selected else {
+            self.msg = "Select a note first.".into();
+            return;
+        };
+        match parse_note_body(&row.body) {
+            ParsedNote::Plain(_) => {
+                self.msg = "This note has no PDF source.".into();
+            }
+            ParsedNote::Invalid { reason, .. } => {
+                self.msg = format!("Unresolved source: {reason}. Your note text is intact.");
+            }
+            ParsedNote::Valid {
+                user_note,
+                reference,
+                ..
+            } => {
+                if let Some(outline) = &mut self.commonplace.outline {
+                    outline.details = None;
+                    outline.pdf_edit = Some(super::read::pdf::capture::CaptureForm::for_existing(
+                        row.id, &user_note, &reference,
+                    ));
+                    self.msg.clear();
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_selected_pdf_source(&mut self, reattach: bool) {
+        let selected = self
+            .commonplace
+            .outline
+            .as_ref()
+            .and_then(Outline::selected)
+            .cloned();
+        let Some(row) = selected else {
+            self.msg = "Select a note first.".into();
+            return;
+        };
+        match parse_note_body(&row.body) {
+            ParsedNote::Plain(_) => {
+                self.msg = "This note has no PDF source.".into();
+            }
+            ParsedNote::Invalid { reason, .. } => {
+                self.msg = format!("Unresolved source: {reason}. Your note text is intact.");
+            }
+            ParsedNote::Valid {
+                user_note,
+                reference,
+                ..
+            } => {
+                let outcome = (|| -> anyhow::Result<Result<(), String>> {
+                    self.commonplace.open_store()?;
+                    let store = self
+                        .commonplace
+                        .store
+                        .as_mut()
+                        .context("Brain store unavailable")?;
+                    let Some(edition) = store
+                        .edition(reference.target.edition)
+                        .map_err(anyhow::Error::msg)?
+                    else {
+                        return Ok(Err(
+                            "Unresolved source: this Library edition is no longer available. Your note and quote are intact."
+                                .into(),
+                        ));
+                    };
+                    if edition
+                        .files
+                        .iter()
+                        .any(|file| file.sha256 == reference.target.media_sha256)
+                    {
+                        store
+                            .ensure_media_available(
+                                reference.target.edition,
+                                &reference.target.media_sha256,
+                            )
+                            .map_err(anyhow::Error::msg)?;
+                        let root = store.library_root().map_err(anyhow::Error::msg)?;
+                        if !root
+                            .join("files")
+                            .join(&reference.target.media_sha256)
+                            .is_file()
+                        {
+                            return Ok(Err(
+                                "Unresolved source: the stored PDF file is missing. Your note and quote are intact."
+                                    .into(),
+                            ));
+                        }
+                        self.commonplace
+                            .read
+                            .pdf
+                            .open_at_source(store, &reference)?;
+                        return Ok(Ok(()));
+                    }
+                    let alternate = edition
+                        .files
+                        .iter()
+                        .find(|file| file.kind == MediaKind::Pdf)
+                        .cloned();
+                    match (reattach, alternate) {
+                        (true, Some(file)) => {
+                            let pending = super::read::pdf::capture::ReattachPending {
+                                node: row.id,
+                                user_note,
+                                old_reference: *reference,
+                            };
+                            self.commonplace
+                                .read
+                                .pdf
+                                .open_for_reattach(store, pending, &file)?;
+                            Ok(Ok(()))
+                        }
+                        (false, Some(_)) => Ok(Err(
+                            "Unresolved source: the edition's PDF bytes changed. Press Shift-R to choose a new page and reattach."
+                                .into(),
+                        )),
+                        _ => Ok(Err(
+                            "Unresolved source: this PDF attachment is no longer in the edition. Your note and quote are intact."
+                                .into(),
+                        )),
+                    }
+                })();
+                match outcome {
+                    Ok(Ok(())) => {
+                        self.msg.clear();
+                        self.switch_desk_view(DeskView::Read);
+                    }
+                    Ok(Err(notice)) => self.msg = notice,
+                    Err(error) => self.msg = format!("Could not open PDF source · {error}"),
+                }
+            }
         }
     }
 }
@@ -1373,6 +1603,15 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
             Line::styled(format!(" {}", outline.heading(app.linux_console)), accent),
             title,
         );
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(form) = &mut outline.pdf_edit {
+        form.draw(f, body, theme);
+        f.render_widget(
+            Line::styled(" Tab Next field   Enter/Ctrl-S Save   Esc Cancel", dim),
+            keys,
+        );
+        return;
     }
     if let Some(prompt) = &mut outline.prompt {
         let [hint, input] =
@@ -1443,8 +1682,23 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
                     ("  ", text)
                 };
                 let bullet = if row.has_children { "▸ " } else { "• " };
+                let display = match parse_note_body(&row.body) {
+                    ParsedNote::Plain(_) => note_title(&row.body).to_owned(),
+                    ParsedNote::Valid {
+                        visible_text,
+                        reference,
+                        ..
+                    } => format!(
+                        "{} · {}",
+                        note_title(&visible_text),
+                        reference.source_line()
+                    ),
+                    ParsedNote::Invalid { visible_text, .. } => {
+                        format!("{} · Unresolved source", note_title(&visible_text))
+                    }
+                };
                 f.render_widget(
-                    Line::styled(format!("{marker}{bullet}{}", note_title(&row.body)), style),
+                    Line::styled(format!("{marker}{bullet}{display}"), style),
                     line,
                 );
             }
