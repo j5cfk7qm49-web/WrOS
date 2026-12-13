@@ -10,6 +10,14 @@
   cannot open PDF pages or interpret the source record at the end of a
   PDF note. Leave that record in place to reopen the source in rc36.
 
+- Give an Outline note more than one place. Place an existing note somewhere
+  else, see every place it sits with `I`, take it out of one place with
+  `Delete`, or delete it everywhere with `Shift-Delete`. Notes with no place
+  wait in **Unfiled**, and `Ctrl-Z` puts the last change back. Tab, Shift-Tab
+  and Shift-Up or Shift-Down still indent and reorder. Going back to rc35
+  keeps your notes and their words in the same order. A note you placed a
+  second time shows only in its first place there.
+
 - Add the **Daylight Slate** day theme in *Settings › Look and keyboard › Look › Themes…* (`F9`) while keeping start-up, sign-in and the lock screen dark, and brighten Lost Forest's dim colour to `#7c9980` for WCAG AA contrast.
 
 - The Foot writing session is dropped; writers whose saved session was `foot`
