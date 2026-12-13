@@ -1,0 +1,49 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+warning: methods `advance_edit` and `try_advance_edit` are never used
+   --> crates/grimoire-brain/src/bounded_store/placements.rs:800:19
+    |
+794 | impl GraphCache {
+    | --------------- methods in this implementation
+...
+800 |     pub(super) fn advance_edit(&mut self, before: &[u8], edit: &Edit, stamp: Vec<u8>) {
+    |                   ^^^^^^^^^^^^
+...
+810 |     fn try_advance_edit(&mut self, edit: &Edit, stamp: Vec<u8>) -> Result<()> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `grimoire-brain` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.84s
+     Running tests/graph_outline.rs (target/debug/deps/graph_outline-6dd60722b95f1f4e)
+
+running 3 tests
+test typing_in_a_note_while_the_graph_is_active_reloads_nothing ... FAILED
+test a_v1_move_or_delete_with_a_warm_graph_still_matches_a_full_replay ... FAILED
+test a_v1_edit_advances_the_graph_only_when_it_matches_a_full_replay ... ok
+
+failures:
+
+---- typing_in_a_note_while_the_graph_is_active_reloads_nothing stdout ----
+
+thread 'typing_in_a_note_while_the_graph_is_active_reloads_nothing' (1473) panicked at crates/grimoire-brain/tests/graph_outline.rs:840:9:
+assertion `left == right` failed: history_loads changed
+  left: 7
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_v1_move_or_delete_with_a_warm_graph_still_matches_a_full_replay stdout ----
+
+thread 'a_v1_move_or_delete_with_a_warm_graph_still_matches_a_full_replay' (1472) panicked at crates/grimoire-brain/tests/graph_outline.rs:1027:9:
+assertion `left == right` failed: move
+  left: 0
+ right: 1
+
+
+failures:
+    a_v1_move_or_delete_with_a_warm_graph_still_matches_a_full_replay
+    typing_in_a_note_while_the_graph_is_active_reloads_nothing
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.29s
+
+error: test failed, to rerun pass `-p grimoire-brain --test graph_outline`

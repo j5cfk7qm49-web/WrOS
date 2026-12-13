@@ -1,0 +1,15 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+    Finished `release` profile [optimized] target(s) in 1m 42s
+     Running tests/graph_outline.rs (target/release/deps/graph_outline-72f08a15f982940f)
+
+running 1 test
+test cold_open_of_a_large_library_is_measured has been running for over 60 seconds
+cold open, 5000 notes, 300 graph commands, 25003 legacy edits:
+build 81.583053222s
+first read, view current: 82.158481ms (next read 380.147µs)
+open after losing the view: 215.109403ms; first read: 216.370247ms
+parts: journal open 208.227799ms, graph history 39.710903ms, item replay 39.61994ms, v1 project 50.143613ms
+test cold_open_of_a_large_library_is_measured ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 88.24s
+

@@ -1,0 +1,13 @@
+    Finished `release` profile [optimized] target(s) in 0.29s
+     Running tests/graph_outline.rs (target/release/deps/graph_outline-72f08a15f982940f)
+
+running 1 test
+cold open, 5000 notes, 300 graph commands, 5003 legacy edits:
+build 17.779874039s
+first read, view current: 32.042267ms (next read 320.199µs)
+open after losing the view: 69.230755ms; first read: 115.560604ms
+parts: journal open 67.107203ms, graph history 9.735081ms, item replay 21.86786ms, v1 project 11.536026ms
+test cold_open_of_a_large_library_is_measured ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 18.89s
+
