@@ -108,11 +108,11 @@ pub struct ValueConflict {
 }
 
 /// The graph domains `g` reads, replayed from one history.
-struct Domains {
-    taxonomy: TaxonomyState,
-    fields: FieldStore,
-    view: StaticTaxonomy,
-    items: Vec<NodeId>,
+pub(super) struct Domains {
+    pub(super) taxonomy: TaxonomyState,
+    pub(super) fields: FieldStore,
+    pub(super) view: StaticTaxonomy,
+    pub(super) items: Vec<NodeId>,
 }
 
 impl PagedBrain {
@@ -592,7 +592,7 @@ impl PagedBrain {
     }
 }
 
-fn domains(cache: &GraphCache) -> Result<Domains> {
+pub(super) fn domains(cache: &GraphCache) -> Result<Domains> {
     let history = &cache.history;
     let snapshot = history
         .v1_snapshot()
@@ -636,7 +636,7 @@ fn domains(cache: &GraphCache) -> Result<Domains> {
     })
 }
 
-fn revision(history: &History) -> Revision {
+pub(super) fn revision(history: &History) -> Revision {
     Revision {
         library: library(history),
         frontier: history.tips().clone(),
