@@ -6,8 +6,8 @@ You are a second reviewer. Another worker built this; you check it. Base: branch
 
 ## Context
 
-Read `AGENTS.md`, `CLAUDE.md`, and `round-108.md` on the `neon/prompts` branch (the brief it was built from), its report `neon-r108/NEON_REPORT.md`, and the design `docs/superpowers/specs/2026-12-11-brain-outliner-design.md` (session 11). The change under review is `git diff 7fa39bc..1e97157`
-(fetch `sprint/brain-outliner` if you need it).
+Read `AGENTS.md`, `CLAUDE.md`, and `round-108.md` on the `neon/prompts` branch (the brief it was built from), its report `neon-r108/NEON_REPORT.md`, and the design `docs/superpowers/specs/2026-12-11-brain-outliner-design.md` (session 11). The change under review is `git diff ef8d222..56a3be2`
+(the base `ef8d222` is in the same branch history; `56a3be2` is the last code commit, `1e97157` only adds the report).
 
 ## What to do
 
