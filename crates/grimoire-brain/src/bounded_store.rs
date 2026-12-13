@@ -518,7 +518,8 @@ impl PagedBrain {
     ) -> Result<NodeId> {
         let body = pdf_reference::compose_note_body(user_note, reference)?;
         let links = BTreeSet::from([reference.target.edition.work]);
-        self.create_tagged_note_with_links(place, &body, None, links)
+        // Quoted source text never becomes cards, as for EPUB.
+        self.create_linked_note(place, &body, None, links, false)
     }
 
     pub fn update_pdf_capture(
@@ -529,7 +530,7 @@ impl PagedBrain {
     ) -> Result<bool> {
         let body = pdf_reference::compose_note_body(user_note, reference)?;
         let links = BTreeSet::from([reference.target.edition.work]);
-        self.set_note_with_links(node, &body, links)
+        self.set_linked_note(node, &body, links, false)
     }
 
     /// Save one EPUB highlight or note in one durable edit: the body, its

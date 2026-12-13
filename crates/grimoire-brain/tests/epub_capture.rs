@@ -200,3 +200,43 @@ fn delete_restore_and_a_broken_generic_edit_keep_the_note_readable() {
         ParsedEpubNote::Invalid { visible_text, .. } if visible_text.contains("Keep me")
     ));
 }
+
+#[test]
+fn a_pdf_quote_with_card_syntax_makes_no_card_either() {
+    use grimoire_brain::pdf_reference::{
+        PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION as PDF_VERSION,
+    };
+    let (_dir, mut brain, edition, today) = setup();
+    let quote = "A term :: its meaning, and {{c1::a cloze}}.";
+    let mut reference = PdfSourceReference {
+        version: PDF_VERSION,
+        target: PdfSourceTarget {
+            edition,
+            media_sha256: "e".repeat(64),
+            page_index: 3,
+        },
+        display: PdfSourceDisplay {
+            title: "Along the Estuary".into(),
+            credits: "Mira Rao".into(),
+            page_label: Some("4".into()),
+            page_count: Some(96),
+            quote: Some(quote.into()),
+        },
+        anchor: None,
+    };
+    let node = brain
+        .save_pdf_capture(under(today), "", &reference)
+        .unwrap();
+    assert_eq!(card_count(&mut brain), 0, "a PDF quote makes no cards");
+    assert_eq!(brain.backlink_count(edition.work).unwrap(), 1);
+
+    // Editing labels in the capture form keeps it that way.
+    reference.display.page_label = Some("iv".into());
+    brain
+        .update_pdf_capture(node, "Writer's note :: still not a card", &reference)
+        .unwrap();
+    assert_eq!(card_count(&mut brain), 0);
+    let rows = brain.pdf_references_for_media(&reference.target.media_sha256).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].reference.display.page_label.as_deref(), Some("iv"));
+}
