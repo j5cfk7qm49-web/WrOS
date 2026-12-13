@@ -25,7 +25,7 @@ use crate::library::Edition;
 use crate::model::NodeId;
 
 pub use filenames::{anchor_id, sanitize_link_label, slugify};
-pub use publish::{ExportSink, FsExportSink};
+pub use publish::{EXPORT_MARKER, ExportSink, FsExportSink};
 pub use render::{INDEX_FILENAME, UNFILED_FILENAME};
 
 /// Configuration for a Markdown export run.
