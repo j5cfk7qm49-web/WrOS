@@ -41,6 +41,8 @@ use lookup::Kind as LookupKind;
 #[cfg(target_os = "linux")]
 pub(in crate::app) mod epub;
 #[cfg(target_os = "linux")]
+pub(crate) mod pdf;
+#[cfg(target_os = "linux")]
 mod reader;
 
 const PAGE: u16 = 32;
@@ -156,12 +158,18 @@ pub(super) struct ReadDesk {
     catalogue: Option<CataloguePrompt>,
     #[cfg(target_os = "linux")]
     epub: epub::ReadEpub,
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) pdf: pdf::ReadPdf,
+    #[cfg(target_os = "linux")]
+    filing: pdf::library::ReadFiling,
 }
 
 impl ReadDesk {
     pub(super) fn has_panel(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if self.epub.active()
+        if self.filing.active()
+            || self.pdf.has_panel()
+            || self.epub.active()
             || self
                 .epub
                 .book
@@ -179,8 +187,10 @@ impl ReadDesk {
     }
 
     #[cfg(target_os = "linux")]
-    pub(in crate::app) fn cancel_epub_review(&mut self) {
+    pub(in crate::app) fn close_readers(&mut self) {
         self.epub = epub::ReadEpub::default();
+        self.pdf.clear();
+        self.filing.clear();
     }
 
     #[cfg(target_os = "linux")]
@@ -190,7 +200,7 @@ impl ReadDesk {
 
     pub(super) fn has_input(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if self.epub.editing() {
+        if self.pdf.editing() || self.epub.editing() {
             return true;
         }
         self.prompt.is_some()
@@ -220,6 +230,11 @@ impl ReadDesk {
 
     pub(super) fn paste(&mut self, text: &str) {
         #[cfg(target_os = "linux")]
+        if self.pdf.active() {
+            self.pdf.paste(text);
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if self.epub.paste(text) {
             return;
         }
@@ -238,6 +253,11 @@ impl ReadDesk {
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) {
+        #[cfg(target_os = "linux")]
+        if self.pdf.active() {
+            self.pdf.edit_history(redo);
+            return;
+        }
         #[cfg(target_os = "linux")]
         if self.epub.edit_history(redo) {
             return;
@@ -273,6 +293,11 @@ impl ReadDesk {
     }
 
     pub(super) fn scroll(&mut self, down: bool) {
+        #[cfg(target_os = "linux")]
+        if self.pdf.active() {
+            self.pdf.scroll(down);
+            return;
+        }
         #[cfg(target_os = "linux")]
         if let Some(book) = &mut self.epub.book {
             book.scroll(down, false);
@@ -496,6 +521,7 @@ impl ReadDesk {
                 let mut record = if let Some((_, edition)) = self.editions.get(self.edition) {
                     let mut record = edition.bibliography.clone();
                     record.remove(grimoire_brain::library::EPUB_FILING_FIELD);
+                    record.remove(grimoire_brain::library::MEDIA_FILING_FIELD);
                     record
                 } else {
                     let title = self.open.as_ref().map_or("", |(_, title)| title);
@@ -521,7 +547,7 @@ impl ReadDesk {
                     .ok_or_else(|| anyhow::anyhow!("This edition is no longer available"))?;
                 update_metadata(&mut edition, value)?;
                 #[cfg(target_os = "linux")]
-                if self.preview_epub_correction(store, key, &edition)? {
+                if self.preview_filing_correction(store, key, &edition)? {
                     self.prompt = None;
                     return Ok(None);
                 }
@@ -717,6 +743,14 @@ impl ReadDesk {
         store: &mut PagedBrain,
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
+        #[cfg(target_os = "linux")]
+        if let Some(result) = self.poll_filing(store) {
+            return Some(result);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.pdf.poll(store) {
+            return Some(Ok(notice));
+        }
         #[cfg(target_os = "linux")]
         if let Err(error) = self.epub.refresh_destination(store) {
             return Some(Err(error));
@@ -948,7 +982,7 @@ impl App {
 
     pub(super) fn on_read_key(&mut self, key: KeyEvent) {
         #[cfg(target_os = "linux")]
-        if self.on_read_epub_key(key) {
+        if self.on_read_pdf_key(key) || self.on_read_filing_key(key) || self.on_read_epub_key(key) {
             return;
         }
         if key.code == KeyCode::Esc && self.commonplace.read.can_open_menu() {
@@ -996,6 +1030,10 @@ impl App {
 pub(crate) fn info(app: &App) -> String {
     let desk = &app.commonplace.read;
     #[cfg(target_os = "linux")]
+    if let Some(title) = desk.pdf.title() {
+        return format!("read · {title}");
+    }
+    #[cfg(target_os = "linux")]
     if let Some(book) = &desk.epub.book {
         return format!("read · {}", book.title());
     }
@@ -1032,13 +1070,14 @@ pub(crate) fn epub_picture_pending(app: &App) -> bool {
                 .saved
                 .as_ref()
                 .is_some_and(|layout| layout.contains(super::outline::DeskView::Read)))
-        && app
+        && (app
             .commonplace
             .read
             .epub
             .book
             .as_ref()
-            .is_some_and(reader::Reader::picture_pending);
+            .is_some_and(reader::Reader::picture_pending)
+            || app.commonplace.read.pdf.tile_pending());
     #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
@@ -1055,6 +1094,15 @@ pub(crate) fn draw(
     visible: bool,
 ) {
     let desk = &mut app.commonplace.read;
+    #[cfg(target_os = "linux")]
+    if desk.filing.draw(frame, area, theme) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if desk.pdf.active() {
+        desk.pdf.draw(frame, area, theme, pictures, visible);
+        return;
+    }
     #[cfg(target_os = "linux")]
     if desk.epub.draw(frame, area, theme, pictures, visible) {
         return;
@@ -1073,9 +1121,9 @@ pub(crate) fn draw(
     let hint = match (&desk.prompt, &desk.import, &desk.open) {
         (Some((input, _)), _, _) => input.hint(),
         (_, Some(_), _) => "Enter Add works · Esc Cancel",
-        // Enter opens an EPUB only where the EPUB reader is built.
+        // Enter opens attachments only where the readers are built.
         (_, _, Some(_)) if cfg!(target_os = "linux") => {
-            "↑↓ Edition · Enter EPUB · B Add edition · E Edit details · M Attach file · Esc Back"
+            "↑↓ Edition · Enter Open · B Add edition · E Edit details · M Attach file · Esc Back"
         }
         (_, _, Some(_)) => "↑↓ Edition · B Add edition · E Edit details · M Attach file · Esc Back",
         _ => concat!(

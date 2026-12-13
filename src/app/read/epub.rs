@@ -25,11 +25,12 @@ enum Purpose {
 
 #[derive(Default)]
 pub(super) struct ReadEpub {
+    drop_entry: Option<crate::app::overlays::import::inbox::DropEntry>,
     dialog: Option<Dialog>,
     pub(crate) book: Option<super::reader::Reader>,
     #[cfg(test)]
     pub(super) test_data: Option<PathBuf>,
-    project: PathBuf,
+    pub(super) project: PathBuf,
     selected: usize,
     /// The destination filter changed where no store was at hand (paste, undo, redo).
     refresh: bool,
@@ -347,6 +348,21 @@ impl ReadDesk {
             }
         }
     }
+
+    pub(super) fn open_epub_from_attachments(
+        &mut self,
+        store: &mut PagedBrain,
+        key: EditionKey,
+        media: &grimoire_brain::library::Media,
+    ) -> String {
+        match store.epub_attachments(key) {
+            Ok(files) => files.iter().find(|file| file.media == *media).map_or_else(
+                || "This EPUB is no longer attached.".into(),
+                |file| self.open_attached_epub(store, key, file),
+            ),
+            Err(error) => error.to_string(),
+        }
+    }
 }
 
 impl App {
@@ -354,6 +370,7 @@ impl App {
         if let Some(reader) = &mut self.commonplace.read.epub.book {
             reader.retire_pictures();
         }
+        self.commonplace.read.pdf.retire_tiles();
     }
 
     pub(crate) fn paired_epub_hash(&self) -> Option<String> {
@@ -535,6 +552,14 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn review_drop_epub(
+        &mut self,
+        entry: crate::app::overlays::import::inbox::DropEntry,
+        staged: StagedEpub,
+    ) {
+        self.review_staged_epub(self.epub_target_for(Purpose::Add(None)), staged);
+        self.commonplace.read.epub.drop_entry = Some(entry);
+    }
     pub(in crate::app) fn review_staged_epub(&mut self, target: Target, staged: StagedEpub) {
         if target.project != self.project.root {
             self.msg = "Project changed. EPUB import cancelled.".into();
@@ -544,6 +569,7 @@ impl App {
             return;
         };
         let read = &mut self.commonplace.read;
+        read.epub.drop_entry = None;
         read.epub.project = target.project;
         self.msg = match target.purpose {
             Purpose::Add(Some(key)) => {
@@ -734,6 +760,9 @@ impl App {
                         media,
                         already_attached,
                     }) => {
+                        if let Some(entry) = read.epub.drop_entry.take() {
+                            entry.record_saved(store, &media.sha256);
+                        }
                         read.select_epub_edition(store, key)?;
                         if already_attached {
                             let file = store

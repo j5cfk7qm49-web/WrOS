@@ -1,4 +1,4 @@
-//! Optional cell-anchored bitmaps in a Wayland frame.
+//! Optional cell-anchored bitmaps, pixel-positioned tiles, and translucent overlays in a Wayland frame.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,23 +60,183 @@ impl Drop for Bitmap {
 }
 
 #[derive(Clone)]
-pub struct Placement {
-    /// Cell coordinate of the left edge of the reserved reading column.
-    pub column: u16,
-    /// First reserved row, which can be above the visible body when scrolled.
-    pub row: i32,
-    pub columns: u16,
-    pub clip: Rect,
-    pub bitmap: Arc<Bitmap>,
+pub enum PlacementKind {
+    /// Cell-anchored bitmap centered horizontally inside `columns` cells.
+    Centered {
+        /// Cell coordinate of the left edge of the reserved reading column.
+        column: u16,
+        /// First reserved row, which can be above the visible body when scrolled.
+        row: i32,
+        columns: u16,
+        bitmap: Arc<Bitmap>,
+    },
+    /// Pixel-positioned bitmap (for clipped PDF page tiles).
+    Tile { x: i32, y: i32, bitmap: Arc<Bitmap> },
+    /// Translucent RGBA rectangle composited over cells and tiles (for page overlays).
+    Tint {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        rgba: [u8; 4],
+    },
 }
 
-impl PartialEq for Placement {
+impl PartialEq for PlacementKind {
     fn eq(&self, other: &Self) -> bool {
-        self.column == other.column
-            && self.row == other.row
-            && self.columns == other.columns
-            && self.clip == other.clip
-            && Arc::ptr_eq(&self.bitmap, &other.bitmap)
+        match (self, other) {
+            (
+                Self::Centered {
+                    column: c1,
+                    row: r1,
+                    columns: w1,
+                    bitmap: b1,
+                },
+                Self::Centered {
+                    column: c2,
+                    row: r2,
+                    columns: w2,
+                    bitmap: b2,
+                },
+            ) => c1 == c2 && r1 == r2 && w1 == w2 && Arc::ptr_eq(b1, b2),
+            (
+                Self::Tile {
+                    x: x1,
+                    y: y1,
+                    bitmap: b1,
+                },
+                Self::Tile {
+                    x: x2,
+                    y: y2,
+                    bitmap: b2,
+                },
+            ) => x1 == x2 && y1 == y2 && Arc::ptr_eq(b1, b2),
+            (
+                Self::Tint {
+                    x: x1,
+                    y: y1,
+                    width: w1,
+                    height: h1,
+                    rgba: a1,
+                },
+                Self::Tint {
+                    x: x2,
+                    y: y2,
+                    width: w2,
+                    height: h2,
+                    rgba: a2,
+                },
+            ) => x1 == x2 && y1 == y2 && w1 == w2 && h1 == h2 && a1 == a2,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Placement {
+    pub clip: Rect,
+    pub kind: PlacementKind,
+}
+
+impl Placement {
+    pub fn centered(column: u16, row: i32, columns: u16, clip: Rect, bitmap: Arc<Bitmap>) -> Self {
+        Self {
+            clip,
+            kind: PlacementKind::Centered {
+                column,
+                row,
+                columns,
+                bitmap,
+            },
+        }
+    }
+
+    pub fn tile(x: i32, y: i32, clip: Rect, bitmap: Arc<Bitmap>) -> Self {
+        Self {
+            clip,
+            kind: PlacementKind::Tile { x, y, bitmap },
+        }
+    }
+
+    pub fn tint(x: i32, y: i32, width: u32, height: u32, rgba: [u8; 4], clip: Rect) -> Self {
+        Self {
+            clip,
+            kind: PlacementKind::Tint {
+                x,
+                y,
+                width,
+                height,
+                rgba,
+            },
+        }
+    }
+
+    pub fn bitmap(&self) -> Option<&Arc<Bitmap>> {
+        match &self.kind {
+            PlacementKind::Centered { bitmap, .. } | PlacementKind::Tile { bitmap, .. } => {
+                Some(bitmap)
+            }
+            PlacementKind::Tint { .. } => None,
+        }
+    }
+}
+
+fn clip_bounds(
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+    clip: Rect,
+    size: PixelSize,
+) -> (i64, i64, i64, i64) {
+    let left = x.max(i64::from(clip.x) * CELL_WIDTH as i64).max(0);
+    let top = y.max(i64::from(clip.y) * CELL_HEIGHT as i64).max(0);
+    let right = (x + width)
+        .min(i64::from(clip.right()) * CELL_WIDTH as i64)
+        .min(i64::from(size.width));
+    let bottom = (y + height)
+        .min(i64::from(clip.bottom()) * CELL_HEIGHT as i64)
+        .min(i64::from(size.height));
+    (left, top, right, bottom)
+}
+
+fn blend_pixel(dst: &mut [u8], rgba: [u8; 4]) {
+    let [r, g, b, a] = rgba;
+    if a == 255 {
+        dst[0] = b;
+        dst[1] = g;
+        dst[2] = r;
+        return;
+    }
+    if a == 0 {
+        return;
+    }
+    let alpha = u16::from(a);
+    for (dest, channel) in dst[..3].iter_mut().zip([b, g, r]) {
+        *dest = ((u16::from(channel) * alpha + u16::from(*dest) * (255 - alpha) + 127) / 255) as u8;
+    }
+}
+
+fn composite_bitmap(
+    x: i64,
+    y: i64,
+    bitmap: &Bitmap,
+    clip: Rect,
+    size: PixelSize,
+    stride: usize,
+    dst: &mut [u8],
+) {
+    let (left, top, right, bottom) =
+        clip_bounds(x, y, bitmap.width as i64, bitmap.height as i64, clip, size);
+    let src_pixels = bitmap.rgba.as_chunks::<4>().0;
+    for py in top..bottom {
+        let target_row = py as usize * stride;
+        let source_row = (py - y) as usize * bitmap.width;
+        for px in left..right {
+            let target = target_row + px as usize * 4;
+            let rgba = src_pixels[source_row + (px - x) as usize];
+            blend_pixel(&mut dst[target..target + 4], rgba);
+        }
     }
 }
 
@@ -87,29 +247,50 @@ pub(crate) fn composite(placements: &[Placement], size: PixelSize, dst: &mut [u8
         return;
     };
     for placement in placements {
-        let bitmap = &placement.bitmap;
-        let offset = (usize::from(placement.columns) * CELL_WIDTH).saturating_sub(bitmap.width) / 2;
-        let x = (usize::from(placement.column) * CELL_WIDTH + offset) as i64;
-        let y = i64::from(placement.row) * CELL_HEIGHT as i64;
-        let left = x.max(i64::from(placement.clip.x) * CELL_WIDTH as i64);
-        let top = y.max(i64::from(placement.clip.y) * CELL_HEIGHT as i64);
-        let right = (x + bitmap.width as i64)
-            .min(i64::from(placement.clip.right()) * CELL_WIDTH as i64)
-            .min(i64::from(size.width));
-        let bottom = (y + bitmap.height as i64)
-            .min(i64::from(placement.clip.bottom()) * CELL_HEIGHT as i64)
-            .min(i64::from(size.height));
-        for py in top..bottom {
-            let target_row = py as usize * stride;
-            let source_row = (py - y) as usize * bitmap.width * 4;
-            for px in left..right {
-                let target = target_row + px as usize * 4;
-                let source = source_row + (px - x) as usize * 4;
-                let [r, g, b, a] = bitmap.rgba.as_chunks::<4>().0[source / 4];
-                let alpha = u16::from(a);
-                for (dest, channel) in dst[target..target + 3].iter_mut().zip([b, g, r]) {
-                    *dest = ((u16::from(channel) * alpha + u16::from(*dest) * (255 - alpha) + 127)
-                        / 255) as u8;
+        match &placement.kind {
+            PlacementKind::Centered {
+                column,
+                row,
+                columns,
+                bitmap,
+            } => {
+                let offset = (usize::from(*columns) * CELL_WIDTH).saturating_sub(bitmap.width) / 2;
+                let x = (usize::from(*column) * CELL_WIDTH + offset) as i64;
+                let y = i64::from(*row) * CELL_HEIGHT as i64;
+                composite_bitmap(x, y, bitmap, placement.clip, size, stride, dst);
+            }
+            PlacementKind::Tile { x, y, bitmap } => {
+                composite_bitmap(
+                    i64::from(*x),
+                    i64::from(*y),
+                    bitmap,
+                    placement.clip,
+                    size,
+                    stride,
+                    dst,
+                );
+            }
+            PlacementKind::Tint {
+                x,
+                y,
+                width,
+                height,
+                rgba,
+            } => {
+                let (left, top, right, bottom) = clip_bounds(
+                    i64::from(*x),
+                    i64::from(*y),
+                    i64::from(*width),
+                    i64::from(*height),
+                    placement.clip,
+                    size,
+                );
+                for py in top..bottom {
+                    let target_row = py as usize * stride;
+                    for px in left..right {
+                        let target = target_row + px as usize * 4;
+                        blend_pixel(&mut dst[target..target + 4], *rgba);
+                    }
                 }
             }
         }
@@ -257,13 +438,7 @@ mod tests {
                 [32, 64, 128, 128]
             };
         }
-        let placement = Placement {
-            column: 1,
-            row: 0,
-            columns: 1,
-            clip: Rect::new(1, 1, 1, 1),
-            bitmap: Arc::new(bitmap),
-        };
+        let placement = Placement::centered(1, 0, 1, Rect::new(1, 1, 1, 1), Arc::new(bitmap));
         let size = PixelSize {
             width: 24,
             height: 48,
@@ -281,5 +456,36 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn pixel_tile_and_translucent_tint_clip_to_viewport() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bitmap = Bitmap::allocate(10, 10).unwrap();
+        for p in bitmap.pixels_mut().as_chunks_mut::<4>().0.iter_mut() {
+            *p = [200, 100, 50, 255];
+        }
+        let clip = Rect::new(1, 1, 1, 1); // pixels x: 8..16, y: 16..32
+        let tile = Placement::tile(4, 12, clip, Arc::new(bitmap));
+        let tint = Placement::tint(10, 18, 10, 4, [0, 0, 255, 128], clip);
+        let size = PixelSize {
+            width: 24,
+            height: 48,
+        };
+        let mut cells = [10, 10, 10, 255].repeat(24 * 48);
+        composite(&[tile, tint], size, &mut cells);
+
+        let pixel = |x: usize, y: usize| cells.as_chunks::<4>().0[y * 24 + x];
+        // Outside clip (x=7, y=16): untouched background
+        assert_eq!(pixel(7, 16), [10, 10, 10, 255]);
+        // Inside clip & tile, outside tint (x=8, y=16): opaque tile in BGRA
+        assert_eq!(pixel(8, 16), [50, 100, 200, 255]);
+        // Inside clip, tile, and tint (x=10, y=18): blue tint blended over tile
+        let expected_b = ((255u16 * 128 + 50 * 127 + 127) / 255) as u8;
+        let expected_g = ((100u16 * 127 + 127) / 255) as u8;
+        let expected_r = ((200u16 * 127 + 127) / 255) as u8;
+        assert_eq!(pixel(10, 18), [expected_b, expected_g, expected_r, 255]);
+        // Past clip right edge (x=16, y=18): untouched even though tint extends to x=20
+        assert_eq!(pixel(16, 18), [10, 10, 10, 255]);
     }
 }

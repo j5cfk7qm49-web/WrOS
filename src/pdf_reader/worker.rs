@@ -1,0 +1,707 @@
+use std::ffi::c_void;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::mem::ManuallyDrop;
+use std::os::fd::FromRawFd;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
+use pdfium_render::prelude::*;
+
+use super::protocol::*;
+use super::sandbox;
+
+pub fn run() -> io::Result<()> {
+    // SAFETY: the host attaches the read-only PDF and private duplex stream to fd 0 and 1.
+    // _exit owns cleanup; std File's destructor may inspect flags under debug Rust.
+    let file = ManuallyDrop::new(unsafe { File::from_raw_fd(0) });
+    let mut pipe = ManuallyDrop::new(unsafe { File::from_raw_fd(1) });
+    let [version, parent] = read_words(&mut *pipe)?;
+    if version != VERSION {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    sandbox::limit(parent)?;
+    let len = match file_len(&file) {
+        Ok(len) => len,
+        Err(error) => return send(&mut pipe, OPEN, Err(error)),
+    };
+    let Some(library) = option_env!("WROS_PDFIUM_LIB").filter(|p| Path::new(p).is_absolute())
+    else {
+        return send(&mut pipe, OPEN, Err(Failure::Unavailable));
+    };
+    // Load the pinned ELF and its dependencies before turning off filesystem access.
+    let Ok(bindings) = Pdfium::bind_to_library(Path::new(library)) else {
+        return send(&mut pipe, OPEN, Err(Failure::Unavailable));
+    };
+    sandbox::confine()?;
+    let pdfium = Pdfium::new(bindings);
+    let source = Source {
+        file: &file,
+        len,
+        position: 0,
+    };
+    let mut access = FileAccess {
+        len: len as libc::c_ulong,
+        get_block,
+        source: std::ptr::from_ref(&source).cast(),
+    };
+    let b = pdfium.bindings();
+    // SAFETY: FileAccess matches FPDF_FILEACCESS. Both access and its source live until closing
+    // the document. PDFium never receives a pathname or an interactive form environment.
+    let doc = unsafe { b.FPDF_LoadCustomDocument(std::ptr::from_mut(&mut access).cast(), None) };
+    if doc.is_null() {
+        let error = if unsafe { b.FPDF_GetLastError() } == 4 {
+            Failure::Password // FPDF_ERR_PASSWORD
+        } else {
+            Failure::InvalidFile
+        };
+        return send(&mut pipe, OPEN, Err(error));
+    }
+    let result = serve(&pdfium, doc.cast(), source, &mut pipe);
+    // SAFETY: the handle was opened above and serve has closed all of its pages.
+    unsafe { b.FPDF_CloseDocument(doc) };
+    result
+}
+
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    file: &'a File,
+    len: u64,
+    position: u64,
+}
+
+impl Read for Source<'_> {
+    fn read(&mut self, dest: &mut [u8]) -> io::Result<usize> {
+        let max = dest
+            .len()
+            .min(self.len.saturating_sub(self.position) as usize);
+        let count = self.file.read_at(&mut dest[..max], self.position)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for Source<'_> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let position = match from {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::End(offset) => self.len.checked_add_signed(offset),
+            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
+        }
+        .filter(|p| *p <= self.len)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        self.position = position;
+        Ok(position)
+    }
+}
+
+#[repr(C)]
+struct FileAccess {
+    len: libc::c_ulong,
+    get_block: unsafe extern "C" fn(*const c_void, libc::c_ulong, *mut u8, libc::c_ulong) -> i32,
+    source: *const c_void,
+}
+
+unsafe extern "C" fn get_block(
+    source: *const c_void,
+    offset: libc::c_ulong,
+    dest: *mut u8,
+    len: libc::c_ulong,
+) -> i32 {
+    // SAFETY: PDFium passes back the live callback context from FileAccess.
+    let source = unsafe { &*source.cast::<Source<'_>>() };
+    if dest.is_null() || offset > source.len || len > source.len - offset {
+        return 0;
+    }
+    // SAFETY: PDFium provides a writable buffer of len bytes, limited above to the input size.
+    let dest = unsafe { std::slice::from_raw_parts_mut(dest, len as usize) };
+    i32::from(source.file.read_exact_at(dest, offset).is_ok())
+}
+
+fn serve(pdfium: &Pdfium, doc: *mut c_void, source: Source<'_>, pipe: &mut File) -> io::Result<()> {
+    let b = pdfium.bindings();
+    let count = unsafe { b.FPDF_GetPageCount(doc.cast()) };
+    if count <= 0 || count as u32 > MAX_PAGES {
+        return send(pipe, OPEN, Err(Failure::Limit));
+    }
+    send(pipe, OPEN, Ok(count.to_le_bytes().to_vec()))?;
+    let mut text_doc = None;
+    loop {
+        let request = match read_words(pipe) {
+            Ok(words) => Request::from_words(words)?,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let [_, op, index, ..] = request.words();
+        let reply = if matches!(request, Request::Metadata) {
+            document_metadata(b, doc, source, count as u32)
+        } else if index >= count as u32 {
+            Err(Failure::InvalidPage)
+        } else {
+            let page = unsafe { b.FPDF_LoadPage(doc.cast(), index as i32) };
+            if page.is_null() {
+                Err(Failure::InvalidPage)
+            } else {
+                let result = match request {
+                    Request::Page(_) => page_facts(b, doc, page.cast(), index),
+                    Request::Tile(_, tile) => render(b, page.cast(), tile),
+                    Request::Text(_) => {
+                        // The safe character API opens the same descriptor lazily.
+                        let crop = crop_box(b, page.cast());
+                        match (
+                            crop,
+                            text_doc
+                                .get_or_insert_with(|| pdfium.load_pdf_from_reader(source, None)),
+                        ) {
+                            (Some(crop), Ok(text_doc)) => text(text_doc, index, crop),
+                            (None, _) => Err(Failure::InvalidPage),
+                            (_, Err(_)) => Err(Failure::Text),
+                        }
+                    }
+                    Request::Metadata => unreachable!(),
+                };
+                unsafe { b.FPDF_ClosePage(page) };
+                result
+            }
+        };
+        send(pipe, op, reply)?;
+    }
+}
+
+fn send(pipe: &mut File, op: u32, reply: Result<Vec<u8>, Failure>) -> io::Result<()> {
+    match reply {
+        Ok(data) => {
+            write_words(pipe, &[VERSION, op, 0, data.len() as u32])?;
+            pipe.write_all(&data)
+        }
+        Err(error) => write_words(pipe, &[VERSION, op, error as u32, 0]),
+    }
+}
+
+#[repr(C)]
+struct PdfRect {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+fn crop_box(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> Option<Rect> {
+    let mut rect = PdfRect {
+        left: 0.0,
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+    };
+    // PDFium intersects the media and crop boxes here and keeps PDF coordinates unrotated.
+    let ok =
+        unsafe { b.FPDF_GetPageBoundingBox(page.cast(), std::ptr::from_mut(&mut rect).cast()) };
+    let crop = Rect {
+        left: rect.left,
+        bottom: rect.bottom,
+        right: rect.right,
+        top: rect.top,
+    };
+    (ok != 0 && crop.has_area()).then_some(crop)
+}
+
+fn page_facts(
+    b: &dyn PdfiumLibraryBindings,
+    doc: *mut c_void,
+    page: *mut c_void,
+    index: u32,
+) -> Result<Vec<u8>, Failure> {
+    let crop = crop_box(b, page).ok_or(Failure::InvalidPage)?;
+    let (rotation, width, height) = unsafe {
+        (
+            b.FPDFPage_GetRotation(page.cast()),
+            b.FPDF_GetPageWidthF(page.cast()),
+            b.FPDF_GetPageHeightF(page.cast()),
+        )
+    };
+    if !valid_dimension(width) || !valid_dimension(height) || !(0..=3).contains(&rotation) {
+        return Err(Failure::InvalidPage);
+    }
+    let label_len =
+        unsafe { b.FPDF_GetPageLabel(doc.cast(), index as i32, std::ptr::null_mut(), 0) };
+    if label_len as usize > MAX_LABEL_BYTES || label_len % 2 != 0 {
+        return Err(Failure::Limit);
+    }
+    let mut label = String::new();
+    if label_len > 0 {
+        let mut units = vec![0u16; label_len as usize / 2];
+        let written = unsafe {
+            b.FPDF_GetPageLabel(
+                doc.cast(),
+                index as i32,
+                units.as_mut_ptr().cast(),
+                label_len,
+            )
+        };
+        if written != label_len || units.pop() != Some(0) {
+            return Err(Failure::InvalidPage);
+        }
+        label = String::from_utf16_lossy(&units);
+        label.retain(|c| !c.is_control());
+        if label.len() > MAX_LABEL_BYTES {
+            return Err(Failure::Limit);
+        }
+    }
+    let mut data = Vec::new();
+    write_words(&mut data, &crop.words()).map_err(|_| Failure::Limit)?;
+    write_words(
+        &mut data,
+        &[
+            width.to_bits(),
+            height.to_bits(),
+            rotation as u32,
+            page_content(b, page),
+        ],
+    )
+    .map_err(|_| Failure::Limit)?;
+    data.extend_from_slice(label.as_bytes());
+    Ok(data)
+}
+
+fn page_content(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> u32 {
+    // Only report evidence from top-level objects. A form or annotation can
+    // draw content of its own, so its presence rules out calling the page blank.
+    const IMAGE: i32 = 3; // FPDF_PAGEOBJ_IMAGE
+    let count = unsafe { b.FPDFPage_CountObjects(page.cast()) };
+    let annotations = unsafe { b.FPDFPage_GetAnnotCount(page.cast()) };
+    let mut flags = if count < 0 || annotations != 0 {
+        PAGE_OTHER_CONTENT
+    } else {
+        0
+    };
+    for index in 0..count {
+        let object = unsafe { b.FPDFPage_GetObject(page.cast(), index) };
+        flags |= if !object.is_null() && unsafe { b.FPDFPageObj_GetType(object) } == IMAGE {
+            PAGE_IMAGES
+        } else {
+            PAGE_OTHER_CONTENT
+        };
+        if flags == PAGE_IMAGES | PAGE_OTHER_CONTENT {
+            break;
+        }
+    }
+    flags
+}
+
+fn text(doc: &PdfDocument<'_>, index: u32, crop: Rect) -> Result<Vec<u8>, Failure> {
+    let page = doc
+        .pages()
+        .get(index as i32)
+        .map_err(|_| Failure::InvalidPage)?;
+    let text = page.text().map_err(|_| Failure::Text)?;
+    let chars = text.chars();
+    if chars.len() > MAX_CHARS {
+        return Err(Failure::Limit);
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(chars.len() * GLYPH_BYTES)
+        .map_err(|_| Failure::Limit)?;
+    for (offset, glyph) in chars.iter().enumerate() {
+        let generated = glyph.is_generated().unwrap_or(false);
+        let Some(value) = glyph
+            .unicode_char()
+            .filter(|c| retained_char(*c, generated))
+        else {
+            continue;
+        };
+        let bounds = glyph
+            .loose_bounds()
+            .ok()
+            .map(|rect| Rect {
+                left: rect.left().value,
+                bottom: rect.bottom().value,
+                right: rect.right().value,
+                top: rect.top().value,
+            })
+            .filter(|rect| rect.valid());
+        if bounds.is_some_and(|rect| !rect.intersects(crop)) {
+            continue;
+        }
+        if bounds.is_none() && !generated && value != '\u{2}' {
+            continue;
+        }
+        let flags = (u32::from(generated) * GENERATED) | (u32::from(bounds.is_some()) * HAS_BOUNDS);
+        write_words(&mut data, &[offset as u32, value as u32, flags])
+            .map_err(|_| Failure::Limit)?;
+        write_words(&mut data, &bounds.map_or([0; 4], Rect::words)).map_err(|_| Failure::Limit)?;
+    }
+    Ok(data)
+}
+
+fn render(
+    b: &dyn PdfiumLibraryBindings,
+    page: *mut c_void,
+    tile: Tile,
+) -> Result<Vec<u8>, Failure> {
+    let size = tile.byte_len().ok_or(Failure::Limit)?;
+    crop_box(b, page).ok_or(Failure::InvalidPage)?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(size).map_err(|_| Failure::Limit)?;
+    pixels.resize(size, 0);
+    // SAFETY: the external buffer's length is exactly stride * height and stays live until
+    // FPDFBitmap_Destroy. RenderPageBitmap applies the PDF's own crop and rotation. Its
+    // negative origin moves the viewport without allocating a bitmap for the whole page.
+    unsafe {
+        let bitmap = b.FPDFBitmap_CreateEx(
+            tile.width as i32,
+            tile.height as i32,
+            4, // FPDFBitmap_BGRA
+            pixels.as_mut_ptr().cast(),
+            (tile.width * 4) as i32,
+        );
+        if bitmap.is_null() {
+            return Err(Failure::Render);
+        }
+        b.FPDFBitmap_FillRect(
+            bitmap,
+            0,
+            0,
+            tile.width as i32,
+            tile.height as i32,
+            0xffff_ffff,
+        );
+        b.FPDF_RenderPageBitmap(
+            bitmap,
+            page.cast(),
+            -(tile.x as i32),
+            -(tile.y as i32),
+            tile.page_width as i32,
+            tile.page_height as i32,
+            0,
+            1, // FPDF_ANNOT
+        );
+        b.FPDFBitmap_Destroy(bitmap);
+    }
+    Ok(pixels)
+}
+
+fn document_metadata(
+    b: &dyn PdfiumLibraryBindings,
+    doc: *mut c_void,
+    source: Source<'_>,
+    page_count: u32,
+) -> Result<Vec<u8>, Failure> {
+    let info = InfoMetadata {
+        title: meta_text(b, doc, "Title"),
+        author: meta_text(b, doc, "Author"),
+        subject: meta_text(b, doc, "Subject"),
+        keywords: meta_text(b, doc, "Keywords"),
+        creator: meta_text(b, doc, "Creator"),
+        producer: meta_text(b, doc, "Producer"),
+        creation_date: meta_text(b, doc, "CreationDate"),
+        mod_date: meta_text(b, doc, "ModDate"),
+    };
+    let xmp = read_xmp(source);
+    let image_only = is_image_only(b, doc, page_count);
+    let meta = DocumentMetadata {
+        info,
+        xmp,
+        image_only,
+    };
+    let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+    if encoded.len() > MAX_METADATA_BYTES {
+        return Err(Failure::Limit);
+    }
+    Ok(encoded)
+}
+
+fn meta_text(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, tag: &str) -> Option<String> {
+    let len = unsafe { b.FPDF_GetMetaText(doc.cast(), tag, std::ptr::null_mut(), 0) };
+    if len <= 2 || len as usize > MAX_METADATA_FIELD_BYTES * 2 || len % 2 != 0 {
+        return None;
+    }
+    let mut units = vec![0u16; len as usize / 2];
+    let written = unsafe { b.FPDF_GetMetaText(doc.cast(), tag, units.as_mut_ptr().cast(), len) };
+    if written != len || units.pop() != Some(0) {
+        return None;
+    }
+    clean_meta_string(&String::from_utf16_lossy(&units))
+}
+
+fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u32) -> bool {
+    let checked = page_count.min(3);
+    if checked == 0 {
+        return false;
+    }
+    let mut saw_image = false;
+    for index in 0..checked {
+        let page = unsafe { b.FPDF_LoadPage(doc.cast(), index as i32) };
+        if page.is_null() {
+            return false;
+        }
+        let flags = page_content(b, page.cast());
+        let has_text = page_has_visible_text(b, page.cast());
+        unsafe { b.FPDF_ClosePage(page) };
+        if has_text || flags & PAGE_OTHER_CONTENT != 0 {
+            return false;
+        }
+        if flags & PAGE_IMAGES != 0 {
+            saw_image = true;
+        }
+    }
+    saw_image
+}
+
+fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> bool {
+    let text_page = unsafe { b.FPDFText_LoadPage(page.cast()) };
+    if text_page.is_null() {
+        return false;
+    }
+    let count = unsafe { b.FPDFText_CountChars(text_page) };
+    let limit = count.clamp(0, 4096);
+    let mut visible = false;
+    for index in 0..limit {
+        let scalar = unsafe { b.FPDFText_GetUnicode(text_page, index) };
+        if let Some(ch) = char::from_u32(scalar)
+            && !ch.is_whitespace()
+            && !ch.is_control()
+        {
+            visible = true;
+            break;
+        }
+    }
+    unsafe { b.FPDFText_ClosePage(text_page) };
+    visible
+}
+
+fn clean_meta_string(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut last_space = true;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() || ch.is_whitespace() {
+            ' '
+        } else {
+            ch
+        };
+        if mapped == ' ' {
+            if !last_space {
+                if out.len() + 1 > MAX_METADATA_FIELD_BYTES {
+                    break;
+                }
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            if out.len() + mapped.len_utf8() > MAX_METADATA_FIELD_BYTES {
+                break;
+            }
+            out.push(mapped);
+            last_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn read_xmp(source: Source<'_>) -> XmpMetadata {
+    const WINDOW: u64 = 2 * 1024 * 1024;
+    const MAX_PACKET: usize = 256 * 1024;
+    let ranges: Vec<(u64, usize)> = if source.len <= WINDOW * 2 {
+        vec![(0, source.len as usize)]
+    } else {
+        vec![(0, WINDOW as usize), (source.len - WINDOW, WINDOW as usize)]
+    };
+    for (offset, size) in ranges {
+        let mut buf = Vec::new();
+        if buf.try_reserve_exact(size).is_err() {
+            continue;
+        }
+        buf.resize(size, 0);
+        if source.file.read_exact_at(&mut buf, offset).is_err() {
+            continue;
+        }
+        if let Some(packet) = extract_xmp_packet(&buf, MAX_PACKET) {
+            return parse_xmp(packet);
+        }
+    }
+    XmpMetadata::default()
+}
+
+fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<&str> {
+    let start_markers: &[&[u8]] = &[b"<x:xmpmeta", b"<rdf:RDF"];
+    let end_markers: &[&[u8]] = &[b"</x:xmpmeta>", b"</rdf:RDF>"];
+    for (start_tag, end_tag) in start_markers.iter().zip(end_markers.iter()) {
+        if let Some(start) = find_bytes(haystack, start_tag) {
+            let tail = &haystack[start..haystack.len().min(start + max_len)];
+            if let Some(rel_end) = find_bytes(tail, end_tag) {
+                let slice = &tail[..rel_end + end_tag.len()];
+                if let Ok(text) = std::str::from_utf8(slice) {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_xmp(xml: &str) -> XmpMetadata {
+    let mut xmp = XmpMetadata {
+        title: xmp_list(xml, "dc:title")
+            .into_iter()
+            .next()
+            .or_else(|| xmp_attr(xml, "dc:title")),
+        creators: xmp_list(xml, "dc:creator"),
+        ..Default::default()
+    };
+    if xmp.creators.is_empty()
+        && let Some(creator) = xmp_attr(xml, "dc:creator")
+    {
+        xmp.creators.push(creator);
+    }
+    xmp.publisher = xmp_list(xml, "dc:publisher")
+        .into_iter()
+        .next()
+        .or_else(|| xmp_attr(xml, "dc:publisher"));
+    xmp.date = xmp_list(xml, "dc:date")
+        .into_iter()
+        .next()
+        .or_else(|| xmp_attr(xml, "dc:date"));
+    xmp.create_date = xmp_scalar(xml, "xmp:CreateDate");
+    xmp.doi = xmp_scalar(xml, "prism:doi")
+        .or_else(|| xmp_scalar(xml, "pdfx:doi"))
+        .or_else(|| xmp_scalar(xml, "crossmark:DOI"));
+    xmp.isbn = xmp_scalar(xml, "prism:isbn");
+    xmp.container = xmp_scalar(xml, "prism:publicationName");
+    xmp.edition = xmp_scalar(xml, "prism:edition").or_else(|| xmp_scalar(xml, "bibo:edition"));
+    xmp.identifiers = xmp_list(xml, "dc:identifier");
+    if xmp.identifiers.is_empty()
+        && let Some(id) = xmp_attr(xml, "dc:identifier")
+    {
+        xmp.identifiers.push(id);
+    }
+    xmp.creators.truncate(MAX_METADATA_LIST);
+    xmp.identifiers.truncate(MAX_METADATA_LIST);
+    xmp
+}
+
+fn xmp_scalar(xml: &str, tag: &str) -> Option<String> {
+    xmp_list(xml, tag)
+        .into_iter()
+        .next()
+        .or_else(|| xmp_attr(xml, tag))
+}
+
+fn xmp_list(xml: &str, tag: &str) -> Vec<String> {
+    let Some(body) = element_body(xml, tag) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let mut rest = body;
+    while let Some((item, after)) = next_element_body(rest, "rdf:li") {
+        if let Some(cleaned) = clean_meta_string(&decode_xml_entities(item)) {
+            items.push(cleaned);
+            if items.len() >= MAX_METADATA_LIST {
+                break;
+            }
+        }
+        rest = after;
+    }
+    if items.is_empty()
+        && !body.contains('<')
+        && let Some(cleaned) = clean_meta_string(&decode_xml_entities(body))
+    {
+        items.push(cleaned);
+    }
+    items
+}
+
+fn element_body<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    next_element_body(xml, tag).map(|(body, _)| body)
+}
+
+fn next_element_body<'a>(xml: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut search = xml;
+    while let Some(pos) = search.find(&open) {
+        let after_tag = &search[pos + open.len()..];
+        let next_byte = after_tag.as_bytes().first().copied();
+        if !matches!(next_byte, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+            search = after_tag;
+            continue;
+        }
+        let open_end = after_tag.find('>')?;
+        if after_tag[..open_end].trim_end().ends_with('/') {
+            search = &after_tag[open_end + 1..];
+            continue;
+        }
+        let content = &after_tag[open_end + 1..];
+        let close_pos = content.find(&close)?;
+        let body = &content[..close_pos];
+        let remaining = &content[close_pos + close.len()..];
+        return Some((body, remaining));
+    }
+    None
+}
+
+fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr}={quote}");
+        let mut search = xml;
+        while let Some(pos) = search.find(&needle) {
+            let preceded_ok = pos == 0
+                || search.as_bytes()[pos - 1].is_ascii_whitespace()
+                || search.as_bytes()[pos - 1] == b'<';
+            let rest = &search[pos + needle.len()..];
+            if preceded_ok
+                && let Some(end) = rest.find(quote)
+                && let Some(cleaned) = clean_meta_string(&decode_xml_entities(&rest[..end]))
+            {
+                return Some(cleaned);
+            }
+            search = rest;
+        }
+    }
+    None
+}
+
+fn decode_xml_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';') {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}

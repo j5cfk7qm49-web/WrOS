@@ -93,6 +93,24 @@ pub enum Request {
         remote: String,
         destination: String,
     },
+    #[cfg(target_os = "linux")]
+    DriveLibraryDrop {
+        offset: usize,
+        limit: usize,
+    },
+    #[cfg(target_os = "linux")]
+    DriveLibraryDownload {
+        remote: String,
+        destination: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        expected_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_size: Option<u64>,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        expected_modified: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        expected_md5: String,
+    },
     DriveMaterialize {
         remote: String,
         destination: String,
@@ -132,6 +150,10 @@ impl Request {
             Request::DriveEpubs { .. } => "Looking for EPUBs in Google Drive",
             #[cfg(target_os = "linux")]
             Request::DriveEpubDownload { .. } => "Copying the EPUB from Google Drive",
+            #[cfg(target_os = "linux")]
+            Request::DriveLibraryDrop { .. } => "Checking Google Drive Library Drop",
+            #[cfg(target_os = "linux")]
+            Request::DriveLibraryDownload { .. } => "Copying the file from Google Drive",
             Request::DriveMaterialize { .. } => "Copying the project from Google Drive",
         }
     }
@@ -155,6 +177,44 @@ pub(crate) struct DriveEpub {
 #[derive(Deserialize)]
 pub(crate) struct DriveEpubDownload {
     pub size: u64,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DriveDropListing {
+    pub folder: String,
+    pub missing_folder: bool,
+    pub entries: Vec<DriveDropEntry>,
+    pub total: usize,
+    pub offset: usize,
+    pub has_more: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DriveDropEntry {
+    pub name: String,
+    pub path: String,
+    pub id: String,
+    pub size: u64,
+    pub modified: String,
+    pub md5: String,
+    pub kind: String,
+    pub status: String,
+    pub reason: String,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DriveMediaDownload {
+    pub size: u64,
+    pub sha256: String,
+    pub md5: String,
+    pub id: String,
+    pub modified: String,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -643,6 +703,58 @@ fn helper_command(installed_session: bool) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drive_library_drop_and_download_requests_round_trip() {
+        assert_eq!(
+            serde_json::to_string(&Request::DriveLibraryDrop {
+                offset: 0,
+                limit: 50,
+            })
+            .unwrap(),
+            r#"{"operation":"drive-library-drop","offset":0,"limit":50}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::DriveLibraryDownload {
+                remote: "drive:WrOS/Library Drop/Paper.pdf".into(),
+                destination: "/tmp/Paper.pdf".into(),
+                expected_id: "id-1".into(),
+                expected_size: Some(42),
+                expected_modified: "2026-12-11T10:00:00Z".into(),
+                expected_md5: "0123456789abcdef0123456789abcdef".into(),
+            })
+            .unwrap(),
+            r#"{"operation":"drive-library-download","remote":"drive:WrOS/Library Drop/Paper.pdf","destination":"/tmp/Paper.pdf","expected_id":"id-1","expected_size":42,"expected_modified":"2026-12-11T10:00:00Z","expected_md5":"0123456789abcdef0123456789abcdef"}"#
+        );
+        let response: Response<DriveDropListing> = serde_json::from_value(serde_json::json!({
+            "ok": true,
+            "data": {
+                "folder": "drive:WrOS/Library Drop",
+                "missing_folder": false,
+                "entries": [{
+                    "name": "Paper.pdf",
+                    "path": "drive:WrOS/Library Drop/Paper.pdf",
+                    "id": "id-1",
+                    "size": 42,
+                    "modified": "2026-12-11T10:00:00Z",
+                    "md5": "0123456789abcdef0123456789abcdef",
+                    "kind": "pdf",
+                    "status": "ready",
+                    "reason": ""
+                }],
+                "total": 1,
+                "offset": 0,
+                "has_more": false
+            }
+        }))
+        .unwrap();
+        assert!(response.ok);
+        let listing = response.data.unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].kind, "pdf");
+        assert_eq!(listing.entries[0].status, "ready");
+    }
 
     #[test]
     fn drive_books_requests_and_replies_keep_the_marker_identity() {
