@@ -453,3 +453,26 @@ fn a_query_with_a_mistake_says_so_without_running() {
     };
     assert!(message.starts_with("This query can't run"));
 }
+
+#[test]
+fn a_text_query_finds_words_below_a_notes_first_line() {
+    let mut f = Fixture::new();
+    let note = f
+        .brain
+        .create_note_with_text(
+            Place {
+                parent: Some(f.today),
+                after: Some(f.source),
+            },
+            "Field notes\nThe lighthouse keeper kept a tide log",
+        )
+        .unwrap();
+    let mut run = QueryRun::new("return (?i) where text(?i, \"lighthouse\").".to_owned());
+    run.start(&mut f.brain).unwrap();
+    run.wait(Duration::from_secs(10));
+    let QueryState::Done { rows, .. } = &run.state else {
+        panic!("expected rows, got {:?}", run.state);
+    };
+    assert_eq!(rows.len(), 1, "the word is in the note's second line");
+    assert_eq!(rows[0].items, vec![(note, "Field notes".to_owned())]);
+}

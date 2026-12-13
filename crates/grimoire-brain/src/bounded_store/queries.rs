@@ -20,7 +20,7 @@ use crate::graph::query::{
     check_definition, parse_and_bind,
 };
 use crate::model::NodeId;
-use crate::projection::Result;
+use crate::projection::{Result, read_note};
 
 use super::PagedBrain;
 use super::schema::{domains, revision};
@@ -240,9 +240,22 @@ impl PagedBrain {
                     continue;
                 }
                 let title = brain.title(cache, item)?;
+                // `text(…)` searches the whole note, as the SQLite index does,
+                // not just the title shown in result rows.
+                let body = match item {
+                    NodeId::Today(_) | NodeId::Builtin(_) => title.clone(),
+                    _ => match read_note(&brain.view, item)? {
+                        Some(body) => body,
+                        None => cache
+                            .items
+                            .item(item)
+                            .map(|record| record.body.clone())
+                            .unwrap_or_default(),
+                    },
+                };
                 store.items.push(ReferenceItem {
                     id: item,
-                    body: title.clone(),
+                    body,
                     status,
                 });
                 catalog.insert_item(item, title.clone());
