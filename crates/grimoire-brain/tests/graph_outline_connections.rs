@@ -363,3 +363,93 @@ fn a_value_conflict_is_listed_and_resolved_by_keeping_one_version() {
         vec!["settled"]
     );
 }
+
+// Advanced queries.
+
+use grimoire_brain::bounded_store::{QueryRun, QueryState};
+use std::time::Duration;
+
+#[test]
+fn a_query_joins_a_relationship_and_returns_item_rows_by_title() {
+    let mut f = Fixture::new();
+    f.brain
+        .add_relationship(f.claim, f.source, Direction::Incoming, "supports", None)
+        .unwrap();
+    let mut run = QueryRun::new(
+        "return (?i) where edge(?e, ?i, @supports, @\"Remote work helps focus\").".to_owned(),
+    );
+    run.start(&mut f.brain).unwrap();
+    run.wait(Duration::from_secs(10));
+    let QueryState::Done { rows, truncated } = &run.state else {
+        panic!("expected rows, got {:?}", run.state);
+    };
+    assert!(!truncated);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].items,
+        vec![(f.source, "Survey of 400 writers".to_owned())]
+    );
+}
+
+#[test]
+fn a_query_by_type_and_field_finds_incomplete_notes() {
+    let mut f = Fixture::new();
+    f.brain.add_type(f.source, "Interview").unwrap();
+    f.brain
+        .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
+        .unwrap();
+    let mut run =
+        QueryRun::new("return (?i) where type(?i, @Interview), incomplete(?i).".to_owned());
+    run.start(&mut f.brain).unwrap();
+    run.wait(Duration::from_secs(10));
+    let QueryState::Done { rows, .. } = &run.state else {
+        panic!("expected rows, got {:?}", run.state);
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].items[0].0, f.source);
+}
+
+#[test]
+fn cancelling_a_query_keeps_its_text_to_edit() {
+    let mut f = Fixture::new();
+    let text = "return (?i) where item(?i).".to_owned();
+    let mut run = QueryRun::new(text.clone());
+    run.start(&mut f.brain).unwrap();
+    assert!(run.is_running());
+    run.cancel();
+    assert!(!run.poll(), "a cancelled run's late result is dropped");
+    let QueryState::Stopped(message) = &run.state else {
+        panic!("expected a stop, got {:?}", run.state);
+    };
+    assert!(message.contains("cancelled"));
+    assert_eq!(run.text, text);
+
+    run.start(&mut f.brain).unwrap();
+    run.wait(Duration::from_secs(10));
+    assert!(matches!(run.state, QueryState::Done { .. }), "runs again");
+}
+
+#[test]
+fn a_query_that_runs_out_of_time_keeps_its_text() {
+    let mut f = Fixture::new();
+    let text = "return (?i) where item(?i).".to_owned();
+    let mut run = QueryRun::new(text.clone()).with_time_limit(Duration::ZERO);
+    run.start(&mut f.brain).unwrap();
+    run.wait(Duration::from_secs(10));
+    let QueryState::Stopped(message) = &run.state else {
+        panic!("expected a stop, got {:?}", run.state);
+    };
+    assert!(message.contains("still here"));
+    assert_eq!(run.text, text);
+}
+
+#[test]
+fn a_query_with_a_mistake_says_so_without_running() {
+    let mut f = Fixture::new();
+    let mut run = QueryRun::new("return (?i) where".to_owned());
+    run.start(&mut f.brain).unwrap();
+    let QueryState::Stopped(message) = &run.state else {
+        panic!("expected a stop, got {:?}", run.state);
+    };
+    assert!(message.starts_with("This query can't run"));
+}

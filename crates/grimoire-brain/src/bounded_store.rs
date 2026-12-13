@@ -30,6 +30,7 @@ mod epub;
 #[cfg(target_os = "linux")]
 mod filing;
 mod placements;
+mod queries;
 mod schema;
 
 #[cfg(target_os = "linux")]
@@ -47,6 +48,7 @@ pub use connections::{
 pub use placements::{
     DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
 };
+pub use queries::{QueryRow, QueryRun, QueryState};
 pub use schema::{
     AffectedValue, FieldLine, IncompleteItem, ItemSchema, PermittedValuesPreview, ValueConflict,
 };
