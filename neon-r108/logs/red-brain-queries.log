@@ -1,0 +1,11 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+error[E0432]: unresolved imports `grimoire_brain::bounded_store::QueryRun`, `grimoire_brain::bounded_store::QueryState`
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:369:37
+    |
+369 | use grimoire_brain::bounded_store::{QueryRun, QueryState};
+    |                                     ^^^^^^^^  ^^^^^^^^^^ no `QueryState` in `bounded_store`
+    |                                     |
+    |                                     no `QueryRun` in `bounded_store`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `grimoire-brain` (test "graph_outline_connections") due to 1 previous error

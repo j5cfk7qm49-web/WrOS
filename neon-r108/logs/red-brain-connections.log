@@ -1,0 +1,230 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+error[E0432]: unresolved imports `grimoire_brain::bounded_store::Direction`, `grimoire_brain::bounded_store::edge_id_text`
+ --> crates/grimoire-brain/tests/graph_outline_connections.rs:8:37
+  |
+8 | use grimoire_brain::bounded_store::{Direction, PagedBrain, edge_id_text};
+  |                                     ^^^^^^^^^              ^^^^^^^^^^^^ no `edge_id_text` in `bounded_store`
+  |                                     |
+  |                                     no `Direction` in `bounded_store`
+
+error[E0599]: no method named `add_link` found for struct `PagedBrain` in the current scope
+  --> crates/grimoire-brain/tests/graph_outline_connections.rs:72:26
+   |
+72 |     let change = f.brain.add_link(f.claim, f.source).unwrap();
+   |                          ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+  --> crates/grimoire-brain/tests/graph_outline_connections.rs:74:23
+   |
+74 |     let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
+   |                       ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+  --> crates/grimoire-brain/tests/graph_outline_connections.rs:82:24
+   |
+82 |     let back = f.brain.connections(f.source, Direction::Incoming).unwrap();
+   |                        ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+  --> crates/grimoire-brain/tests/graph_outline_connections.rs:87:23
+   |
+87 |     let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
+   |                       ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_link` found for struct `PagedBrain` in the current scope
+  --> crates/grimoire-brain/tests/graph_outline_connections.rs:95:25
+   |
+95 |     let first = f.brain.add_link(f.claim, f.source).unwrap();
+   |                         ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_relationship` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:98:10
+    |
+ 96 |       let second = f
+    |  __________________-
+ 97 | |         .brain
+ 98 | |         .add_relationship(f.claim, f.source, Direction::Outgoing, "cites", None)
+    | |_________-^^^^^^^^^^^^^^^^
+    |
+help: there is a method `add_edition` with a similar name, but with different arguments
+   --> crates/grimoire-brain/src/bounded_store.rs:209:5
+    |
+209 |     pub fn add_edition(&mut self, work: NodeId, edition: Edition) -> Result<EditionKey> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `add_link` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:100:25
+    |
+100 |     let third = f.brain.add_link(f.claim, f.source).unwrap();
+    |                         ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:103:23
+    |
+103 |     let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
+    |                       ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `undo_connection_change` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:106:13
+    |
+106 |     f.brain.undo_connection_change(second).unwrap();
+    |             ^^^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:107:23
+    |
+107 |     let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
+    |                       ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_relationship` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:121:10
+    |
+119 |       let change = f
+    |  __________________-
+120 | |         .brain
+121 | |         .add_relationship(
+    | |_________-^^^^^^^^^^^^^^^^
+    |
+help: there is a method `add_edition` with a similar name, but with different arguments
+   --> crates/grimoire-brain/src/bounded_store.rs:209:5
+    |
+209 |     pub fn add_edition(&mut self, work: NodeId, edition: Edition) -> Result<EditionKey> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:130:28
+    |
+130 |     let incoming = f.brain.connections(f.claim, Direction::Incoming).unwrap();
+    |                            ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:137:28
+    |
+137 |     let outgoing = f.brain.connections(f.source, Direction::Outgoing).unwrap();
+    |                            ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `relationship_details` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:141:27
+    |
+141 |     let details = f.brain.relationship_details(change.edge).unwrap();
+    |                           ^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_relationship` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:149:10
+    |
+148 | /     f.brain
+149 | |         .add_relationship(f.today, f.source, Direction::Incoming, "Supports", None)
+    | |_________-^^^^^^^^^^^^^^^^
+    |
+help: there is a method `add_edition` with a similar name, but with different arguments
+   --> crates/grimoire-brain/src/bounded_store.rs:209:5
+    |
+209 |     pub fn add_edition(&mut self, work: NodeId, edition: Edition) -> Result<EditionKey> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `relationship_kinds` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:152:17
+    |
+152 |         f.brain.relationship_kinds().unwrap(),
+    |                 ^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_link` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:161:24
+    |
+161 |     let keep = f.brain.add_link(f.claim, f.source).unwrap();
+    |                        ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_relationship` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:164:10
+    |
+162 |       let drop = f
+    |  ________________-
+163 | |         .brain
+164 | |         .add_relationship(f.claim, f.source, Direction::Outgoing, "cites", None)
+    | |_________-^^^^^^^^^^^^^^^^
+    |
+help: there is a method `add_edition` with a similar name, but with different arguments
+   --> crates/grimoire-brain/src/bounded_store.rs:209:5
+    |
+209 |     pub fn add_edition(&mut self, work: NodeId, edition: Edition) -> Result<EditionKey> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `remove_connection` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:166:13
+    |
+166 |     f.brain.remove_connection(drop.edge).unwrap();
+    |             ^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:168:23
+    |
+168 |     let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
+    |                       ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `relationship_details` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:171:22
+    |
+171 |     assert!(!f.brain.relationship_details(drop.edge).unwrap().live);
+    |                      ^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:172:21
+    |
+172 |     assert!(f.brain.connections(f.source, Direction::Incoming).is_ok());
+    |                     ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `remove_connection` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:174:17
+    |
+174 |         f.brain.remove_connection(drop.edge).is_err(),
+    |                 ^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_link` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:182:26
+    |
+182 |     let change = f.brain.add_link(f.claim, f.source).unwrap();
+    |                          ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:185:23
+    |
+185 |     let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
+    |                       ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `relationship_details` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:190:27
+    |
+190 |     let details = f.brain.relationship_details(change.edge).unwrap();
+    |                           ^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_link` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:201:21
+    |
+201 |     assert!(f.brain.add_link(f.claim, stranger).is_err());
+    |                     ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `connections` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:204:14
+    |
+203 | /         f.brain
+204 | |             .connections(f.claim, Direction::Outgoing)
+    | |             -^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_____________|
+    |
+
+error[E0599]: no method named `add_relationship` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:215:14
+    |
+214 | /         f.brain
+215 | |             .add_relationship(f.claim, f.source, Direction::Outgoing, "   ", None)
+    | |_____________-^^^^^^^^^^^^^^^^
+    |
+help: there is a method `add_edition` with a similar name, but with different arguments
+   --> crates/grimoire-brain/src/bounded_store.rs:209:5
+    |
+209 |     pub fn add_edition(&mut self, work: NodeId, edition: Edition) -> Result<EditionKey> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `grimoire-brain` (test "graph_outline_connections") due to 30 previous errors

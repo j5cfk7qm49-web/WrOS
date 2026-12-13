@@ -1,0 +1,2137 @@
+From 56a3be2627e7e547d68357e3d6a226aaf4086a4c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 23:07:41 +0000
+Subject: [PATCH 4/4] Brain S11: Outline connections, types, fields and queries
+ in the terminal
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+C lists a note's connections both ways; Edit › Add relationship… records
+one with a reason. Ctrl-K adds Add type…, Types and fields, Incomplete
+items, Conflicts, Edit query… and Show placements. Help topic 44,
+every-key, the menu topic and the changelog say so. Terminal tests at
+80x24 cover each panel.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CHANGELOG.md                                  |  12 +
+ assets/help/24-every-key.md                   |   6 +
+ assets/help/27-the-menu.md                    |   1 +
+ assets/help/44-outline-connections.md         |  75 ++
+ .../src/bounded_store/queries.rs              |   2 +-
+ .../src/bounded_store/schema.rs               |   2 +-
+ src/app.rs                                    |   1 +
+ src/app/outline.rs                            |  63 ++
+ src/app/outline/connections.rs                | 815 ++++++++++++++++++
+ src/app/outline/query_editor.rs               | 197 +++++
+ src/app/outline/schema.rs                     | 300 +++++++
+ src/app/overlays/bar/mod.rs                   |  12 +
+ src/app/overlays/help.rs                      |   2 +
+ src/app/overlays/menu.rs                      |   1 +
+ src/help.rs                                   |   5 +
+ src/outline_connection_ui_tests.rs            | 337 ++++++++
+ src/palette.rs                                |  13 +
+ src/ui_tests.rs                               |   4 +
+ 18 files changed, 1846 insertions(+), 2 deletions(-)
+ create mode 100644 assets/help/44-outline-connections.md
+ create mode 100644 src/app/outline/connections.rs
+ create mode 100644 src/app/outline/query_editor.rs
+ create mode 100644 src/app/outline/schema.rs
+ create mode 100644 src/outline_connection_ui_tests.rs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 45c2940..88e1836 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -18,6 +18,18 @@
+   keeps your notes and their words in the same order. A note you placed a
+   second time shows only in its first place there.
+ 
++- Connect Outline notes and give them structure. `C` lists a note's links and
++  relationships both ways, and **Add relationship…** records how two notes
++  relate, like *supports*, with a reason. **Add type…** and **Types and
++  fields** give a note types and fields; **Incomplete items** finds notes
++  still missing an essential value, and **Conflicts** picks between values two
++  devices changed at once. Limiting a field to permitted values shows every
++  note it touches first and keeps values that don't fit. **Edit query…** runs
++  a query that joins fields and relationships, and `Esc` stops it with its
++  words kept. Going back to rc35 keeps your notes, their words and their old
++  links. It doesn't show relationships, types or fields made here, and it
++  leaves them in place for rc36.
++
+ - Add the **Daylight Slate** day theme in *Settings › Look and keyboard › Look › Themes…* (`F9`) while keeping start-up, sign-in and the lock screen dark, and brighten Lost Forest's dim colour to `#7c9980` for WCAG AA contrast.
+ 
+ - The Foot writing session is dropped; writers whose saved session was `foot`
+diff --git a/assets/help/24-every-key.md b/assets/help/24-every-key.md
+index 622325a..ad21b47 100644
+--- a/assets/help/24-every-key.md
++++ b/assets/help/24-every-key.md
+@@ -62,12 +62,18 @@ On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K)
+ | `Delete` | take the note out of this place |
+ | `Shift-Delete` | delete the note everywhere, after asking |
+ | `Ctrl-Z` | undo the last place change |
++| `c` | list a note's connections, both ways |
+ 
+ Use Tab to indent a note under the previous note, Shift-Tab to lift it a level,
+ and Shift-Up or Shift-Down to change its order. Press I to see a note's fields,
+ links and places. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
+ set a field's type, or `book / ISBN -> Book number = text` to rename it.
+ 
++In Connections, Enter opens the other note, I shows details, A adds a
++relationship, Delete takes one away and Ctrl-Z brings it back. See
++*Connections, types and queries* for the keys in Types and fields, Conflicts
++and Edit query….
++
+ On a note captured from a PDF, press Shift-O for **Open source**, Shift-E to
+ edit the saved source details, or Shift-R to reattach after the PDF bytes
+ change. See *Read a PDF*.
+diff --git a/assets/help/27-the-menu.md b/assets/help/27-the-menu.md
+index 8ea3754..52b72a6 100644
+--- a/assets/help/27-the-menu.md
++++ b/assets/help/27-the-menu.md
+@@ -38,6 +38,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click
+ - **Italic** (`Ctrl-I`) and **Bold** (`Ctrl-B`): on the selection or the word at the cursor, and off again.
+ - **Insert footnote here**.
+ - In Outline, the menu adds **Place existing item…**, **New child…**, **Item locations** (`I`), **Remove this placement** (`Delete`), **Delete item everywhere…** (`Shift-Delete`) and **Unfiled**. A note can sit in more than one place and stays one note. See *Outline notes and their places*.
++- In Outline, the menu also adds **Connections** (`C`) and **Add relationship…**. **Add type…**, **Types and fields**, **Incomplete items**, **Conflicts**, **Edit query…** and **Show placements** are in `Ctrl-K`. See *Connections, types and queries*.
+ 
+ ## View
+ 
+diff --git a/assets/help/44-outline-connections.md b/assets/help/44-outline-connections.md
+new file mode 100644
+index 0000000..ecac3fb
+--- /dev/null
++++ b/assets/help/44-outline-connections.md
+@@ -0,0 +1,75 @@
++# Connections, types and queries
++
++Your Outline notes can point at each other, carry a type with its own
++fields, and be found again by a query. None of it changes your words, and
++everything here can be undone or tidied later. The Edit menu has
++**Connections** and **Add relationship…**; press `Ctrl-K` and type a name for
++the rest. See *Outline notes and their
++places* for moving notes around.
++
++## Connections
++
++Choose a note and press `C` for **Connections** (or *Edit › Connections*). It
++lists every link and relationship the note has, both ways: `←` marks one that
++points at this note and `→` one that goes from it.
++
++- `Enter` opens the other note. If that note was deleted or hasn't arrived
++  from another device yet, `Enter` shows why and how to get it back instead.
++  Its ID stays on the connection, so nothing is lost.
++- `I` shows the relationship's details: both notes, why you added it, and,
++  if two devices changed it at once, both versions.
++- `A` adds a relationship. `Delete` takes one connection away and leaves the
++  notes and any other connections between them alone. `Ctrl-Z` brings it back.
++- `@` still adds a plain link from the list, as before.
++
++**Edit › Add relationship…** records how two notes relate, like *this
++interview supports that claim*. Type the relationship, `>` and the other
++note's title, such as `supports > Remote work helps focus`. Use `<` to turn
++it round: `supports < Survey of 400 writers` means the survey supports this
++note. Add `|` and a few words to say why. You can add the same kind twice
++between two notes; each one is its own connection.
++
++## Types and fields
++
++**Add type…** (in `Ctrl-K`) gives the chosen note a type, like *Interview*. A note can
++have more than one. A name you haven't used before makes a new page for that
++type.
++
++**Types and fields** (in `Ctrl-K`) shows the note's types and every field they give
++it. `Enter` fills in the chosen field. `T` adds another type. `F` adds a field
++to a type: type `Interview / Interview date = date!`. The kinds are text,
++number, date and url, and `!` makes the field essential. A field you add here
++starts out shown.
++
++You can save a quick note without its essential values. **Incomplete items**
++(in `Ctrl-K`) lists every note still missing one, and `Enter` opens it to fill in.
++
++`P` on a field limits it to a few permitted values, separated by commas.
++First you see every note it touches and which values wouldn't fit. Those
++values are kept as you wrote them and flagged, never changed. `Enter` saves
++the change and `Esc` leaves it. If your notes changed while you looked, the
++Outline asks you to look again before saving.
++
++## Conflicts
++
++If two devices change the same value before they sync, both versions are
++kept. **Conflicts** (in `Ctrl-K`) lists them, one row for each version. Choose the
++one to keep and press `Enter`. A version written since you looked stays open
++for next time.
++
++## Queries
++
++**Edit query…** (in `Ctrl-K`) opens a box for a query that joins types, fields and
++relationships, such as
++
++`return (?i) where type(?i, @Interview), incomplete(?i).`
++
++`Enter` runs it. Name a note, type, field or relationship with `@`, and put a
++name with spaces in quotes, like `@"Interview date"`. A long query runs in the
++background, and `Esc` stops it. A stopped or timed-out query keeps its words
++so you can change it and run it again.
++
++Results are notes. `↓` moves into them, `Enter` opens one, and `I` (or
++**Show placements** in `Ctrl-K`) shows every place it sits in the Outline. `↑` from
++the first result goes back to the query. `/` still searches by phrase, `#tag`
++or `field=value` the quick way.
+diff --git a/crates/grimoire-brain/src/bounded_store/queries.rs b/crates/grimoire-brain/src/bounded_store/queries.rs
+index b100f70..e558ef5 100644
+--- a/crates/grimoire-brain/src/bounded_store/queries.rs
++++ b/crates/grimoire-brain/src/bounded_store/queries.rs
+@@ -234,7 +234,7 @@ impl PagedBrain {
+             let mut store = ReferenceStore::default();
+             let mut catalog = NameCatalog::new();
+             let mut titles = std::collections::BTreeMap::new();
+-            for (&item, _) in cache.items.items() {
++            for &item in cache.items.items().keys() {
+                 let status = cache.items.status(item);
+                 if status == ItemStatus::Missing {
+                     continue;
+diff --git a/crates/grimoire-brain/src/bounded_store/schema.rs b/crates/grimoire-brain/src/bounded_store/schema.rs
+index 5890ee7..aaeb6d2 100644
+--- a/crates/grimoire-brain/src/bounded_store/schema.rs
++++ b/crates/grimoire-brain/src/bounded_store/schema.rs
+@@ -616,7 +616,7 @@ pub(super) fn domains(cache: &GraphCache) -> Result<Domains> {
+     }
+     let mut view = StaticTaxonomy::default();
+     let mut items = Vec::new();
+-    for (&item, _) in cache.items.items() {
++    for &item in cache.items.items().keys() {
+         match cache.items.status(item) {
+             ItemStatus::Live | ItemStatus::Unfiled => items.push(item),
+             _ => view.mark_item_not_live(item),
+diff --git a/src/app.rs b/src/app.rs
+index 6e0866b..9bb2fbd 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -2661,6 +2661,7 @@ impl App {
+         match action {
+             Action::OutlineBeside => self.toggle_outline_beside(),
+             Action::Outline(action) => self.run_outline_action(action),
++            Action::OutlineConnection(action) => self.run_connection_action(action),
+             Action::DeskPair(command) => self.pair_command(command),
+             Action::SwitchDeskView(view) => self.switch_desk_view(view),
+             Action::OpenWidget(kind) => self.open_widget(kind),
+diff --git a/src/app/outline.rs b/src/app/outline.rs
+index a47efdc..e86145a 100644
+--- a/src/app/outline.rs
++++ b/src/app/outline.rs
+@@ -33,8 +33,12 @@ use crate::geometry::to_u16;
+ use crate::theme::Theme;
+ 
+ pub(super) mod commands;
++mod connections;
+ mod placements;
++mod query_editor;
++mod schema;
+ use commands::Command;
++pub use connections::ConnectionAction;
+ pub use placements::OutlineAction;
+ use placements::{Confirm, DraftWarning, Placing};
+ 
+@@ -106,6 +110,12 @@ struct Outline {
+     placing: Option<Placing>,
+     /// The last placement command, which Ctrl-Z undoes.
+     last_change: Option<(grimoire_brain::graph::GraphOpId, String)>,
++    /// Connections, types and fields, conflicts or a query, over the list.
++    panel: Option<connections::Panel>,
++    /// The last change made in Connections, which Ctrl-Z there undoes.
++    last_connection: Option<connections::LastConnection>,
++    /// A query's words, kept when a result is opened.
++    last_query: Option<String>,
+     #[cfg(target_os = "linux")]
+     pdf_edit: Option<super::read::pdf::capture::CaptureForm>,
+ }
+@@ -388,6 +398,23 @@ impl CommonplaceDesk {
+     }
+ 
+     pub(super) fn edit_history(&mut self, redo: bool) {
++        if let Some(editor) = self
++            .outline
++            .as_mut()
++            .and_then(|outline| outline.panel.as_mut())
++            .and_then(connections::Panel::editor)
++        {
++            if redo {
++                editor.redo();
++            } else {
++                editor.undo();
++            }
++            return;
++        }
++        if !redo && let Some(notice) = self.undo_connection() {
++            self.notice = Some(notice);
++            return;
++        }
+         if let Some(editor) = self.outline.as_mut().and_then(|outline| {
+             if let Some(prompt) = &mut outline.prompt {
+                 Some(&mut prompt.editor)
+@@ -567,6 +594,14 @@ impl CommonplaceDesk {
+                 self.notice = outline.move_selection(store, code)?;
+             }
+             KeyCode::Char('p') | KeyCode::Char('t') => outline.open_root(store, code)?,
++            KeyCode::Char('c') => {
++                let item = selected.context("Choose a note to see its connections")?;
++                let title = outline
++                    .selected()
++                    .map(|row| note_title(&row.body).to_owned())
++                    .unwrap_or_default();
++                outline.open_panel(connections::connections_panel(store, item, &title)?);
++            }
+             KeyCode::Char('n') => {
+                 if !outline.location.is_outline() && outline.location.create_tag.is_none() {
+                     anyhow::bail!("Open a page to add a note");
+@@ -712,6 +747,9 @@ impl Outline {
+             confirm: None,
+             placing: None,
+             last_change: None,
++            panel: None,
++            last_connection: None,
++            last_query: None,
+             #[cfg(target_os = "linux")]
+             pdf_edit: None,
+         })
+@@ -1217,6 +1255,7 @@ impl App {
+         if self.desk_view == DeskView::Read && self.overlay == Overlay::None {
+             self.poll_epub_quote();
+         }
++        self.tick_outline_query();
+     }
+ 
+     pub fn paste_desk(&mut self, text: &str) {
+@@ -1317,6 +1356,19 @@ impl App {
+             self.on_outline_pdf_edit_key(key);
+             return;
+         }
++        if self
++            .commonplace
++            .outline
++            .as_ref()
++            .is_some_and(|outline| outline.panel.is_some())
++        {
++            match self.commonplace.panel_key(key) {
++                Ok(Some(notice)) => self.msg = notice,
++                Ok(None) => self.msg.clear(),
++                Err(error) => self.msg = error.to_string(),
++            }
++            return;
++        }
+         if self
+             .commonplace
+             .outline
+@@ -1685,6 +1737,17 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
+         );
+         return;
+     }
++    if let Some(panel) = &mut outline.panel {
++        connections::draw_panel(
++            f,
++            panel,
++            body,
++            keys,
++            theme,
++            focused && app.overlay == Overlay::None,
++        );
++        return;
++    }
+     if let Some(prompt) = &mut outline.prompt {
+         let [hint, input] =
+             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
+diff --git a/src/app/outline/connections.rs b/src/app/outline/connections.rs
+new file mode 100644
+index 0000000..008e1a8
+--- /dev/null
++++ b/src/app/outline/connections.rs
+@@ -0,0 +1,815 @@
++//! Connections, types and fields, conflicts and queries in the terminal
++//! Outline (Brain session 11).
++//!
++//! Each of these opens a panel over the Outline's list. A panel has its own
++//! rows, keys and, where it asks for something, a one-line box. `Esc` backs
++//! out one step at a time and leaves the Outline as it was.
++
++use grimoire_brain::bounded_store::{
++    ConnectionChange, Direction, OutlineConnection, PagedBrain, RelationshipDetails, edge_id_text,
++};
++use grimoire_brain::graph::edges::{EdgeId, UnavailableEndpoint};
++use grimoire_brain::model::NodeId;
++use grimoire_core::editor::Editor;
++use ratatui::Frame;
++use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
++use ratatui::layout::{Constraint, Layout, Rect};
++use ratatui::style::Style;
++use ratatui::text::Line;
++use ratatui::widgets::Paragraph;
++
++use super::query_editor::QueryEditor;
++use super::schema::{SchemaView, field_kind};
++use super::{App, CommonplaceDesk, DeskView, Location, Outline, commands, draw_draft, note_title};
++use crate::theme::Theme;
++
++/// The Outline's connection, schema and query rows in the menu and in Find
++/// anything (Ctrl-K).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ConnectionAction {
++    Connections,
++    AddRelationship,
++    AddType,
++    TypesAndFields,
++    IncompleteItems,
++    Conflicts,
++    EditQuery,
++    ShowPlacements,
++}
++
++impl ConnectionAction {
++    pub const ALL: [Self; 8] = [
++        Self::Connections,
++        Self::AddRelationship,
++        Self::AddType,
++        Self::TypesAndFields,
++        Self::IncompleteItems,
++        Self::Conflicts,
++        Self::EditQuery,
++        Self::ShowPlacements,
++    ];
++
++    /// The rows the Edit menu has room for. The rest are in Ctrl-K.
++    pub const IN_MENU: [Self; 2] = [Self::Connections, Self::AddRelationship];
++
++    pub fn label(self) -> &'static str {
++        match self {
++            Self::Connections => "Connections",
++            Self::AddRelationship => "Add relationship…",
++            Self::AddType => "Add type…",
++            Self::TypesAndFields => "Types and fields",
++            Self::IncompleteItems => "Incomplete items",
++            Self::Conflicts => "Conflicts",
++            Self::EditQuery => "Edit query…",
++            Self::ShowPlacements => "Show placements",
++        }
++    }
++
++    pub fn key(self) -> &'static str {
++        match self {
++            Self::Connections => "c",
++            _ => "",
++        }
++    }
++
++    pub fn description(self) -> &'static str {
++        match self {
++            Self::Connections => {
++                "Lists the selected note's links and relationships, both ways. Enter opens the other note."
++            }
++            Self::AddRelationship => {
++                "Records how the selected note relates to another, like supports or cites, with a note on why."
++            }
++            Self::AddType => {
++                "Gives the selected note a type, like Interview. A note can have several."
++            }
++            Self::TypesAndFields => {
++                "Shows the selected note's types and fields, and lets you fill a value in."
++            }
++            Self::IncompleteItems => {
++                "Lists notes still missing a value their type calls essential."
++            }
++            Self::Conflicts => {
++                "Shows values two devices changed at once, so you can choose which to keep."
++            }
++            Self::EditQuery => {
++                "Opens a box for a query that joins fields and relationships. Esc stops a long one."
++            }
++            Self::ShowPlacements => "Shows where a query result sits in the outline.",
++        }
++    }
++}
++
++/// A panel open over the Outline's list.
++pub(super) struct Panel {
++    pub(super) title: String,
++    pub(super) view: View,
++    pub(super) selected: usize,
++    pub(super) scroll: usize,
++    /// A one-line box the panel is asking with.
++    pub(super) ask: Option<Ask>,
++    /// The panel to go back to on `Esc`.
++    pub(super) back: Option<Box<Panel>>,
++}
++
++pub(super) enum View {
++    Connections {
++        item: NodeId,
++        rows: Vec<OutlineConnection>,
++    },
++    Text(Vec<String>),
++    Schema(SchemaView),
++    Query(QueryEditor),
++}
++
++pub(super) struct Ask {
++    pub(super) purpose: Purpose,
++    pub(super) editor: Editor,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Purpose {
++    Relationship(NodeId),
++    Type(NodeId),
++    Field(NodeId),
++    Value(NodeId, grimoire_brain::model::FieldId),
++    Permitted(grimoire_brain::model::FieldId),
++}
++
++impl Purpose {
++    fn hint(self) -> &'static str {
++        match self {
++            Self::Relationship(_) => {
++                "supports > note title (this note supports it) · supports < title (it supports this) · | why"
++            }
++            Self::Type(_) => "Type name, like Interview · a new name makes a new type page",
++            Self::Field(_) => {
++                "Type / field = kind · kinds: text, number, date, url · end with ! for essential"
++            }
++            Self::Value(_, _) => "The value · leave it empty to clear it",
++            Self::Permitted(_) => "Permitted values, separated by commas · empty allows any",
++        }
++    }
++}
++
++/// What the last change made in the Connections panel was, for Ctrl-Z.
++#[derive(Clone, Copy, Debug)]
++pub(super) enum LastConnection {
++    Graph(ConnectionChange),
++    /// An old link taken away the old way; Ctrl-Z links it again.
++    OldLink {
++        from: NodeId,
++        to: NodeId,
++    },
++}
++
++impl Panel {
++    pub(super) fn new(title: impl Into<String>, view: View) -> Self {
++        Self {
++            title: title.into(),
++            view,
++            selected: 0,
++            scroll: 0,
++            ask: None,
++            back: None,
++        }
++    }
++
++    fn rows(&self) -> usize {
++        match &self.view {
++            View::Connections { rows, .. } => rows.len(),
++            View::Text(lines) => lines.len(),
++            View::Schema(schema) => schema.rows(),
++            View::Query(query) => query.rows(),
++        }
++    }
++
++    pub(super) fn ask(&mut self, purpose: Purpose, text: &str) {
++        let mut editor = Editor::from_text(text);
++        editor.scene_end();
++        self.ask = Some(Ask { purpose, editor });
++    }
++
++    /// `Ctrl-Z` inside the panel's box undoes typing there.
++    pub(super) fn editor(&mut self) -> Option<&mut Editor> {
++        if let Some(ask) = &mut self.ask {
++            return Some(&mut ask.editor);
++        }
++        match &mut self.view {
++            View::Query(query) if query.editing => Some(&mut query.editor),
++            _ => None,
++        }
++    }
++}
++
++/// Connections of `item`, incoming first, as panel rows.
++pub(super) fn connections_panel(
++    store: &mut PagedBrain,
++    item: NodeId,
++    title: &str,
++) -> anyhow::Result<Panel> {
++    let mut rows = store
++        .connections(item, Direction::Incoming)
++        .map_err(anyhow::Error::msg)?;
++    rows.extend(
++        store
++            .connections(item, Direction::Outgoing)
++            .map_err(anyhow::Error::msg)?,
++    );
++    Ok(Panel::new(
++        format!("Connections · {title}"),
++        View::Connections { item, rows },
++    ))
++}
++
++fn connection_line(row: &OutlineConnection) -> String {
++    let arrow = match row.direction {
++        Direction::Incoming => "←",
++        Direction::Outgoing => "→",
++    };
++    let mut line = format!("{arrow} {} {}", row.kind, row.other_title);
++    match row.unavailable {
++        Some(UnavailableEndpoint::Deleted) => line.push_str(" · deleted"),
++        Some(UnavailableEndpoint::Pending) => line.push_str(" · waiting to arrive"),
++        Some(UnavailableEndpoint::Missing) => {
++            line.push_str(&format!(" · missing {}", row.other.external_id()));
++        }
++        None => {}
++    }
++    if row.conflicted {
++        line.push_str(" · two versions");
++    }
++    if let Some(details) = &row.details {
++        line.push_str(&format!(" · {details}"));
++    }
++    line
++}
++
++/// What `i` shows for one connection.
++pub(super) fn details_lines(details: &RelationshipDetails) -> Vec<String> {
++    let mut lines = vec![
++        format!(
++            "{} {} {}",
++            details.from.title, details.kind, details.to.title
++        ),
++        format!("Connection {}", edge_id_text(details.edge)),
++        String::new(),
++    ];
++    for (label, end) in [("From", &details.from), ("To", &details.to)] {
++        lines.push(format!(
++            "{label}: {} ({})",
++            end.title,
++            end.item.external_id()
++        ));
++        if let Some(recovery) = &end.recovery {
++            lines.push(format!("  {recovery}"));
++        }
++    }
++    if let Some(why) = &details.details {
++        lines.push(format!("Why: {why}"));
++    }
++    if !details.live {
++        lines.push("This connection was removed. Ctrl-Z in Connections brings it back.".into());
++    }
++    if !details.alternatives.is_empty() {
++        lines.push(String::new());
++        lines.push("Two devices changed this at once:".into());
++        lines.extend(details.alternatives.iter().map(|line| format!("  {line}")));
++    }
++    lines
++}
++
++impl Outline {
++    fn selected_title(&self) -> String {
++        self.selected()
++            .map(|row| note_title(&row.body).to_owned())
++            .unwrap_or_default()
++    }
++
++    pub(super) fn open_panel(&mut self, panel: Panel) {
++        self.details = None;
++        self.prompt = None;
++        self.panel = Some(panel);
++    }
++
++    /// Open the panel's next layer, keeping this one for `Esc`.
++    fn push_panel(&mut self, mut panel: Panel) {
++        if let Some(current) = self.panel.take() {
++            panel.back = Some(Box::new(current));
++        }
++        self.panel = Some(panel);
++    }
++
++    fn reload_connections(&mut self, store: &mut PagedBrain) -> anyhow::Result<()> {
++        let Some(panel) = &mut self.panel else {
++            return Ok(());
++        };
++        if let View::Connections { item, .. } = panel.view {
++            let title = panel.title.trim_start_matches("Connections · ").to_owned();
++            let mut fresh = connections_panel(store, item, &title)?;
++            fresh.selected = panel.selected.min(fresh.rows().saturating_sub(1));
++            fresh.back = panel.back.take();
++            *panel = fresh;
++        }
++        Ok(())
++    }
++
++    /// Open the note `item` in the Outline, from a panel.
++    fn open_item(
++        &mut self,
++        store: &mut PagedBrain,
++        item: NodeId,
++        title: &str,
++    ) -> anyhow::Result<()> {
++        let previous = self.location.clone();
++        self.panel = None;
++        self.load(store, Location::new(Some(item), title.to_owned()))?;
++        self.ancestors.push(previous);
++        Ok(())
++    }
++}
++
++impl CommonplaceDesk {
++    /// Keys while a panel is open. Returns a line for the status bar.
++    pub(super) fn panel_key(&mut self, key: KeyEvent) -> anyhow::Result<Option<String>> {
++        let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
++            return Ok(None);
++        };
++        let Some(panel) = &mut outline.panel else {
++            return Ok(None);
++        };
++        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
++            return Ok(None);
++        }
++        if let Some(ask) = &mut panel.ask {
++            match key.code {
++                KeyCode::Esc => panel.ask = None,
++                KeyCode::Enter => {
++                    let purpose = ask.purpose;
++                    let input = ask.editor.text();
++                    let notice = answer(outline, store, purpose, &input)?;
++                    if let Some(panel) = &mut outline.panel
++                        && panel.ask.as_ref().is_some_and(|ask| ask.purpose == purpose)
++                    {
++                        panel.ask = None;
++                    }
++                    return Ok(notice);
++                }
++                KeyCode::Left => ask.editor.left(),
++                KeyCode::Right => ask.editor.right(),
++                KeyCode::Home => ask.editor.scene_start(),
++                KeyCode::End => ask.editor.scene_end(),
++                KeyCode::Backspace => ask.editor.backspace(),
++                KeyCode::Delete => ask.editor.delete(),
++                KeyCode::Char(c) if !c.is_control() => ask.editor.insert(c),
++                _ => {}
++            }
++            return Ok(None);
++        }
++        if let View::Query(query) = &mut panel.view {
++            match query.key(store, key.code)? {
++                super::query_editor::Step::Stay(notice) => return Ok(notice),
++                super::query_editor::Step::Close => {
++                    outline.panel = None;
++                    return Ok(None);
++                }
++                super::query_editor::Step::Open(item, title) => {
++                    let mut query = outline.panel.take();
++                    outline.open_item(store, item, &title)?;
++                    // Esc on the opened page doesn't lose the query: `←` goes
++                    // back and Edit query… reopens it with its text.
++                    if let Some(panel) = query.take()
++                        && let View::Query(editor) = panel.view
++                    {
++                        outline.last_query = Some(editor.text());
++                    }
++                    return Ok(None);
++                }
++                super::query_editor::Step::Placements(item) => {
++                    let (lines, routes) = super::placements::describe_with_locations(store, item)?;
++                    let mut text = Panel::new("Show placements", View::Text(lines));
++                    text.scroll = 0;
++                    outline.routes = routes;
++                    outline.push_panel(text);
++                    return Ok(None);
++                }
++            }
++        }
++        let rows = panel.rows();
++        // The key lines show capitals; take either case.
++        let code = match key.code {
++            KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
++            code => code,
++        };
++        match code {
++            KeyCode::Esc => {
++                outline.panel = panel.back.take().map(|back| *back);
++                return Ok(None);
++            }
++            KeyCode::Up => {
++                if matches!(panel.view, View::Text(_)) {
++                    panel.scroll = panel.scroll.saturating_sub(1);
++                } else {
++                    panel.selected = panel.selected.saturating_sub(1);
++                }
++                return Ok(None);
++            }
++            KeyCode::Down => {
++                if matches!(panel.view, View::Text(_)) {
++                    panel.scroll = (panel.scroll + 1).min(rows.saturating_sub(1));
++                } else {
++                    panel.selected = (panel.selected + 1).min(rows.saturating_sub(1));
++                }
++                return Ok(None);
++            }
++            _ => {}
++        }
++        let selected = panel.selected;
++        match &mut panel.view {
++            View::Connections { item, rows } => {
++                let item = *item;
++                let row = rows.get(selected).cloned();
++                match (code, row) {
++                    (KeyCode::Char('a'), _) => panel.ask(Purpose::Relationship(item), ""),
++                    (KeyCode::Enter, Some(row)) if row.unavailable.is_none() => {
++                        let title = row.other_title.clone();
++                        outline.open_item(store, row.other, &title)?;
++                    }
++                    (KeyCode::Enter | KeyCode::Char('i'), Some(row)) => {
++                        let details = store
++                            .relationship_details(row.edge)
++                            .map_err(anyhow::Error::msg)?;
++                        outline.push_panel(Panel::new(
++                            "Relationship details",
++                            View::Text(details_lines(&details)),
++                        ));
++                    }
++                    (KeyCode::Delete, Some(row)) => {
++                        let change = match row.edge {
++                            EdgeId::Legacy { from, to } => {
++                                store
++                                    .set_link(from, to, false)
++                                    .map_err(anyhow::Error::msg)?;
++                                LastConnection::OldLink { from, to }
++                            }
++                            EdgeId::Created(_) => LastConnection::Graph(
++                                store
++                                    .remove_connection(row.edge)
++                                    .map_err(anyhow::Error::msg)?,
++                            ),
++                        };
++                        outline.last_connection = Some(change);
++                        outline.reload_connections(store)?;
++                        return Ok(Some(format!(
++                            "Removed {} {}. Ctrl-Z brings it back.",
++                            row.kind, row.other_title
++                        )));
++                    }
++                    _ => {}
++                }
++            }
++            View::Schema(schema) => {
++                let step = schema.key(store, code, selected)?;
++                return step.apply(outline, store);
++            }
++            View::Text(_) => {
++                if let KeyCode::Char(digit @ '1'..='9') = code
++                    && let Some(route) = outline.routes.get(digit as usize - '1' as usize).cloned()
++                {
++                    outline.panel = None;
++                    return outline.open_route(store, &route);
++                }
++            }
++            View::Query(_) => {}
++        }
++        Ok(None)
++    }
++
++    /// Ctrl-Z in the Connections panel takes back the last connection change.
++    pub(super) fn undo_connection(&mut self) -> Option<String> {
++        let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
++            return None;
++        };
++        if !outline
++            .panel
++            .as_ref()
++            .is_some_and(|panel| matches!(panel.view, View::Connections { .. }))
++        {
++            return None;
++        }
++        let Some(change) = outline.last_connection.take() else {
++            return Some("Nothing to undo in Connections yet.".into());
++        };
++        let result = match change {
++            LastConnection::Graph(change) => store
++                .undo_connection_change(change)
++                .map_err(anyhow::Error::msg),
++            LastConnection::OldLink { from, to } => {
++                store.set_link(from, to, true).map_err(anyhow::Error::msg)
++            }
++        };
++        Some(
++            match result.and_then(|()| outline.reload_connections(store)) {
++                Ok(()) => "Undone. The connection is back as it was.".into(),
++                Err(error) => format!("Could not undo · {error}"),
++            },
++        )
++    }
++}
++
++/// Act on what the writer typed in a panel's box.
++fn answer(
++    outline: &mut Outline,
++    store: &mut PagedBrain,
++    purpose: Purpose,
++    input: &str,
++) -> anyhow::Result<Option<String>> {
++    let input = input.trim();
++    match purpose {
++        Purpose::Relationship(item) => {
++            let (relation, why) = input
++                .split_once('|')
++                .map_or((input, None), |(relation, why)| {
++                    (relation, Some(why.trim()))
++                });
++            let (kind, direction, other) = if let Some((kind, other)) = relation.split_once('>') {
++                (kind, Direction::Outgoing, other)
++            } else if let Some((kind, other)) = relation.split_once('<') {
++                (kind, Direction::Incoming, other)
++            } else {
++                anyhow::bail!("Type a relationship, > or <, and a note's title");
++            };
++            let other = commands::find_note(store, other.trim())?;
++            let change = store
++                .add_relationship(item, other, direction, kind.trim(), why)
++                .map_err(anyhow::Error::msg)?;
++            outline.last_connection = Some(LastConnection::Graph(change));
++            if outline
++                .panel
++                .as_ref()
++                .is_some_and(|panel| matches!(panel.view, View::Connections { .. }))
++            {
++                outline.reload_connections(store)?;
++            } else {
++                let title = outline.selected_title();
++                outline.open_panel(connections_panel(store, item, &title)?);
++            }
++            Ok(Some(format!(
++                "Added {}. Ctrl-Z in Connections takes it back.",
++                kind.trim()
++            )))
++        }
++        Purpose::Type(item) => {
++            store.add_type(item, input).map_err(anyhow::Error::msg)?;
++            outline.open_panel(super::schema::types_panel(store, item)?);
++            Ok(Some(format!("Added the type {input}.")))
++        }
++        Purpose::Field(item) => {
++            let (owner, rest) = input
++                .split_once('/')
++                .ok_or_else(|| anyhow::anyhow!("Type a type name, /, and a field"))?;
++            let (name, kind) = rest.split_once('=').unwrap_or((rest, "text"));
++            let kind = kind.trim();
++            let (kind, essential) = kind
++                .strip_suffix('!')
++                .map_or((kind, false), |kind| (kind.trim(), true));
++            store
++                .add_field_to_type(owner, name, field_kind(kind)?, essential, true)
++                .map_err(anyhow::Error::msg)?;
++            outline.open_panel(super::schema::types_panel(store, item)?);
++            Ok(Some(format!("Added {} to {}.", name.trim(), owner.trim())))
++        }
++        Purpose::Value(item, field) => {
++            store
++                .set_field_text(item, field, input)
++                .map_err(anyhow::Error::msg)?;
++            outline.open_panel(super::schema::types_panel(store, item)?);
++            Ok(Some("Saved.".into()))
++        }
++        Purpose::Permitted(field) => {
++            let values: Vec<&str> = input.split(',').collect();
++            let preview = store
++                .preview_permitted_values(field, &values)
++                .map_err(anyhow::Error::msg)?;
++            outline.push_panel(super::schema::permitted_panel(preview));
++            Ok(None)
++        }
++    }
++}
++
++impl App {
++    /// A connections, schema or query panel is open in the Outline.
++    pub(crate) fn outline_panel_open(&self) -> bool {
++        self.outline_actions_available()
++            && self
++                .commonplace
++                .outline
++                .as_ref()
++                .is_some_and(|outline| outline.panel.is_some())
++    }
++
++    pub(crate) fn run_connection_action(&mut self, action: ConnectionAction) {
++        if !self.outline_actions_available() {
++            self.msg = "Open Outline first (Super+3 or the O tile).".into();
++            return;
++        }
++        if self.commonplace.store.is_none()
++            && let Err(error) = self.commonplace.open_store()
++        {
++            self.msg = format!("Could not open Outline notes · {error}");
++            return;
++        }
++        let desk = &mut self.commonplace;
++        let (Some(store), Some(outline)) = (&mut desk.store, &mut desk.outline) else {
++            self.msg = "Open Outline first (Super+3 or the O tile).".into();
++            return;
++        };
++        if outline.draft.is_some() || outline.prompt.is_some() || outline.confirm.is_some() {
++            self.msg = "Save or cancel what's open first.".into();
++            return;
++        }
++        let selected = outline.selected().map(|row| row.id);
++        let need = |selected: Option<NodeId>| {
++            selected.ok_or_else(|| anyhow::anyhow!("Choose a note first"))
++        };
++        let result: anyhow::Result<()> = (|| {
++            match action {
++                ConnectionAction::Connections => {
++                    let title = outline.selected_title();
++                    outline.open_panel(connections_panel(store, need(selected)?, &title)?);
++                }
++                ConnectionAction::AddRelationship => {
++                    let item = need(selected)?;
++                    let title = outline.selected_title();
++                    let mut panel = connections_panel(store, item, &title)?;
++                    panel.ask(Purpose::Relationship(item), "");
++                    outline.open_panel(panel);
++                }
++                ConnectionAction::AddType => {
++                    let item = need(selected)?;
++                    let mut panel = super::schema::types_panel(store, item)?;
++                    panel.ask(Purpose::Type(item), "");
++                    outline.open_panel(panel);
++                }
++                ConnectionAction::TypesAndFields => {
++                    outline.open_panel(super::schema::types_panel(store, need(selected)?)?);
++                }
++                ConnectionAction::IncompleteItems => {
++                    outline.open_panel(super::schema::incomplete_panel(store)?);
++                }
++                ConnectionAction::Conflicts => {
++                    outline.open_panel(super::schema::conflicts_panel(store)?);
++                }
++                ConnectionAction::EditQuery => {
++                    let text = outline.last_query.take().unwrap_or_default();
++                    outline.open_panel(Panel::new(
++                        "Edit query…",
++                        View::Query(QueryEditor::new(text)),
++                    ));
++                }
++                ConnectionAction::ShowPlacements => {
++                    let item = match &outline.panel {
++                        Some(Panel {
++                            view: View::Query(query),
++                            ..
++                        }) => query.selected_item(),
++                        _ => None,
++                    }
++                    .or(selected);
++                    let (lines, routes) =
++                        super::placements::describe_with_locations(store, need(item)?)?;
++                    outline.routes = routes;
++                    outline.push_panel(Panel::new("Show placements", View::Text(lines)));
++                }
++            }
++            Ok(())
++        })();
++        match result {
++            Ok(()) => self.msg.clear(),
++            Err(error) => self.msg = error.to_string(),
++        }
++    }
++
++    /// Picks up a finished query while Edit query… is open.
++    pub(super) fn tick_outline_query(&mut self) {
++        if self.desk_view != DeskView::Outline && !self.commonplace.active_side {
++            return;
++        }
++        if let Some(Panel {
++            view: View::Query(query),
++            ..
++        }) = self
++            .commonplace
++            .outline
++            .as_mut()
++            .and_then(|outline| outline.panel.as_mut())
++            && let Some(notice) = query.poll()
++        {
++            self.msg = notice;
++        }
++    }
++}
++
++/// Draw the open panel in the Outline's body and key lines.
++pub(super) fn draw_panel(
++    f: &mut Frame,
++    panel: &mut Panel,
++    body: Rect,
++    keys: Rect,
++    theme: &Theme,
++    focused: bool,
++) {
++    let text = Style::default().fg(theme.text);
++    let dim = Style::default().fg(theme.dim);
++    let accent = Style::default().fg(theme.accent);
++    let [title, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
++    f.render_widget(Line::styled(format!(" {}", panel.title), accent), title);
++    if let Some(ask) = &mut panel.ask {
++        let [hint, input] =
++            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(list);
++        f.render_widget(Line::styled(ask.purpose.hint(), dim), hint);
++        draw_draft(f, &mut ask.editor, input, text, focused);
++        f.render_widget(Line::styled(" Enter Apply   Esc Cancel", dim), keys);
++        return;
++    }
++    let (lines, hint): (Vec<String>, &str) = match &mut panel.view {
++        View::Connections { rows, .. } => (
++            if rows.is_empty() {
++                vec!["No connections yet. A adds a relationship; @ adds a link.".into()]
++            } else {
++                rows.iter().map(connection_line).collect()
++            },
++            " Enter Open   I Details   A Add   Del Remove   Ctrl-Z Undo   Esc Back",
++        ),
++        View::Text(lines) => (
++            lines.iter().skip(panel.scroll).cloned().collect(),
++            " ↑↓ Scroll   1-9 Open a location   Esc Back",
++        ),
++        View::Schema(schema) => (schema.lines(), schema.hint()),
++        View::Query(query) => {
++            let [input, results] =
++                Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(list);
++            draw_draft(f, &mut query.editor, input, text, focused && query.editing);
++            let rows = query.lines();
++            draw_rows(
++                f,
++                &rows,
++                query.selection(),
++                results,
++                text,
++                accent.bg(theme.sel),
++            );
++            f.render_widget(Paragraph::new(Line::styled(query.hint(), dim)), keys);
++            return;
++        }
++    };
++    let selected = (!matches!(panel.view, View::Text(_))).then_some(panel.selected);
++    draw_rows(f, &lines, selected, list, text, accent.bg(theme.sel));
++    f.render_widget(Paragraph::new(Line::styled(hint, dim)), keys);
++}
++
++fn draw_rows(
++    f: &mut Frame,
++    lines: &[String],
++    selected: Option<usize>,
++    area: Rect,
++    text: Style,
++    chosen: Style,
++) {
++    let height = usize::from(area.height);
++    let first = selected
++        .unwrap_or(0)
++        .saturating_sub(height.saturating_sub(1));
++    for (index, line) in lines.iter().enumerate().skip(first).take(height) {
++        let y = area.y + crate::geometry::to_u16(index - first);
++        let (marker, style) = if Some(index) == selected {
++            ("› ", chosen)
++        } else {
++            ("  ", text)
++        };
++        f.render_widget(
++            Line::styled(format!("{marker}{line}"), style),
++            Rect::new(area.x, y, area.width, 1),
++        );
++    }
++}
++
++#[cfg(test)]
++impl App {
++    /// Wait for the query in Edit query… to finish, as the next tick would
++    /// pick it up. Tests only.
++    pub(crate) fn wait_outline_query_for_test(&mut self) {
++        if let Some(Panel {
++            view: View::Query(query),
++            ..
++        }) = self
++            .commonplace
++            .outline
++            .as_mut()
++            .and_then(|outline| outline.panel.as_mut())
++            && let Some(notice) = query.wait()
++        {
++            self.msg = notice;
++        }
++    }
++}
+diff --git a/src/app/outline/query_editor.rs b/src/app/outline/query_editor.rs
+new file mode 100644
+index 0000000..89b3fc9
+--- /dev/null
++++ b/src/app/outline/query_editor.rs
+@@ -0,0 +1,197 @@
++//! The **Edit query…** box in the Outline (Brain session 11).
++//!
++//! Type a query and press `Enter` to run it. It runs in the background, so
++//! the Outline stays responsive; `Esc` stops it. A stopped query keeps its
++//! words. Results are notes: `Enter` opens one and `i` shows where it sits.
++
++use grimoire_brain::bounded_store::{PagedBrain, QueryRun, QueryState};
++use grimoire_brain::model::NodeId;
++use grimoire_core::editor::Editor;
++use ratatui::crossterm::event::KeyCode;
++
++pub(super) struct QueryEditor {
++    pub(super) editor: Editor,
++    /// Typing goes to the box; otherwise the keys choose a result.
++    pub(super) editing: bool,
++    run: QueryRun,
++    selected: usize,
++}
++
++/// What a key in the query box does next.
++pub(super) enum Step {
++    Stay(Option<String>),
++    Close,
++    Open(NodeId, String),
++    Placements(NodeId),
++}
++
++impl QueryEditor {
++    pub(super) fn new(text: String) -> Self {
++        let mut editor = Editor::from_text(&text);
++        editor.scene_end();
++        Self {
++            editor,
++            editing: true,
++            run: QueryRun::new(text),
++            selected: 0,
++        }
++    }
++
++    pub(super) fn text(&self) -> String {
++        self.editor.text()
++    }
++
++    fn results(&self) -> &[grimoire_brain::bounded_store::QueryRow] {
++        match &self.run.state {
++            QueryState::Done { rows, .. } => rows,
++            _ => &[],
++        }
++    }
++
++    /// The chosen result, when the keys are choosing one.
++    pub(super) fn selection(&self) -> Option<usize> {
++        (!self.editing).then_some(self.selected)
++    }
++
++    pub(super) fn rows(&self) -> usize {
++        self.results().len()
++    }
++
++    pub(super) fn selected_item(&self) -> Option<NodeId> {
++        if self.editing {
++            return None;
++        }
++        self.results()
++            .get(self.selected)
++            .and_then(|row| row.items.first())
++            .map(|(item, _)| *item)
++    }
++
++    pub(super) fn lines(&self) -> Vec<String> {
++        match &self.run.state {
++            QueryState::Idle => {
++                vec!["For example: return (?i) where type(?i, @Interview), incomplete(?i).".into()]
++            }
++            QueryState::Running => vec!["Running… Esc stops it.".into()],
++            QueryState::Stopped(message) => vec![message.clone()],
++            QueryState::Done { rows, .. } if rows.is_empty() => vec!["No matching notes.".into()],
++            QueryState::Done { rows, truncated } => {
++                let mut lines: Vec<String> = rows
++                    .iter()
++                    .map(|row| {
++                        row.items
++                            .iter()
++                            .map(|(_, title)| title.as_str())
++                            .collect::<Vec<_>>()
++                            .join(" · ")
++                    })
++                    .collect();
++                if *truncated {
++                    lines.push("More notes match. Narrow the query to see them all.".into());
++                }
++                lines
++            }
++        }
++    }
++
++    pub(super) fn hint(&self) -> &'static str {
++        if self.run.is_running() {
++            " Esc Stop the query"
++        } else if self.editing {
++            " Enter Run   ↓ Results   Esc Close (the query is kept)"
++        } else {
++            " Enter Open   I Show placements   ↑ Edit the query   Esc Close"
++        }
++    }
++
++    /// Pick up a finished run. Returns a line for the status bar.
++    pub(super) fn poll(&mut self) -> Option<String> {
++        if !self.run.poll() {
++            return None;
++        }
++        Some(self.finished())
++    }
++
++    fn finished(&mut self) -> String {
++        match &self.run.state {
++            QueryState::Done { rows, .. } => {
++                self.selected = 0;
++                if rows.is_empty() {
++                    "No matching notes.".into()
++                } else {
++                    self.editing = false;
++                    format!("{} matching notes.", rows.len())
++                }
++            }
++            QueryState::Stopped(message) => message.clone(),
++            _ => String::new(),
++        }
++    }
++
++    /// Wait for the run. Tests only.
++    #[cfg(test)]
++    pub(super) fn wait(&mut self) -> Option<String> {
++        self.run.wait(std::time::Duration::from_secs(10));
++        Some(self.finished())
++    }
++
++    pub(super) fn key(&mut self, store: &mut PagedBrain, code: KeyCode) -> anyhow::Result<Step> {
++        if self.run.is_running() {
++            if code == KeyCode::Esc {
++                self.run.cancel();
++                self.editing = true;
++                return Ok(Step::Stay(Some(
++                    "Query stopped. Your query is still here to edit.".into(),
++                )));
++            }
++            return Ok(Step::Stay(Some(
++                "The query is running. Esc stops it.".into(),
++            )));
++        }
++        if self.editing {
++            match code {
++                KeyCode::Esc => return Ok(Step::Close),
++                KeyCode::Enter => {
++                    self.run.text = self.editor.text();
++                    self.run.start(store).map_err(anyhow::Error::msg)?;
++                    if let QueryState::Stopped(message) = &self.run.state {
++                        return Ok(Step::Stay(Some(message.clone())));
++                    }
++                    return Ok(Step::Stay(None));
++                }
++                KeyCode::Down if self.rows() > 0 => self.editing = false,
++                KeyCode::Left => self.editor.left(),
++                KeyCode::Right => self.editor.right(),
++                KeyCode::Home => self.editor.scene_start(),
++                KeyCode::End => self.editor.scene_end(),
++                KeyCode::Backspace => self.editor.backspace(),
++                KeyCode::Delete => self.editor.delete(),
++                KeyCode::Char(c) if !c.is_control() => self.editor.insert(c),
++                _ => {}
++            }
++            return Ok(Step::Stay(None));
++        }
++        match code {
++            KeyCode::Esc => return Ok(Step::Close),
++            KeyCode::Up if self.selected == 0 => self.editing = true,
++            KeyCode::Up => self.selected -= 1,
++            KeyCode::Down => self.selected = (self.selected + 1).min(self.rows().saturating_sub(1)),
++            KeyCode::Enter => {
++                if let Some((item, title)) = self
++                    .results()
++                    .get(self.selected)
++                    .and_then(|row| row.items.first())
++                {
++                    return Ok(Step::Open(*item, title.clone()));
++                }
++            }
++            KeyCode::Char('i') => {
++                if let Some(item) = self.selected_item() {
++                    return Ok(Step::Placements(item));
++                }
++            }
++            _ => {}
++        }
++        Ok(Step::Stay(None))
++    }
++}
+diff --git a/src/app/outline/schema.rs b/src/app/outline/schema.rs
+new file mode 100644
+index 0000000..b241aa3
+--- /dev/null
++++ b/src/app/outline/schema.rs
+@@ -0,0 +1,300 @@
++//! Types and fields, Incomplete items, Conflicts and the permitted-values
++//! preview, as Outline panels (Brain session 11).
++
++use grimoire_brain::bounded_store::{
++    IncompleteItem, ItemSchema, PagedBrain, PermittedValuesPreview, ValueConflict,
++};
++use grimoire_brain::graph::fields::ValueKind;
++use grimoire_brain::model::NodeId;
++use ratatui::crossterm::event::KeyCode;
++
++use super::Outline;
++use super::connections::{Panel, Purpose, View};
++
++pub(super) enum SchemaView {
++    Types {
++        item: NodeId,
++        schema: ItemSchema,
++    },
++    Incomplete(Vec<IncompleteItem>),
++    /// Each conflicting value, with one row per version.
++    Conflicts(Vec<ValueConflict>),
++    Permitted(Box<PermittedValuesPreview>),
++}
++
++/// What a key in a schema panel does next.
++pub(super) struct Step {
++    notice: Option<String>,
++    then: Then,
++}
++
++enum Then {
++    Nothing,
++    Ask(Purpose, String),
++    Replace(Panel),
++    Push(Panel),
++    Back,
++}
++
++impl Step {
++    fn say(notice: impl Into<String>) -> Self {
++        Self {
++            notice: Some(notice.into()),
++            then: Then::Nothing,
++        }
++    }
++
++    fn then(then: Then) -> Self {
++        Self { notice: None, then }
++    }
++
++    pub(super) fn apply(
++        self,
++        outline: &mut Outline,
++        _store: &mut PagedBrain,
++    ) -> anyhow::Result<Option<String>> {
++        match self.then {
++            Then::Nothing => {}
++            Then::Ask(purpose, text) => {
++                if let Some(panel) = &mut outline.panel {
++                    panel.ask(purpose, &text);
++                }
++            }
++            Then::Replace(mut panel) => {
++                if let Some(old) = outline.panel.take() {
++                    panel.back = old.back;
++                }
++                outline.panel = Some(panel);
++            }
++            Then::Push(mut panel) => {
++                panel.back = outline.panel.take().map(Box::new);
++                outline.panel = Some(panel);
++            }
++            Then::Back => {
++                outline.panel = outline
++                    .panel
++                    .take()
++                    .and_then(|panel| panel.back)
++                    .map(|back| *back);
++            }
++        }
++        Ok(self.notice)
++    }
++}
++
++pub(super) fn field_kind(name: &str) -> anyhow::Result<ValueKind> {
++    Ok(match name.trim().to_lowercase().as_str() {
++        "" | "text" => ValueKind::Text,
++        "number" => ValueKind::Number,
++        "date" => ValueKind::Date,
++        "url" | "link to a page" => ValueKind::Url,
++        other => anyhow::bail!("{other} isn't a kind here. Use text, number, date or url"),
++    })
++}
++
++pub(super) fn types_panel(store: &mut PagedBrain, item: NodeId) -> anyhow::Result<Panel> {
++    let schema = store.item_schema(item).map_err(anyhow::Error::msg)?;
++    Ok(Panel::new(
++        "Types and fields",
++        View::Schema(SchemaView::Types { item, schema }),
++    ))
++}
++
++pub(super) fn incomplete_panel(store: &mut PagedBrain) -> anyhow::Result<Panel> {
++    let rows = store.incomplete_items().map_err(anyhow::Error::msg)?;
++    Ok(Panel::new(
++        "Incomplete items",
++        View::Schema(SchemaView::Incomplete(rows)),
++    ))
++}
++
++pub(super) fn conflicts_panel(store: &mut PagedBrain) -> anyhow::Result<Panel> {
++    let rows = store.value_conflicts().map_err(anyhow::Error::msg)?;
++    Ok(Panel::new(
++        "Conflicts",
++        View::Schema(SchemaView::Conflicts(rows)),
++    ))
++}
++
++pub(super) fn permitted_panel(preview: PermittedValuesPreview) -> Panel {
++    Panel::new(
++        format!("Permitted values for {}", preview.field_name),
++        View::Schema(SchemaView::Permitted(Box::new(preview))),
++    )
++}
++
++impl SchemaView {
++    pub(super) fn rows(&self) -> usize {
++        self.lines().len()
++    }
++
++    /// Which conflict and version a Conflicts row is.
++    fn conflict_at(rows: &[ValueConflict], index: usize) -> Option<(usize, usize)> {
++        let mut seen = 0;
++        for (which, conflict) in rows.iter().enumerate() {
++            if index < seen + conflict.versions.len() {
++                return Some((which, index - seen));
++            }
++            seen += conflict.versions.len();
++        }
++        None
++    }
++
++    pub(super) fn lines(&self) -> Vec<String> {
++        match self {
++            Self::Types { schema, .. } => {
++                let mut lines = vec![if schema.types.is_empty() {
++                    "No type yet. T adds one, like Interview.".to_owned()
++                } else {
++                    format!("Types: {}", schema.types.join(", "))
++                }];
++                for field in &schema.fields {
++                    let value = if field.values.is_empty() {
++                        "(empty)".to_owned()
++                    } else {
++                        field.values.join(" · ")
++                    };
++                    let mut line = format!("{}: {value}", field.name);
++                    if field.incomplete {
++                        line.push_str(" · needed");
++                    } else if field.essential {
++                        line.push_str(" · essential");
++                    }
++                    if !field.shown {
++                        line.push_str(" · hidden");
++                    }
++                    for problem in &field.problems {
++                        line.push_str(&format!(" · {problem}"));
++                    }
++                    lines.push(line);
++                }
++                lines
++            }
++            Self::Incomplete(rows) if rows.is_empty() => {
++                vec!["Every note has its essential values.".into()]
++            }
++            Self::Incomplete(rows) => rows
++                .iter()
++                .map(|row| format!("{} · needs {}", row.title, row.missing.join(", ")))
++                .collect(),
++            Self::Conflicts(rows) if rows.is_empty() => {
++                vec!["No conflicts. Every value agrees.".into()]
++            }
++            Self::Conflicts(rows) => rows
++                .iter()
++                .flat_map(|row| {
++                    row.versions.iter().map(move |version| {
++                        format!("{} · {}: {version}", row.title, row.field_name)
++                    })
++                })
++                .collect(),
++            Self::Permitted(preview) => {
++                let mut lines = vec![
++                    format!(
++                        "Allow only: {}",
++                        if preview.permitted.is_empty() {
++                            "any value".to_owned()
++                        } else {
++                            preview.permitted.join(", ")
++                        }
++                    ),
++                    match preview.exceptions() {
++                        0 => "Every value already fits. Nothing is flagged.".to_owned(),
++                        1 => "1 value doesn't fit. It's kept and flagged.".to_owned(),
++                        count => format!("{count} values don't fit. They're kept and flagged."),
++                    },
++                ];
++                for value in &preview.affected {
++                    let mark = if value.exception { "flagged" } else { "fits" };
++                    lines.push(format!("{} · {} · {mark}", value.title, value.value));
++                }
++                if preview.truncated {
++                    lines.push("More notes are affected than fit here.".into());
++                }
++                lines
++            }
++        }
++    }
++
++    pub(super) fn hint(&self) -> &'static str {
++        match self {
++            Self::Types { .. } => {
++                " Enter Set value   T Add type   F Add field   P Permitted values   Esc Back"
++            }
++            Self::Incomplete(_) => " Enter Fill in   Esc Back",
++            Self::Conflicts(_) => " Enter Keep this version   Esc Back",
++            Self::Permitted(_) => " Enter Save this change   Esc Back without saving",
++        }
++    }
++
++    pub(super) fn key(
++        &mut self,
++        store: &mut PagedBrain,
++        code: KeyCode,
++        selected: usize,
++    ) -> anyhow::Result<Step> {
++        Ok(match self {
++            Self::Types { item, schema } => {
++                let item = *item;
++                // Row 0 is the types line; fields follow.
++                let field = selected.checked_sub(1).and_then(|at| schema.fields.get(at));
++                match code {
++                    KeyCode::Char('t') => Step::then(Then::Ask(Purpose::Type(item), String::new())),
++                    KeyCode::Char('f') => {
++                        let owner = schema.types.first().cloned().unwrap_or_default();
++                        Step::then(Then::Ask(Purpose::Field(item), format!("{owner} / ")))
++                    }
++                    KeyCode::Enter => match field {
++                        Some(field) => Step::then(Then::Ask(
++                            Purpose::Value(item, field.field),
++                            field.values.first().cloned().unwrap_or_default(),
++                        )),
++                        None => Step::say("Choose a field to fill in."),
++                    },
++                    KeyCode::Char('p') => match field {
++                        Some(field) => {
++                            Step::then(Then::Ask(Purpose::Permitted(field.field), String::new()))
++                        }
++                        None => Step::say("Choose a field first."),
++                    },
++                    _ => Step::then(Then::Nothing),
++                }
++            }
++            Self::Incomplete(rows) => match (code, rows.get(selected)) {
++                (KeyCode::Enter, Some(row)) => {
++                    Step::then(Then::Push(types_panel(store, row.item)?))
++                }
++                _ => Step::then(Then::Nothing),
++            },
++            Self::Conflicts(rows) => match (code, Self::conflict_at(rows, selected)) {
++                (KeyCode::Enter, Some((which, version))) => {
++                    let conflict = rows[which].clone();
++                    store
++                        .resolve_value_conflict(&conflict, version)
++                        .map_err(anyhow::Error::msg)?;
++                    Step {
++                        notice: Some(format!(
++                            "Kept {} for {}.",
++                            conflict.versions[version], conflict.field_name
++                        )),
++                        then: Then::Replace(conflicts_panel(store)?),
++                    }
++                }
++                _ => Step::then(Then::Nothing),
++            },
++            Self::Permitted(preview) => match code {
++                KeyCode::Enter => match store.apply_permitted_values(preview) {
++                    Ok(()) => Step {
++                        notice: Some(format!(
++                            "Saved. {} keeps its values; any that don't fit are flagged.",
++                            preview.field_name
++                        )),
++                        then: Then::Back,
++                    },
++                    Err(error) => Step::say(error.to_string()),
++                },
++                _ => Step::then(Then::Nothing),
++            },
++        })
++    }
++}
+diff --git a/src/app/overlays/bar/mod.rs b/src/app/overlays/bar/mod.rs
+index a91ec79..f0b98d3 100644
+--- a/src/app/overlays/bar/mod.rs
++++ b/src/app/overlays/bar/mod.rs
+@@ -137,6 +137,18 @@ impl App {
+                     rows.extend(crate::app::outline::OutlineAction::ALL.into_iter().map(
+                         |action| BarRow::new(action.label(), action.key(), Action::Outline(action)),
+                     ));
++                    // The menu holds twelve rows, so the rest of these are in Ctrl-K.
++                    rows.extend(
++                        crate::app::outline::ConnectionAction::IN_MENU
++                            .into_iter()
++                            .map(|action| {
++                                BarRow::new(
++                                    action.label(),
++                                    action.key(),
++                                    Action::OutlineConnection(action),
++                                )
++                            }),
++                    );
+                 }
+                 rows
+             }
+diff --git a/src/app/overlays/help.rs b/src/app/overlays/help.rs
+index bd79521..84bbefd 100644
+--- a/src/app/overlays/help.rs
++++ b/src/app/overlays/help.rs
+@@ -69,6 +69,8 @@ impl App {
+             {
+                 "read-an-epub"
+             }
++            // A connections, schema or query panel has its own topic.
++            Overlay::None if self.outline_panel_open() => "outline-connections",
+             // The Outline's own topic while it has the keyboard.
+             Overlay::None if self.outline_actions_available() => "outline-notes",
+             Overlay::NewBook { .. }
+diff --git a/src/app/overlays/menu.rs b/src/app/overlays/menu.rs
+index be8fc88..fed335c 100644
+--- a/src/app/overlays/menu.rs
++++ b/src/app/overlays/menu.rs
+@@ -362,6 +362,7 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
+         Action::Tutorial => ("Opens replayable, event-verified lessons.", "wros"),
+         Action::ToggleOutline => ("Shows or hides the outline independently.", "wros"),
+         Action::Outline(action) => (action.description(), "outline-notes"),
++        Action::OutlineConnection(action) => (action.description(), "outline-connections"),
+         Action::OutlineBeside => (
+             "Opens the project's tagged notes beside the manuscript.",
+             "keys",
+diff --git a/src/help.rs b/src/help.rs
+index 027ba90..211fc2d 100644
+--- a/src/help.rs
++++ b/src/help.rs
+@@ -44,6 +44,11 @@ pub const TOPICS: &[Topic] = &[
+         "Outline notes and their places",
+         "43-outline-notes.md"
+     ),
++    topic!(
++        "outline-connections",
++        "Connections, types and queries",
++        "44-outline-connections.md"
++    ),
+     topic!("writing", "Writing", "03-writing.md"),
+     topic!("focus", "Focus mode & typewriter", "04-focus-mode.md"),
+     topic!("notes", "Notes & TKs", "05-notes-and-tks.md"),
+diff --git a/src/outline_connection_ui_tests.rs b/src/outline_connection_ui_tests.rs
+new file mode 100644
+index 0000000..7776335
+--- /dev/null
++++ b/src/outline_connection_ui_tests.rs
+@@ -0,0 +1,337 @@
++//! The terminal Outline's connections, types, fields, conflicts and queries
++//! at 80x24: Connections both ways with details, Delete and Ctrl-Z, Add
++//! type…, an essential field and Incomplete items, a permitted-values
++//! preview, Conflicts, and Edit query… with its text kept.
++
++use super::*;
++use grimoire_brain::bounded_store::{Direction, PagedBrain};
++use grimoire_brain::model::NodeId;
++
++struct Outlined {
++    d: Desk,
++    _data: tempfile::TempDir,
++}
++
++/// Outline at 80x24 with `notes` added to Today in order.
++fn outlined(tag: &str, notes: &[&str]) -> Outlined {
++    let data = tempfile::tempdir().unwrap();
++    let mut d = Desk::open(book(&format!("connecting-{tag}"), true), 80, 24);
++    d.app
++        .commonplace
++        .set_paths(data.path().join("Commonplace"), data.path().join("cache"));
++    d.press(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::SUPER));
++    for note in notes {
++        d.key(KeyCode::Char('n'));
++        d.typed(note);
++        d.key(KeyCode::Enter);
++    }
++    Outlined { d, _data: data }
++}
++
++fn store(d: &mut Desk) -> &mut PagedBrain {
++    d.app.outline_store_for_test().expect("the Outline's store")
++}
++
++fn note(d: &mut Desk, title: &str) -> NodeId {
++    let today = NodeId::Today(chrono::Local::now().date_naive());
++    store(d)
++        .outline_children(Some(today), 0, 64)
++        .unwrap()
++        .into_iter()
++        .find(|entry| entry.row.body.lines().next() == Some(title))
++        .unwrap_or_else(|| panic!("no {title} today"))
++        .row
++        .id
++}
++
++/// Run a Ctrl-K action by its name.
++fn palette(d: &mut Desk, name: &str) {
++    d.ctrl('k');
++    d.typed(name);
++    d.key(KeyCode::Enter);
++    assert!(matches!(d.app.overlay, Overlay::None), "{name} didn't run");
++}
++
++/// Down the list to the row titled `title`.
++fn select(d: &mut Desk, title: &str) {
++    for _ in 0..12 {
++        d.key(KeyCode::Up);
++    }
++    for _ in 0..12 {
++        if d.rows().iter().any(|row| {
++            row.contains(&format!("› • {title}")) || row.contains(&format!("› ▸ {title}"))
++        }) {
++            return;
++        }
++        d.key(KeyCode::Down);
++    }
++    panic!("no {title} row:\n{}", d.rows().join("\n"));
++}
++
++#[test]
++fn a_relationship_shows_both_ways_with_details_and_comes_back_after_delete() {
++    let Outlined { mut d, _data } = outlined("both", &["Claim", "Evidence"]);
++    select(&mut d, "Evidence");
++    d.menu(&["Edit", "Add relationship…"]);
++    assert!(d.shows("Connections · Evidence"), "{}", d.rows().join("\n"));
++    d.typed("supports > Claim | it shows the trend");
++    d.key(KeyCode::Enter);
++    assert!(d.app.msg.starts_with("Added supports"), "{}", d.app.msg);
++    assert!(
++        d.shows("→ supports Claim · it shows the trend"),
++        "{}",
++        d.rows().join("\n")
++    );
++
++    d.key(KeyCode::Char('i'));
++    assert!(d.shows("Relationship details"));
++    assert!(
++        d.shows("Why: it shows the trend"),
++        "{}",
++        d.rows().join("\n")
++    );
++    d.key(KeyCode::Esc);
++    assert!(d.shows("Connections · Evidence"));
++
++    d.key(KeyCode::Delete);
++    assert!(
++        d.app.msg.starts_with("Removed supports Claim"),
++        "{}",
++        d.app.msg
++    );
++    assert!(d.shows("No connections yet"));
++    d.ctrl('z');
++    assert!(d.shows("→ supports Claim"), "{}", d.rows().join("\n"));
++
++    // The other end sees it coming in.
++    let (claim, evidence) = (note(&mut d, "Claim"), note(&mut d, "Evidence"));
++    let incoming = store(&mut d)
++        .connections(claim, Direction::Incoming)
++        .unwrap();
++    assert_eq!(incoming.len(), 1);
++    assert_eq!(incoming[0].other, evidence);
++    assert_eq!(incoming[0].kind, "supports");
++
++    // Enter opens the other note and closes the panel.
++    d.key(KeyCode::Enter);
++    assert!(!d.app.outline_panel_open());
++    assert!(d.shows("Claim"));
++}
++
++#[test]
++fn c_lists_connections_and_a_deleted_end_offers_its_details() {
++    let Outlined { mut d, _data } = outlined("gone", &["Claim", "Old source"]);
++    let (claim, old) = (note(&mut d, "Claim"), note(&mut d, "Old source"));
++    store(&mut d)
++        .add_relationship(claim, old, Direction::Incoming, "cites", None)
++        .unwrap();
++    store(&mut d).delete_everywhere(old).unwrap();
++    select(&mut d, "Claim");
++    d.key(KeyCode::Char('c'));
++    assert!(d.shows("Connections · Claim"));
++    assert!(
++        d.shows("← cites Old source · deleted"),
++        "{}",
++        d.rows().join("\n")
++    );
++    // A deleted end doesn't open; Enter shows the details instead.
++    d.key(KeyCode::Enter);
++    assert!(d.shows("Relationship details"), "{}", d.rows().join("\n"));
++    d.key(KeyCode::Esc);
++    d.key(KeyCode::Esc);
++    assert!(!d.app.outline_panel_open());
++}
++
++#[test]
++fn a_type_with_an_essential_field_lists_the_note_until_it_is_filled() {
++    let Outlined { mut d, _data } = outlined("types", &["Talk with Ana"]);
++    select(&mut d, "Talk with Ana");
++    palette(&mut d, "add type");
++    d.typed("Interview");
++    d.key(KeyCode::Enter);
++    assert!(d.shows("Types: Interview"), "{}", d.rows().join("\n"));
++
++    d.key(KeyCode::Char('f'));
++    d.typed("Source = text!");
++    d.key(KeyCode::Enter);
++    assert!(
++        d.shows("Source: (empty) · needed"),
++        "{}",
++        d.rows().join("\n")
++    );
++    d.key(KeyCode::Esc);
++
++    palette(&mut d, "incomplete items");
++    assert!(
++        d.shows("Talk with Ana · needs Source"),
++        "{}",
++        d.rows().join("\n")
++    );
++    d.key(KeyCode::Enter);
++    assert!(d.shows("Types: Interview"));
++    d.key(KeyCode::Down);
++    d.key(KeyCode::Enter);
++    d.typed("Ana's notebook");
++    d.key(KeyCode::Enter);
++    assert!(
++        d.shows("Source: Ana's notebook · essential"),
++        "{}",
++        d.rows().join("\n")
++    );
++    d.key(KeyCode::Esc);
++
++    palette(&mut d, "incomplete items");
++    assert!(d.shows("Every note has its essential values."));
++}
++
++#[test]
++fn permitted_values_show_what_they_touch_before_saving() {
++    let Outlined { mut d, _data } = outlined("permitted", &["First claim", "Second claim"]);
++    let (first, second) = (note(&mut d, "First claim"), note(&mut d, "Second claim"));
++    let status = {
++        let store = store(&mut d);
++        store.add_type(first, "Claim").unwrap();
++        store.add_type(second, "Claim").unwrap();
++        let status = store
++            .add_field_to_type(
++                "Claim",
++                "Status",
++                grimoire_brain::graph::fields::ValueKind::Text,
++                false,
++                true,
++            )
++            .unwrap();
++        store.set_field_text(first, status, "open").unwrap();
++        store.set_field_text(second, status, "maybe").unwrap();
++        status
++    };
++    let _ = status;
++    select(&mut d, "First claim");
++    palette(&mut d, "types and fields");
++    d.key(KeyCode::Down);
++    d.key(KeyCode::Char('p'));
++    d.typed("open, closed");
++    d.key(KeyCode::Enter);
++    assert!(
++        d.shows("Permitted values for Status"),
++        "{}",
++        d.rows().join("\n")
++    );
++    assert!(d.shows("1 value doesn't fit. It's kept and flagged."));
++    assert!(
++        d.shows("Second claim · maybe · flagged"),
++        "{}",
++        d.rows().join("\n")
++    );
++    assert!(d.shows("First claim · open · fits"));
++    d.key(KeyCode::Enter);
++    assert!(
++        d.app.msg.starts_with("Saved. Status keeps its values"),
++        "{}",
++        d.app.msg
++    );
++    assert_eq!(
++        store(&mut d).item_schema(second).unwrap().fields[0].values,
++        vec!["maybe"]
++    );
++}
++
++#[test]
++fn conflicts_keep_the_version_chosen() {
++    let Outlined { mut d, _data } = outlined("conflict", &["Claim one"]);
++    let item = note(&mut d, "Claim one");
++    {
++        let store = store(&mut d);
++        store.add_type(item, "Claim").unwrap();
++        let status = store
++            .add_field_to_type(
++                "Claim",
++                "Status",
++                grimoire_brain::graph::fields::ValueKind::Text,
++                false,
++                true,
++            )
++            .unwrap();
++        store.set_field_text(item, status, "open").unwrap();
++        store
++            .set_field_text_concurrently(item, status, "closed")
++            .unwrap();
++    }
++    palette(&mut d, "conflicts");
++    assert!(
++        d.shows("Claim one · Status: open"),
++        "{}",
++        d.rows().join("\n")
++    );
++    assert!(d.shows("Claim one · Status: closed"));
++    // Choose the row that says closed.
++    if !d
++        .rows()
++        .iter()
++        .any(|row| row.contains("› Claim one · Status: closed"))
++    {
++        d.key(KeyCode::Down);
++    }
++    d.key(KeyCode::Enter);
++    assert_eq!(d.app.msg, "Kept closed for Status.");
++    assert!(d.shows("No conflicts. Every value agrees."));
++    assert_eq!(
++        store(&mut d).item_schema(item).unwrap().fields[0].values,
++        vec!["closed"]
++    );
++}
++
++#[test]
++fn edit_query_runs_opens_a_result_and_keeps_its_text() {
++    let Outlined { mut d, _data } = outlined("query", &["Claim", "Evidence", "Aside"]);
++    let (claim, evidence) = (note(&mut d, "Claim"), note(&mut d, "Evidence"));
++    store(&mut d)
++        .add_relationship(evidence, claim, Direction::Outgoing, "supports", None)
++        .unwrap();
++    palette(&mut d, "edit query");
++    assert!(
++        d.shows("For example: return (?i)"),
++        "{}",
++        d.rows().join("\n")
++    );
++    d.typed("return (?i) where edge(?e, ?i, @supports, @\"Claim\").");
++    d.key(KeyCode::Enter);
++    d.app.wait_outline_query_for_test();
++    d.draw();
++    assert_eq!(d.app.msg, "1 matching notes.");
++    assert!(d.rows().iter().any(|row| row.contains("Evidence")));
++    assert!(
++        !d.rows()
++            .iter()
++            .any(|row| row.contains("Aside") && row.contains('›'))
++    );
++
++    d.key(KeyCode::Char('i'));
++    assert!(d.shows("Show placements"), "{}", d.rows().join("\n"));
++    d.key(KeyCode::Esc);
++    d.key(KeyCode::Enter);
++    assert!(!d.app.outline_panel_open());
++
++    palette(&mut d, "edit query");
++    assert!(d.shows("@supports"), "{}", d.rows().join("\n"));
++}
++
++#[test]
++fn a_query_that_cannot_run_says_so_and_keeps_the_text() {
++    let Outlined { mut d, _data } = outlined("broken", &["Claim"]);
++    palette(&mut d, "edit query");
++    d.typed("return nothing useful");
++    d.key(KeyCode::Enter);
++    assert!(
++        d.app.msg.starts_with("This query can't run"),
++        "{}",
++        d.app.msg
++    );
++    assert!(d.shows("return nothing useful"));
++    d.key(KeyCode::F(1));
++    assert!(
++        d.shows("Connections, types and queries"),
++        "{}",
++        d.rows().join("\n")
++    );
++}
+diff --git a/src/palette.rs b/src/palette.rs
+index e7fc499..fe6b67d 100644
+--- a/src/palette.rs
++++ b/src/palette.rs
+@@ -10,6 +10,8 @@ pub enum Action {
+     OutlineBeside,
+     /// One of the Outline's placement rows, while the Outline has the keys.
+     Outline(crate::app::outline::OutlineAction),
++    /// One of the Outline's connection, schema and query rows.
++    OutlineConnection(crate::app::outline::ConnectionAction),
+     DeskPair(crate::app::pair::Command),
+     SwitchDeskView(crate::app::outline::DeskView),
+     OpenWidget(crate::gauges::Widget),
+@@ -566,6 +568,17 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
+                 .into_iter()
+                 .map(|action| Entry::new(action.label(), action.key(), Action::Outline(action))),
+         );
++        v.extend(
++            crate::app::outline::ConnectionAction::ALL
++                .into_iter()
++                .map(|action| {
++                    Entry::new(
++                        action.label(),
++                        action.key(),
++                        Action::OutlineConnection(action),
++                    )
++                }),
++        );
+     }
+     v.extend(
+         app.pair
+diff --git a/src/ui_tests.rs b/src/ui_tests.rs
+index 45f9db8..3983213 100644
+--- a/src/ui_tests.rs
++++ b/src/ui_tests.rs
+@@ -5263,6 +5263,7 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
+     ("Outline", "Delete", &[]),
+     ("Outline", "Shift-Delete", &[]),
+     ("Outline", "Ctrl-Z", &["Delete"]),
++    ("Outline", "c", &[]),
+     ("Study", "Enter", &[]),
+     ("Study", "Space", &[]),
+     ("Study", "0", &["Enter"]),
+@@ -13333,6 +13334,9 @@ mod spark_ui_tests;
+ #[path = "outline_placement_ui_tests.rs"]
+ mod outline_placement_ui_tests;
+ 
++#[path = "outline_connection_ui_tests.rs"]
++mod outline_connection_ui_tests;
++
+ #[path = "shell_ui_tests.rs"]
+ mod shell_ui_tests;
+ 
+-- 
+2.43.0
+

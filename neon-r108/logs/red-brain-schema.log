@@ -1,0 +1,277 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:227:13
+    |
+227 |     f.brain.add_type(f.source, "Interview").unwrap();
+    |             ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:228:13
+    |
+228 |     f.brain.add_type(f.source, "Source").unwrap();
+    |             ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:230:17
+    |
+230 |         f.brain.add_type(f.source, "interview").is_err(),
+    |                 ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_field_to_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:234:10
+    |
+233 | /     f.brain
+234 | |         .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `add_field_to_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:237:10
+    |
+236 | /     f.brain
+237 | |         .add_field_to_type("Source", "Publisher", ValueKind::Text, false, true)
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `item_schema` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:240:26
+    |
+240 |     let schema = f.brain.item_schema(f.source).unwrap();
+    |                          ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:254:13
+    |
+254 |     f.brain.add_type(f.source, "Interview").unwrap();
+    |             ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_field_to_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:257:10
+    |
+255 |       let field = f
+    |  _________________-
+256 | |         .brain
+257 | |         .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `incomplete_items` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:260:30
+    |
+260 |     let incomplete = f.brain.incomplete_items().unwrap();
+    |                              ^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `set_field_text` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:265:13
+    |
+265 |     f.brain.set_field_text(f.source, field, "2026-12-01").unwrap();
+    |             ^^^^^^^^^^^^^^
+    |
+help: there is a method `set_field` with a similar name
+    |
+265 -     f.brain.set_field_text(f.source, field, "2026-12-01").unwrap();
+265 +     f.brain.set_field(f.source, field, "2026-12-01").unwrap();
+    |
+
+error[E0599]: no method named `incomplete_items` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:266:21
+    |
+266 |     assert!(f.brain.incomplete_items().unwrap().is_empty());
+    |                     ^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `item_schema` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:268:26
+    |
+268 |     let schema = f.brain.item_schema(f.source).unwrap();
+    |                          ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:275:13
+    |
+275 |     f.brain.add_type(f.claim, "Claim").unwrap();
+    |             ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:276:13
+    |
+276 |     f.brain.add_type(f.source, "Claim").unwrap();
+    |             ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_field_to_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:279:10
+    |
+277 |       let field = f
+    |  _________________-
+278 | |         .brain
+279 | |         .add_field_to_type("Claim", "Status", ValueKind::Text, false, true)
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `set_field_text` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:281:13
+    |
+281 |     f.brain.set_field_text(f.claim, field, "open").unwrap();
+    |             ^^^^^^^^^^^^^^
+    |
+help: there is a method `set_field` with a similar name
+    |
+281 -     f.brain.set_field_text(f.claim, field, "open").unwrap();
+281 +     f.brain.set_field(f.claim, field, "open").unwrap();
+    |
+
+error[E0599]: no method named `set_field_text` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:282:13
+    |
+282 |     f.brain.set_field_text(f.source, field, "maybe").unwrap();
+    |             ^^^^^^^^^^^^^^
+    |
+help: there is a method `set_field` with a similar name
+    |
+282 -     f.brain.set_field_text(f.source, field, "maybe").unwrap();
+282 +     f.brain.set_field(f.source, field, "maybe").unwrap();
+    |
+
+error[E0599]: no method named `preview_permitted_values` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:286:10
+    |
+284 |       let preview = f
+    |  ___________________-
+285 | |         .brain
+286 | |         .preview_permitted_values(field, &["open", "settled"])
+    | |         -^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `item_schema` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:293:17
+    |
+293 |         f.brain.item_schema(f.source).unwrap().fields[0].problems,
+    |                 ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `apply_permitted_values` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:298:13
+    |
+298 |     f.brain.apply_permitted_values(&preview).unwrap();
+    |             ^^^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `item_schema` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:299:26
+    |
+299 |     let source = f.brain.item_schema(f.source).unwrap();
+    |                          ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:310:13
+    |
+310 |     f.brain.add_type(f.claim, "Claim").unwrap();
+    |             ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_field_to_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:313:10
+    |
+311 |       let field = f
+    |  _________________-
+312 | |         .brain
+313 | |         .add_field_to_type("Claim", "Status", ValueKind::Text, false, true)
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `preview_permitted_values` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:315:27
+    |
+315 |     let preview = f.brain.preview_permitted_values(field, &["open"]).unwrap();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `set_field_text` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:316:13
+    |
+316 |     f.brain.set_field_text(f.claim, field, "maybe").unwrap();
+    |             ^^^^^^^^^^^^^^
+    |
+help: there is a method `set_field` with a similar name
+    |
+316 -     f.brain.set_field_text(f.claim, field, "maybe").unwrap();
+316 +     f.brain.set_field(f.claim, field, "maybe").unwrap();
+    |
+
+error[E0599]: no method named `apply_permitted_values` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:317:21
+    |
+317 |     assert!(f.brain.apply_permitted_values(&preview).is_err());
+    |                     ^^^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `item_schema` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:318:21
+    |
+318 |     assert!(f.brain.item_schema(f.claim).unwrap().fields[0].problems.is_empty());
+    |                     ^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:324:13
+    |
+324 |     f.brain.add_type(f.claim, "Claim").unwrap();
+    |             ^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `add_field_to_type` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:327:10
+    |
+325 |       let field = f
+    |  _________________-
+326 | |         .brain
+327 | |         .add_field_to_type("Claim", "Status", ValueKind::Text, false, true)
+    | |         -^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `set_field_text` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:329:13
+    |
+329 |     f.brain.set_field_text(f.claim, field, "open").unwrap();
+    |             ^^^^^^^^^^^^^^
+    |
+help: there is a method `set_field` with a similar name
+    |
+329 -     f.brain.set_field_text(f.claim, field, "open").unwrap();
+329 +     f.brain.set_field(f.claim, field, "open").unwrap();
+    |
+
+error[E0599]: no method named `set_field_text_concurrently` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:331:10
+    |
+330 | /     f.brain
+331 | |         .set_field_text_concurrently(f.claim, field, "settled")
+    | |         -^^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+    | |_________|
+    |
+
+error[E0599]: no method named `value_conflicts` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:334:29
+    |
+334 |     let conflicts = f.brain.value_conflicts().unwrap();
+    |                             ^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `resolve_value_conflict` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:344:13
+    |
+344 |     f.brain.resolve_value_conflict(&conflicts[0], keep).unwrap();
+    |             ^^^^^^^^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `value_conflicts` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:346:21
+    |
+346 |     assert!(f.brain.value_conflicts().unwrap().is_empty());
+    |                     ^^^^^^^^^^^^^^^ method not found in `PagedBrain`
+
+error[E0599]: no method named `item_schema` found for struct `PagedBrain` in the current scope
+   --> crates/grimoire-brain/tests/graph_outline_connections.rs:348:17
+    |
+348 |         f.brain.item_schema(f.claim).unwrap().fields[0].values,
+    |                 ^^^^^^^^^^^ method not found in `PagedBrain`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `grimoire-brain` (test "graph_outline_connections") due to 35 previous errors

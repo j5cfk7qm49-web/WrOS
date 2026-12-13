@@ -1,0 +1,51 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.51s
+     Running unittests src/main.rs (target/debug/deps/grimoire-358c273836957f8a)
+
+running 7 tests
+test ui_tests::outline_connection_ui_tests::c_lists_connections_and_a_deleted_end_offers_its_details ... ok
+test ui_tests::outline_connection_ui_tests::a_query_that_cannot_run_says_so_and_keeps_the_text ... ok
+test ui_tests::outline_connection_ui_tests::a_relationship_shows_both_ways_with_details_and_comes_back_after_delete ... ok
+test ui_tests::outline_connection_ui_tests::a_type_with_an_essential_field_lists_the_note_until_it_is_filled ... ok
+test ui_tests::outline_connection_ui_tests::conflicts_keep_the_version_chosen ... ok
+test ui_tests::outline_connection_ui_tests::edit_query_runs_opens_a_result_and_keeps_its_text ... ok
+test ui_tests::outline_connection_ui_tests::permitted_values_show_what_they_touch_before_saving ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1196 filtered out; finished in 0.63s
+
+     Running unittests src/bin/wros-epub-picture.rs (target/debug/deps/wros_epub_picture-786ba7ab803b7d8a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/wros-pdf-reader.rs (target/debug/deps/wros_pdf_reader-6945dd0da885bcb3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/colour_process.rs (target/debug/deps/colour_process-46b14d075c2e09ed)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/epub_pictures.rs (target/debug/deps/epub_pictures-fb6e8a4591167f4f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests/pdf_reader.rs (target/debug/deps/pdf_reader-0d603f027707ce0d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests/test_isolation.rs (target/debug/deps/test_isolation-7fe424f304b32523)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+exit 0

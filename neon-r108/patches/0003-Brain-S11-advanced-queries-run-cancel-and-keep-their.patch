@@ -1,0 +1,505 @@
+From 693aebb3645441284d6d3d0af2bbc57936f6a238 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 22:47:13 +0000
+Subject: [PATCH 3/4] Brain S11: advanced queries run, cancel and keep their
+ text
+
+QueryRun parses a query against current names, checks it and runs it
+on the reference runner over one pinned revision. Results are item
+rows by title. Esc cancels; a cancelled, timed-out or refused run
+keeps its text for editing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/grimoire-brain/src/bounded_store.rs    |   2 +
+ .../src/bounded_store/queries.rs              | 319 ++++++++++++++++++
+ .../src/bounded_store/schema.rs               |  14 +-
+ .../tests/graph_outline_connections.rs        |  90 +++++
+ 4 files changed, 418 insertions(+), 7 deletions(-)
+ create mode 100644 crates/grimoire-brain/src/bounded_store/queries.rs
+
+diff --git a/crates/grimoire-brain/src/bounded_store.rs b/crates/grimoire-brain/src/bounded_store.rs
+index 5ed2a6a..82fbb4c 100644
+--- a/crates/grimoire-brain/src/bounded_store.rs
++++ b/crates/grimoire-brain/src/bounded_store.rs
+@@ -30,6 +30,7 @@ mod epub;
+ #[cfg(target_os = "linux")]
+ mod filing;
+ mod placements;
++mod queries;
+ mod schema;
+ 
+ #[cfg(target_os = "linux")]
+@@ -47,6 +48,7 @@ pub use connections::{
+ pub use placements::{
+     DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
+ };
++pub use queries::{QueryRow, QueryRun, QueryState};
+ pub use schema::{
+     AffectedValue, FieldLine, IncompleteItem, ItemSchema, PermittedValuesPreview, ValueConflict,
+ };
+diff --git a/crates/grimoire-brain/src/bounded_store/queries.rs b/crates/grimoire-brain/src/bounded_store/queries.rs
+new file mode 100644
+index 0000000..b100f70
+--- /dev/null
++++ b/crates/grimoire-brain/src/bounded_store/queries.rs
+@@ -0,0 +1,319 @@
++//! Advanced queries for the terminal Outline's **Edit query…** box (Brain
++//! session 11).
++//!
++//! A query is parsed against the current names, checked, and run on a
++//! background thread over an in-memory reference dataset pinned to one graph
++//! revision. The input loop polls; `Esc` cancels. A cancelled or timed-out
++//! run keeps its text so the writer can edit and run it again.
++
++use std::sync::Arc;
++use std::time::Duration;
++
++use crate::graph::Lifecycle;
++use crate::graph::edges::{EdgeKind, EdgeState};
++use crate::graph::items::ItemStatus;
++use crate::graph::projection::{IndexStatus, ReadStamp, Revision};
++use crate::graph::query::runner::{QueryCoordinator, RunOutcome, RunnerConfig};
++use crate::graph::query::sql::{ReferenceAlternative, ReferenceEdge, ReferenceItem};
++use crate::graph::query::{
++    Cell, NameCatalog, QUERY_VERSION, QueryDefinition, ReferenceStore, SavedDefinition,
++    check_definition, parse_and_bind,
++};
++use crate::model::NodeId;
++use crate::projection::Result;
++
++use super::PagedBrain;
++use super::schema::{domains, revision};
++
++/// One row of a query result: the items it names, by title. Rows offer item
++/// actions; **Show placements** finds where an item is placed.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct QueryRow {
++    pub items: Vec<(NodeId, String)>,
++}
++
++/// Where a query run stands.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum QueryState {
++    /// Nothing has run yet.
++    Idle,
++    Running,
++    Done {
++        rows: Vec<QueryRow>,
++        /// More rows matched than one page holds.
++        truncated: bool,
++    },
++    /// Cancelled, out of time, or refused. The text is kept for editing.
++    Stopped(String),
++}
++
++/// One editable query and its latest run. The Outline keeps one of these
++/// while the **Edit query…** box is open.
++pub struct QueryRun {
++    /// The text the writer typed, kept whatever happens to the run.
++    pub text: String,
++    pub state: QueryState,
++    coordinator: QueryCoordinator,
++    revision: Option<Revision>,
++    titles: std::collections::BTreeMap<NodeId, String>,
++    config: RunnerConfig,
++}
++
++impl Default for QueryRun {
++    fn default() -> Self {
++        Self::new(String::new())
++    }
++}
++
++impl std::fmt::Debug for QueryRun {
++    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        out.debug_struct("QueryRun")
++            .field("text", &self.text)
++            .field("state", &self.state)
++            .finish_non_exhaustive()
++    }
++}
++
++impl QueryRun {
++    pub fn new(text: String) -> Self {
++        Self {
++            text,
++            state: QueryState::Idle,
++            coordinator: QueryCoordinator::new(),
++            revision: None,
++            titles: Default::default(),
++            config: RunnerConfig::default(),
++        }
++    }
++
++    /// Use a shorter time limit. Tests only.
++    #[doc(hidden)]
++    pub fn with_time_limit(mut self, limit: Duration) -> Self {
++        self.config.limits.wall_time = limit;
++        self
++    }
++
++    pub fn is_running(&self) -> bool {
++        self.state == QueryState::Running
++    }
++
++    /// Parse and start the query without waiting for it. A problem in the
++    /// text stops it at once, with the problem in plain words.
++    pub fn start(&mut self, brain: &mut PagedBrain) -> Result<()> {
++        let data = brain.query_data()?;
++        let limits = self.config.limits;
++        let query = match parse_and_bind(&self.text, &data.catalog, limits) {
++            Ok(query) => query,
++            Err(error) => {
++                self.state = QueryState::Stopped(format!("This query can't run: {error}"));
++                return Ok(());
++            }
++        };
++        let saved = SavedDefinition {
++            version: QUERY_VERSION,
++            definition: QueryDefinition::Advanced(query),
++        };
++        let checked = match check_definition(&saved, limits) {
++            Ok(checked) => checked,
++            Err(error) => {
++                self.state = QueryState::Stopped(format!("This query can't run: {error}"));
++                return Ok(());
++            }
++        };
++        let stamp = ReadStamp {
++            revision: data.revision.clone(),
++            status: IndexStatus::Current,
++        };
++        self.titles = data.titles;
++        self.revision = Some(data.revision);
++        self.coordinator.submit_reference(
++            Arc::new(data.store),
++            stamp,
++            saved,
++            checked,
++            None,
++            self.config,
++        );
++        self.state = QueryState::Running;
++        Ok(())
++    }
++
++    /// Pick up a finished run, if there is one. Never blocks.
++    pub fn poll(&mut self) -> bool {
++        if !self.is_running() {
++            return false;
++        }
++        let Some(revision) = self.revision.clone() else {
++            return false;
++        };
++        match self.coordinator.poll(&revision) {
++            Some(outcome) => {
++                self.finish(outcome);
++                true
++            }
++            None => false,
++        }
++    }
++
++    /// Wait up to `timeout` for the run. Tests only.
++    #[doc(hidden)]
++    pub fn wait(&mut self, timeout: Duration) {
++        if !self.is_running() {
++            return;
++        }
++        let Some(revision) = self.revision.clone() else {
++            return;
++        };
++        if let Some(outcome) = self.coordinator.wait_for_active(&revision, timeout) {
++            self.finish(outcome);
++        }
++    }
++
++    /// Stop the run. Its text stays for editing.
++    pub fn cancel(&mut self) {
++        if self.is_running() {
++            self.coordinator.cancel_active();
++            self.state = QueryState::Stopped(
++                "Query cancelled. Your query is still here to edit and run again.".to_owned(),
++            );
++        }
++    }
++
++    fn finish(
++        &mut self,
++        outcome: std::result::Result<RunOutcome, crate::graph::projection::ProjectionError>,
++    ) {
++        self.state = match outcome {
++            Ok(RunOutcome::Complete(run)) => QueryState::Done {
++                truncated: !run.is_authoritative_full_set(),
++                rows: run
++                    .rows()
++                    .iter()
++                    .map(|cells| QueryRow {
++                        items: cells
++                            .iter()
++                            .filter_map(|cell| match cell {
++                                Cell::Item(item) => Some((
++                                    *item,
++                                    self.titles
++                                        .get(item)
++                                        .cloned()
++                                        .unwrap_or_else(|| item.external_id()),
++                                )),
++                                _ => None,
++                            })
++                            .collect(),
++                    })
++                    .filter(|row| !row.items.is_empty())
++                    .collect(),
++            },
++            Ok(RunOutcome::Incomplete(run)) => QueryState::Stopped(format!(
++                "{} Your query is still here to edit and run again.",
++                run.message()
++            )),
++            Err(error) => QueryState::Stopped(format!("This query stopped: {error}")),
++        };
++    }
++}
++
++/// What a run reads: the reference dataset, the names `@` binds to, and the
++/// titles results show, all from one revision.
++struct QueryData {
++    store: ReferenceStore,
++    catalog: NameCatalog,
++    titles: std::collections::BTreeMap<NodeId, String>,
++    revision: Revision,
++}
++
++impl PagedBrain {
++    fn query_data(&mut self) -> Result<QueryData> {
++        self.refresh_view()?;
++        self.with_graph(|brain, cache| {
++            let domains = domains(cache)?;
++            let edges = EdgeState::replay_history(&cache.history)?;
++            let mut store = ReferenceStore::default();
++            let mut catalog = NameCatalog::new();
++            let mut titles = std::collections::BTreeMap::new();
++            for (&item, _) in cache.items.items() {
++                let status = cache.items.status(item);
++                if status == ItemStatus::Missing {
++                    continue;
++                }
++                let title = brain.title(cache, item)?;
++                store.items.push(ReferenceItem {
++                    id: item,
++                    body: title.clone(),
++                    status,
++                });
++                catalog.insert_item(item, title.clone());
++                titles.insert(item, title);
++                for ty in domains.taxonomy.direct_types(item) {
++                    store.direct_types.push((item, ty));
++                }
++                for tag in domains.taxonomy.direct_tags(item) {
++                    store.tags.push((item, tag));
++                }
++            }
++            for (ty, definition) in domains.taxonomy.type_definitions() {
++                if definition.lifecycle != Lifecycle::Live {
++                    continue;
++                }
++                catalog.insert_type(ty, brain.type_name(cache, ty)?);
++                for parent in domains.taxonomy.direct_type_parents(ty) {
++                    store.type_extends.push((ty, parent));
++                }
++            }
++            for (tag, _) in domains.taxonomy.tag_definitions() {
++                catalog.insert_tag(tag, brain.title(cache, tag)?);
++                for parent in domains.taxonomy.direct_tag_parents(tag) {
++                    store.tag_parents.push((tag, parent));
++                }
++            }
++            for &item in &domains.items {
++                for read in domains.fields.field_reads(&domains.view, item) {
++                    catalog.insert_field(read.definition.id, read.definition.name.clone());
++                    for value in &read.validation.agreed {
++                        store.values.push((item, read.definition.id, value.clone()));
++                    }
++                    for entry in read.entries.iter().filter(|entry| entry.versions.len() > 1) {
++                        for version in &entry.versions {
++                            if let Some(Some(typed)) =
++                                version.value.as_ref().map(|stored| stored.typed.clone())
++                            {
++                                store.alternatives.push(ReferenceAlternative {
++                                    item,
++                                    field: read.definition.id,
++                                    value: typed,
++                                    operation: version.origin,
++                                });
++                            }
++                        }
++                    }
++                }
++            }
++            store.incomplete = domains
++                .fields
++                .incomplete_items(&domains.view, &domains.items);
++            for (kind, named) in edges.named_kinds() {
++                if let Some(label) = named.label() {
++                    catalog.insert_edge_kind(EdgeKind::Named(kind), label);
++                }
++            }
++            catalog.insert_edge_kind(EdgeKind::Plain, "link");
++            for record in edges.edges().values().filter(|record| record.is_live()) {
++                store.edges.push(ReferenceEdge {
++                    id: record.edge.id,
++                    from: record.edge.from,
++                    kind: record.edge.kind,
++                    to: record.edge.to,
++                });
++            }
++            Ok(QueryData {
++                store,
++                catalog,
++                titles,
++                revision: revision(&cache.history),
++            })
++        })
++    }
++}
+diff --git a/crates/grimoire-brain/src/bounded_store/schema.rs b/crates/grimoire-brain/src/bounded_store/schema.rs
+index 3e2a2bf..5890ee7 100644
+--- a/crates/grimoire-brain/src/bounded_store/schema.rs
++++ b/crates/grimoire-brain/src/bounded_store/schema.rs
+@@ -108,11 +108,11 @@ pub struct ValueConflict {
+ }
+ 
+ /// The graph domains `g` reads, replayed from one history.
+-struct Domains {
+-    taxonomy: TaxonomyState,
+-    fields: FieldStore,
+-    view: StaticTaxonomy,
+-    items: Vec<NodeId>,
++pub(super) struct Domains {
++    pub(super) taxonomy: TaxonomyState,
++    pub(super) fields: FieldStore,
++    pub(super) view: StaticTaxonomy,
++    pub(super) items: Vec<NodeId>,
+ }
+ 
+ impl PagedBrain {
+@@ -592,7 +592,7 @@ impl PagedBrain {
+     }
+ }
+ 
+-fn domains(cache: &GraphCache) -> Result<Domains> {
++pub(super) fn domains(cache: &GraphCache) -> Result<Domains> {
+     let history = &cache.history;
+     let snapshot = history
+         .v1_snapshot()
+@@ -636,7 +636,7 @@ fn domains(cache: &GraphCache) -> Result<Domains> {
+     })
+ }
+ 
+-fn revision(history: &History) -> Revision {
++pub(super) fn revision(history: &History) -> Revision {
+     Revision {
+         library: library(history),
+         frontier: history.tips().clone(),
+diff --git a/crates/grimoire-brain/tests/graph_outline_connections.rs b/crates/grimoire-brain/tests/graph_outline_connections.rs
+index a2e3eb8..f74caa5 100644
+--- a/crates/grimoire-brain/tests/graph_outline_connections.rs
++++ b/crates/grimoire-brain/tests/graph_outline_connections.rs
+@@ -363,3 +363,93 @@ fn a_value_conflict_is_listed_and_resolved_by_keeping_one_version() {
+         vec!["settled"]
+     );
+ }
++
++// Advanced queries.
++
++use grimoire_brain::bounded_store::{QueryRun, QueryState};
++use std::time::Duration;
++
++#[test]
++fn a_query_joins_a_relationship_and_returns_item_rows_by_title() {
++    let mut f = Fixture::new();
++    f.brain
++        .add_relationship(f.claim, f.source, Direction::Incoming, "supports", None)
++        .unwrap();
++    let mut run = QueryRun::new(
++        "return (?i) where edge(?e, ?i, @supports, @\"Remote work helps focus\").".to_owned(),
++    );
++    run.start(&mut f.brain).unwrap();
++    run.wait(Duration::from_secs(10));
++    let QueryState::Done { rows, truncated } = &run.state else {
++        panic!("expected rows, got {:?}", run.state);
++    };
++    assert!(!truncated);
++    assert_eq!(rows.len(), 1);
++    assert_eq!(
++        rows[0].items,
++        vec![(f.source, "Survey of 400 writers".to_owned())]
++    );
++}
++
++#[test]
++fn a_query_by_type_and_field_finds_incomplete_notes() {
++    let mut f = Fixture::new();
++    f.brain.add_type(f.source, "Interview").unwrap();
++    f.brain
++        .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
++        .unwrap();
++    let mut run =
++        QueryRun::new("return (?i) where type(?i, @Interview), incomplete(?i).".to_owned());
++    run.start(&mut f.brain).unwrap();
++    run.wait(Duration::from_secs(10));
++    let QueryState::Done { rows, .. } = &run.state else {
++        panic!("expected rows, got {:?}", run.state);
++    };
++    assert_eq!(rows.len(), 1);
++    assert_eq!(rows[0].items[0].0, f.source);
++}
++
++#[test]
++fn cancelling_a_query_keeps_its_text_to_edit() {
++    let mut f = Fixture::new();
++    let text = "return (?i) where item(?i).".to_owned();
++    let mut run = QueryRun::new(text.clone());
++    run.start(&mut f.brain).unwrap();
++    assert!(run.is_running());
++    run.cancel();
++    assert!(!run.poll(), "a cancelled run's late result is dropped");
++    let QueryState::Stopped(message) = &run.state else {
++        panic!("expected a stop, got {:?}", run.state);
++    };
++    assert!(message.contains("cancelled"));
++    assert_eq!(run.text, text);
++
++    run.start(&mut f.brain).unwrap();
++    run.wait(Duration::from_secs(10));
++    assert!(matches!(run.state, QueryState::Done { .. }), "runs again");
++}
++
++#[test]
++fn a_query_that_runs_out_of_time_keeps_its_text() {
++    let mut f = Fixture::new();
++    let text = "return (?i) where item(?i).".to_owned();
++    let mut run = QueryRun::new(text.clone()).with_time_limit(Duration::ZERO);
++    run.start(&mut f.brain).unwrap();
++    run.wait(Duration::from_secs(10));
++    let QueryState::Stopped(message) = &run.state else {
++        panic!("expected a stop, got {:?}", run.state);
++    };
++    assert!(message.contains("still here"));
++    assert_eq!(run.text, text);
++}
++
++#[test]
++fn a_query_with_a_mistake_says_so_without_running() {
++    let mut f = Fixture::new();
++    let mut run = QueryRun::new("return (?i) where".to_owned());
++    run.start(&mut f.brain).unwrap();
++    let QueryState::Stopped(message) = &run.state else {
++        panic!("expected a stop, got {:?}", run.state);
++    };
++    assert!(message.starts_with("This query can't run"));
++}
+-- 
+2.43.0
+

@@ -1,0 +1,830 @@
+From 28f092573918a10b3d80b7ca34a7c73d3fceed57 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 22:41:32 +0000
+Subject: [PATCH 1/4] Brain S11: connections on PagedBrain by edge ID
+
+Simple links and named relationships publish as graph-only edge
+commands through the session 10 publish path, list per direction,
+show details with missing ends by ID, remove by edge ID, and undo one
+edge without touching parallel ones. placements.rs gains pub(super)
+on its publish helpers only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/grimoire-brain/src/bounded_store.rs    |   4 +
+ .../src/bounded_store/connections.rs          | 495 ++++++++++++++++++
+ .../src/bounded_store/placements.rs           |  14 +-
+ .../tests/graph_outline_connections.rs        | 218 ++++++++
+ 4 files changed, 724 insertions(+), 7 deletions(-)
+ create mode 100644 crates/grimoire-brain/src/bounded_store/connections.rs
+ create mode 100644 crates/grimoire-brain/tests/graph_outline_connections.rs
+
+diff --git a/crates/grimoire-brain/src/bounded_store.rs b/crates/grimoire-brain/src/bounded_store.rs
+index 3439b34..30455c6 100644
+--- a/crates/grimoire-brain/src/bounded_store.rs
++++ b/crates/grimoire-brain/src/bounded_store.rs
+@@ -24,6 +24,7 @@ use crate::schema::{FieldSpec, SavedQuery};
+ use crate::search;
+ use crate::storage::{Journal, sync_directory};
+ 
++mod connections;
+ #[cfg(target_os = "linux")]
+ mod epub;
+ #[cfg(target_os = "linux")]
+@@ -39,6 +40,9 @@ pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;
+ pub use crate::projection::OutlineRow;
+ pub use crate::review_projection::{DueCard, DueCards};
+ pub use crate::search::NoteDetails;
++pub use connections::{
++    ConnectionChange, Direction, EndpointLine, OutlineConnection, RelationshipDetails, edge_id_text,
++};
+ pub use placements::{
+     DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
+ };
+diff --git a/crates/grimoire-brain/src/bounded_store/connections.rs b/crates/grimoire-brain/src/bounded_store/connections.rs
+new file mode 100644
+index 0000000..5838b13
+--- /dev/null
++++ b/crates/grimoire-brain/src/bounded_store/connections.rs
+@@ -0,0 +1,495 @@
++//! Connections for the terminal Outline (Brain session 11).
++//!
++//! Simple links and named relationships are session 3 edges. Each one is
++//! published as its own graph command through the session 10 publish path,
++//! read back by its edge ID, and undone by that ID alone, so parallel edges
++//! between the same two items stay independent.
++
++use std::collections::BTreeSet;
++
++use crate::graph::edges::{
++    DirectedEdge, EdgeCommand, EdgeId, EdgeKind, EdgeRecord, EdgeState, EndpointDirectory,
++    EndpointInfo, EndpointState, RecoveryPath, UnavailableEndpoint,
++};
++use crate::graph::items::{ItemStatus, PreparedCommand};
++use crate::graph::publication::{Command, ENVELOPE_VERSION, History, Subchange};
++use crate::graph::{Creation, GraphOpId, Lifecycle, OperationId};
++use crate::model::NodeId;
++use crate::projection::Result;
++
++pub use crate::graph::edges::Direction;
++
++use super::PagedBrain;
++use super::placements::{GraphCache, library};
++
++/// One connection of an item, as `b` and `o` list it.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct OutlineConnection {
++    pub edge: EdgeId,
++    /// Outgoing from the item it was listed for, or incoming to it.
++    pub direction: Direction,
++    /// "link" for a simple link, or the relationship's name.
++    pub kind: String,
++    pub named: bool,
++    /// The item at the other end, by its stored ID.
++    pub other: NodeId,
++    pub other_title: String,
++    /// Why the other end can't be opened, when it can't.
++    pub unavailable: Option<UnavailableEndpoint>,
++    pub details: Option<String>,
++    /// Another writer changed this connection at the same time.
++    pub conflicted: bool,
++}
++
++impl OutlineConnection {
++    /// The edge ID in the form the Outline shows and accepts.
++    pub fn id_text(&self) -> String {
++        edge_id_text(self.edge)
++    }
++}
++
++/// The edge ID as text: `link:FROM>TO` for an old link, `edge:CLOCK@DEVICE.SLOT`
++/// for one made in the graph.
++pub fn edge_id_text(edge: EdgeId) -> String {
++    match edge {
++        EdgeId::Legacy { from, to } => {
++            format!("link:{}>{}", from.external_id(), to.external_id())
++        }
++        EdgeId::Created(creation) => format!(
++            "edge:{}@{}.{}",
++            creation.operation.clock, creation.operation.device, creation.slot
++        ),
++    }
++}
++
++/// What a connection action published. Pass it to
++/// [`PagedBrain::undo_connection_change`] to undo just that edge.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ConnectionChange {
++    pub command: GraphOpId,
++    pub edge: EdgeId,
++}
++
++/// One end of a relationship, for its details.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct EndpointLine {
++    pub item: NodeId,
++    pub title: String,
++    pub unavailable: Option<UnavailableEndpoint>,
++    /// How to get the item back, when it's unavailable.
++    pub recovery: Option<String>,
++}
++
++/// What `i` shows for one connection.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RelationshipDetails {
++    pub edge: EdgeId,
++    pub kind: String,
++    pub from: EndpointLine,
++    pub to: EndpointLine,
++    pub details: Option<String>,
++    pub live: bool,
++    /// Concurrent versions, as "what: value" lines, when writers disagreed.
++    pub alternatives: Vec<String>,
++}
++
++impl PagedBrain {
++    /// Live connections of `item` in one direction, sorted by kind, the other
++    /// end and edge ID. Missing or deleted ends keep their stored ID.
++    pub fn connections(
++        &mut self,
++        item: NodeId,
++        direction: Direction,
++    ) -> Result<Vec<OutlineConnection>> {
++        self.refresh_view()?;
++        self.with_graph(|brain, cache| {
++            let edges = EdgeState::replay_history(&cache.history)?;
++            let directory = brain.endpoint_directory(cache)?;
++            let mut rows: Vec<OutlineConnection> = edges
++                .directed(item, direction, &directory)
++                .into_iter()
++                .map(|edge| connection_row(&edge, direction))
++                .collect();
++            rows.sort_by(|a, b| {
++                (&a.kind, &a.other_title, a.edge).cmp(&(&b.kind, &b.other_title, b.edge))
++            });
++            Ok(rows)
++        })
++    }
++
++    /// Names of the relationship kinds in use, for the Add relationship… box.
++    pub fn relationship_kinds(&mut self) -> Result<Vec<String>> {
++        self.refresh_view()?;
++        self.with_graph(|_, cache| {
++            let edges = EdgeState::replay_history(&cache.history)?;
++            let mut names: Vec<String> = edges
++                .named_kinds()
++                .values()
++                .filter(|kind| kind.lifecycle == Lifecycle::Live)
++                .filter_map(|kind| kind.label().map(str::to_owned))
++                .collect();
++            names.sort_by_key(|name| name.to_lowercase());
++            names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
++            Ok(names)
++        })
++    }
++
++    /// A simple link from `from` to `to`. Each call makes a new edge, so two
++    /// links between the same notes are two edges with their own IDs.
++    pub fn add_link(&mut self, from: NodeId, to: NodeId) -> Result<ConnectionChange> {
++        self.add_edge(from, to, None, None)
++    }
++
++    /// A named relationship. `Outgoing` records "item kind other"; `Incoming`
++    /// records "other kind item". A new name defines the kind in the same
++    /// command.
++    pub fn add_relationship(
++        &mut self,
++        item: NodeId,
++        other: NodeId,
++        direction: Direction,
++        kind: &str,
++        details: Option<&str>,
++    ) -> Result<ConnectionChange> {
++        let kind = kind.trim();
++        if kind.is_empty() {
++            return Err("Name the relationship, such as supports".into());
++        }
++        let (from, to) = match direction {
++            Direction::Outgoing => (item, other),
++            Direction::Incoming => (other, item),
++        };
++        let details = details.map(str::trim).filter(|text| !text.is_empty());
++        self.add_edge(from, to, Some(kind), details)
++    }
++
++    fn add_edge(
++        &mut self,
++        from: NodeId,
++        to: NodeId,
++        kind: Option<&str>,
++        details: Option<&str>,
++    ) -> Result<ConnectionChange> {
++        self.refresh_view()?;
++        self.require_visible(from)?;
++        self.require_visible(to)?;
++        self.with_graph_mut(|brain, cache| {
++            let edges = EdgeState::replay_history(&cache.history)?;
++            let (id, dependencies) = cache.history.next_graph(brain.device)?;
++            let mut changes = Vec::new();
++            let mut slot = 0;
++            let kind = match kind {
++                None => EdgeKind::Plain,
++                Some(label) => {
++                    let existing = edges.named_kinds().into_iter().find(|(_, named)| {
++                        named.lifecycle == Lifecycle::Live
++                            && named
++                                .label()
++                                .is_some_and(|name| name.eq_ignore_ascii_case(label))
++                    });
++                    match existing {
++                        Some((kind, _)) => EdgeKind::Named(kind),
++                        None => {
++                            let kind = Creation {
++                                operation: id,
++                                slot,
++                            };
++                            slot += 1;
++                            changes.push(
++                                EdgeCommand::CreateKind {
++                                    id: kind,
++                                    label: label.to_owned(),
++                                }
++                                .to_subchange()?,
++                            );
++                            EdgeKind::Named(kind)
++                        }
++                    }
++                }
++            };
++            let edge = EdgeId::Created(Creation {
++                operation: id,
++                slot,
++            });
++            changes.push(
++                EdgeCommand::CreateEdge {
++                    id: edge,
++                    from,
++                    to,
++                    kind,
++                    details: details.map(str::to_owned),
++                }
++                .to_subchange()?,
++            );
++            let prepared = graph_command(&cache.history, id, dependencies, changes);
++            let change = brain.publish(cache, prepared)?;
++            Ok(ConnectionChange {
++                command: change.command.ok_or("The connection was not saved")?,
++                edge,
++            })
++        })
++    }
++
++    /// Take one connection away by its edge ID. Parallel edges and both
++    /// notes stay.
++    pub fn remove_connection(&mut self, edge: EdgeId) -> Result<ConnectionChange> {
++        self.refresh_view()?;
++        self.with_graph_mut(|brain, cache| {
++            let edges = EdgeState::replay_history(&cache.history)?;
++            let record = edges
++                .edge(edge)
++                .filter(|record| record.is_live())
++                .ok_or("This connection is already gone")?;
++            let observed = presence_origins(record);
++            let (id, dependencies) = cache.history.next_graph(brain.device)?;
++            let changes = vec![EdgeCommand::DeleteEdge { id: edge, observed }.to_subchange()?];
++            let prepared = graph_command(&cache.history, id, dependencies, changes);
++            let change = brain.publish(cache, prepared)?;
++            Ok(ConnectionChange {
++                command: change.command.ok_or("The change was not saved")?,
++                edge,
++            })
++        })
++    }
++
++    /// Undo one connection command for its edge only. Other edges the same
++    /// command touched, and newer changes by others, stay.
++    pub fn undo_connection_change(&mut self, change: ConnectionChange) -> Result<()> {
++        self.refresh_view()?;
++        self.with_graph_mut(|brain, cache| {
++            let (id, dependencies) = cache.history.next_graph(brain.device)?;
++            let changes = vec![
++                EdgeCommand::Undo {
++                    target: OperationId::Graph(change.command),
++                    edge: Some(change.edge),
++                }
++                .to_subchange()?,
++            ];
++            let prepared = graph_command(&cache.history, id, dependencies, changes);
++            brain.publish(cache, prepared).map(|_| ())
++        })
++    }
++
++    /// Everything `i` shows about one connection, including removed ones.
++    pub fn relationship_details(&mut self, edge: EdgeId) -> Result<RelationshipDetails> {
++        self.refresh_view()?;
++        self.with_graph(|brain, cache| {
++            let edges = EdgeState::replay_history(&cache.history)?;
++            let directory = brain.endpoint_directory(cache)?;
++            let record = edges.edge(edge).ok_or("No connection has that ID")?;
++            let kind = kind_label(&edges, record.edge.kind);
++            let mut alternatives = Vec::new();
++            if record.has_details_conflict() {
++                for version in &record.alternatives.details {
++                    alternatives.push(format!(
++                        "Detail: {}",
++                        version.value.as_deref().unwrap_or("(none)")
++                    ));
++                }
++            }
++            if record.has_kind_conflict() {
++                for version in &record.alternatives.kind {
++                    alternatives.push(format!("Kind: {}", kind_label(&edges, version.value)));
++                }
++            }
++            for (what, versions) in [
++                ("From", &record.alternatives.from),
++                ("To", &record.alternatives.to),
++            ] {
++                if versions.len() > 1 {
++                    for version in versions {
++                        alternatives.push(format!("{what}: {}", version.value.external_id()));
++                    }
++                }
++            }
++            if record.has_presence_conflict() {
++                alternatives.push("Kept by one writer and removed by another".to_owned());
++            }
++            Ok(RelationshipDetails {
++                edge,
++                kind,
++                from: endpoint_line(&directory, record.edge.from),
++                to: endpoint_line(&directory, record.edge.to),
++                details: record.edge.details.clone(),
++                live: record.is_live(),
++                alternatives,
++            })
++        })
++    }
++
++    /// Connections whose properties have concurrent versions, for Conflicts.
++    pub fn connection_conflicts(&mut self) -> Result<Vec<RelationshipDetails>> {
++        let ids: Vec<EdgeId> = {
++            self.refresh_view()?;
++            self.with_graph(|_, cache| {
++                Ok(EdgeState::replay_history(&cache.history)?
++                    .conflicted_edges()
++                    .into_iter()
++                    .map(|record| record.edge.id)
++                    .collect())
++            })?
++        };
++        ids.into_iter()
++            .map(|edge| self.relationship_details(edge))
++            .collect()
++    }
++
++    /// Resolve a connection's detail conflict by choosing one of the details
++    /// the writer saw. Every version shown is marked as seen; a version
++    /// written since stays open.
++    pub fn resolve_connection_details(
++        &mut self,
++        edge: EdgeId,
++        details: Option<&str>,
++    ) -> Result<ConnectionChange> {
++        self.refresh_view()?;
++        self.with_graph_mut(|brain, cache| {
++            let edges = EdgeState::replay_history(&cache.history)?;
++            let record = edges.edge(edge).ok_or("No connection has that ID")?;
++            let resolves: BTreeSet<OperationId> = record
++                .alternatives
++                .details
++                .iter()
++                .map(|version| version.origin)
++                .collect();
++            let (id, dependencies) = cache.history.next_graph(brain.device)?;
++            let changes = vec![
++                EdgeCommand::SetDetails {
++                    id: edge,
++                    details: details.map(str::to_owned),
++                    resolves,
++                }
++                .to_subchange()?,
++            ];
++            let prepared = graph_command(&cache.history, id, dependencies, changes);
++            let change = brain.publish(cache, prepared)?;
++            Ok(ConnectionChange {
++                command: change.command.ok_or("The change was not saved")?,
++                edge,
++            })
++        })
++    }
++
++    /// Items with their availability and titles, for resolving edge ends.
++    pub(super) fn endpoint_directory(&self, cache: &GraphCache) -> Result<EndpointDirectory> {
++        let snapshot = cache
++            .history
++            .v1_snapshot()
++            .map_err(|error| format!("The Brain could not read its links: {error:?}"))?;
++        let mut directory = EndpointDirectory::from_legacy_snapshot(&snapshot);
++        let ids: Vec<NodeId> = cache.items.items().keys().copied().collect();
++        for id in ids {
++            let status = cache.items.status(id);
++            if status == ItemStatus::Missing {
++                continue;
++            }
++            directory.insert_item(EndpointInfo {
++                id,
++                status,
++                last_known_title: Some(self.title(cache, id)?),
++            });
++        }
++        Ok(directory)
++    }
++}
++
++fn connection_row(edge: &DirectedEdge, direction: Direction) -> OutlineConnection {
++    let other = match direction {
++        Direction::Outgoing => &edge.to,
++        Direction::Incoming => &edge.from,
++    };
++    OutlineConnection {
++        edge: edge.record.edge.id,
++        direction,
++        kind: edge.kind_label.clone().unwrap_or_else(|| {
++            if edge.is_plain() {
++                "link".to_owned()
++            } else {
++                "relationship".to_owned()
++            }
++        }),
++        named: !edge.is_plain(),
++        other: other.original,
++        other_title: other
++            .last_known_title()
++            .map(first_line)
++            .unwrap_or_else(|| other.original.external_id()),
++        unavailable: other.unavailable(),
++        details: edge.record.edge.details.clone(),
++        conflicted: edge.provisional,
++    }
++}
++
++fn endpoint_line(directory: &EndpointDirectory, item: NodeId) -> EndpointLine {
++    let resolved = directory.resolve_endpoint(item);
++    let recovery = resolved.recovery_path().map(|path| match path {
++        RecoveryPath::RestoreItem { .. } => {
++            "Deleted. Restore it from Unfiled or with Ctrl-Z where it was deleted".to_owned()
++        }
++        RecoveryPath::AwaitDependencies { .. } => {
++            "Waiting for changes from another device to arrive".to_owned()
++        }
++        RecoveryPath::InspectMissing { .. } => {
++            "Not in this Brain. The connection keeps its ID".to_owned()
++        }
++    });
++    let title = match &resolved.state {
++        EndpointState::Available { title, .. } => title.as_deref().map(first_line),
++        EndpointState::Unavailable {
++            last_known_title, ..
++        } => last_known_title.as_deref().map(first_line),
++    };
++    EndpointLine {
++        item,
++        title: title.unwrap_or_else(|| item.external_id()),
++        unavailable: resolved.unavailable(),
++        recovery,
++    }
++}
++
++fn kind_label(edges: &EdgeState, kind: EdgeKind) -> String {
++    match kind {
++        EdgeKind::Plain => "link".to_owned(),
++        EdgeKind::Named(_) => edges.kind_label(kind).unwrap_or("relationship").to_owned(),
++    }
++}
++
++fn presence_origins(record: &EdgeRecord) -> BTreeSet<OperationId> {
++    record
++        .alternatives
++        .presence
++        .iter()
++        .map(|version| version.origin)
++        .collect()
++}
++
++fn first_line(text: &str) -> String {
++    text.lines()
++        .map(str::trim)
++        .find(|line| !line.is_empty())
++        .unwrap_or("Untitled note")
++        .to_owned()
++}
++
++/// A graph-only command, for domains with no v1 meaning to mirror.
++pub(super) fn graph_command(
++    history: &History,
++    id: GraphOpId,
++    dependencies: BTreeSet<OperationId>,
++    changes: Vec<Subchange>,
++) -> PreparedCommand {
++    PreparedCommand {
++        command: Command {
++            version: ENVELOPE_VERSION,
++            library: library(history),
++            id,
++            dependencies,
++            changes,
++            legacy: Vec::new(),
++        },
++        legacy: Vec::new(),
++        stale_anchor: false,
++        created_item: None,
++        created_placement: None,
++    }
++}
+diff --git a/crates/grimoire-brain/src/bounded_store/placements.rs b/crates/grimoire-brain/src/bounded_store/placements.rs
+index 4bcb7d8..62ee403 100644
+--- a/crates/grimoire-brain/src/bounded_store/placements.rs
++++ b/crates/grimoire-brain/src/bounded_store/placements.rs
+@@ -42,8 +42,8 @@ fn count(counter: &'static std::thread::LocalKey<Cell<u64>>) {
+ /// The replayed placement graph for one journal revision.
+ pub(super) struct GraphCache {
+     stamp: Vec<u8>,
+-    history: History,
+-    items: ItemGraph,
++    pub(super) history: History,
++    pub(super) items: ItemGraph,
+ }
+ 
+ /// One row of an outline child list and the placement it is shown through.
+@@ -120,7 +120,7 @@ impl PagedBrain {
+         self.with_graph(|_, cache| Ok(cache.history.next_legacy(0)?.0.clock.saturating_sub(1)))
+     }
+ 
+-    fn with_graph<T>(
++    pub(super) fn with_graph<T>(
+         &mut self,
+         read: impl FnOnce(&mut Self, &GraphCache) -> Result<T>,
+     ) -> Result<T> {
+@@ -129,7 +129,7 @@ impl PagedBrain {
+ 
+     /// As [`Self::with_graph`], for a command that publishes and then
+     /// advances the cache to the new revision.
+-    fn with_graph_mut<T>(
++    pub(super) fn with_graph_mut<T>(
+         &mut self,
+         read: impl FnOnce(&mut Self, &mut GraphCache) -> Result<T>,
+     ) -> Result<T> {
+@@ -670,7 +670,7 @@ impl PagedBrain {
+         Ok(steps)
+     }
+ 
+-    fn title(&self, cache: &GraphCache, item: NodeId) -> Result<String> {
++    pub(super) fn title(&self, cache: &GraphCache, item: NodeId) -> Result<String> {
+         Ok(match item {
+             NodeId::Today(date) => format!("Today {}", date.format("%Y-%m-%d")),
+             NodeId::Builtin(tag) => tag.name().to_owned(),
+@@ -697,7 +697,7 @@ impl PagedBrain {
+     /// and the placement graph then take its delta; if either cannot, it keeps
+     /// the old revision's stamp and the next read rebuilds it from the
+     /// journal, so a failure here never loses or rewrites saved data.
+-    fn publish(
++    pub(super) fn publish(
+         &mut self,
+         cache: &mut GraphCache,
+         prepared: PreparedCommand,
+@@ -794,6 +794,6 @@ fn live_placement(items: &ItemGraph, placement: PlacementId) -> Option<&Placemen
+         .find(|live| live.id == placement && live.lifecycle == Lifecycle::Live)
+ }
+ 
+-fn library(history: &History) -> LibraryId {
++pub(super) fn library(history: &History) -> LibraryId {
+     history.library.unwrap_or_else(LibraryId::generate)
+ }
+diff --git a/crates/grimoire-brain/tests/graph_outline_connections.rs b/crates/grimoire-brain/tests/graph_outline_connections.rs
+new file mode 100644
+index 0000000..9a20120
+--- /dev/null
++++ b/crates/grimoire-brain/tests/graph_outline_connections.rs
+@@ -0,0 +1,218 @@
++#![cfg(test)]
++#![cfg(feature = "runtime")]
++
++//! Brain session 11: connections, types, fields, conflicts and queries for the
++//! terminal Outline, on `PagedBrain`.
++
++use chrono::NaiveDate;
++use grimoire_brain::bounded_store::{Direction, PagedBrain, edge_id_text};
++use grimoire_brain::graph::edges::UnavailableEndpoint;
++use grimoire_brain::model::{NodeId, Place};
++
++const DEVICE: u64 = 7;
++
++fn date() -> NaiveDate {
++    NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
++}
++
++struct Fixture {
++    _dir: tempfile::TempDir,
++    root: std::path::PathBuf,
++    brain: PagedBrain,
++    today: NodeId,
++    claim: NodeId,
++    source: NodeId,
++}
++
++impl Fixture {
++    fn new() -> Self {
++        let dir = tempfile::tempdir().unwrap();
++        let root = dir.path().join("store");
++        let mut brain = PagedBrain::open(&root, DEVICE).unwrap();
++        let today = brain.ensure_today(date()).unwrap();
++        let claim = brain
++            .create_note_with_text(
++                Place {
++                    parent: Some(today),
++                    after: None,
++                },
++                "Remote work helps focus",
++            )
++            .unwrap();
++        let source = brain
++            .create_note_with_text(
++                Place {
++                    parent: Some(today),
++                    after: Some(claim),
++                },
++                "Survey of 400 writers",
++            )
++            .unwrap();
++        Self {
++            _dir: dir,
++            root,
++            brain,
++            today,
++            claim,
++            source,
++        }
++    }
++
++    fn reopen(&mut self) {
++        let temporary =
++            PagedBrain::open(self._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
++        drop(std::mem::replace(&mut self.brain, temporary));
++        self.brain = PagedBrain::open(&self.root, DEVICE).unwrap();
++    }
++}
++
++#[test]
++fn a_simple_link_is_listed_both_ways_and_kept_after_reopening() {
++    let mut f = Fixture::new();
++    let change = f.brain.add_link(f.claim, f.source).unwrap();
++
++    let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
++    assert_eq!(out.len(), 1);
++    assert_eq!(out[0].edge, change.edge);
++    assert_eq!(out[0].kind, "link");
++    assert!(!out[0].named);
++    assert_eq!(out[0].other, f.source);
++    assert_eq!(out[0].other_title, "Survey of 400 writers");
++
++    let back = f.brain.connections(f.source, Direction::Incoming).unwrap();
++    assert_eq!(back.len(), 1);
++    assert_eq!(back[0].other, f.claim);
++
++    f.reopen();
++    let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
++    assert_eq!(out.len(), 1, "the link survives a reopen");
++    assert!(out[0].id_text().starts_with("edge:"));
++}
++
++#[test]
++fn parallel_edges_are_separate_and_undo_takes_back_only_its_own() {
++    let mut f = Fixture::new();
++    let first = f.brain.add_link(f.claim, f.source).unwrap();
++    let second = f
++        .brain
++        .add_relationship(f.claim, f.source, Direction::Outgoing, "cites", None)
++        .unwrap();
++    let third = f.brain.add_link(f.claim, f.source).unwrap();
++    assert_ne!(first.edge, third.edge, "two links between the same notes");
++
++    let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
++    assert_eq!(out.len(), 3);
++
++    f.brain.undo_connection_change(second).unwrap();
++    let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
++    let edges: Vec<_> = out.iter().map(|row| row.edge).collect();
++    assert_eq!(out.len(), 2);
++    assert!(edges.contains(&first.edge));
++    assert!(edges.contains(&third.edge));
++    assert!(!edges.contains(&second.edge));
++}
++
++#[test]
++fn a_named_relationship_reads_from_the_other_side_and_reuses_its_kind() {
++    let mut f = Fixture::new();
++    // "Survey supports Remote work", added while standing on the claim.
++    let change = f
++        .brain
++        .add_relationship(
++            f.claim,
++            f.source,
++            Direction::Incoming,
++            "supports",
++            Some("page 12, table 3"),
++        )
++        .unwrap();
++
++    let incoming = f.brain.connections(f.claim, Direction::Incoming).unwrap();
++    assert_eq!(incoming.len(), 1);
++    assert_eq!(incoming[0].kind, "supports");
++    assert!(incoming[0].named);
++    assert_eq!(incoming[0].other, f.source);
++    assert_eq!(incoming[0].details.as_deref(), Some("page 12, table 3"));
++
++    let outgoing = f.brain.connections(f.source, Direction::Outgoing).unwrap();
++    assert_eq!(outgoing.len(), 1);
++    assert_eq!(outgoing[0].edge, change.edge);
++
++    let details = f.brain.relationship_details(change.edge).unwrap();
++    assert_eq!(details.kind, "supports");
++    assert_eq!(details.from.item, f.source);
++    assert_eq!(details.to.item, f.claim);
++    assert!(details.live);
++    assert!(details.alternatives.is_empty());
++
++    f.brain
++        .add_relationship(f.today, f.source, Direction::Incoming, "Supports", None)
++        .unwrap();
++    assert_eq!(
++        f.brain.relationship_kinds().unwrap(),
++        vec!["supports".to_owned()],
++        "the same name in another case is the same kind"
++    );
++}
++
++#[test]
++fn removing_one_connection_keeps_both_notes_and_the_others() {
++    let mut f = Fixture::new();
++    let keep = f.brain.add_link(f.claim, f.source).unwrap();
++    let drop = f
++        .brain
++        .add_relationship(f.claim, f.source, Direction::Outgoing, "cites", None)
++        .unwrap();
++    f.brain.remove_connection(drop.edge).unwrap();
++
++    let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
++    assert_eq!(out.len(), 1);
++    assert_eq!(out[0].edge, keep.edge);
++    assert!(!f.brain.relationship_details(drop.edge).unwrap().live);
++    assert!(f.brain.connections(f.source, Direction::Incoming).is_ok());
++    assert!(
++        f.brain.remove_connection(drop.edge).is_err(),
++        "a removed connection can't be removed twice"
++    );
++}
++
++#[test]
++fn a_deleted_end_is_shown_by_its_id_with_how_to_get_it_back() {
++    let mut f = Fixture::new();
++    let change = f.brain.add_link(f.claim, f.source).unwrap();
++    f.brain.delete_everywhere(f.source).unwrap();
++
++    let out = f.brain.connections(f.claim, Direction::Outgoing).unwrap();
++    assert_eq!(out.len(), 1, "the edge stays when its end is deleted");
++    assert_eq!(out[0].other, f.source);
++    assert_eq!(out[0].unavailable, Some(UnavailableEndpoint::Deleted));
++
++    let details = f.brain.relationship_details(change.edge).unwrap();
++    assert_eq!(details.to.item, f.source);
++    assert_eq!(details.to.unavailable, Some(UnavailableEndpoint::Deleted));
++    assert!(details.to.recovery.as_deref().unwrap().contains("Restore"));
++    assert!(edge_id_text(change.edge).starts_with("edge:"));
++}
++
++#[test]
++fn a_connection_to_an_unknown_note_is_refused() {
++    let mut f = Fixture::new();
++    let stranger = NodeId::Today(NaiveDate::from_ymd_opt(1999, 1, 1).unwrap());
++    assert!(f.brain.add_link(f.claim, stranger).is_err());
++    assert!(
++        f.brain
++            .connections(f.claim, Direction::Outgoing)
++            .unwrap()
++            .is_empty()
++    );
++}
++
++#[test]
++fn a_relationship_needs_a_name() {
++    let mut f = Fixture::new();
++    assert!(
++        f.brain
++            .add_relationship(f.claim, f.source, Direction::Outgoing, "   ", None)
++            .is_err()
++    );
++}
+-- 
+2.43.0
+

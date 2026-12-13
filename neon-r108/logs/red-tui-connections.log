@@ -1,0 +1,55 @@
+   Compiling grimoire-tui v0.9.1 (/home/claude/wros)
+error[E0599]: no method named `outline_panel_open` found for struct `app::App` in the current scope
+   --> src/outline_connection_ui_tests.rs:117:20
+    |
+117 |     assert!(!d.app.outline_panel_open());
+    |                    ^^^^^^^^^^^^^^^^^^ method not found in `app::App`
+    |
+   ::: src/app.rs:208:1
+    |
+208 | pub struct App {
+    | -------------- method `outline_panel_open` not found for this struct
+
+error[E0599]: no method named `outline_panel_open` found for struct `app::App` in the current scope
+   --> src/outline_connection_ui_tests.rs:142:20
+    |
+142 |     assert!(!d.app.outline_panel_open());
+    |                    ^^^^^^^^^^^^^^^^^^ method not found in `app::App`
+    |
+   ::: src/app.rs:208:1
+    |
+208 | pub struct App {
+    | -------------- method `outline_panel_open` not found for this struct
+
+error[E0599]: no method named `wait_outline_query_for_test` found for struct `app::App` in the current scope
+   --> src/outline_connection_ui_tests.rs:299:11
+    |
+299 |     d.app.wait_outline_query_for_test();
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+   ::: src/app.rs:208:1
+    |
+208 | pub struct App {
+    | -------------- method `wait_outline_query_for_test` not found for this struct
+    |
+help: there is a method `outline_store_for_test` with a similar name
+    |
+299 -     d.app.wait_outline_query_for_test();
+299 +     d.app.outline_store_for_test();
+    |
+
+error[E0599]: no method named `outline_panel_open` found for struct `app::App` in the current scope
+   --> src/outline_connection_ui_tests.rs:313:20
+    |
+313 |     assert!(!d.app.outline_panel_open());
+    |                    ^^^^^^^^^^^^^^^^^^ method not found in `app::App`
+    |
+   ::: src/app.rs:208:1
+    |
+208 | pub struct App {
+    | -------------- method `outline_panel_open` not found for this struct
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `grimoire-tui` (bin "grimoire" test) due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...
+exit 101
