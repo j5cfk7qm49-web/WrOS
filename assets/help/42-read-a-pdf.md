@@ -107,7 +107,9 @@ With text selected, press h for **Save highlight to Brain**. Press a for
 **Add note to Brain…** with a selection or on the current page without one.
 Review the note, quote, title, author and PDF page label, then press Tab to
 move between fields and Enter or Ctrl-S to save. If a word broke across a
-line with a discretionary hyphen, press Ctrl-H to remove or keep it.
+line with a discretionary hyphen, press Ctrl-H to remove or keep it. These
+notes never make study cards, even if the quote or your note looks like
+card syntax.
 
 Saved notes keep a normal Brain link to the work and show as marks on the
 page. In Outline, press Shift-O for **Open source** to jump back to the page
