@@ -271,7 +271,11 @@ fn lift_assignment(lift: &mut LegacyLift, relation: Relation, values: &Values<bo
     );
 }
 
-fn field_definition(id: FieldId, spec: &FieldSpec, lifecycle: Lifecycle) -> FieldDefinition {
+pub(crate) fn field_definition(
+    id: FieldId,
+    spec: &FieldSpec,
+    lifecycle: Lifecycle,
+) -> FieldDefinition {
     let mut choices = Vec::new();
     let mut restrictions = Restrictions::default();
     let kind = match &spec.kind {

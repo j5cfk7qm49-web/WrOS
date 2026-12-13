@@ -1,0 +1,185 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling autocfg v1.5.1
+   Compiling cfg-if v1.0.4
+   Compiling serde_core v1.0.229
+   Compiling libc v0.2.189
+   Compiling libm v0.2.16
+   Compiling num-traits v0.2.19
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling serde v1.0.229
+   Compiling version_check v0.9.5
+   Compiling byteorder v1.5.1
+   Compiling either v1.18.0
+   Compiling num-integer v0.1.47
+   Compiling rand_core v0.10.1
+   Compiling scopeguard v1.2.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling zerocopy v0.8.66
+   Compiling getrandom v0.4.3
+   Compiling lock_api v0.4.14
+   Compiling semver v1.0.28
+   Compiling once_cell v1.21.4
+   Compiling serde_derive v1.0.229
+   Compiling rustc_version v0.4.1
+   Compiling ident_case v1.0.1
+   Compiling fnv v1.0.7
+   Compiling thiserror v2.0.20
+   Compiling strsim v0.11.1
+   Compiling darling_core v0.20.11
+   Compiling heapless v0.7.17
+   Compiling thiserror-impl v2.0.20
+   Compiling num-complex v0.4.6
+   Compiling smallvec v1.16.1
+   Compiling heck v0.5.0
+   Compiling bytemuck v1.25.2
+   Compiling darling_macro v0.20.11
+   Compiling spin v0.9.9
+   Compiling num-bigint v0.4.8
+   Compiling itertools v0.11.0
+   Compiling hash32 v0.2.1
+   Compiling thiserror v1.0.69
+   Compiling crossbeam-utils v0.8.23
+   Compiling zmij v1.0.23
+   Compiling parking_lot_core v0.9.12
+   Compiling darling v0.20.11
+   Compiling cobs v0.3.0
+   Compiling thiserror-impl v1.0.69
+   Compiling num-rational v0.4.2
+   Compiling num-iter v0.1.46
+   Compiling hash32 v0.3.1
+   Compiling generic-array v0.14.7
+   Compiling ahash v0.8.15
+   Compiling getrandom v0.2.17
+   Compiling syn v1.0.109
+   Compiling serde_json v1.0.151
+   Compiling crossbeam-epoch v0.9.21
+   Compiling heapless v0.9.4
+   Compiling rustc-hash v2.1.3
+   Compiling rand_core v0.6.4
+   Compiling num v0.4.3
+   Compiling postcard v1.2.0
+   Compiling serde_columnar_derive v0.3.7
+   Compiling ppv-lite86 v0.2.21
+   Compiling derive_arbitrary v1.5.0
+   Compiling crossbeam-deque v0.8.8
+   Compiling typenum v1.20.1
+   Compiling heapless v0.8.0
+   Compiling itoa v1.0.18
+   Compiling append-only-bytes v0.1.12
+   Compiling equivalent v1.0.2
+   Compiling memchr v2.8.3
+   Compiling arbitrary v1.5.0
+   Compiling serde_columnar v0.3.14
+   Compiling loro-rle v1.6.0
+   Compiling rand_chacha v0.3.1
+   Compiling parking_lot v0.12.5
+   Compiling safe_arch v0.7.4
+   Compiling enum-as-inner v0.6.1
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing-core v0.1.36
+   Compiling matrixmultiply v0.3.11
+   Compiling heck v0.4.1
+   Compiling rand_core v0.9.5
+   Compiling loro-thunderdome v0.6.2
+   Compiling cpufeatures v0.3.1
+   Compiling hashbrown v0.16.1
+   Compiling arref v0.1.0
+   Compiling pin-project-lite v0.2.17
+   Compiling leb128 v0.2.7
+   Compiling twox-hash v2.1.5
+   Compiling rayon-core v1.13.0
+   Compiling nonmax v0.5.5
+   Compiling tracing v0.1.44
+   Compiling loro-common v1.20.0
+   Compiling quick_cache v0.6.24
+   Compiling lz4_flex v0.11.7
+   Compiling enum-as-inner v0.5.1
+   Compiling generic-btree v0.10.9
+   Compiling chacha20 v0.10.2
+   Compiling rand_xoshiro v0.7.0
+   Compiling wide v0.7.33
+   Compiling rand v0.8.8
+   Compiling xxhash-rust v0.8.21
+   Compiling archery v1.2.3
+   Compiling diff v0.1.13
+   Compiling ensure-cov v0.1.0
+   Compiling yansi v1.0.1
+   Compiling bytes v1.12.1
+   Compiling rawpointer v0.2.1
+   Compiling arrayvec v0.7.8
+   Compiling imbl-sized-chunks v0.2.0
+   Compiling pretty_assertions v1.4.1
+   Compiling loro-delta v1.20.0
+   Compiling loro_fractional_index v1.18.0
+   Compiling imbl v7.0.2
+   Compiling loro-kv-store v1.20.0
+   Compiling rand v0.10.4
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling safe_arch v1.2.0
+   Compiling snafu-derive v0.9.2
+   Compiling enum_dispatch v0.3.13
+   Compiling itertools v0.12.1
+   Compiling thread_local v1.1.10
+   Compiling md5 v0.7.0
+   Compiling rustix v1.1.4
+   Compiling wide v1.7.1
+   Compiling digest v0.10.7
+   Compiling rand_distr v0.6.0
+   Compiling loro-internal v1.20.0
+   Compiling snafu v0.9.2
+   Compiling rayon v1.12.0
+   Compiling ndarray v0.17.2
+   Compiling itertools v0.15.0
+   Compiling bitflags v2.13.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling chrono v0.4.45
+   Compiling fsrs v7.0.0
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.27.0
+   Compiling loro v1.20.0
+   Compiling grimoire-brain v0.9.1 (/home/claude/wt-base/crates/grimoire-brain)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.73s
+     Running tests/graph_fields_r113.rs (/home/claude/target-base/debug/build/grimoire-brain/04ea1af0a87df1fd/out/graph_fields_r113-04ea1af0a87df1fd)
+
+running 3 tests
+test an_entry_id_from_another_item_or_field_is_rejected ... FAILED
+test retired_types_do_not_satisfy_link_restrictions ... FAILED
+test concurrent_v1_field_definitions_stay_a_visible_conflict_after_the_lift ... FAILED
+
+failures:
+
+---- an_entry_id_from_another_item_or_field_is_rejected stdout ----
+
+thread 'an_entry_id_from_another_item_or_field_is_rejected' (7436) panicked at crates/grimoire-brain/tests/graph_fields_r113.rs:230:5:
+assertion `left == right` failed
+  left: Ok(())
+ right: Err(CardinalityExceeded)
+
+---- retired_types_do_not_satisfy_link_restrictions stdout ----
+
+thread 'retired_types_do_not_satisfy_link_restrictions' (7438) panicked at crates/grimoire-brain/tests/graph_fields_r113.rs:359:5:
+assertion `left == right` failed
+  left: Ok(())
+ right: Err(InvalidTarget(Note(OpId { clock: 11, device: 1 })))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- concurrent_v1_field_definitions_stay_a_visible_conflict_after_the_lift stdout ----
+
+thread 'concurrent_v1_field_definitions_stay_a_visible_conflict_after_the_lift' (7437) panicked at crates/grimoire-brain/tests/graph_fields_r113.rs:143:10:
+the two v1 definitions conflict
+
+
+failures:
+    an_entry_id_from_another_item_or_field_is_rejected
+    concurrent_v1_field_definitions_stay_a_visible_conflict_after_the_lift
+    retired_types_do_not_satisfy_link_restrictions
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p grimoire-brain --test graph_fields_r113`
