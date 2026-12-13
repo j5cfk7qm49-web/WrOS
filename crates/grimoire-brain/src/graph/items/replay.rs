@@ -1529,6 +1529,11 @@ impl CausalGraph<'_> {
         }
         let mut visit = Vec::new();
         self.push_direct_deps(op, &mut visit);
+        // A save names the token it replaces among its direct dependencies,
+        // so most checks end here instead of walking the whole history.
+        if visit.contains(&dep) {
+            return true;
+        }
         let mut seen = BTreeSet::new();
         while let Some(current) = visit.pop() {
             if current == dep {
