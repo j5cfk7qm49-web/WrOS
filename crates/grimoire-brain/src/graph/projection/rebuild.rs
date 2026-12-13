@@ -44,9 +44,10 @@ pub use journal::{JournalPin, SOURCE_PAYLOAD_VERSION, UnknownEnvelope, supported
 use facts::{collect_fact_changes, replay_domains};
 use generations::{StagedGeneration, check_space};
 use journal::{
-    JournalReadError, PinnedJournalPlan, collect_legacy_map_names, decode_graph_command_entry,
-    decode_legacy_entry, import_checked_update, init_doc_from_plan, pin_journal,
-    read_graph_command_entries, read_legacy_map_entries, scan_updates_after,
+    JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
+    decode_graph_command_entry, decode_legacy_entry, import_checked_update, init_doc_from_plan,
+    pin_journal, read_graph_command_entries, read_legacy_map_entries, scan_updates_after,
+    scan_updates_after_held,
 };
 
 /// Configuration for a bounded graph cache rebuild.
@@ -69,6 +70,9 @@ pub struct RebuildConfig {
     /// Fault-injection switch that aborts activation right before atomically
     /// committing `ACTIVE`, leaving the prior generation intact.
     pub fail_activation_before_commit: bool,
+    /// Fault-injection switch: `ACTIVE` is renamed into place, then syncing
+    /// its directory reports a failure.
+    pub fail_activation_manifest_sync: bool,
 }
 
 impl Default for RebuildConfig {
@@ -80,6 +84,7 @@ impl Default for RebuildConfig {
             expected_library: None,
             catch_up_rounds: 4,
             fail_activation_before_commit: false,
+            fail_activation_manifest_sync: false,
         }
     }
 }
@@ -288,6 +293,8 @@ enum State<B: GenerationBackend> {
     },
     Activating {
         pin: JournalPin,
+        engine: Engine,
+        doc: LoroDoc,
         current_tail: u64,
         target_revision: Revision,
         final_status: IndexStatus,
@@ -389,6 +396,45 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 Err(err)
             }
         }
+    }
+
+    /// Start another bounded catch-up round after the journal moved on.
+    ///
+    /// Newer update files are imported one by one when every newer sequence
+    /// still has its own file. When a checkpoint has folded saves in and
+    /// pruned their files, the journal is pinned again from the checkpoint.
+    fn catch_up(
+        &mut self,
+        mut pin: JournalPin,
+        engine: Engine,
+        doc: LoroDoc,
+        staged: StagedGeneration<B>,
+        journal: JournalTail,
+    ) -> (State<B>, StepOutcome) {
+        staged.discard();
+        self.catch_up_rounds += 1;
+        let progress = StepOutcome::Progressed(StepProgress {
+            phase: RebuildPhase::CheckingCatchUp,
+            units_processed: 1,
+            total_steps: self.total_steps,
+            staged_bytes: 0,
+        });
+        if !journal.contiguous {
+            return (State::PinJournal, progress);
+        }
+        pin.journal_tail = journal.tail;
+        pin.update_count += journal.newer.len();
+        (
+            State::LoadingUpdates {
+                pin,
+                engine,
+                doc,
+                updates: journal.newer,
+                next_update: 0,
+                current_tail: journal.tail,
+            },
+            progress,
+        )
     }
 
     fn abort_and_cleanup(&mut self) {
@@ -821,7 +867,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             }
 
             State::CheckingCatchUp {
-                mut pin,
+                pin,
                 engine,
                 doc,
                 current_tail,
@@ -833,41 +879,24 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 facts_staged,
             } => {
                 let staged_bytes = staged.staged_bytes;
-                let (latest_tail, newer_updates) =
-                    scan_updates_after(&self.journal_root, current_tail)?;
+                let journal = scan_updates_after(&self.journal_root, current_tail)?;
+                let advanced = journal.advanced(current_tail);
 
-                if !newer_updates.is_empty() && self.catch_up_rounds < self.config.catch_up_rounds {
+                if advanced && self.catch_up_rounds < self.config.catch_up_rounds {
                     // Concurrent durable saves arrived during rebuild; discard
                     // the superseded staging file and catch up in bounded steps.
-                    staged.discard();
-                    self.catch_up_rounds += 1;
-                    pin.journal_tail = latest_tail;
-                    pin.update_count += newer_updates.len();
-                    Ok((
-                        State::LoadingUpdates {
-                            pin,
-                            engine,
-                            doc,
-                            updates: newer_updates,
-                            next_update: 0,
-                            current_tail: latest_tail,
-                        },
-                        StepOutcome::Progressed(StepProgress {
-                            phase: RebuildPhase::CheckingCatchUp,
-                            units_processed: 1,
-                            total_steps: self.total_steps,
-                            staged_bytes: 0,
-                        }),
-                    ))
+                    Ok(self.catch_up(pin, engine, doc, staged, journal))
                 } else {
-                    let final_status = if newer_updates.is_empty() {
-                        IndexStatus::Current
-                    } else {
+                    let final_status = if advanced {
                         IndexStatus::Updating
+                    } else {
+                        IndexStatus::Current
                     };
                     Ok((
                         State::Activating {
                             pin,
+                            engine,
+                            doc,
                             current_tail,
                             target_revision,
                             final_status,
@@ -889,6 +918,8 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
 
             State::Activating {
                 pin,
+                engine,
+                doc,
                 current_tail,
                 target_revision,
                 final_status,
@@ -909,6 +940,22 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     });
                 }
 
+                // Check the journal again and keep the writer from saving
+                // until `ACTIVE` is published, so a save that landed after the
+                // catch-up check is never hidden behind `Current`.
+                let (publish_guard, journal) =
+                    scan_updates_after_held(&self.journal_root, current_tail)?;
+                let advanced = journal.advanced(current_tail);
+                if advanced && self.catch_up_rounds < self.config.catch_up_rounds {
+                    drop(publish_guard);
+                    return Ok(self.catch_up(pin, engine, doc, staged, journal));
+                }
+                let final_status = if advanced {
+                    IndexStatus::Updating
+                } else {
+                    final_status
+                };
+
                 let record = self.manager.activate(
                     staged,
                     target_revision,
@@ -917,7 +964,9 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     &self.config.space_budget,
                     self.space.as_ref(),
                     self.config.fail_activation_before_commit,
+                    self.config.fail_activation_manifest_sync,
                 )?;
+                drop(publish_guard);
 
                 Ok((
                     State::Finished,
