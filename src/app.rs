@@ -2661,6 +2661,7 @@ impl App {
         match action {
             Action::OutlineBeside => self.toggle_outline_beside(),
             Action::Outline(action) => self.run_outline_action(action),
+            Action::OutlineConnection(action) => self.run_connection_action(action),
             Action::DeskPair(command) => self.pair_command(command),
             Action::SwitchDeskView(view) => self.switch_desk_view(view),
             Action::OpenWidget(kind) => self.open_widget(kind),

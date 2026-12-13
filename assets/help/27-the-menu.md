@@ -38,6 +38,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **Italic** (`Ctrl-I`) and **Bold** (`Ctrl-B`): on the selection or the word at the cursor, and off again.
 - **Insert footnote here**.
 - In Outline, the menu adds **Place existing item…**, **New child…**, **Item locations** (`I`), **Remove this placement** (`Delete`), **Delete item everywhere…** (`Shift-Delete`) and **Unfiled**. A note can sit in more than one place and stays one note. See *Outline notes and their places*.
+- In Outline, the menu also adds **Connections** (`C`) and **Add relationship…**. **Add type…**, **Types and fields**, **Incomplete items**, **Conflicts**, **Edit query…** and **Show placements** are in `Ctrl-K`. See *Connections, types and queries*.
 
 ## View
 

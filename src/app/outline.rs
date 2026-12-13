@@ -33,8 +33,12 @@ use crate::geometry::to_u16;
 use crate::theme::Theme;
 
 pub(super) mod commands;
+mod connections;
 mod placements;
+mod query_editor;
+mod schema;
 use commands::Command;
+pub use connections::ConnectionAction;
 pub use placements::OutlineAction;
 use placements::{Confirm, DraftWarning, Placing};
 
@@ -106,6 +110,12 @@ struct Outline {
     placing: Option<Placing>,
     /// The last placement command, which Ctrl-Z undoes.
     last_change: Option<(grimoire_brain::graph::GraphOpId, String)>,
+    /// Connections, types and fields, conflicts or a query, over the list.
+    panel: Option<connections::Panel>,
+    /// The last change made in Connections, which Ctrl-Z there undoes.
+    last_connection: Option<connections::LastConnection>,
+    /// A query's words, kept when a result is opened.
+    last_query: Option<String>,
     #[cfg(target_os = "linux")]
     pdf_edit: Option<super::read::pdf::capture::CaptureForm>,
 }
@@ -388,6 +398,23 @@ impl CommonplaceDesk {
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) {
+        if let Some(editor) = self
+            .outline
+            .as_mut()
+            .and_then(|outline| outline.panel.as_mut())
+            .and_then(connections::Panel::editor)
+        {
+            if redo {
+                editor.redo();
+            } else {
+                editor.undo();
+            }
+            return;
+        }
+        if !redo && let Some(notice) = self.undo_connection() {
+            self.notice = Some(notice);
+            return;
+        }
         if let Some(editor) = self.outline.as_mut().and_then(|outline| {
             if let Some(prompt) = &mut outline.prompt {
                 Some(&mut prompt.editor)
@@ -567,6 +594,14 @@ impl CommonplaceDesk {
                 self.notice = outline.move_selection(store, code)?;
             }
             KeyCode::Char('p') | KeyCode::Char('t') => outline.open_root(store, code)?,
+            KeyCode::Char('c') => {
+                let item = selected.context("Choose a note to see its connections")?;
+                let title = outline
+                    .selected()
+                    .map(|row| note_title(&row.body).to_owned())
+                    .unwrap_or_default();
+                outline.open_panel(connections::connections_panel(store, item, &title)?);
+            }
             KeyCode::Char('n') => {
                 if !outline.location.is_outline() && outline.location.create_tag.is_none() {
                     anyhow::bail!("Open a page to add a note");
@@ -712,6 +747,9 @@ impl Outline {
             confirm: None,
             placing: None,
             last_change: None,
+            panel: None,
+            last_connection: None,
+            last_query: None,
             #[cfg(target_os = "linux")]
             pdf_edit: None,
         })
@@ -1217,6 +1255,7 @@ impl App {
         if self.desk_view == DeskView::Read && self.overlay == Overlay::None {
             self.poll_epub_quote();
         }
+        self.tick_outline_query();
     }
 
     pub fn paste_desk(&mut self, text: &str) {
@@ -1315,6 +1354,19 @@ impl App {
             .is_some_and(|outline| outline.pdf_edit.is_some())
         {
             self.on_outline_pdf_edit_key(key);
+            return;
+        }
+        if self
+            .commonplace
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.panel.is_some())
+        {
+            match self.commonplace.panel_key(key) {
+                Ok(Some(notice)) => self.msg = notice,
+                Ok(None) => self.msg.clear(),
+                Err(error) => self.msg = error.to_string(),
+            }
             return;
         }
         if self
@@ -1682,6 +1734,17 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
         f.render_widget(
             Line::styled(" Tab Next field   Enter/Ctrl-S Save   Esc Cancel", dim),
             keys,
+        );
+        return;
+    }
+    if let Some(panel) = &mut outline.panel {
+        connections::draw_panel(
+            f,
+            panel,
+            body,
+            keys,
+            theme,
+            focused && app.overlay == Overlay::None,
         );
         return;
     }

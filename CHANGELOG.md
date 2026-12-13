@@ -18,6 +18,18 @@
   keeps your notes and their words in the same order. A note you placed a
   second time shows only in its first place there.
 
+- Connect Outline notes and give them structure. `C` lists a note's links and
+  relationships both ways, and **Add relationship…** records how two notes
+  relate, like *supports*, with a reason. **Add type…** and **Types and
+  fields** give a note types and fields; **Incomplete items** finds notes
+  still missing an essential value, and **Conflicts** picks between values two
+  devices changed at once. Limiting a field to permitted values shows every
+  note it touches first and keeps values that don't fit. **Edit query…** runs
+  a query that joins fields and relationships, and `Esc` stops it with its
+  words kept. Going back to rc35 keeps your notes, their words and their old
+  links. It doesn't show relationships, types or fields made here, and it
+  leaves them in place for rc36.
+
 - Add the **Daylight Slate** day theme in *Settings › Look and keyboard › Look › Themes…* (`F9`) while keeping start-up, sign-in and the lock screen dark, and brighten Lost Forest's dim colour to `#7c9980` for WCAG AA contrast.
 
 - The Foot writing session is dropped; writers whose saved session was `foot`

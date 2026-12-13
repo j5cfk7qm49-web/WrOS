@@ -62,11 +62,17 @@ On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) 
 | `Delete` | take the note out of this place |
 | `Shift-Delete` | delete the note everywhere, after asking |
 | `Ctrl-Z` | undo the last place change |
+| `c` | list a note's connections, both ways |
 
 Use Tab to indent a note under the previous note, Shift-Tab to lift it a level,
 and Shift-Up or Shift-Down to change its order. Press I to see a note's fields,
 links and places. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
 set a field's type, or `book / ISBN -> Book number = text` to rename it.
+
+In Connections, Enter opens the other note, I shows details, A adds a
+relationship, Delete takes one away and Ctrl-Z brings it back. See
+*Connections, types and queries* for the keys in Types and fields, Conflicts
+and Edit query….
 
 On a note captured from a PDF, press Shift-O for **Open source**, Shift-E to
 edit the saved source details, or Shift-R to reattach after the PDF bytes
