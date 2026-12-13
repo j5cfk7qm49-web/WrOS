@@ -42,8 +42,8 @@ fn count(counter: &'static std::thread::LocalKey<Cell<u64>>) {
 /// The replayed placement graph for one journal revision.
 pub(super) struct GraphCache {
     stamp: Vec<u8>,
-    history: History,
-    items: ItemGraph,
+    pub(super) history: History,
+    pub(super) items: ItemGraph,
 }
 
 /// One row of an outline child list and the placement it is shown through.
@@ -120,7 +120,7 @@ impl PagedBrain {
         self.with_graph(|_, cache| Ok(cache.history.next_legacy(0)?.0.clock.saturating_sub(1)))
     }
 
-    fn with_graph<T>(
+    pub(super) fn with_graph<T>(
         &mut self,
         read: impl FnOnce(&mut Self, &GraphCache) -> Result<T>,
     ) -> Result<T> {
@@ -129,7 +129,7 @@ impl PagedBrain {
 
     /// As [`Self::with_graph`], for a command that publishes and then
     /// advances the cache to the new revision.
-    fn with_graph_mut<T>(
+    pub(super) fn with_graph_mut<T>(
         &mut self,
         read: impl FnOnce(&mut Self, &mut GraphCache) -> Result<T>,
     ) -> Result<T> {
@@ -670,7 +670,7 @@ impl PagedBrain {
         Ok(steps)
     }
 
-    fn title(&self, cache: &GraphCache, item: NodeId) -> Result<String> {
+    pub(super) fn title(&self, cache: &GraphCache, item: NodeId) -> Result<String> {
         Ok(match item {
             NodeId::Today(date) => format!("Today {}", date.format("%Y-%m-%d")),
             NodeId::Builtin(tag) => tag.name().to_owned(),
@@ -697,7 +697,7 @@ impl PagedBrain {
     /// and the placement graph then take its delta; if either cannot, it keeps
     /// the old revision's stamp and the next read rebuilds it from the
     /// journal, so a failure here never loses or rewrites saved data.
-    fn publish(
+    pub(super) fn publish(
         &mut self,
         cache: &mut GraphCache,
         prepared: PreparedCommand,
@@ -794,6 +794,6 @@ fn live_placement(items: &ItemGraph, placement: PlacementId) -> Option<&Placemen
         .find(|live| live.id == placement && live.lifecycle == Lifecycle::Live)
 }
 
-fn library(history: &History) -> LibraryId {
+pub(super) fn library(history: &History) -> LibraryId {
     history.library.unwrap_or_else(LibraryId::generate)
 }
