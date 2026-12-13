@@ -216,3 +216,150 @@ fn a_relationship_needs_a_name() {
             .is_err()
     );
 }
+
+// Types, fields, incomplete items and conflicts.
+
+use grimoire_brain::graph::fields::ValueKind;
+
+#[test]
+fn an_item_can_have_two_types_and_gets_both_types_fields() {
+    let mut f = Fixture::new();
+    f.brain.add_type(f.source, "Interview").unwrap();
+    f.brain.add_type(f.source, "Source").unwrap();
+    assert!(
+        f.brain.add_type(f.source, "interview").is_err(),
+        "the same type twice is refused"
+    );
+    f.brain
+        .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
+        .unwrap();
+    f.brain
+        .add_field_to_type("Source", "Publisher", ValueKind::Text, false, true)
+        .unwrap();
+
+    let schema = f.brain.item_schema(f.source).unwrap();
+    assert_eq!(schema.types, vec!["Interview", "Source"]);
+    let names: Vec<_> = schema
+        .fields
+        .iter()
+        .map(|line| line.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Interview date", "Publisher"]);
+    let date = &schema.fields[0];
+    assert!(date.essential);
+    assert!(!date.shown, "hidden by default");
+    assert!(date.incomplete);
+    assert_eq!(date.from_types, vec!["Interview"]);
+}
+
+#[test]
+fn a_quick_note_without_its_essential_field_saves_and_is_listed_until_filled() {
+    let mut f = Fixture::new();
+    f.brain.add_type(f.source, "Interview").unwrap();
+    let field = f
+        .brain
+        .add_field_to_type("Interview", "Interview date", ValueKind::Date, true, false)
+        .unwrap();
+
+    let incomplete = f.brain.incomplete_items().unwrap();
+    assert_eq!(incomplete.len(), 1);
+    assert_eq!(incomplete[0].item, f.source);
+    assert_eq!(incomplete[0].missing, vec!["Interview date"]);
+
+    f.brain
+        .set_field_text(f.source, field, "2026-12-01")
+        .unwrap();
+    assert!(f.brain.incomplete_items().unwrap().is_empty());
+    f.reopen();
+    let schema = f.brain.item_schema(f.source).unwrap();
+    assert_eq!(schema.fields[0].values, vec!["2026-12-01"]);
+}
+
+#[test]
+fn tightening_permitted_values_keeps_old_values_and_flags_exceptions() {
+    let mut f = Fixture::new();
+    f.brain.add_type(f.claim, "Claim").unwrap();
+    f.brain.add_type(f.source, "Claim").unwrap();
+    let field = f
+        .brain
+        .add_field_to_type("Claim", "Status", ValueKind::Text, false, true)
+        .unwrap();
+    f.brain.set_field_text(f.claim, field, "open").unwrap();
+    f.brain.set_field_text(f.source, field, "maybe").unwrap();
+
+    let preview = f
+        .brain
+        .preview_permitted_values(field, &["open", "settled"])
+        .unwrap();
+    assert_eq!(preview.affected.len(), 2);
+    assert_eq!(preview.exceptions(), 1);
+    assert_eq!(preview.affected[0].value, "maybe");
+    assert!(preview.affected[0].exception);
+    assert_eq!(
+        f.brain.item_schema(f.source).unwrap().fields[0].problems,
+        Vec::<String>::new(),
+        "a preview saves nothing"
+    );
+
+    f.brain.apply_permitted_values(&preview).unwrap();
+    let source = f.brain.item_schema(f.source).unwrap();
+    assert_eq!(
+        source.fields[0].values,
+        vec!["maybe"],
+        "the old value stays"
+    );
+    assert_eq!(
+        source.fields[0].problems,
+        vec!["isn't one of the permitted values"]
+    );
+}
+
+#[test]
+fn a_stale_permitted_values_preview_is_not_saved() {
+    let mut f = Fixture::new();
+    f.brain.add_type(f.claim, "Claim").unwrap();
+    let field = f
+        .brain
+        .add_field_to_type("Claim", "Status", ValueKind::Text, false, true)
+        .unwrap();
+    let preview = f.brain.preview_permitted_values(field, &["open"]).unwrap();
+    f.brain.set_field_text(f.claim, field, "maybe").unwrap();
+    assert!(f.brain.apply_permitted_values(&preview).is_err());
+    assert!(
+        f.brain.item_schema(f.claim).unwrap().fields[0]
+            .problems
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_value_conflict_is_listed_and_resolved_by_keeping_one_version() {
+    let mut f = Fixture::new();
+    f.brain.add_type(f.claim, "Claim").unwrap();
+    let field = f
+        .brain
+        .add_field_to_type("Claim", "Status", ValueKind::Text, false, true)
+        .unwrap();
+    f.brain.set_field_text(f.claim, field, "open").unwrap();
+    f.brain
+        .set_field_text_concurrently(f.claim, field, "settled")
+        .unwrap();
+
+    let conflicts = f.brain.value_conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let mut versions = conflicts[0].versions.clone();
+    versions.sort();
+    assert_eq!(versions, vec!["open", "settled"]);
+    let keep = conflicts[0]
+        .versions
+        .iter()
+        .position(|value| value == "settled")
+        .unwrap();
+    f.brain.resolve_value_conflict(&conflicts[0], keep).unwrap();
+
+    assert!(f.brain.value_conflicts().unwrap().is_empty());
+    assert_eq!(
+        f.brain.item_schema(f.claim).unwrap().fields[0].values,
+        vec!["settled"]
+    );
+}

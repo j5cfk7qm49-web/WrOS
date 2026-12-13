@@ -30,6 +30,7 @@ mod epub;
 #[cfg(target_os = "linux")]
 mod filing;
 mod placements;
+mod schema;
 
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
@@ -45,6 +46,9 @@ pub use connections::{
 };
 pub use placements::{
     DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
+};
+pub use schema::{
+    AffectedValue, FieldLine, IncompleteItem, ItemSchema, PermittedValuesPreview, ValueConflict,
 };
 
 #[cfg(feature = "qualification")]
