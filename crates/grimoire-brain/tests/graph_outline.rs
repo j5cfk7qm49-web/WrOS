@@ -1039,3 +1039,113 @@ fn a_v1_move_or_delete_with_a_warm_graph_still_matches_a_full_replay() {
     }
     assert_eq!(f.brain.item_status(quote).unwrap(), ItemStatus::Deleted);
 }
+
+/// Round 111, gap 2: how long the first Outline read takes after opening a
+/// large library. Run in release:
+/// `cargo test -p grimoire-brain --features runtime --release --test
+/// graph_outline -- --ignored --nocapture cold_open`.
+#[test]
+#[ignore = "builds 5,000 notes; run in release to measure the cold open"]
+fn cold_open_of_a_large_library_is_measured() {
+    use std::time::Instant;
+
+    use grimoire_brain::graph::items::ItemGraph;
+
+    const NOTES: usize = 5_000;
+    const COMMANDS: usize = 300;
+    let mut f = Fixture::new();
+    let built = Instant::now();
+    let mut notes = Vec::with_capacity(NOTES);
+    let mut last = f.interview;
+    for index in 0..NOTES {
+        // Ten pages of notes under today, each holding the rest in order.
+        let parent = if index % 500 == 0 {
+            Some(f.today)
+        } else {
+            Some(notes[index - index % 500])
+        };
+        let after = if index % 500 == 0 { Some(last) } else { None };
+        let node = f
+            .brain
+            .create_note_with_text(Place { parent, after }, &format!("Note {index}"))
+            .unwrap();
+        if index % 500 == 0 {
+            last = node;
+        }
+        notes.push(node);
+    }
+    for index in 0..COMMANDS {
+        let item = notes[(index * 7 + 1) % NOTES];
+        if index % 2 == 0 {
+            f.brain.place_existing(item, Some(f.project), None).unwrap();
+        } else {
+            let rows = children(&mut f.brain, Some(f.project));
+            let moving = rows.last().unwrap().placement;
+            f.brain
+                .move_placement(moving, Some(f.project), None)
+                .unwrap();
+        }
+    }
+    // Optional typing history: `R111_EDITS_PER_NOTE` saves per note.
+    let edits: usize = std::env::var("R111_EDITS_PER_NOTE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    for round in 0..edits {
+        for (index, &note) in notes.iter().enumerate() {
+            f.brain
+                .set_note(note, &format!("Note {index}, draft {round}"))
+                .unwrap();
+        }
+    }
+    let build = built.elapsed();
+    let expected = outline(&mut f.brain, f.today, f.project);
+
+    // Cold open with the outline view still current: the graph replays.
+    f.reopen();
+    let start = Instant::now();
+    let first = children(&mut f.brain, Some(f.today));
+    let cold_graph = start.elapsed();
+    let start = Instant::now();
+    children(&mut f.brain, Some(f.project));
+    let warm = start.elapsed();
+    assert_eq!(first.len(), 11);
+    assert_eq!(outline(&mut f.brain, f.today, f.project), expected);
+
+    // Cold open after losing the view cache: the view and graph rebuild.
+    let temporary = PagedBrain::open(f._dir.path().join("spare").as_path(), DEVICE + 1).unwrap();
+    drop(std::mem::replace(&mut f.brain, temporary));
+    let start = Instant::now();
+    let journal = Journal::<PagedLoroStore>::open(&f.root, DEVICE).unwrap();
+    let journal_open = start.elapsed();
+    let start = Instant::now();
+    let history = journal.graph_history().unwrap();
+    let history_load = start.elapsed();
+    let start = Instant::now();
+    ItemGraph::replay(&history).unwrap();
+    let replay = start.elapsed();
+    let start = Instant::now();
+    journal.project().unwrap();
+    let project = start.elapsed();
+    drop(journal);
+    for name in ["live.sqlite", "live.sqlite-wal", "live.sqlite-shm"] {
+        let _ = std::fs::remove_file(f.root.join(name));
+    }
+    let start = Instant::now();
+    f.brain = PagedBrain::open(&f.root, DEVICE).unwrap();
+    let open = start.elapsed();
+    let start = Instant::now();
+    children(&mut f.brain, Some(f.today));
+    let cold_view = start.elapsed();
+    assert_eq!(outline(&mut f.brain, f.today, f.project), expected);
+
+    eprintln!(
+        "cold open, {NOTES} notes, {COMMANDS} graph commands, {} legacy edits:\n\
+         build {build:?}\n\
+         first read, view current: {cold_graph:?} (next read {warm:?})\n\
+         open after losing the view: {open:?}; first read: {cold_view:?}\n\
+         parts: journal open {journal_open:?}, graph history {history_load:?}, \
+         item replay {replay:?}, v1 project {project:?}",
+        history.legacy.len(),
+    );
+}
