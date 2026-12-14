@@ -506,5 +506,9 @@ fn starting_a_query_in_a_large_library_is_measured() {
     let start = started.elapsed();
     run.wait(Duration::from_secs(60));
     eprintln!("start on caller: {start:?}, total: {:?}", started.elapsed());
-    assert!(matches!(run.state, QueryState::Done { .. }), "{:?}", run.state);
+    assert!(
+        matches!(run.state, QueryState::Done { .. }),
+        "{:?}",
+        run.state
+    );
 }

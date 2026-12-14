@@ -119,7 +119,7 @@ pub(super) enum View {
     },
     Text(Vec<String>),
     Schema(SchemaView),
-    Query(QueryEditor),
+    Query(Box<QueryEditor>),
 }
 
 pub(super) struct Ask {
@@ -664,7 +664,7 @@ impl App {
                     let text = outline.last_query.take().unwrap_or_default();
                     outline.open_panel(Panel::new(
                         "Edit query…",
-                        View::Query(QueryEditor::new(text)),
+                        View::Query(Box::new(QueryEditor::new(text))),
                     ));
                 }
                 ConnectionAction::ShowPlacements => {
