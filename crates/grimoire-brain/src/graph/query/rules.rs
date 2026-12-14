@@ -221,8 +221,9 @@ fn compile_staged_plan(
                 let limit_param_idx = builder.params.len();
                 let limit_ph = builder.bind_param(SqlParam::Integer(0));
                 let target_table = &rule_tables[rule_idx].table_name;
+                // DISTINCT before LIMIT so duplicate rows cannot use up the bound.
                 let sql = format!(
-                    "INSERT OR IGNORE INTO {target_table} SELECT * FROM ({}) LIMIT {limit_ph}",
+                    "INSERT OR IGNORE INTO {target_table} SELECT DISTINCT * FROM ({}) LIMIT {limit_ph}",
                     union_parts.join(" UNION ")
                 );
                 needs_tag_under |= builder.needs_tag_under;
@@ -353,8 +354,13 @@ fn compile_staged_plan(
                                 .compile_conjunction(&rule.body, &proj, None, None, false, None)?;
                             let limit_param_idx = builder.params.len();
                             let limit_ph = builder.bind_param(SqlParam::Integer(0));
+                            // Dedupe before LIMIT: duplicate rows, or rows an
+                            // earlier seed clause already staged, must not use
+                            // up the bound and hide a distinct row.
                             let sql = format!(
-                                "INSERT OR IGNORE INTO {next_table} SELECT * FROM ({select_sql}) LIMIT {limit_ph}"
+                                "INSERT OR IGNORE INTO {next_table} \
+                                 SELECT * FROM ({select_sql} EXCEPT SELECT * FROM {next_table}) \
+                                 LIMIT {limit_ph}"
                             );
                             needs_tag_under |= builder.needs_tag_under;
                             needs_effective_type |= builder.needs_effective_type;
@@ -400,7 +406,8 @@ fn compile_staged_plan(
                                 let limit_ph = builder.bind_param(SqlParam::Integer(0));
                                 let sql = format!(
                                     "INSERT OR IGNORE INTO {next_table} \
-                                     SELECT * FROM ({select_sql} EXCEPT SELECT * FROM {full_table}) \
+                                     SELECT * FROM ({select_sql} EXCEPT SELECT * FROM {full_table} \
+                                     EXCEPT SELECT * FROM {next_table}) \
                                      LIMIT {limit_ph}"
                                 );
                                 needs_tag_under |= builder.needs_tag_under;
