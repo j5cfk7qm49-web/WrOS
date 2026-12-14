@@ -63,6 +63,11 @@ pub struct FieldStore {
     visibility_overrides: BTreeMap<(NodeId, FieldId), bool>,
     saved_queries: BTreeMap<NodeId, SavedDefinition>,
     item_texts: BTreeMap<NodeId, String>,
+    /// Every definition each field has had, by origin. A schema edit copies
+    /// the newest definition its writer observed, not whatever replay holds
+    /// now, so a concurrent redefinition stays a separate alternative.
+    /// Rebuilt by replay; never saved.
+    definition_history: BTreeMap<FieldId, BTreeMap<OperationId, FieldDefinition>>,
 }
 
 impl FieldStore {
@@ -164,7 +169,51 @@ impl FieldStore {
                 store.saved_queries.insert(node, query.clone());
             }
         }
+        for (&field, register) in &store.definitions {
+            let history = store.definition_history.entry(field).or_default();
+            for version in register.to_versions() {
+                history.insert(version.origin, version.value);
+            }
+        }
         store
+    }
+
+    /// The definition a schema edit starts from: the newest one its writer
+    /// observed, or the current provisional one when the writer observed none
+    /// that replay knows.
+    fn edit_basis(
+        &self,
+        field: FieldId,
+        observed: &BTreeSet<OperationId>,
+    ) -> Option<FieldDefinition> {
+        let seen = self.definition_history.get(&field).and_then(|history| {
+            history
+                .iter()
+                .rev()
+                .find(|(origin, _)| observed.contains(origin))
+                .map(|(_, definition)| definition.clone())
+        });
+        seen.or_else(|| {
+            self.definitions
+                .get(&field)
+                .and_then(|reg| reg.provisional().map(|(_, existing)| existing.clone()))
+        })
+    }
+
+    fn apply_definition(
+        &mut self,
+        origin: OperationId,
+        definition: FieldDefinition,
+        observed: &BTreeSet<OperationId>,
+    ) {
+        self.definition_history
+            .entry(definition.id)
+            .or_default()
+            .insert(origin, definition.clone());
+        self.definitions
+            .entry(definition.id)
+            .or_default()
+            .apply(origin, definition, observed);
     }
 
     /// Apply a versioned `FieldCommand` with its originating `OperationId`.
@@ -174,18 +223,12 @@ impl FieldStore {
                 definition,
                 observed,
             } => {
-                self.definitions.entry(definition.id).or_default().apply(
-                    origin,
-                    definition.clone(),
-                    observed,
-                );
+                self.apply_definition(origin, definition.clone(), observed);
             }
             FieldCommand::RetireField { field, observed } => {
-                let reg = self.definitions.entry(*field).or_default();
-                if let Some((_, existing)) = reg.provisional() {
-                    let mut retired = existing.clone();
+                if let Some(mut retired) = self.edit_basis(*field, observed) {
                     retired.lifecycle = Lifecycle::Removed;
-                    reg.apply(origin, retired, observed);
+                    self.apply_definition(origin, retired, observed);
                 }
             }
             FieldCommand::AddChoice {
@@ -193,15 +236,13 @@ impl FieldStore {
                 choice,
                 observed,
             } => {
-                let reg = self.definitions.entry(*field).or_default();
-                if let Some((_, existing)) = reg.provisional() {
-                    let mut updated = existing.clone();
+                if let Some(mut updated) = self.edit_basis(*field, observed) {
                     if let Some(slot) = updated.choices.iter_mut().find(|c| c.id == choice.id) {
                         *slot = choice.clone();
                     } else {
                         updated.choices.push(choice.clone());
                     }
-                    reg.apply(origin, updated, observed);
+                    self.apply_definition(origin, updated, observed);
                 }
             }
             FieldCommand::RetireChoice {
@@ -209,16 +250,14 @@ impl FieldStore {
                 choice,
                 observed,
             } => {
-                let reg = self.definitions.entry(*field).or_default();
-                if let Some((_, existing)) = reg.provisional() {
-                    let mut updated = existing.clone();
+                if let Some(mut updated) = self.edit_basis(*field, observed) {
                     if let Some(slot) = updated.choices.iter_mut().find(|c| c.id == *choice) {
                         slot.lifecycle = Lifecycle::Removed;
                     }
                     if let Some(permitted) = &mut updated.restrictions.permitted {
                         permitted.remove(&Value::Choice(choice.clone()));
                     }
-                    reg.apply(origin, updated, observed);
+                    self.apply_definition(origin, updated, observed);
                 }
             }
             FieldCommand::BindField { binding, observed } => {

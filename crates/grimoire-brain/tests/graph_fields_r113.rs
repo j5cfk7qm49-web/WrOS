@@ -409,3 +409,61 @@ fn retired_types_do_not_satisfy_link_restrictions() {
     );
     assert_eq!(validation.agreed, vec![Value::Link(only_live)]);
 }
+
+/// 4906658479: one writer redefines a Choice field as Text while another,
+/// who saw only the Choice definition, adds a choice. The added choice must
+/// stay on the Choice definition, and the Text redefinition must stay a
+/// separate alternative without the choice.
+#[test]
+fn a_schema_edit_builds_on_the_definition_its_writer_observed() {
+    use grimoire_brain::graph::fields::{Choice, ChoiceId};
+    let field = FieldId::Custom(opid(10, 1));
+    let base = definition(field, "Status", ValueKind::Choice);
+    let mut store = FieldStore::new();
+    store.apply_command(
+        op(1, 1),
+        &FieldCommand::DefineField {
+            definition: base.clone(),
+            observed: BTreeSet::new(),
+        },
+    );
+    let text = FieldDefinition {
+        kind: ValueKind::Text,
+        ..base.clone()
+    };
+    store.apply_command(
+        op(2, 2),
+        &FieldCommand::DefineField {
+            definition: text.clone(),
+            observed: BTreeSet::from([op(1, 1)]),
+        },
+    );
+    let choice = Choice {
+        id: ChoiceId::Created(creation(3, 3, 0)),
+        label: "Open".into(),
+        lifecycle: Lifecycle::Live,
+    };
+    store.apply_command(
+        op(3, 3),
+        &FieldCommand::AddChoice {
+            field,
+            choice: choice.clone(),
+            observed: BTreeSet::from([op(1, 1)]),
+        },
+    );
+
+    let versions: BTreeMap<OperationId, FieldDefinition> = store
+        .definition_versions(field)
+        .into_iter()
+        .map(|version| (version.origin, version.value))
+        .collect();
+    let with_choice = FieldDefinition {
+        choices: vec![choice],
+        ..base
+    };
+    assert_eq!(
+        versions,
+        BTreeMap::from([(op(2, 2), text), (op(3, 3), with_choice)]),
+        "the choice was copied onto the concurrent Text definition"
+    );
+}
