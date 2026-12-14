@@ -1,0 +1,26 @@
+    Checking grimoire-core v0.9.1 (/home/claude/wros/crates/grimoire-core)
+    Checking grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+    Checking grimoire-tui v0.9.1 (/home/claude/wros)
+error: this `if` can be collapsed into the outer `match`
+   --> src/display/backend.rs:279:21
+    |
+279 | /                     if lost_window.take() == Some(window) {
+280 | |                         keep_from = index;
+281 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#collapsible_match
+    = note: `-D clippy::collapsible-match` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::collapsible_match)]`
+help: collapse nested if block
+    |
+276 ~                 WindowEvent::FocusGained { window }
+277 |                     // Returning to the same window marks the boundary. A later
+278 |                     // paired switch moves focus to a different window.
+279 ~                     if lost_window.take() == Some(window) => {
+280 |                         keep_from = index;
+281 ~                     }
+    |
+
+error: could not compile `grimoire-tui` (bin "grimoire") due to 1 previous error
+EXIT 101

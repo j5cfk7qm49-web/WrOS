@@ -1,0 +1,36 @@
+Base probes on cd49943 (same scenarios as the _r112 tests, using only base APIs)
+
+graph_items_r112 on base:
+  restoring_one_member_keeps_the_rest_deleted_in_go_back_r112 ... FAILED
+    "Go back showed a note this build keeps deleted"
+  retargeting_a_v1_link_is_refused_before_the_journal_r112 ... FAILED
+    "a command edge replay rejects reached the journal"
+  restoring_a_single_note_deletion_still_mirrors_r112 ... ok (guards the unchanged singleton case)
+
+graph_outline_r112 probes on base (--test-threads=1):
+  base_removal_preview_r112: 4194304 parent routes in 23.90 s (fixed branch: under 10,000 visits, ~ms)
+  base_locations_unrelated_branch_r112: 1 location in 2.67 s because it walked a 2^20-route unrelated branch
+  base_refresh_route_r112: 2.87 s to check a breadcrumb of a note with 2^20 routes
+  base_v1_move_has_no_undo_r112: v1 move returned command None, so Ctrl-Z had nothing to undo
+  two_devices_publishing_first_keep_one_library_r112: FAILED with Store(Graph(WrongLibrary))
+  locations of a 2^23-route note: not run on base (it would build 8,388,608 routes with titles;
+    the 2^22 count alone took 24 s); locations_page is a new API.
+
+src/outline_placement_r112_ui_tests.rs on cd49943 (grimoire-tui, separate target dir):
+test ui_tests::outline_placement_r112_ui_tests::ctrl_enter_does_not_confirm_delete_everywhere_r112 ... FAILED
+test ui_tests::outline_placement_r112_ui_tests::ctrl_z_undoes_a_move_in_a_v1_library_r112 ... FAILED
+test ui_tests::outline_placement_r112_ui_tests::save_anyway_after_the_note_comes_back_saves_in_place_r112 ... FAILED
+test ui_tests::outline_placement_r112_ui_tests::a_failed_placement_write_recovers_on_the_next_try_r112 ... FAILED
+test ui_tests::outline_placement_r112_ui_tests::save_anyway_asks_again_when_the_note_changes_again_r112 ... FAILED
+thread 'ui_tests::outline_placement_r112_ui_tests::ctrl_enter_does_not_confirm_delete_everywhere_r112' (18455) panicked at src/outline_placement_r112_ui_tests.rs:157:5:
+a chord deleted it
+thread 'ui_tests::outline_placement_r112_ui_tests::ctrl_z_undoes_a_move_in_a_v1_library_r112' (18456) panicked at src/outline_placement_r112_ui_tests.rs:205:5:
+  left: "Nothing to undo in the list."
+thread 'ui_tests::outline_placement_r112_ui_tests::save_anyway_after_the_note_comes_back_saves_in_place_r112' (18457) panicked at src/outline_placement_r112_ui_tests.rs:140:5:
+  left: Some("Gamma")
+thread 'ui_tests::outline_placement_r112_ui_tests::a_failed_placement_write_recovers_on_the_next_try_r112' (18454) panicked at src/outline_placement_r112_ui_tests.rs:186:5:
+Could not open Outline notes · The last save could not be confirmed. Reopen the Brain before editing.
+thread 'ui_tests::outline_placement_r112_ui_tests::save_anyway_asks_again_when_the_note_changes_again_r112' (18480) panicked at src/outline_placement_r112_ui_tests.rs:114:5:
+assertion `left == right` failed: the second Enter wrote over a change the writer never saw
+  left: Some("Alpha mine")
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 1196 filtered out; finished in 1.23s

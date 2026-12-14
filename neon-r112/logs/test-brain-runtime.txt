@@ -1,0 +1,394 @@
+   Compiling grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.52s
+     Running unittests src/lib.rs (target/debug/deps/grimoire_brain-305ae5f100be9af2)
+
+running 38 tests
+test bounded_store::epub::tests::a_lost_backup_link_is_rebuilt_from_the_readable_name_without_a_replacement ... ok
+test bounded_store::epub::tests::a_restored_book_can_be_shared_before_it_is_opened ... ok
+test bounded_store::epub::tests::a_verified_original_repairs_a_damaged_backup_and_keeps_the_damaged_bytes ... ok
+test bounded_store::epub::tests::backup_bytes_recreate_a_missing_name_and_repair_preserves_a_replacement ... ok
+test bounded_store::epub::tests::failed_import_leaves_no_staged_file_intent_or_catalogue_change ... ok
+test bounded_store::epub::tests::correction_noop_and_case_only_rename ... ok
+test bounded_store::epub::tests::filing_recovery_ignores_unusable_path_components ... ok
+test bounded_store::epub::tests::correction_moves_across_author_folders_and_preserves_siblings ... ok
+test bounded_store::epub::tests::correction_respects_occupied_targets_without_touching_occupants ... ok
+test bounded_store::epub::tests::files_and_shares_verified_bytes_without_replacing_a_caseless_neighbour ... ok
+test bounded_store::epub::tests::reconciles_interrupted_rename_against_the_durable_edition ... ok
+test bounded_store::epub::tests::refuses_symlinks_outside_paths_and_cancelled_copies_and_keeps_legacy_files ... ok
+test bounded_store::epub::tests::rollback_of_a_rename_keeps_going_when_a_later_target_was_taken ... ok
+test bounded_store::epub::tests::repair_refuses_separate_copies_then_restores_the_original_name ... ok
+test bounded_store::epub::tests::rollback_of_an_import_removes_its_links_even_when_another_file_took_a_name ... ok
+test bounded_store::epub::tests::rollback_retries_sync_for_already_restored_and_removed_names ... ok
+test bounded_store::epub::tests::reopening_rolls_back_uncommitted_import_names_and_keeps_a_committed_import ... ok
+test bounded_store::filing::tests::exact_duplicates_and_shared_ownership_follow_first_filing_edition ... ok
+test bounded_store::epub::tests::shared_file_correction_follows_first_filing_edition_only ... ok
+test bounded_store::filing::tests::files_pdf_and_audio_readably_with_compat_hard_links_and_renames_on_correction ... ok
+test bounded_store::epub::tests::rename_durable_intent_recovers_from_failure_at_each_step ... ok
+test bounded_store::filing::tests::intact_filed_pdf_does_not_hash_on_desk_thread_and_hashes_same_inode_once ... ok
+test bounded_store::filing::tests::legacy_audio_over_limit_allows_publisher_edit_and_keeps_attachment ... ok
+test bounded_store::filing::tests::legacy_attachments_open_by_hash_and_file_readably_on_correction_or_reimport ... ok
+test bounded_store::filing::tests::mixed_edition_renames_epub_pdf_and_audio_in_one_transaction ... ok
+test bounded_store::filing::tests::staging_enforces_low_disk_changed_inputs_cancel_type_and_lock ... ok
+test library::epub::tests::stage_local_pinned_rejects_swapped_epub_before_copying_bytes ... ok
+test pdf_reference::tests::corrupted_record_preserves_text_as_invalid ... ok
+test pdf_reference::tests::disjoint_char_spans_round_trip_and_restore_without_middle_column ... ok
+test pdf_reference::tests::legacy_v1_record_without_char_spans_reopens_cleanly ... ok
+test pdf_reference::tests::relocation_still_finds_a_single_match_among_unrelated_text ... ok
+test pdf_reference::tests::relocation_stops_at_the_second_match_on_a_dense_page ... ok
+test pdf_reference::tests::resolve_anchor_checks_crop_rotation_and_unique_relocation ... ok
+test pdf_reference::tests::round_trip_highlight_and_note_body ... ok
+test pdf_reference::tests::source_edits_preserve_note_spacing_and_refuse_invalid_pages ... ok
+test bounded_store::filing::tests::snapshot_restore_retains_compat_links_and_repairs_damaged_or_missing_copies ... ok
+test bounded_store::filing::tests::unicode_and_case_collisions_preserve_existing_targets_and_ids ... ok
+test bounded_store::filing::tests::injected_stops_at_every_import_and_rename_checkpoint_recover_on_reopen ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/benchmark.rs (target/debug/deps/benchmark-62bb3a63c26b8c47)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bounded_store.rs (target/debug/deps/bounded_store-4b1073351bba91de)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/convergence.rs (target/debug/deps/convergence-e3b14cb4ef7ce582)
+
+running 3 tests
+test native_tree_retains_both_nodes_when_concurrent_moves_form_a_cycle ... ok
+test three_peers_converge_with_pending_dependencies ... ok
+test paged_loro_peers_converge_with_pending_dependencies ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+     Running tests/graph_bundle.rs (target/debug/deps/graph_bundle-546bb78b2d4bbac5)
+
+running 7 tests
+test authority_boundary_pin_enumerate_classify_and_media_resolution ... ok
+test interrupted_export_is_reported_and_never_touches_live ... ok
+test isolated_restore_refuses_live_destination_and_reused_device_id ... ok
+test bad_inventory_and_checksum_tampering_rejected_without_touching_live ... ok
+test missing_blobs_reported_and_strict_mode_refuses_without_touching_live ... ok
+test round_trip_reproduces_ids_structures_tombstones_alternatives_queries_sources_and_cards ... ok
+test unsupported_format_stream_envelope_and_record_versions_rejected_without_touching_live ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.25s
+
+     Running tests/graph_edges.rs (target/debug/deps/graph_edges-3f76a4ef058db573)
+
+running 10 tests
+test edge_validation_promotion_reservation_and_payload_versioning ... ok
+test delete_edge_concurrent_with_details_preserves_details_for_restore ... ok
+test concurrent_details_and_properties_converge_and_preserve_unseen_alternatives ... ok
+test pending_legacy_endpoint_in_snapshot_reports_pending_status ... ok
+test retire_and_restore_named_kind_keeps_existing_edges_readable ... ok
+test targeted_undo_affects_one_edge_id_and_preserves_concurrent_edits ... ok
+test unresolved_endpoints_keep_their_ids_across_missing_pending_and_deleted ... ok
+test original_endpoint_ids_stay_intact_and_aliases_resolve_separately ... ok
+test legacy_replay_matches_lift_deduplicates_mirrors_and_surfaces_goback_overlaps ... ok
+test parallel_edges_survive_rename_move_delete_and_restore ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/graph_fields.rs (target/debug/deps/graph_fields-c1ff366c29e5d6c1)
+
+running 13 tests
+test concurrent_definition_and_binding_edits_surface_schema_conflict ... ok
+test choices_keep_stable_ids_retire_cleanly_and_enforce_permitted_intersection ... ok
+test distinct_field_ids_with_same_display_name_stay_separate_and_disambiguate ... ok
+test incompatible_target_types_and_field_retirement_retain_old_values ... ok
+test multi_value_removal_targets_only_observed_entry_and_surfaces_edit_vs_remove ... ok
+test bad_legacy_and_concurrent_values_are_retained_and_resolved_causally ... ok
+test missing_essentials_never_prevent_text_saves_and_surface_in_incomplete_items ... ok
+test one_versus_many_dispute_surfaces_schema_conflict_and_retains_values ... ok
+test same_field_id_inherited_via_multiple_routes_appears_once_with_sources ... ok
+test url_and_file_hash_parsing_validates_syntax_and_preserves_original ... ok
+test typed_parsing_equality_and_out_of_order_replay_converge ... ok
+test target_type_inheritance_and_conjunction_across_restrictions ... ok
+test schema_preview_pins_revision_reports_impacts_and_requires_refresh_when_stale ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/graph_items.rs (target/debug/deps/graph_items-d5b156091c9af2cd)
+
+running 19 tests
+test frozen_member_v1_deletion_preserves_graph_descendants_and_restores ... ok
+test concurrent_two_and_three_node_cycles_resolve_deterministically ... ok
+test competing_moves_resolve_when_both_alternatives_are_observed ... ok
+test global_deletion_versus_edit_and_placement_and_unfiled_children ... ok
+test go_back_sees_graph_first_for_move_and_restore_alone ... ok
+test legacy_lift_and_multi_token_bodies_preserve_identities ... ok
+test local_validation_rejects_self_placement_cycles_and_self_anchor ... ok
+test advancing_by_one_local_command_matches_a_full_replay ... ok
+test pending_v1_creation_reports_pending_status ... ok
+test order_key_allocation_and_stale_sibling_anchor ... ok
+test go_back_sees_graph_first_for_create_move_and_restore ... ok
+test removal_versus_move_and_edit_through_another_placement ... ok
+test rollback_time_unmapped_v1_moves_preserve_graph_placements ... ok
+test shared_parent_child_list_routes_and_unfiled ... ok
+test restore_preserves_explicit_removals_and_independent_concurrent_deletions ... ok
+test two_node_cycle_falls_back_to_second_maximal_candidate ... ok
+test two_and_three_writer_convergence_under_reordered_and_duplicate_delivery ... ok
+test undo_of_place_preserves_concurrent_move_and_undo_of_delete_restores_item ... ok
+test undo_and_redo_with_concurrent_edits_and_placement_replay_trait ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/graph_items_r112.rs (target/debug/deps/graph_items_r112-fae91fa639f7565d)
+
+running 4 tests
+test old_build_insert_after_mirrored_reorder_keeps_its_place_r112 ... ignored, 4906653571: replay redesign, plan only in round 112
+test restoring_a_single_note_deletion_still_mirrors_r112 ... ok
+test retargeting_a_v1_link_is_refused_before_the_journal_r112 ... ok
+test restoring_one_member_keeps_the_rest_deleted_in_go_back_r112 ... ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/graph_markdown.rs (target/debug/deps/graph_markdown-148622d74060c244)
+
+running 7 tests
+test cyclic_links_and_cyclic_placements_export_without_expanding_every_route ... ok
+test exports_fields_sources_unfiled_and_unresolved_targets ... ok
+test pagination_reserved_names_unfiled_links_and_invalid_destination ... ok
+test cancellation_and_injected_write_failure_preserve_prior_complete_output ... ok
+test shared_blocks_render_once_and_diamond_dag_does_not_expand_routes ... ok
+test stable_anchors_survive_rename_and_handle_filename_collisions ... ok
+test sqlite_and_reference_projections_produce_identical_markdown ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/graph_outline.rs (target/debug/deps/graph_outline-6dd60722b95f1f4e)
+
+running 17 tests
+test a_library_without_graph_commands_keeps_its_v1_reads_and_moves ... ok
+test a_note_created_first_is_first_for_go_back ... ok
+test a_placed_item_appears_wherever_its_shared_parent_is_unfolded ... ok
+test a_stale_route_falls_back_to_its_closest_surviving_ancestor ... ok
+test a_restart_mid_rebuild_keeps_the_journal_and_reads_the_outline ... ok
+test a_save_while_another_connection_has_the_view_stale_keeps_the_journal ... ok
+test a_v1_move_or_delete_with_a_warm_graph_still_matches_a_full_replay ... ok
+test cold_open_of_a_large_library_is_measured ... ignored, builds 5,000 notes; run in release to measure the cold open
+test delete_everywhere_counts_placements_hides_the_item_and_restores ... ok
+test indent_outdent_and_reorder_publish_graph_moves_with_v1_mirrors ... ok
+test losing_the_view_cache_keeps_the_journal_and_rebuilds_the_outline ... ok
+test a_v1_edit_advances_the_graph_only_when_it_matches_a_full_replay ... ok
+test new_notes_after_activation_take_graph_positions_and_keep_cards ... ok
+test removing_one_placement_keeps_the_others_and_undo_brings_it_back ... ok
+test typing_in_a_note_while_the_graph_is_active_reloads_nothing ... ok
+test a_graph_command_after_a_large_history_publishes_its_delta ... ok
+test a_view_write_failure_after_the_save_keeps_the_journal_and_rebuilds ... ok
+
+test result: ok. 16 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.42s
+
+     Running tests/graph_outline_r112.rs (target/debug/deps/graph_outline_r112-1d8c11c5a04ee5f0)
+
+running 6 tests
+test a_v1_move_can_be_undone_r112 ... ok
+test item_locations_skip_unrelated_branches_r112 ... ok
+test two_devices_publishing_first_keep_one_library_r112 ... ok
+test checking_a_breadcrumb_does_not_list_other_routes_r112 ... ok
+test removal_preview_counts_millions_of_parent_routes_quickly_r112 ... ok
+test item_locations_page_their_routes_and_count_the_rest_r112 ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.59s
+
+     Running tests/graph_projection.rs (target/debug/deps/graph_projection-557c12b24d2bfc7d)
+
+running 11 tests
+test graph_cache_location_is_distinct_from_legacy_live_db ... ok
+test reference_passes_dangling_edges_conformance ... ok
+test reference_passes_supplied_conformance ... ok
+test reference_passes_errors_and_ordering_conformance ... ok
+test reference_passes_schema_and_values_conformance ... ok
+test sqlite_tests::sqlite_passes_dangling_edges_conformance ... ok
+test sqlite_tests::sqlite_passes_supplied_conformance ... ok
+test sqlite_tests::sqlite_passes_schema_and_values_conformance ... ok
+test sqlite_tests::sqlite_passes_errors_and_ordering_conformance ... ok
+test sqlite_tests::sqlite_uses_distinct_graph_cache_without_touching_legacy_live_db ... ok
+test sqlite_tests::sqlite_rolls_back_facts_and_stamp_on_injected_failure ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/graph_publication.rs (target/debug/deps/graph_publication-d1297fa1e821a9c4)
+
+running 8 tests
+test finite_graph_numbers_round_trip_and_graph_field_ids_stay_out_of_v1 ... ok
+test missing_dependencies_and_failed_late_members_do_not_publish ... ok
+test shipped_rc35_round_trips_journal_only_and_checkpoint_stores ... ignored, requires WROS_BRAIN_GO_BACK_BINARY pointing to the shipped RC35 Grimoire
+test graph_clock_and_dependencies_are_distinct_from_v1 ... ok
+test unknown_envelopes_survive_checkpoint_but_graph_reads_report_the_version ... ok
+test legacy_library_review_undo_and_frozen_deletions_keep_their_meaning ... ok
+test the_checked_file_publishes_both_parts_or_neither ... ok
+test legacy_lift_keeps_ids_order_aliases_and_retained_alternatives ... ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/graph_publication_r112.rs (target/debug/deps/graph_publication_r112-c391b8562129daa8)
+
+running 2 tests
+test the_old_opaque_items_payload_stops_the_outline_r112 ... ok
+test placement_commands_replay_after_reopen_and_checkpoint_restore_r112 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/graph_query.rs (target/debug/deps/graph_query-f6e89085d979cca6)
+
+running 7 tests
+test legacy_queries_preserve_fts_ranking_and_raw_field_equality ... ok
+test conflict_alternative_unresolved_and_source_diagnostics_work ... ok
+test injection_shaped_strings_always_stay_bound_parameters ... ok
+test syntax_safety_stratification_recursion_and_version_errors ... ok
+test compound_filters_joins_rules_subtags_and_negation_match_reference ... ok
+test typed_comparisons_and_sort_keys_match_domain_ordering ... ok
+test picker_bound_ids_survive_label_renames_and_detect_ambiguity ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/graph_rebuild.rs (target/debug/deps/graph_rebuild-55f46e732d83d0f4)
+
+running 11 tests
+test activation_is_all_or_nothing_and_retires_prior_generation_after_readers_drop ... ok
+test cancellation_mid_rebuild_cleans_staging_and_preserves_prior_generation ... ok
+test concurrent_rebuild_and_save_keeps_journal_intact_and_catches_up ... ok
+test cache_loss_leaves_journal_intact_and_rebuilds_cleanly ... ok
+test graph_placement_commands_rebuild_into_projection_with_shared_children ... ok
+test low_space_before_and_during_rebuild_leaves_journal_and_prior_generation_intact ... ok
+test restart_mid_rebuild_cleans_staging_and_preserves_prior_generation ... ok
+test unknown_graph_envelope_is_carried_and_reported_at_activation_never_dropped ... ok
+test unsupported_domain_payload_version_rejected_before_applying_revision ... ok
+test sqlite_rebuild_tests::sqlite_generation_activation_pinning_and_restart_recovery ... ok
+test large_rebuild_yields_regularly_with_strictly_bounded_steps ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+
+     Running tests/graph_rules.rs (target/debug/deps/graph_rules-dd9e28f6c0224d8e)
+
+running 10 tests
+test invalid_and_unsafe_negation_are_rejected ... ok
+test canonical_cell_decoding_round_trips_every_column_kind ... ok
+test dense_traversal_enforces_candidates_scratch_deadline_and_cancellation ... ok
+test linear_recursion_and_positive_cycles_terminate_and_compile_to_bounded_cte ... ok
+test row_caps_pagination_and_pinned_cursor_validation_are_enforced ... ok
+test mutually_recursive_and_multi_call_rules_agree_with_reference_model ... ok
+test stratified_negation_works_when_complete_and_aborts_when_lower_stratum_is_incomplete ... ok
+test value_columns_parent_unification_and_inference_work_in_recursive_rules ... ok
+test sqlite_runtime_tests::sqlite_recursive_rules_match_reference_and_enforce_readonly_and_limits ... ok
+test coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/graph_study.rs (target/debug/deps/graph_study-5b1db3dc5876e5e8)
+
+running 10 tests
+test conflicted_card_text_requires_conflict_review_before_grading_and_keeps_events ... ok
+test deleted_items_hide_cards_and_retain_events_for_restore ... ok
+test card_identities_survive_edits_reorders_and_old_grades_replay ... ok
+test legacy_note_without_notecards_derives_cards_and_replays_old_grades ... ok
+test joined_query_never_duplicates_due_cards_and_rejects_incomplete_or_cancelled ... ok
+test child_answers_use_live_outline_order_first_placement_per_distinct_child_and_survive_edits ... ok
+test source_capture_suppresses_accidental_cards_and_make_card_creates_linked_draft ... ok
+test undone_review_still_replays_and_capture_edits_stay_card_free ... ok
+test sqlite_projection_agrees_with_study_state_on_multi_placement_and_child_answers ... ok
+test multiple_placements_never_duplicate_due_cards_and_grade_applies_once ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests/graph_taxonomy.rs (target/debug/deps/graph_taxonomy-e047e38f143caffc)
+
+running 7 tests
+test definition_retirement_retains_assignments_and_surfaces_concurrent_define_retire ... ok
+test membership_edits_converge_in_both_delivery_orders ... ok
+test diamond_inheritance_deduplicates_ancestors_and_tracks_routes ... ok
+test multiple_types_and_inferred_ancestry ... ok
+test concurrent_cycle_candidates_resolve_deterministically_and_graphs_are_independent ... ok
+test tags_types_and_legacy_companion_types_stay_independent ... ok
+test publication_envelope_round_trip_and_version_and_relation_guards ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/library.rs (target/debug/deps/library-4537885398cd2da2)
+
+running 3 tests
+test identical_media_from_two_paths_shares_one_blob ... ok
+test a_cited_note_keeps_its_text_links_and_cards_in_one_operation ... ok
+test works_filter_and_sort_after_rebuilding_the_cache ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/model.rs (target/debug/deps/model-d5f023acb957470c)
+
+running 7 tests
+test duplicate_today_and_builtin_initialization_preserves_both_peers ... ok
+test a_field_conflict_keeps_its_alternative_and_undo_is_local ... ok
+test delete_hides_a_concurrent_split_but_keeps_a_split_it_already_saw ... ok
+test model_preserves_visible_and_recoverable_content ... ok
+test undoing_origins_preserves_other_peers_work_and_moves_cannot_form_cycles ... ok
+test renamed_field_and_link_keep_their_targets_and_failed_conversion_keeps_text ... ok
+test split_and_join_follow_tokens_through_edits_and_undo ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pdf_capture.rs (target/debug/deps/pdf_capture-034378ce693506c1)
+
+running 3 tests
+test crop_and_text_layer_relocation_reject_ambiguous_or_shifted_geometry ... ok
+test one_save_creates_note_and_work_backlink_and_projection ... ok
+test rename_delete_restore_and_corrupted_edit_behave_as_specified ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/recovery.rs (target/debug/deps/recovery-6c486d168b991447)
+
+running 3 tests
+test a_failed_save_cannot_serve_or_acknowledge_its_transient_edit ... ok
+test a_damaged_latest_checkpoint_uses_the_previous_one_and_replays_saves ... ok
+test interrupted_checkpoint_keeps_pending_update ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/review.rs (target/debug/deps/review-78ae847f82777cd9)
+
+running 10 tests
+test edited_and_reordered_cards_keep_their_ids ... ok
+test fsrs7_replay_is_deterministic_and_schedule_json_is_compatible_with_rc35 ... ok
+test merged_replay_deduplicates_and_ignores_arrival_order ... ok
+test original_grade_and_local_day_survive_a_clock_reversal ... ok
+test outline_children_supply_the_answer ... ok
+test removing_one_of_two_identical_cloze_answers_preserves_the_other_grade_history ... ok
+test two_way_and_outline_answers_keep_their_roles ... ok
+test an_rc25_cache_gets_cards_without_replaying_the_outline ... ok
+test an_rc35_v6_cache_rebuilds_schedules_with_fsrs7_on_open ... ok
+test card_state_rebuilds_from_note_edits_and_appended_grades ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/runtime_store.rs (target/debug/deps/runtime_store-4f7c1c3ecead1939)
+
+running 6 tests
+test a_new_note_and_its_body_share_one_durable_update ... ok
+test moving_a_subtree_updates_visible_order_and_refuses_cycles ... ok
+test deleting_the_projection_rebuilds_it_from_the_checked_store ... ok
+test indexed_queries_follow_edits_and_rebuild_after_cache_loss ... ok
+test today_and_local_notes_keep_their_identity_and_order_after_reopen ... ok
+test restart_refreshes_stale_markdown_and_moves_linked_anchors ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/writer_lock.rs (target/debug/deps/writer_lock-7b94545628a64adf)
+
+running 1 test
+test only_one_process_can_open_the_writer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests grimoire_brain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT 0

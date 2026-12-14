@@ -1,0 +1,545 @@
+   Compiling syn v3.0.5
+   Compiling derive_more-impl v2.1.1
+    Checking linux-raw-sys v0.12.1
+    Checking simd-adler32 v0.3.10
+    Checking strum v0.28.0
+    Checking byteorder v1.5.1
+    Checking miniz_oxide v0.9.1
+    Checking castaway v0.2.4
+    Checking static_assertions v1.1.0
+    Checking flate2 v1.1.10
+    Checking itertools v0.14.0
+    Checking rustix v1.1.4
+    Checking derive_more v2.1.1
+    Checking compact_str v0.9.1
+    Checking unicode-truncate v2.0.1
+    Checking critical-section v1.2.0
+    Checking errno v0.3.14
+    Checking lazy_static v1.5.0
+    Checking signal-hook-registry v1.4.8
+    Checking bitflags v1.3.2
+    Checking mio v1.2.3
+    Checking signal-hook v0.3.18
+    Checking num_threads v0.1.7
+    Checking simdutf8 v0.1.5
+    Checking time-core v0.1.9
+    Checking deranged v0.5.8
+    Checking num-conv v0.2.2
+    Checking core_detect v1.0.0
+    Checking powerfmt v0.2.0
+   Compiling darling_core v0.24.1
+    Checking time v0.3.55
+    Checking signal-hook-mio v0.2.5
+    Checking num-rational v0.4.2
+   Compiling serde_derive v1.0.229
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.20
+    Checking bytemuck v1.25.2
+    Checking thiserror v2.0.20
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling darling_macro v0.24.1
+    Checking zerotrie v0.2.5
+   Compiling darling v0.24.1
+    Checking zerovec v0.11.8
+    Checking kasuari v0.4.12
+   Compiling multiversion-macros v0.9.0
+    Checking ratatui-core v0.1.2
+    Checking serde v1.0.229
+    Checking smallvec v1.16.1
+    Checking half v2.7.1
+    Checking hashbrown v0.15.5
+    Checking parking_lot_core v0.9.12
+    Checking tinystr v0.8.4
+    Checking parking_lot v0.12.5
+    Checking icu_locale_core v2.3.0
+    Checking float8 v0.4.2
+    Checking potential_utf v0.1.6
+    Checking multiversion v0.9.0
+    Checking rmp-serde v1.3.1
+    Checking icu_collections v2.3.0
+    Checking cubecl-common v0.8.1
+    Checking bincode v2.0.1
+   Compiling instability v0.3.13
+    Checking burn-common v0.19.1
+    Checking icu_provider v2.3.1
+    Checking cubecl-quant v0.8.1
+    Checking burn-tensor v0.19.1
+    Checking icu_properties v2.3.0
+    Checking icu_normalizer v2.3.0
+    Checking symphonia-core v0.5.5
+    Checking encoding_rs v0.8.41
+    Checking hash32 v0.2.1
+    Checking line-clipping v0.3.8
+    Checking percent-encoding v2.3.2
+    Checking idna_adapter v1.2.2
+    Checking string_cache v0.11.0
+    Checking ratatui-widgets v0.3.2
+    Checking heapless v0.7.17
+    Checking burn-core v0.19.1
+    Checking symphonia-metadata v0.5.5
+    Checking crossterm v0.29.0 (/home/claude/wros/crates/crossterm-upstream)
+    Checking cobs v0.3.0
+   Compiling clap_derive v4.6.7
+    Checking hash32 v0.3.1
+    Checking zeroize v1.9.0
+    Checking num v0.4.3
+    Checking web_atoms v0.3.0
+    Checking burn-nn v0.19.1
+    Checking burn-optim v0.19.1
+    Checking postcard v1.2.0
+    Checking burn-ir v0.19.1
+    Checking form_urlencoded v1.2.2
+    Checking idna v1.1.0
+    Checking clap v4.6.7
+   Compiling derive_arbitrary v1.5.0
+   Compiling memchr v2.8.3
+   Compiling adler2 v2.0.1
+    Checking loro-rle v1.6.0
+    Checking arbitrary v1.5.0
+   Compiling quick-xml v0.41.0
+    Checking burn-ndarray v0.19.1
+    Checking serde_columnar v0.3.14
+    Checking markup5ever v0.40.0
+    Checking url v2.5.8
+    Checking rs-conllu v0.3.0
+    Checking icu_locale_fallback v2.3.0
+    Checking ratatui-crossterm v0.1.2
+    Checking wayland-sys v0.31.11
+   Compiling crc32fast v1.5.2
+    Checking heapless v0.9.4
+    Checking ratatui-macros v0.7.2
+    Checking safe_arch v0.7.4
+    Checking linux-raw-sys v0.9.4
+    Checking downcast-rs v1.2.1
+    Checking wayland-backend v0.3.17
+    Checking generic-btree v0.10.9
+    Checking drm-sys v0.8.1
+    Checking burn v0.19.1
+    Checking harper-pos-utils v3.2.0
+    Checking zopfli v0.8.4
+    Checking loro-common v1.20.0
+    Checking wide v0.7.33
+    Checking ratatui v0.30.2
+   Compiling wayland-scanner v0.31.11
+    Checking html5ever v0.40.1
+    Checking cssparser v0.38.0
+    Checking heapless v0.8.0
+    Checking rustls-pki-types v1.15.1
+    Checking symphonia-utils-xiph v0.5.5
+    Checking quick_cache v0.6.24
+    Checking unic-langid-impl v0.9.6
+    Checking quick-xml v0.38.4
+   Compiling derive_builder_core v0.20.2
+    Checking linux-raw-sys v0.4.15
+   Compiling unicode-width v0.2.2
+    Checking untrusted v0.9.0
+    Checking imbl v7.0.2
+    Checking ring v0.17.14
+    Checking citationberg v0.7.0
+   Compiling derive_builder_macro v0.20.2
+    Checking chrono v0.4.45
+    Checking loro-kv-store v1.20.0
+    Checking wayland-client v0.31.15
+    Checking serde_yaml v0.9.34+deprecated
+    Checking zip v8.6.0
+   Compiling palette_derive v0.7.7
+    Checking ammonia v4.2.5
+    Checking cached v2.0.2
+   Compiling wros-graphics v0.1.0 (/home/claude/wros/crates/wros-graphics)
+    Checking rustix v0.38.44
+    Checking loro-delta v1.20.0
+    Checking unic-langid v0.9.6
+    Checking icu_collator v2.3.0
+    Checking icu_locale v2.3.0
+    Checking loro_fractional_index v1.18.0
+    Checking harper-brill v3.2.0
+    Checking libudev-sys v0.1.4
+    Checking alsa-sys v0.4.0
+   Compiling prettyplease v0.3.0
+    Checking drm-fourcc v2.2.0
+    Checking drm-ffi v0.9.1
+    Checking io-lifetimes v1.0.11
+    Checking ordered-float v5.5.1
+    Checking safe_arch v1.2.0
+    Checking tempfile v3.27.0
+    Checking miniz_oxide v0.8.9
+    Checking fdeflate v0.3.7
+    Checking xkeysym v0.2.1
+    Checking byteorder-lite v0.1.0
+    Checking extended v0.1.0
+    Checking quick-error v2.0.1
+    Checking weezl v0.1.12
+    Checking color_quant v1.1.0
+    Checking pxfm v0.1.30
+    Checking zune-core v0.5.4
+    Checking similar v2.7.0
+    Checking palette_math v0.7.7
+    Checking zune-jpeg v0.5.15
+    Checking palette v0.7.7
+    Checking xkbcommon v0.9.0
+    Checking harper-core v3.2.0
+    Checking gif v0.14.2
+    Checking loro-internal v1.20.0
+    Checking moxcms v0.8.1
+    Checking png v0.18.1
+    Checking image-webp v0.2.5
+    Checking symphonia-format-riff v0.5.5
+    Checking drm v0.14.1
+   Compiling bon-macros v3.10.3
+    Checking wide v1.7.1
+    Checking udev v0.9.3
+    Checking alsa v0.11.0
+    Checking hayagriva v0.10.1
+    Checking chrono-tz v0.10.4
+    Checking wayland-protocols v0.32.13
+    Checking input-sys v1.19.0
+    Checking rustls-webpki v0.103.15
+    Checking httparse v1.10.1
+    Checking derive_builder v0.20.2
+    Checking symphonia-bundle-flac v0.5.5
+    Checking symphonia-codec-vorbis v0.5.5
+    Checking symphonia-bundle-mp3 v0.5.5
+    Checking symphonia-codec-pcm v0.5.5
+    Checking soft_ratatui v0.2.0
+   Compiling async-trait v0.1.92
+    Checking http v1.5.0
+    Checking base64 v0.23.1
+    Checking subtle v2.6.1
+    Checking piston-float v1.0.1
+    Checking dasp_sample v0.11.0
+    Checking hex v0.4.3
+    Checking font8x8 v0.3.1
+    Checking cpal v0.17.3
+    Checking sha256 v1.6.0
+    Checking grimoire-core v0.9.1 (/home/claude/wros/crates/grimoire-core)
+    Checking tui-big-text v0.8.10
+    Checking ureq-proto v0.6.2
+    Checking rusqlite v0.43.0
+    Checking vecmath v1.0.0
+    Checking rustls v0.23.44
+    Checking wayland-protocols-wlr v0.3.12
+    Checking fsrs v7.0.0
+    Checking symphonia v0.5.5
+    Checking input v0.10.0
+    Checking loro v1.20.0
+    Checking bon v3.10.3
+    Checking image v0.25.10
+    Checking termprofile v0.2.5
+    Checking webpki-roots v1.0.9
+    Checking compact_str v0.10.0
+    Checking utf16string v0.2.0
+    Checking memmap2 v0.9.12
+    Checking libloading v0.9.1
+    Checking micromath v2.2.0
+    Checking maybe-owned v0.3.4
+    Checking utf8-zero v0.8.1
+    Checking ureq v3.4.1
+    Checking pdfium-render v0.9.7
+    Checking ratatui-splash-screen v0.1.5
+    Checking tachyonfx v0.25.2
+    Checking wros-wayland v0.1.0 (/home/claude/wros/crates/wros-wayland)
+    Checking wros-shell v0.1.0 (/home/claude/wros/crates/wros-shell)
+    Checking wros-input v0.1.0 (/home/claude/wros/crates/wros-input)
+    Checking rodio v0.22.2
+    Checking wros-sys v0.1.0 (/home/claude/wros/crates/wros-sys)
+    Checking vte v0.15.0
+    Checking console v0.16.7
+    Checking insta v1.49.0
+    Checking vt100 v0.18.1
+    Checking grimoire-brain v0.9.1 (/home/claude/wros/crates/grimoire-brain)
+    Checking grimoire-tui v0.9.1 (/home/claude/wros)
+error: used `unwrap()` on a `Result` value
+  --> tests/epub_pictures.rs:33:21
+   |
+33 |       let mut child = Command::new(env!("CARGO_BIN_EXE_wros-epub-picture"))
+   |  _____________________^
+34 | |         .env_clear()
+35 | |         .stdin(Stdio::piped())
+36 | |         .stdout(Stdio::piped())
+37 | |         .stderr(Stdio::null())
+38 | |         .spawn()
+39 | |         .unwrap();
+   | |_________________^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+   = note: `-D clippy::unwrap-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::unwrap_used)]`
+
+error: used `unwrap()` on an `Option` value
+  --> tests/epub_pictures.rs:54:23
+   |
+54 |     let mut request = child.stdin.take().unwrap();
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on an `Option` value
+  --> tests/epub_pictures.rs:74:13
+   |
+74 |     let _ = child.stdout.take().unwrap().read_to_end(&mut response);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+  --> tests/epub_pictures.rs:75:18
+   |
+75 |     let status = child.wait().unwrap();
+   |                  ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:104:5
+    |
+104 | /     PngEncoder::new(&mut out)
+105 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgb8)
+106 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:137:5
+    |
+137 | /     PngEncoder::new(&mut out)
+138 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
+139 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:147:5
+    |
+147 | /     PngEncoder::new(&mut out)
+148 | |         .write_image(&pixels, w, h, ExtendedColorType::L16)
+149 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:160:5
+    |
+160 | /     PngEncoder::new(&mut out)
+161 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba16)
+162 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:169:5
+    |
+169 | /     JpegEncoder::new_with_quality(&mut out, 80)
+170 | |         .encode(&pixels, w, h, ExtendedColorType::Rgb8)
+171 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:178:5
+    |
+178 | /     GifEncoder::new(&mut out)
+179 | |         .encode(&pixels, w, h, ExtendedColorType::Rgba8)
+180 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on an `Option` value
+   --> tests/epub_pictures.rs:191:9
+    |
+191 |         RgbaImage::from_raw(fw, h, pixels).unwrap(),
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:197:5
+    |
+197 |     GifEncoder::new(&mut out).encode_frame(frame).unwrap();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/epub_pictures.rs:205:5
+    |
+205 | /     WebPEncoder::new_lossless(&mut out)
+206 | |         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
+207 | |         .unwrap();
+    | |_________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: could not compile `grimoire-tui` (test "epub_pictures") due to 13 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: used `expect()` on an `Option` value
+  --> tests/pdf_reader.rs:75:5
+   |
+75 | /     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+76 | |         .map(|dir| dir.join("python3"))
+77 | |         .find(|path| path.is_file())
+78 | |         .expect("Python from the WrOS test environment")
+   | |________________________________________________________^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+   = note: `-D clippy::expect-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::expect_used)]`
+
+error: used `unwrap()` on a `Result` value
+  --> tests/pdf_reader.rs:82:5
+   |
+82 |     File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+   = note: `-D clippy::unwrap-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::unwrap_used)]`
+
+error: used `unwrap()` on a `Result` value
+  --> tests/pdf_reader.rs:92:23
+   |
+92 |     let mut session = fixture("ok", NORMAL).unwrap();
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is an `Err`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:244:16
+    |
+244 |     let file = File::open(fixture_pdf_path(name)).expect("fixture pdf should exist");
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:245:23
+    |
+245 |     let mut session = Session::open(&file, || false).expect("helper should open fixture pdf");
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:246:30
+    |
+246 |       let Reply::Page(facts) = session
+    |  ______________________________^
+247 | |         .request(Request::Page(page), || false)
+248 | |         .expect("page facts")
+    | |_____________________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on a `Result` value
+   --> tests/pdf_reader.rs:252:31
+    |
+252 |       let Reply::Text(glyphs) = session
+    |  _______________________________^
+253 | |         .request(Request::Text(page), || false)
+254 | |         .expect("page text")
+    | |____________________________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> tests/pdf_reader.rs:267:18
+    |
+267 |       let anchor = fitted
+    |  __________________^
+268 | |         .anchor_geometry(layer, start, end)
+269 | |         .expect("matched span must have anchor geometry");
+    | |_________________________________________________________^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#expect_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:682:9
+    |
+682 |         writeln!(pdf, "{} 0 obj\n{obj}\nendobj", i + 1).unwrap();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:686:5
+    |
+686 |     writeln!(pdf, "xref\n0 {count}\n0000000000 65535 f ").unwrap();
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:688:9
+    |
+688 |         writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: used `unwrap()` on a `Result` value
+   --> tests/pdf_reader.rs:690:5
+    |
+690 | /     writeln!(
+691 | |         pdf,
+692 | |         "trailer\n<< /Size {count} /Root 1 0 R{info_ref} >>\nstartxref\n{xref}\n%%EOF"
+693 | |     )
+694 | |     .unwrap();
+    | |_____________^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#unwrap_used
+
+error: could not compile `grimoire-tui` (test "pdf_reader") due to 12 previous errors
+error: this `if` can be collapsed into the outer `match`
+   --> src/display/backend.rs:279:21
+    |
+279 | /                     if lost_window.take() == Some(window) {
+280 | |                         keep_from = index;
+281 | |                     }
+    | |_____________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#collapsible_match
+    = note: `-D clippy::collapsible-match` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::collapsible_match)]`
+help: collapse nested if block
+    |
+276 ~                 WindowEvent::FocusGained { window }
+277 |                     // Returning to the same window marks the boundary. A later
+278 |                     // paired switch moves focus to a different window.
+279 ~                     if lost_window.take() == Some(window) => {
+280 |                         keep_from = index;
+281 ~                     }
+    |
+
+error: could not compile `grimoire-tui` (bin "grimoire" test) due to 1 previous error
+EXIT 101
