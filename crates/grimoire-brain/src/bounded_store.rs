@@ -19,7 +19,7 @@ use crate::projection::{
     open_database, read_children, read_frontier, read_note, replace_view, stamp_view,
 };
 use crate::readable::{self, ReadableWorker};
-use crate::review::{CardKey, Review, cards_for_text, looks_like_card};
+use crate::review::{CardKey, cards_for_text, looks_like_card};
 use crate::review_projection;
 use crate::schema::{FieldSpec, SavedQuery};
 use crate::search;
@@ -33,6 +33,7 @@ mod filing;
 mod placements;
 mod queries;
 mod schema;
+mod study;
 
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
@@ -171,8 +172,15 @@ impl PagedBrain {
     }
 
     pub fn due_cards(&mut self, now: i64, filter: Option<&SavedQuery>) -> Result<DueCards> {
-        self.refresh_view()?;
-        review_projection::due(&self.view, now, filter)
+        let session = self.study_session_for_saved_query(now, filter)?;
+        Ok(DueCards {
+            count: session.due_count() as u64,
+            next: session.next_due().map(|card| DueCard {
+                key: card.key,
+                prompt: card.prompt.clone(),
+                answer: card.answer.clone(),
+            }),
+        })
     }
 
     pub fn library_works(&mut self, filter: &Filter, offset: u32, count: u16) -> Result<Vec<Work>> {
@@ -312,15 +320,7 @@ impl PagedBrain {
         grade: u8,
         now: DateTime<FixedOffset>,
     ) -> Result<()> {
-        self.refresh_view()?;
-        if !review_projection::is_reviewable(&self.view, card)? {
-            return Err("This card no longer has an answer".into());
-        }
-        let previous = review_projection::last_on_device(&self.view, card, self.device)?;
-        let review = Review::capture(card, grade, now, previous)?;
-        let edit = self.local_edit(Change::ReviewCard { review })?;
-        self.append(edit)?;
-        Ok(())
+        self.study_grade_card(card, grade, now)
     }
 
     pub fn details(&mut self, node: NodeId) -> Result<NoteDetails> {
