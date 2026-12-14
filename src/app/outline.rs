@@ -32,6 +32,7 @@ use super::{App, Overlay, read::ReadDesk, study::StudyDesk};
 use crate::geometry::to_u16;
 use crate::theme::Theme;
 
+mod cards;
 pub(super) mod commands;
 mod connections;
 mod placements;
@@ -101,6 +102,7 @@ struct Outline {
     has_more: bool,
     backlinks: Option<u64>,
     draft: Option<Draft>,
+    card_draft: Option<cards::CardDraftBox>,
     prompt: Option<Prompt>,
     details: Option<Vec<String>>,
     details_scroll: usize,
@@ -448,6 +450,10 @@ impl CommonplaceDesk {
             edit.paste(text);
             return;
         }
+        if let Some(card_draft) = &mut outline.card_draft {
+            card_draft.paste(text);
+            return;
+        }
         let editor = if let Some(prompt) = &mut outline.prompt {
             &mut prompt.editor
         } else if let Some(draft) = &mut outline.draft {
@@ -479,6 +485,14 @@ impl CommonplaceDesk {
             } else {
                 editor.undo();
             }
+            return;
+        }
+        if let Some(card_draft) = self
+            .outline
+            .as_mut()
+            .and_then(|outline| outline.card_draft.as_mut())
+        {
+            card_draft.edit_history(redo);
             return;
         }
         if !redo && let Some(notice) = self.undo_connection() {
@@ -830,6 +844,7 @@ impl Outline {
             has_more,
             backlinks,
             draft: None,
+            card_draft: None,
             prompt: None,
             details: None,
             details_scroll: 0,
@@ -963,11 +978,9 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.has_input(),
             DeskView::Study => self.commonplace.study.has_input(),
-            _ => self
-                .commonplace
-                .outline
-                .as_ref()
-                .is_some_and(|outline| outline.prompt.is_some() || outline.draft.is_some()),
+            _ => self.commonplace.outline.as_ref().is_some_and(|outline| {
+                outline.prompt.is_some() || outline.draft.is_some() || outline.card_draft.is_some()
+            }),
         }
     }
 
@@ -1474,6 +1487,15 @@ impl App {
             .commonplace
             .outline
             .as_ref()
+            .is_some_and(|outline| outline.card_draft.is_some())
+        {
+            self.on_outline_card_draft_key(key);
+            return;
+        }
+        if self
+            .commonplace
+            .outline
+            .as_ref()
             .is_some_and(|outline| outline.prompt.is_some())
         {
             if let Err(error) = self.commonplace.prompt_key(key) {
@@ -1574,6 +1596,12 @@ impl App {
                 }
             }
         } else {
+            if matches!(key.code, KeyCode::Char('C'))
+                || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::SHIFT))
+            {
+                self.run_outline_action(OutlineAction::MakeCard);
+                return;
+            }
             #[cfg(target_os = "linux")]
             if matches!(
                 key.code,
@@ -1608,6 +1636,60 @@ impl App {
             } else if let Some(notice) = self.commonplace.notice.take() {
                 self.msg = notice;
             }
+        }
+    }
+
+    fn on_outline_card_draft_key(&mut self, key: KeyEvent) {
+        let width = self.screen.0;
+        let decision = self
+            .commonplace
+            .outline
+            .as_mut()
+            .and_then(|outline| outline.card_draft.as_mut())
+            .and_then(|draft| draft.handle_key(key, width));
+        let Some(save) = decision else {
+            return;
+        };
+        if !save {
+            if let Some(outline) = &mut self.commonplace.outline {
+                outline.card_draft = None;
+            }
+            self.msg.clear();
+            return;
+        }
+        let result = (|| -> anyhow::Result<usize> {
+            self.commonplace.open_store()?;
+            let store = self
+                .commonplace
+                .store
+                .as_mut()
+                .context("Brain store unavailable")?;
+            let outline = self
+                .commonplace
+                .outline
+                .as_mut()
+                .context("Outline unavailable")?;
+            let draft = outline
+                .card_draft
+                .as_mut()
+                .context("Card draft unavailable")?;
+            let date = outline.date;
+            let (node, count) = draft.save(store, date)?;
+            outline.card_draft = None;
+            let mut location = outline.location.clone();
+            outline.load(store, location.clone())?;
+            if let Some(pos) = outline.rows.iter().position(|row| row.id == node) {
+                location.selected = pos;
+                outline.location.selected = pos;
+            }
+            let _ = self.commonplace.refresh_study();
+            Ok(count)
+        })();
+        match result {
+            Ok(1) => self.msg = "Card note saved (1 card).".into(),
+            Ok(count) if count > 1 => self.msg = format!("Card note saved ({count} cards)."),
+            Ok(_) => self.msg = "Card note saved.".into(),
+            Err(error) => self.msg = format!("Could not save card · {error}"),
         }
     }
 
@@ -1864,6 +1946,16 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
         connections::draw_panel(
             f,
             panel,
+            body,
+            keys,
+            theme,
+            focused && app.overlay == Overlay::None,
+        );
+        return;
+    }
+    if let Some(card_draft) = &mut outline.card_draft {
+        card_draft.draw(
+            f,
             body,
             keys,
             theme,
