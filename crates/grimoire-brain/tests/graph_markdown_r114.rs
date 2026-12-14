@@ -6,14 +6,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use grimoire_brain::graph::items::{Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position};
+use grimoire_brain::graph::items::{
+    Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
+};
 use grimoire_brain::graph::markdown::{
     ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME,
     export_markdown, export_markdown_with_sink,
 };
 use grimoire_brain::graph::projection::{
-    Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection,
-    Revision,
+    Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection, Revision,
 };
 use grimoire_brain::graph::query::CancelHandle;
 use grimoire_brain::graph::{GraphOpId, LibraryId, Lifecycle, OperationId};
@@ -122,7 +123,11 @@ fn r114_export_refuses_a_nonempty_folder_it_does_not_own() -> TestResult {
         b"also keep me"
     );
     assert!(!foreign.join(INDEX_FILENAME).exists());
-    assert!(leftovers(tmp.path()).is_empty(), "{:?}", leftovers(tmp.path()));
+    assert!(
+        leftovers(tmp.path()).is_empty(),
+        "{:?}",
+        leftovers(tmp.path())
+    );
 
     // An empty existing folder is fine to export into.
     let empty = tmp.path().join("empty");
@@ -141,7 +146,11 @@ fn r114_export_refuses_a_nonempty_folder_it_does_not_own() -> TestResult {
     fs::write(owned.join("stray.txt"), b"scratch")?;
     export_markdown(&read, &owned, &cancel)?;
     assert!(!owned.join("stray.txt").exists());
-    assert!(leftovers(tmp.path()).is_empty(), "{:?}", leftovers(tmp.path()));
+    assert!(
+        leftovers(tmp.path()).is_empty(),
+        "{:?}",
+        leftovers(tmp.path())
+    );
     Ok(())
 }
 
@@ -185,7 +194,11 @@ fn r114_overwrite_keeps_an_export_visible_throughout() -> TestResult {
         0,
         "a reader saw no export while it was being replaced"
     );
-    assert!(leftovers(tmp.path()).is_empty(), "{:?}", leftovers(tmp.path()));
+    assert!(
+        leftovers(tmp.path()).is_empty(),
+        "{:?}",
+        leftovers(tmp.path())
+    );
     Ok(())
 }
 
@@ -226,7 +239,11 @@ fn r114_interrupted_swap_restores_the_previous_export() -> TestResult {
     );
     assert!(matches!(result, Err(ExportError::Io(_))));
     assert_eq!(fs::read(out.join("first-page.md"))?, before);
-    assert!(leftovers(tmp.path()).is_empty(), "{:?}", leftovers(tmp.path()));
+    assert!(
+        leftovers(tmp.path()).is_empty(),
+        "{:?}",
+        leftovers(tmp.path())
+    );
 
     // And a normal export still works afterwards.
     let mut sink = FsExportSink;

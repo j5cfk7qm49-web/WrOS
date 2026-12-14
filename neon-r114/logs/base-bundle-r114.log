@@ -1,0 +1,102 @@
+
+running 7 tests
+test r114_import_classifies_unsupported_domain_payload ... FAILED
+test r114_checkpoint_receipt_covers_pending_updates ... FAILED
+test r114_disk_pin_waits_for_the_publication_lock ... FAILED
+test r114_inventory_omission_blocks_strict_restore ... FAILED
+test r114_restore_blocks_unreplayable_domain_payload ... FAILED
+test r114_legacy_only_restore_keeps_explicit_library_id ... FAILED
+test r114_store_export_is_consistent_while_a_writer_saves ... FAILED
+
+failures:
+
+---- r114_import_classifies_unsupported_domain_payload stdout ----
+
+thread 'r114_import_classifies_unsupported_domain_payload' (11243) panicked at crates/grimoire-brain/tests/graph_bundle_r114.rs:231:5:
+ImportClassification { receipt_sha256: "66dd0b07ad05b89857ff2da6bcc1b0694a29bae9dde3c7f4110256bc6e72e550", verified_receipt: true, outcome: Applied, new_legacy_count: 0, new_graph_count: 1, already_present_count: 0, applied_frontier: Some(CausalFrontier { tips: {Graph(GraphOpId { clock: 2, device: 402 })}, legacy_pending: {}, graph_pending: {}, has_pending: false, legacy_edit_count: 1, graph_command_count: 1 }), next_revision: Some(Revision { library: LibraryId(114114), frontier: {Graph(GraphOpId { clock: 2, device: 402 })}, schema: 1 }) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- r114_checkpoint_receipt_covers_pending_updates stdout ----
+
+thread 'r114_checkpoint_receipt_covers_pending_updates' (11241) panicked at crates/grimoire-brain/tests/graph_bundle_r114.rs:182:5:
+ImportClassification { receipt_sha256: "cf4a4b197c105e471d8f511f00ea750918ed7e8857facafae6accd3e264f0c95", verified_receipt: true, outcome: AlreadyPresent, new_legacy_count: 0, new_graph_count: 0, already_present_count: 0, applied_frontier: Some(CausalFrontier { tips: {}, legacy_pending: {}, graph_pending: {}, has_pending: false, legacy_edit_count: 0, graph_command_count: 0 }), next_revision: None }
+
+---- r114_disk_pin_waits_for_the_publication_lock stdout ----
+
+thread 'r114_disk_pin_waits_for_the_publication_lock' (11242) panicked at crates/grimoire-brain/tests/graph_bundle_r114.rs:368:5:
+the pin read the store while the writer held the publication lock
+
+---- r114_inventory_omission_blocks_strict_restore stdout ----
+
+thread 'r114_inventory_omission_blocks_strict_restore' (11244) panicked at crates/grimoire-brain/tests/graph_bundle_r114.rs:322:5:
+an omitted required hash is reported missing: []
+
+---- r114_restore_blocks_unreplayable_domain_payload stdout ----
+
+thread 'r114_restore_blocks_unreplayable_domain_payload' (11247) panicked at crates/grimoire-brain/tests/graph_bundle_r114.rs:262:5:
+[]
+
+---- r114_legacy_only_restore_keeps_explicit_library_id stdout ----
+
+thread 'r114_legacy_only_restore_keeps_explicit_library_id' (11245) panicked at crates/grimoire-brain/tests/graph_bundle_r114.rs:446:5:
+assertion `left == right` failed
+  left: None
+ right: Some(LibraryId(114114))
+
+---- r114_store_export_is_consistent_while_a_writer_saves stdout ----
+
+thread 'r114_store_export_is_consistent_while_a_writer_saves' (11248) panicked at crates/grimoire-brain/tests/graph_bundle_r114.rs:416:5:
+[
+    "round 1: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 2: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 3: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 4: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 5: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 6: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 7: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 8: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 9: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 10: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 11: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 12: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 13: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 14: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 15: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 16: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 17: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 18: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 19: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 20: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 21: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 22: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 23: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 24: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 25: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 26: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 27: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 28: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 29: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 30: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 31: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 32: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 33: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 34: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 35: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 36: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 37: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 38: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+    "round 39: Invalid WrOS bundle inventory: Interchange record stream does not match authoritative checkpoint history",
+]
+
+
+failures:
+    r114_checkpoint_receipt_covers_pending_updates
+    r114_disk_pin_waits_for_the_publication_lock
+    r114_import_classifies_unsupported_domain_payload
+    r114_inventory_omission_blocks_strict_restore
+    r114_legacy_only_restore_keeps_explicit_library_id
+    r114_restore_blocks_unreplayable_domain_payload
+    r114_store_export_is_consistent_while_a_writer_saves
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.55s
+

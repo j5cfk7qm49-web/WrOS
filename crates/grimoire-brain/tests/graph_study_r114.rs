@@ -153,7 +153,9 @@ fn r114_legacy_card_conflict_resolution_keeps_prior_grades() {
 
     let study = a.study();
     assert!(study.card_conflict(item).is_none());
-    let card = study.card(key).expect("the graded card survives resolution");
+    let card = study
+        .card(key)
+        .expect("the graded card survives resolution");
     assert_eq!(card.state, StudyCardState::Ready);
     assert_eq!(card.review_count, 1);
     assert_eq!(study.schedule(key).unwrap().reviews, 1);
@@ -167,7 +169,14 @@ fn r114_grade_refuses_study_state_from_another_revision() {
     let lib = LibraryId(114);
     let mut w = Writer::new(1);
     let history = w.history();
-    let draft = CardDraft::standalone("Mercury :: Hg", None, OpId { clock: 1, device: 1 });
+    let draft = CardDraft::standalone(
+        "Mercury :: Hg",
+        None,
+        OpId {
+            clock: 1,
+            device: 1,
+        },
+    );
     let (edit, item, cards) =
         prepare_create_card_note_edit(&history, w.device, Place::default(), &draft).unwrap();
     w.append(edit);

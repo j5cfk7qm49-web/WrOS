@@ -289,6 +289,11 @@ pub(crate) fn load_store_readonly(store_root: &Path) -> Result<ReadOnlyStore, Bu
             format!("Brain store directory not found: {}", store_root.display()),
         )));
     }
+    // Hold the writer's publication lock in shared mode for the whole read so
+    // CURRENT, the checkpoint slot and the journal tail come from one
+    // committed generation, never from the middle of a save or compaction.
+    // Shared mode never blocks other readers and never takes writer.lock.
+    let _publication = lock_publication_shared(store_root)?;
     // Use an ephemeral peer ID for read-only inspection so we never collide
     // with or reuse the live device's identity.
     let ephemeral_device = loro::LoroDoc::new().peer_id();
@@ -339,6 +344,31 @@ pub(crate) fn load_store_readonly(store_root: &Path) -> Result<ReadOnlyStore, Bu
         journal_tail,
         checkpoint_has_pending: selected.is_some_and(|slot| slot.has_pending),
     })
+}
+
+/// Shared hold on a Brain store's `publish.lock`, released on drop.
+struct SharedPublication(Option<File>);
+
+impl Drop for SharedPublication {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
+
+fn lock_publication_shared(store_root: &Path) -> Result<SharedPublication, BundleError> {
+    // A store that has never been opened by a writer has no publish.lock and
+    // no publisher to wait for. Never create the file from a read-only path.
+    let file = match File::open(store_root.join("publish.lock")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(SharedPublication(None));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    file.lock_shared()?;
+    Ok(SharedPublication(Some(file)))
 }
 
 fn read_store_manifest(root: &Path) -> Result<Option<StoreManifest>, BundleError> {
