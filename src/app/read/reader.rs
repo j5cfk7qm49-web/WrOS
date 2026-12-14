@@ -17,6 +17,8 @@ use super::*;
 use state::{BOOKMARKS, LABEL_GRAPHEMES, Record};
 use worker::{Event, Info, Worker};
 
+pub(super) mod capture;
+mod marks;
 mod pictures;
 mod state;
 mod worker;
@@ -55,6 +57,20 @@ pub(super) struct Reader {
     draft: Option<Place>,
     open_reference: Option<String>,
     pictures: pictures::Pictures,
+    /// A Brain capture being opened, kept until its passage is shown or the
+    /// writer leaves the recovery flow. The saved record is never changed here.
+    source: Option<capture::SourceRecovery>,
+    /// Choosing a new target for `source`: Enter asks the app to save it.
+    retarget: bool,
+    confirm_retarget: bool,
+    /// Brain notes saved on this file and edition, and the store version
+    /// they were read at.
+    marks: Vec<capture::SavedMark>,
+    marks_version: Option<String>,
+    /// Where each mark falls in the chapter text it was found in.
+    placed: Option<(Arc<ChapterStream>, Vec<capture::MarkPlace>)>,
+    /// A Brain note the writer asked to see in Outline.
+    open_note: Option<grimoire_brain::model::NodeId>,
 }
 
 struct Chapter {
@@ -83,6 +99,7 @@ enum Landing {
     Back(Option<Place>),
     Hit(Hit),
     Link,
+    Source(Box<grimoire_brain::epub_reference::EpubLocator>),
 }
 
 enum Navigation {
@@ -126,6 +143,10 @@ enum Panel {
     Bookmarks(usize),
     Label(Editor, Option<usize>),
     Remove(usize),
+    /// The saved passage could not be shown. Offer Contents or a new target.
+    Recover,
+    /// The Brain notes saved on this book, in reading order.
+    Marks(usize),
 }
 
 #[derive(Default)]
@@ -176,6 +197,13 @@ impl Reader {
             draft: None,
             open_reference: None,
             pictures: pictures::Pictures::default(),
+            source: None,
+            retarget: false,
+            confirm_retarget: false,
+            marks: Vec::new(),
+            marks_version: None,
+            placed: None,
+            open_note: None,
         })
     }
 
@@ -385,6 +413,9 @@ impl Reader {
     }
 
     fn initial_chapter(&mut self) {
+        if self.open_source() {
+            return;
+        }
         if let Some(last) = self.record.last.clone()
             && let Some(index) = self.find_href(&last.href)
         {
@@ -434,6 +465,9 @@ impl Reader {
                                 self.fit_window();
                                 self.save_place();
                                 notice = rendered.notice.or(notice);
+                                if let Some(found) = rendered.source {
+                                    notice = self.show_source(found).or(notice);
+                                }
                             }
                             Err(error) => {
                                 self.clear_selection();
@@ -795,12 +829,31 @@ impl Reader {
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return false;
         }
+        if matches!(self.panel, Some(Panel::Recover)) {
+            self.recover_key(key.code, msg);
+            return false;
+        }
         if self.panel.is_some() {
             self.panel_key(key.code, msg);
             return false;
         }
         if self.caret.is_some() && self.selection_key(key) {
             return false;
+        }
+        if self.retarget {
+            match key.code {
+                KeyCode::Enter if self.link.is_none() => {
+                    self.confirm_retarget = true;
+                    return false;
+                }
+                KeyCode::Esc => {
+                    self.retarget = false;
+                    self.source = None;
+                    *msg = "Kept the saved source as it was.".into();
+                    return false;
+                }
+                _ => {}
+            }
         }
         match key.code {
             KeyCode::Esc => {
@@ -860,6 +913,13 @@ impl Reader {
             }
             KeyCode::Char('n') => self.next_hit(true),
             KeyCode::Char('N') => self.next_hit(false),
+            KeyCode::Char('m') => self.open_marks(msg),
+            KeyCode::Char('o') if self.retarget => {
+                *msg =
+                    "Finish choosing the new target first. Enter saves it, Esc keeps the old one."
+                        .into();
+            }
+            KeyCode::Char('o') => self.open_note = self.mark_at_caret(),
             KeyCode::Char('v') => {
                 self.caret = self
                     .chapter
@@ -875,6 +935,10 @@ impl Reader {
         if key == KeyCode::Esc {
             self.cancel_search();
             self.panel = None;
+            return;
+        }
+        if let Some(Panel::Marks(selected)) = self.panel {
+            self.marks_key(key, selected, msg);
             return;
         }
         if let Some(Panel::Contents(selected)) = self.panel {
@@ -1186,6 +1250,8 @@ impl Reader {
             Some(Panel::Label(_, Some(_))) => "Rename bookmark…",
             Some(Panel::Label(_, None)) => "Add bookmark…",
             Some(Panel::Remove(_)) => "Remove bookmark?",
+            Some(Panel::Recover) => "Open source",
+            Some(Panel::Marks(_)) => "Brain marks",
             None if self.chapter.as_ref().is_some_and(|c| c.note) => "Note",
             None => self.title(),
         };
@@ -1205,6 +1271,7 @@ impl Reader {
                 author,
             );
         }
+        self.place_marks();
         if self.panel.is_some() {
             self.draw_panel(frame, body, foot, theme);
             return;
@@ -1225,21 +1292,31 @@ impl Reader {
             );
         }
         if let Some(info) = &self.info {
-            let line = format!(
+            let mut line = format!(
                 "{} · Section {} of {}",
                 self.section(self.index),
                 self.index + 1,
                 info.paths.len()
             );
+            if let Some(marks) = self.mark_status() {
+                line.push_str(" · ");
+                line.push_str(&marks);
+            }
             frame.render_widget(
                 Paragraph::new(line).style(Style::default().fg(theme.dim)),
                 status,
             );
         }
-        let hint = if self.chapter.as_ref().is_some_and(|c| c.note) {
+        let hint = if self.retarget && self.caret.is_none() {
+            "Choose a new target · t Contents · v Select · Enter Save new target · Esc Keep the old one"
+        } else if self.chapter.as_ref().is_some_and(|c| c.note) {
             "↑↓ Scroll · Backspace or Esc Return from note"
+        } else if !self.retarget && self.selection.is_some() && self.mark_at_caret().is_some() {
+            "Arrows Move caret · Shift+arrows Select · q Quote into draft · Esc Clear selection\no Open note in Outline"
         } else if self.selection.is_some() {
             "Arrows Move caret · Shift+arrows Select · q Quote into draft · Esc Clear selection"
+        } else if !self.retarget && self.caret.is_some() && self.mark_at_caret().is_some() {
+            "Arrows Move caret · Shift+arrows Select · Esc Clear selection\no Open note in Outline"
         } else if self.caret.is_some() {
             "Arrows Move caret · Shift+arrows Select · Esc Clear selection"
         } else {
@@ -1264,6 +1341,10 @@ impl Reader {
                 let (a, b) = (position_order(a), position_order(b));
                 a.min(b)..=a.max(b)
             });
+        let marks = self.shown_marks();
+        let mark_style = Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::UNDERLINED);
         let buf = frame.buffer_mut();
         for (row, line) in chapter
             .layout
@@ -1302,8 +1383,19 @@ impl Reader {
                     style,
                 );
             }
+            let mut marked = false;
             for cell in &line.cells {
                 let pos = (line.block_index, cell.byte_offset());
+                if marks.iter().any(|range| range.contains(&pos)) {
+                    marked = true;
+                    let x = start.saturating_add(to_u16(cell.start_cell()));
+                    if x < body.right() {
+                        buf.set_style(
+                            Rect::new(x, y, to_u16(cell.cell_width()).min(body.right() - x), 1),
+                            mark_style,
+                        );
+                    }
+                }
                 if self
                     .caret
                     .as_ref()
@@ -1318,6 +1410,11 @@ impl Reader {
                         );
                     }
                 }
+            }
+            // The non-colour cue: a bar in the margin, for the console too.
+            if marked && gutter > 0 {
+                let x = start.saturating_sub(gutter.min(2));
+                buf.set_string(x, y, marks::MARK, Style::default().fg(theme.accent));
             }
         }
     }
@@ -1367,6 +1464,15 @@ impl Reader {
                 "Enter Jump · e Rename · Delete Remove · Esc Back",
             ),
             Some(Panel::Label(..)) => (Vec::new(), 0, "Enter Save · Esc Cancel"),
+            Some(Panel::Recover) => {
+                self.draw_recover(frame, body, foot, theme);
+                return;
+            }
+            Some(Panel::Marks(at)) => {
+                let at = *at;
+                self.draw_marks(frame, body, foot, theme, at);
+                return;
+            }
             Some(Panel::Remove(at)) => (
                 self.record
                     .bookmarks
@@ -1528,6 +1634,147 @@ mod tests {
         let mut msg = String::new();
         reader.key(KeyEvent::new(code, modifiers), &mut msg);
         msg
+    }
+
+    #[test]
+    fn a_new_target_refuses_a_selection_it_cannot_save_and_keeps_the_old_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let long = "The tide ran long. ".repeat(160);
+        let mut reader = open_text(temp.path(), &format!("{long}\n\nQuiet water.\n"));
+        let old = reader.capture(false).unwrap();
+        let reference = grimoire_brain::epub_reference::EpubSourceReference {
+            version: grimoire_brain::epub_reference::RECORD_VERSION,
+            target: grimoire_brain::epub_reference::EpubSourceTarget {
+                edition: reader.edition,
+                media_sha256: HASH.into(),
+            },
+            display: grimoire_brain::epub_reference::EpubSourceDisplay {
+                title: "Tide".into(),
+                credits: String::new(),
+                section: None,
+                quote: None,
+            },
+            locator: old.locator.clone(),
+            capture: "c0ffee".into(),
+        };
+        reader.source = Some(capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            reason: capture::Recovery::Open,
+        });
+        reader.retarget = true;
+
+        // More than 2 KB selected: refused, and the old target is kept.
+        let model = Arc::clone(&reader.chapter.as_ref().unwrap().model);
+        let (block, text) = model
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| (index, grimoire_core::epub::reading::block_text(block)))
+            .find(|(_, text)| text.len() > 2500)
+            .unwrap();
+        let at = |byte_offset| LogicalPosition {
+            block_index: block,
+            anchor: model.blocks[block].anchor.clone(),
+            byte_offset,
+        };
+        reader.selection = Some(at(0));
+        reader.caret = Some(at(text.len() - 1));
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            reader.take_retarget().map(|result| result.map(|_| ())),
+            Some(Err(capture::REFUSED_SELECTION))
+        );
+        assert!(reader.retarget);
+        assert!(reader.source.is_some());
+
+        // Esc clears the selection; Enter then saves the place only.
+        press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(reader.retarget && reader.selection.is_none());
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        let (source, reference) = reader.take_retarget().unwrap().unwrap();
+        assert_eq!(
+            source.node,
+            grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book)
+        );
+        assert!(!reference.is_highlight());
+        assert_eq!(reference.capture, "c0ffee");
+    }
+
+    fn retarget_reference(reader: &Reader) -> grimoire_brain::epub_reference::EpubSourceReference {
+        let old = reader.capture(false).unwrap();
+        grimoire_brain::epub_reference::EpubSourceReference {
+            version: grimoire_brain::epub_reference::RECORD_VERSION,
+            target: grimoire_brain::epub_reference::EpubSourceTarget {
+                edition: reader.edition,
+                media_sha256: HASH.into(),
+            },
+            display: grimoire_brain::epub_reference::EpubSourceDisplay {
+                title: "Tide".into(),
+                credits: String::new(),
+                section: None,
+                quote: None,
+            },
+            locator: old.locator,
+            capture: "c0ffee".into(),
+        }
+    }
+
+    #[test]
+    fn retargeting_into_a_long_section_heading_produces_a_valid_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(temp.path(), "Quiet water along the bank.\n");
+        let long_heading = "Chapter ".to_owned() + &"VeryLongHeading ".repeat(20);
+        assert!(long_heading.len() > grimoire_brain::epub_reference::MAX_SECTION_BYTES);
+        reader.chapter.as_mut().unwrap().heading = Some(long_heading);
+        if let Some(info) = &mut reader.info {
+            info.contents.clear();
+        }
+        let reference = retarget_reference(&reader);
+        reader.source = Some(capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            reason: capture::Recovery::Open,
+        });
+        reader.retarget = true;
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        let (_, updated) = reader.take_retarget().unwrap().unwrap();
+        assert!(
+            updated.validate().is_ok(),
+            "retargeted record invalid: {:?}",
+            updated.validate()
+        );
+    }
+
+    #[test]
+    fn pressing_o_on_a_mark_during_retarget_does_not_leave_retarget_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(temp.path(), "The tide turned along the bank.\n");
+        let node = grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book);
+        let reference = retarget_reference(&reader);
+        reader.marks = vec![capture::SavedMark {
+            node,
+            user_note: "Tide note".into(),
+            reference: reference.clone(),
+        }];
+        reader.place_marks();
+        reader.source = Some(capture::SourceRecovery {
+            node,
+            reference,
+            reason: capture::Recovery::Open,
+        });
+        reader.retarget = true;
+        press(&mut reader, KeyCode::Char('v'), KeyModifiers::NONE);
+        assert_eq!(reader.mark_at_caret(), Some(node));
+        let msg = press(&mut reader, KeyCode::Char('o'), KeyModifiers::NONE);
+        assert!(
+            reader.take_open_note().is_none(),
+            "pressing o during retarget must not jump to Outline"
+        );
+        assert!(
+            msg.contains("Finish choosing the new target first"),
+            "{msg}"
+        );
     }
 
     #[test]

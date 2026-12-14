@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use rusqlite::{Connection, TransactionBehavior};
 
+use crate::epub_reference::{self, EpubSourceReference, IndexedEpubReference};
 use crate::library::{Edition, EditionKey, Filter, Media, Work, import_media};
 use crate::library_projection;
 use crate::loro_store::PagedLoroStore;
@@ -38,6 +39,7 @@ pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
 #[cfg(target_os = "linux")]
 pub use filing::{FiledAttachment, FilingPaths, MediaDestination, MediaImport};
 
+pub use crate::epub_reference::IndexedEpubReference as EpubReferenceRow;
 pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
@@ -504,6 +506,20 @@ impl PagedBrain {
         tag: Option<NodeId>,
         added_links: BTreeSet<NodeId>,
     ) -> Result<NodeId> {
+        self.create_linked_note(place, text, tag, added_links, true)
+    }
+
+    /// The linked-note write. A source capture passes `derive_cards: false`
+    /// and keeps the envelope with an empty card list, so quoted text never
+    /// becomes cards here or when a later rebuild reads the note.
+    fn create_linked_note(
+        &mut self,
+        place: Place,
+        text: &str,
+        tag: Option<NodeId>,
+        added_links: BTreeSet<NodeId>,
+        derive_cards: bool,
+    ) -> Result<NodeId> {
         let mut edit = self.local_edit(Change::CreateWithText {
             place,
             text: text.to_owned(),
@@ -514,8 +530,12 @@ impl PagedBrain {
             self.require_visible(*target)?;
         }
         let node = NodeId::Note(edit.id);
-        let cards = cards_for_text(text, &[], edit.id);
-        if !cards.is_empty() || !added_links.is_empty() {
+        let cards = if derive_cards {
+            cards_for_text(text, &[], edit.id)
+        } else {
+            Vec::new()
+        };
+        if !cards.is_empty() || !added_links.is_empty() || !derive_cards {
             edit.change = Change::NoteCards {
                 node,
                 content: Box::new(edit.change),
@@ -537,7 +557,8 @@ impl PagedBrain {
     ) -> Result<NodeId> {
         let body = pdf_reference::compose_note_body(user_note, reference)?;
         let links = BTreeSet::from([reference.target.edition.work]);
-        self.create_tagged_note_with_links(place, &body, None, links)
+        // Quoted source text never becomes cards, as for EPUB.
+        self.create_linked_note(place, &body, None, links, false)
     }
 
     pub fn update_pdf_capture(
@@ -548,7 +569,51 @@ impl PagedBrain {
     ) -> Result<bool> {
         let body = pdf_reference::compose_note_body(user_note, reference)?;
         let links = BTreeSet::from([reference.target.edition.work]);
-        self.set_note_with_links(node, &body, links)
+        self.set_linked_note(node, &body, links, false)
+    }
+
+    /// Save one EPUB highlight or note in one durable edit: the body, its
+    /// source record and the plain link to the Library work.
+    pub fn save_epub_capture(
+        &mut self,
+        place: Place,
+        user_note: &str,
+        reference: &EpubSourceReference,
+    ) -> Result<NodeId> {
+        let body = epub_reference::compose_note_body(user_note, reference)?;
+        if !reference.capture.is_empty() {
+            self.refresh_view()?;
+            // A retry after an error the writer saw reuses the first write.
+            let earlier = epub_reference::projection::for_capture(&self.view, &reference.capture)?;
+            if let Some(row) = earlier
+                .into_iter()
+                .find(|row| row.reference.target == reference.target)
+            {
+                self.update_epub_capture(row.node, user_note, reference)?;
+                return Ok(row.node);
+            }
+        }
+        let links = BTreeSet::from([reference.target.edition.work]);
+        self.create_linked_note(place, &body, None, links, false)
+    }
+
+    pub fn update_epub_capture(
+        &mut self,
+        node: NodeId,
+        user_note: &str,
+        reference: &EpubSourceReference,
+    ) -> Result<bool> {
+        let body = epub_reference::compose_note_body(user_note, reference)?;
+        let links = BTreeSet::from([reference.target.edition.work]);
+        self.set_linked_note(node, &body, links, false)
+    }
+
+    pub fn epub_references_for_media(
+        &mut self,
+        media_sha256: &str,
+    ) -> Result<Vec<IndexedEpubReference>> {
+        self.refresh_view()?;
+        epub_reference::projection::for_media(&self.view, media_sha256)
     }
 
     pub fn pdf_references_for_page(
@@ -597,6 +662,18 @@ impl PagedBrain {
         text: &str,
         added_links: BTreeSet<NodeId>,
     ) -> Result<bool> {
+        self.set_linked_note(node, text, added_links, true)
+    }
+
+    /// Without `derive_cards`, the note keeps whatever cards it already has
+    /// and its new text never adds any.
+    fn set_linked_note(
+        &mut self,
+        node: NodeId,
+        text: &str,
+        added_links: BTreeSet<NodeId>,
+        derive_cards: bool,
+    ) -> Result<bool> {
         self.refresh_view()?;
         let (old, target) =
             edit_target(&self.view, node)?.ok_or("This Brain note is hidden or missing")?;
@@ -622,10 +699,19 @@ impl PagedBrain {
         };
         let mut edit = self.local_edit(change)?;
         edit.dependencies.extend(extra);
-        if looks_like_card(&old) || looks_like_card(next_text) || !added_links.is_empty() {
+        if !derive_cards
+            || looks_like_card(&old)
+            || looks_like_card(next_text)
+            || !added_links.is_empty()
+        {
             let previous = review_projection::note_cards(&self.view, node)?;
-            let cards = cards_for_text(next_text, &previous, edit.id);
-            if !previous.is_empty() || !cards.is_empty() || !added_links.is_empty() {
+            let cards = if derive_cards {
+                cards_for_text(next_text, &previous, edit.id)
+            } else {
+                previous.clone()
+            };
+            if !previous.is_empty() || !cards.is_empty() || !added_links.is_empty() || !derive_cards
+            {
                 edit.change = Change::NoteCards {
                     node,
                     content: Box::new(edit.change),

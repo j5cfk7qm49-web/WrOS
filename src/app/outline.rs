@@ -118,6 +118,8 @@ struct Outline {
     last_query: Option<String>,
     #[cfg(target_os = "linux")]
     pdf_edit: Option<super::read::pdf::capture::CaptureForm>,
+    #[cfg(target_os = "linux")]
+    epub_edit: Option<super::read::epub_capture::EpubEdit>,
 }
 
 #[derive(Clone)]
@@ -341,6 +343,57 @@ impl CommonplaceDesk {
         self.store.as_mut().context("Commonplace store unavailable")
     }
 
+    /// The Shift-E form for an EPUB note, kept with Outline. `None` when
+    /// Outline is not open.
+    #[cfg(target_os = "linux")]
+    pub(super) fn epub_edit(&mut self) -> Option<&mut Option<super::read::epub_capture::EpubEdit>> {
+        self.outline.as_mut().map(|outline| &mut outline.epub_edit)
+    }
+
+    /// Load Outline's page again after a note changed, keeping its place.
+    #[cfg(target_os = "linux")]
+    pub(super) fn reload_outline(&mut self) -> anyhow::Result<()> {
+        let store = self
+            .store
+            .as_mut()
+            .context("Commonplace store unavailable")?;
+        if let Some(outline) = &mut self.outline {
+            let location = outline.location.clone();
+            outline.load(store, location)?;
+        }
+        Ok(())
+    }
+
+    /// Show `node` selected among the notes that link to `work`, as Backlinks
+    /// does. `false` when it is not among them.
+    #[cfg(target_os = "linux")]
+    pub(super) fn show_linked_note(
+        &mut self,
+        work: NodeId,
+        title: &str,
+        node: NodeId,
+    ) -> anyhow::Result<bool> {
+        let store = self
+            .store
+            .as_mut()
+            .context("Commonplace store unavailable")?;
+        let outline = self.outline.as_mut().context("Outline unavailable")?;
+        outline.show_query(store, title, SavedQuery::LinksTo(work))?;
+        loop {
+            if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
+                outline.location.selected = index;
+                return Ok(true);
+            }
+            if !outline.has_more {
+                return Ok(false);
+            }
+            let mut next = outline.location.clone();
+            next.offset = next.offset.saturating_add(u32::from(PAGE_SIZE));
+            next.selected = 0;
+            outline.load(store, next)?;
+        }
+    }
+
     fn refresh_study(&mut self) -> anyhow::Result<()> {
         self.open_store()?;
         self.study.refresh(
@@ -390,6 +443,11 @@ impl CommonplaceDesk {
         let Some(outline) = self.outline.as_mut() else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        if let Some(edit) = &mut outline.epub_edit {
+            edit.paste(text);
+            return;
+        }
         let editor = if let Some(prompt) = &mut outline.prompt {
             &mut prompt.editor
         } else if let Some(draft) = &mut outline.draft {
@@ -784,6 +842,8 @@ impl Outline {
             last_query: None,
             #[cfg(target_os = "linux")]
             pdf_edit: None,
+            #[cfg(target_os = "linux")]
+            epub_edit: None,
         })
     }
 
@@ -1388,6 +1448,15 @@ impl App {
             self.on_outline_pdf_edit_key(key);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self
+            .commonplace
+            .epub_edit()
+            .is_some_and(|slot| slot.is_some())
+        {
+            self.on_outline_epub_edit_key(key);
+            return;
+        }
         if self
             .commonplace
             .outline
@@ -1510,11 +1579,23 @@ impl App {
                 key.code,
                 KeyCode::Char('O') | KeyCode::Char('E') | KeyCode::Char('R')
             ) {
-                match key.code {
-                    KeyCode::Char('O') => self.open_selected_pdf_source(false),
-                    KeyCode::Char('R') => self.open_selected_pdf_source(true),
-                    KeyCode::Char('E') => self.edit_selected_pdf_source(),
-                    _ => {}
+                // An EPUB capture first, then the PDF record.
+                let row = self
+                    .commonplace
+                    .outline
+                    .as_ref()
+                    .and_then(Outline::selected)
+                    .map(|row| (row.id, row.body.clone()));
+                let epub = row.is_some_and(|(id, body)| match key.code {
+                    KeyCode::Char('E') => self.edit_epub_source(id, &body),
+                    code => self.open_epub_source(id, &body, code == KeyCode::Char('R')),
+                });
+                if !epub {
+                    match key.code {
+                        KeyCode::Char('O') => self.open_selected_pdf_source(false),
+                        KeyCode::Char('R') => self.open_selected_pdf_source(true),
+                        _ => self.edit_selected_pdf_source(),
+                    }
                 }
                 return;
             }
@@ -1762,6 +1843,15 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
         );
     }
     #[cfg(target_os = "linux")]
+    if let Some(edit) = &mut outline.epub_edit {
+        edit.draw(f, body, theme);
+        f.render_widget(
+            Line::styled(" Tab Next field   Enter/Ctrl-S Save   Esc Cancel", dim),
+            keys,
+        );
+        return;
+    }
+    #[cfg(target_os = "linux")]
     if let Some(form) = &mut outline.pdf_edit {
         form.draw(f, body, theme);
         f.render_widget(
@@ -1882,7 +1972,12 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
                 };
                 let bullet = if row.has_children { "▸ " } else { "• " };
                 let display = match parse_note_body(&row.body) {
-                    ParsedNote::Plain(_) => note_title(&row.body).to_owned(),
+                    ParsedNote::Plain(_) => {
+                        match super::read::epub_capture::outline_line(&row.body) {
+                            Some((words, source)) => format!("{} · {source}", note_title(&words)),
+                            None => note_title(&row.body).to_owned(),
+                        }
+                    }
                     ParsedNote::Valid {
                         visible_text,
                         reference,

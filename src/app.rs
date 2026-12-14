@@ -2886,6 +2886,10 @@ impl App {
             Action::ReviewDrops => self.open_library_drops(),
             #[cfg(target_os = "linux")]
             Action::QuoteIntoDraft => self.open_quote_into_draft(),
+            #[cfg(target_os = "linux")]
+            Action::SaveHighlightToBrain => self.open_epub_capture(true),
+            #[cfg(target_os = "linux")]
+            Action::AddNoteToBrain => self.open_epub_capture(false),
             Action::MlaPaperDetails => self.open_paper_details(None),
             Action::Conflicts => self.open_conflicts(),
             Action::NextTk => self.next_tk(),

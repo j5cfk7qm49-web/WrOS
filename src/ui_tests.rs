@@ -15,6 +15,8 @@ use ratatui::style::Modifier;
 use std::fs;
 
 #[cfg(target_os = "linux")]
+mod epub_capture;
+#[cfg(target_os = "linux")]
 mod pdf;
 #[cfg(target_os = "linux")]
 mod pdf_capture;

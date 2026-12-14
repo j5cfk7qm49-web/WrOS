@@ -40,6 +40,7 @@ use lookup::Kind as LookupKind;
 
 #[cfg(target_os = "linux")]
 pub(in crate::app) mod epub;
+pub(in crate::app) mod epub_capture;
 #[cfg(target_os = "linux")]
 pub(crate) mod pdf;
 
@@ -175,6 +176,7 @@ impl ReadDesk {
         if self.filing.active()
             || self.pdf.has_panel()
             || self.epub.active()
+            || self.epub.capture.is_some()
             || self
                 .epub
                 .book
