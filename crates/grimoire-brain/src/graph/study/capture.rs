@@ -12,7 +12,7 @@ use crate::graph::publication::History;
 use crate::model::{Change, Edit, NodeId, OpId, Place};
 use crate::review::{Card, CardKey, Review, cards_for_text, looks_like_card};
 
-use super::replay::StudyState;
+use super::replay::{StudyState, initial_identity};
 use super::{StudyCardState, StudyError};
 
 /// Editable card draft started either standalone or from **Make card…** on a
@@ -112,6 +112,7 @@ pub fn prepare_edit_capture_note_edit(
     new_text: &str,
     added_links: BTreeSet<NodeId>,
 ) -> Result<Edit, StudyError> {
+    study.ensure_replayed_from(history)?;
     match study.items().status(item) {
         ItemStatus::Live | ItemStatus::Unfiled => {}
         ItemStatus::Deleted => return Err(StudyError::ItemDeleted(item)),
@@ -225,6 +226,7 @@ pub fn prepare_edit_card_note_edit(
     new_text: &str,
     added_links: BTreeSet<NodeId>,
 ) -> Result<(Edit, Vec<Card>), StudyError> {
+    study.ensure_replayed_from(history)?;
     match study.items().status(item) {
         ItemStatus::Live | ItemStatus::Unfiled => {}
         ItemStatus::Deleted => return Err(StudyError::ItemDeleted(item)),
@@ -317,6 +319,7 @@ pub fn prepare_resolve_card_conflict_edit(
     resolved_text: &str,
     preferred_cards: Option<&[Card]>,
 ) -> Result<(Edit, Vec<Card>), StudyError> {
+    study.ensure_replayed_from(history)?;
     match study.items().status(item) {
         ItemStatus::Live | ItemStatus::Unfiled => {}
         ItemStatus::Deleted => return Err(StudyError::ItemDeleted(item)),
@@ -369,6 +372,28 @@ pub fn prepare_resolve_card_conflict_edit(
                 }
             }
         }
+    } else {
+        // A legacy note with no saved card set derives its cards from its
+        // text under the item's initial identity, and its grades are keyed
+        // that way. Seed matching with those derived cards, the alternative
+        // that matches the resolved text first, so the surviving card keeps
+        // its identity and review history.
+        let mut texts: Vec<&str> = Vec::new();
+        for token in &present_tokens {
+            for version in &token.alternatives {
+                texts.push(version.value.as_str());
+            }
+        }
+        texts.sort_by_key(|text| *text != resolved_text);
+        let derived = texts
+            .into_iter()
+            .flat_map(|text| cards_for_text(text, &[], initial_identity(item)))
+            .chain(study.effective_cards(item));
+        for card in derived {
+            if seen_ids.insert(card.id) {
+                base_cards.push(card);
+            }
+        }
     }
 
     let cards = cards_for_text(resolved_text, &base_cards, id);
@@ -399,6 +424,7 @@ pub fn prepare_grade_edit(
     grade: u8,
     observed_at: DateTime<FixedOffset>,
 ) -> Result<Edit, StudyError> {
+    study.ensure_replayed_from(history)?;
     let status = study.items().status(card.node);
     match status {
         ItemStatus::Deleted => return Err(StudyError::ItemDeleted(card.node)),

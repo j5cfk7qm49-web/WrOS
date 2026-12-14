@@ -5,6 +5,7 @@
 //! allocates a fresh `device-id`, verifies every checksum, and stages into a
 //! sibling temporary directory before atomic activation.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::graph::bundle::BundleError;
-use crate::graph::bundle::authority::CausalFrontier;
+use crate::graph::bundle::authority::{CausalFrontier, enumerate_required_blobs};
 use crate::graph::bundle::format::{
     AttachmentStatus, BUNDLE_FORMAT_VERSION, BundleManifest, BundleRecord, COMPLETE_MARKER,
     FileDigest, MANIFEST_FILE, MANIFEST_HASH_FILE, ManifestHeader, MissingBlob,
@@ -20,7 +21,8 @@ use crate::graph::bundle::format::{
     generate_fresh_device_id, hash_file, is_valid_sha256_hex, sha256_hex, staging_dir_for,
     verify_relative_bundle_path,
 };
-use crate::graph::publication::{ENVELOPE_VERSION, GraphError, History};
+use crate::graph::projection::rebuild::supported_payload_version;
+use crate::graph::publication::{Domain, ENVELOPE_VERSION, GraphError, History};
 use crate::graph::{LibraryId, Lifecycle};
 use crate::loro_store::PagedLoroStore;
 use crate::replica::{Checkpoint, Engine, Replica, StoreError};
@@ -87,6 +89,10 @@ pub struct InspectionReport {
     pub present_blobs: Vec<String>,
     pub conflicts: ConflictSummary,
     pub unresolved_references: UnresolvedSummary,
+    /// Graph domain payload versions in the history that this build cannot
+    /// replay, as `(domain, version)`. Inspection still succeeds; restore
+    /// refuses to activate such a library.
+    pub unsupported_payloads: Vec<(Domain, u32)>,
 }
 
 /// Result of restoring a WrOS bundle into an isolated new directory.
@@ -126,6 +132,15 @@ pub fn restore_bundle_isolated(
             kind: unknown.kind.clone(),
             version: unknown.record_version,
         });
+    }
+
+    // A library whose journal holds a payload this build cannot replay would
+    // fail later when the graph projection is rebuilt. Refuse it before
+    // anything is written.
+    if let Some(&(domain, version)) = inspection.unsupported_payloads.first() {
+        return Err(BundleError::Graph(GraphError::UnsupportedPayload(
+            domain, version,
+        )));
     }
 
     if !options.allow_missing_blobs && !inspection.missing_blobs.is_empty() {
@@ -479,6 +494,42 @@ fn validate_bundle_with_checkpoint(
         ));
     }
 
+    // Every attachment the history requires must appear in the inventory. A
+    // required hash the inventory leaves out is treated as missing, so strict
+    // restore refuses it instead of activating a library with no record of
+    // the blob.
+    let listed: BTreeSet<&str> = manifest
+        .attachments
+        .entries
+        .iter()
+        .map(|entry| entry.sha256.as_str())
+        .collect();
+    let omitted: Vec<MissingBlob> = enumerate_required_blobs(&history)?
+        .into_iter()
+        .filter(|requirement| !listed.contains(requirement.sha256.as_str()))
+        .map(|requirement| MissingBlob {
+            sha256: requirement.sha256,
+            expected_size: requirement.expected_size,
+            name: requirement.name,
+            references: requirement.references,
+        })
+        .collect();
+    missing_blobs.extend(omitted);
+
+    let mut unsupported_payloads: Vec<(Domain, u32)> = Vec::new();
+    for change in history
+        .commands
+        .values()
+        .flat_map(|command| &command.changes)
+    {
+        let pair = (change.domain, change.version);
+        if change.version != supported_payload_version(change.domain)
+            && !unsupported_payloads.contains(&pair)
+        {
+            unsupported_payloads.push(pair);
+        }
+    }
+
     let (conflicts, unresolved_references) = inspect_history(&history, &missing_blobs)?;
 
     Ok((
@@ -491,6 +542,7 @@ fn validate_bundle_with_checkpoint(
             present_blobs,
             conflicts,
             unresolved_references,
+            unsupported_payloads,
         },
         checkpoint,
     ))

@@ -25,12 +25,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::bundle::BundleError;
 use crate::graph::bundle::format::{
-    MissingBlob, hash_file, hex_bytes, is_valid_sha256_hex, load_store_readonly, sha256_hex,
+    MissingBlob, ReadOnlyStore, hash_file, hex_bytes, is_valid_sha256_hex, load_store_readonly,
+    sha256_hex,
 };
 use crate::graph::bundle::restore::{
     ConflictSummary, RestoreOptions, UnresolvedSummary, validate_bundle,
 };
 use crate::graph::fields::{EntryId, FieldCommand, Value};
+use crate::graph::projection::rebuild::supported_payload_version;
 use crate::graph::projection::{GRAPH_PROJECTION_SCHEMA, Revision};
 use crate::graph::publication::{Command, Domain, ENVELOPE_VERSION, GraphError, History};
 use crate::graph::{GraphOpId, LibraryId, OperationId};
@@ -111,6 +113,54 @@ impl PinnedGeneration {
     }
 }
 
+/// Domain tag for checkpoint receipts that carry parked updates.
+const CHECKPOINT_RECEIPT_DOMAIN: &[u8] = b"wros-brain-checkpoint-receipt-v1\0";
+
+/// Receipt SHA-256 for a whole checkpoint, as sent with
+/// [`ImportCandidate::Checkpoint`].
+///
+/// A checkpoint with no parked updates keeps its plain snapshot digest, so
+/// receipts already issued for such checkpoints stay valid. A checkpoint with
+/// parked updates hashes the snapshot and the parked bytes together, each
+/// length-framed under a domain tag, so neither part can be dropped, moved
+/// into the other or altered without failing the receipt.
+pub fn checkpoint_receipt_sha256(checkpoint: &Checkpoint) -> String {
+    let Some(pending) = checkpoint.pending.as_deref() else {
+        return sha256_hex(&checkpoint.snapshot);
+    };
+    let mut framed = Vec::with_capacity(
+        CHECKPOINT_RECEIPT_DOMAIN.len() + 16 + checkpoint.snapshot.len() + pending.len(),
+    );
+    framed.extend_from_slice(CHECKPOINT_RECEIPT_DOMAIN);
+    framed.extend_from_slice(&(checkpoint.snapshot.len() as u64).to_be_bytes());
+    framed.extend_from_slice(&checkpoint.snapshot);
+    framed.extend_from_slice(&(pending.len() as u64).to_be_bytes());
+    framed.extend_from_slice(pending);
+    sha256_hex(&framed)
+}
+
+impl PinnedGeneration {
+    /// Receipt to send with this pinned checkpoint; see
+    /// [`checkpoint_receipt_sha256`].
+    pub fn receipt_sha256(&self) -> String {
+        checkpoint_receipt_sha256(&self.checkpoint)
+    }
+}
+
+/// The first graph subchange in `commands` whose domain payload version this
+/// build cannot replay, as `(domain, version)`.
+pub(crate) fn first_unsupported_payload<'a>(
+    commands: impl IntoIterator<Item = &'a Command>,
+) -> Option<(Domain, u32)> {
+    commands.into_iter().find_map(|command| {
+        command
+            .changes
+            .iter()
+            .find(|change| change.version != supported_payload_version(change.domain))
+            .map(|change| (change.domain, change.version))
+    })
+}
+
 /// Pin an in-memory `PagedLoroStore` at its current authoritative state.
 pub fn pin_replica(replica: &PagedLoroStore) -> Result<PinnedGeneration, BundleError> {
     let history = replica.graph_history()?;
@@ -143,6 +193,12 @@ pub fn pin_replica(replica: &PagedLoroStore) -> Result<PinnedGeneration, BundleE
 /// modifying or locking the live library for writing.
 pub fn pin_store_dir(store_root: &Path) -> Result<PinnedGeneration, BundleError> {
     let loaded = load_store_readonly(store_root)?;
+    pin_loaded_store(&loaded)
+}
+
+/// Pin an already loaded store, so callers that also need its history can
+/// take both from the same read.
+pub(crate) fn pin_loaded_store(loaded: &ReadOnlyStore) -> Result<PinnedGeneration, BundleError> {
     let mut pinned = pin_replica(&loaded.replica)?;
     pinned.coverage = DurableCoverage {
         generation: loaded.generation,
@@ -290,7 +346,8 @@ fn causal_closure(
 /// Incoming payload submitted to the authority import boundary.
 #[derive(Clone, Debug)]
 pub enum ImportCandidate {
-    /// A full Loro checkpoint with its expected receipt SHA-256.
+    /// A full Loro checkpoint with its expected receipt SHA-256, computed by
+    /// [`checkpoint_receipt_sha256`] so it covers any parked updates.
     Checkpoint {
         receipt_sha256: String,
         checkpoint: Checkpoint,
@@ -388,7 +445,7 @@ fn classify_checkpoint_import(
     receipt_sha256: &str,
     checkpoint: &Checkpoint,
 ) -> ImportClassification {
-    let actual_hash = sha256_hex(&checkpoint.snapshot);
+    let actual_hash = checkpoint_receipt_sha256(checkpoint);
     if actual_hash != receipt_sha256 {
         return ImportClassification {
             receipt_sha256: receipt_sha256.to_owned(),
@@ -605,6 +662,23 @@ fn classify_operations_inner(
                 verified_receipt,
                 outcome: ImportOutcome::Damaged {
                     reason: format!("Invalid graph command {:?}: {error}", command.id),
+                },
+                new_legacy_count: 0,
+                new_graph_count: 0,
+                already_present_count,
+                applied_frontier: None,
+                next_revision: None,
+            };
+        }
+        if let Some((domain, version)) = first_unsupported_payload([command]) {
+            return ImportClassification {
+                receipt_sha256: receipt_sha256.to_owned(),
+                verified_receipt,
+                outcome: ImportOutcome::Unsupported {
+                    reason: format!(
+                        "Unsupported Brain {domain:?} payload version {version} in command {:?}",
+                        command.id
+                    ),
                 },
                 new_legacy_count: 0,
                 new_graph_count: 0,
@@ -1214,6 +1288,11 @@ pub fn plan_isolated_restore(
         blockers.push(format!(
             "Bundle is missing {} required attachment blob(s)",
             inspection.missing_blobs.len()
+        ));
+    }
+    for (domain, version) in &inspection.unsupported_payloads {
+        blockers.push(format!(
+            "Bundle history uses {domain:?} payload version {version}, which this build cannot replay"
         ));
     }
     Ok(IsolatedRestorePlan {

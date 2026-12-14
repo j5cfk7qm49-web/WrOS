@@ -41,6 +41,9 @@ pub struct StudyState {
     /// Replayed FSRS schedule per `CardKey`, kept even for deleted or
     /// conflicted cards.
     schedules: BTreeMap<CardKey, Schedule>,
+    /// Causal tips of the history this state was replayed from, so an edit
+    /// prepared against another revision can be refused.
+    tips: BTreeSet<OperationId>,
 }
 
 impl StudyState {
@@ -119,11 +122,27 @@ impl StudyState {
             card_sets,
             reviews,
             schedules,
+            tips: history.tips().clone(),
         })
     }
 
     pub fn items(&self) -> &ItemGraph {
         &self.items
+    }
+
+    /// Causal tips of the history this state was replayed from.
+    pub fn tips(&self) -> &BTreeSet<OperationId> {
+        &self.tips
+    }
+
+    /// Refuse to prepare an edit for `history` from a state replayed at a
+    /// different revision: its checks would describe the wrong items.
+    pub(crate) fn ensure_replayed_from(&self, history: &History) -> Result<(), StudyError> {
+        if &self.tips == history.tips() {
+            Ok(())
+        } else {
+            Err(StudyError::StudyStateStale)
+        }
     }
 
     /// Raw causally maximal `NoteCards` versions recorded for `item`, if any.

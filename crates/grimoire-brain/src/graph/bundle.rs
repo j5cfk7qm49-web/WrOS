@@ -60,9 +60,9 @@ pub mod restore;
 pub use authority::{
     BlobAvailability, BlobReference, BlobRequirement, CausalFrontier, DurableCoverage,
     ImportCandidate, ImportClassification, ImportOutcome, IsolatedRestorePlan, MediaResolution,
-    PinnedGeneration, UpdateSlice, enumerate_required_blobs, enumerate_updates_since, pin_replica,
-    pin_store_dir, plan_isolated_restore, resolve_media_inventory, validate_and_classify_import,
-    verify_blob_bytes,
+    PinnedGeneration, UpdateSlice, checkpoint_receipt_sha256, enumerate_required_blobs,
+    enumerate_updates_since, pin_replica, pin_store_dir, plan_isolated_restore,
+    resolve_media_inventory, validate_and_classify_import, verify_blob_bytes,
 };
 pub use export::{
     ExportOptions, ExportReport, export_library_dir, export_replica, export_store_dir,

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::graph::LibraryId;
 use crate::graph::bundle::BundleError;
 use crate::graph::bundle::authority::{
-    BlobAvailability, PinnedGeneration, pin_replica, pin_store_dir, resolve_media_inventory,
+    BlobAvailability, PinnedGeneration, pin_loaded_store, pin_replica, resolve_media_inventory,
 };
 use crate::graph::bundle::format::{
     AUTHORITY_DIR, AttachmentEntry, AttachmentInventory, AttachmentStatus, AuthorityInventory,
@@ -67,8 +67,10 @@ pub fn export_store_dir(
     destination: &Path,
     options: &ExportOptions,
 ) -> Result<ExportReport, BundleError> {
-    let pinned = pin_store_dir(store_root)?;
+    // One read of the store feeds both the pinned checkpoint and the record
+    // stream, so a save during export cannot split them.
     let loaded = load_store_readonly(store_root)?;
+    let pinned = pin_loaded_store(&loaded)?;
     let history = loaded.replica.graph_history()?;
     export_pinned(&pinned, &history, destination, options)
 }

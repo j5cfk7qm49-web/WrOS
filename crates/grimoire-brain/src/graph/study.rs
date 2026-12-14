@@ -75,6 +75,8 @@ pub enum StudyError {
     MultiTokenEditUnsupported(NodeId),
     #[error("Invalid card draft: {0}")]
     InvalidDraft(String),
+    #[error("Study state was replayed from a different Brain revision; replay it again")]
+    StudyStateStale,
 }
 
 impl From<ModelError> for StudyError {
