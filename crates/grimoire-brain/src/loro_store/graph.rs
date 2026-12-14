@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 
-use crate::graph::publication::{Command, ENVELOPE_VERSION, GraphError, History};
+use crate::graph::edges::EdgeState;
+use crate::graph::publication::{Command, Domain, ENVELOPE_VERSION, GraphError, History};
 
 use super::*;
 
@@ -122,6 +123,17 @@ impl PagedLoroStore {
         let prepared = staged.graph_history()?;
         if prepared.graph_pending.contains(&command.id) {
             return Err(GraphError::Pending(command.id).into());
+        }
+        // A command its domain replay rejects would stop every later rebuild,
+        // so it never reaches the journal. Edge commands are checked against
+        // the staged edge state, such as a retarget of a v1 link.
+        if command
+            .changes
+            .iter()
+            .any(|change| change.domain == Domain::Edges)
+            && EdgeState::replay_history(&prepared).is_err()
+        {
+            return Err(GraphError::InvalidCommand(command.id).into());
         }
         Ok(staged.doc.export(ExportMode::updates(&before))?)
     }

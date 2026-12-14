@@ -40,7 +40,8 @@ pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
 pub use crate::search::NoteDetails;
 pub use placements::{
-    DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
+    DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteCheck,
+    RouteStep,
 };
 
 #[cfg(feature = "qualification")]

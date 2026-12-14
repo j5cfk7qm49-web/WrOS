@@ -136,6 +136,9 @@ impl From<ModelError> for ItemsError {
 
 thread_local! {
     static FULL_REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Placements visited while listing or counting routes. Tests use it to
+    /// check that route work stays bounded.
+    static ROUTE_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl ItemGraph {
@@ -144,6 +147,13 @@ impl ItemGraph {
     #[doc(hidden)]
     pub fn full_replays_on_this_thread() -> u64 {
         FULL_REPLAYS.with(std::cell::Cell::get)
+    }
+
+    /// How many placements this thread has visited while listing or counting
+    /// routes. Tests use it to check that route work stays bounded.
+    #[doc(hidden)]
+    pub fn route_visits_on_this_thread() -> u64 {
+        ROUTE_VISITS.with(std::cell::Cell::get)
     }
 
     /// Replay the full `publication::History` into a deterministic `ItemGraph`.
@@ -952,29 +962,129 @@ impl ItemGraph {
     }
 
     /// All active routes from `Parent::Root` to `item` in deterministic sibling
-    /// order.
+    /// order. Branches that cannot reach `item` are skipped. A heavily shared
+    /// item can have very many routes: prefer [`Self::routes_to_page`] and
+    /// [`Self::route_count_to`] where the caller shows or counts them.
     pub fn routes_to(&self, item: NodeId) -> Vec<Route> {
+        self.routes_to_page(item, usize::MAX)
+    }
+
+    /// The first `limit` routes to `item`, in the order [`Self::routes_to`]
+    /// lists them. Only branches that hold an ancestor of `item` are walked,
+    /// and the walk stops once `limit` routes are found.
+    pub fn routes_to_page(&self, item: NodeId, limit: usize) -> Vec<Route> {
         let mut routes = Vec::new();
+        if limit == 0 {
+            return routes;
+        }
+        let ancestors = self.ancestors_of(item);
         let mut stack = Vec::new();
-        self.collect_routes(Parent::Root, item, &mut stack, &mut routes);
+        self.collect_routes(
+            Parent::Root,
+            item,
+            &ancestors,
+            limit,
+            &mut stack,
+            &mut routes,
+        );
         routes
     }
 
+    /// How many routes lead from `Parent::Root` to `item`, without building
+    /// them. Saturates at `u64::MAX`.
+    pub fn route_count_to(&self, item: NodeId) -> u64 {
+        let mut memo = BTreeMap::new();
+        let mut visiting = BTreeSet::new();
+        self.count_routes(item, &mut memo, &mut visiting)
+    }
+
+    fn count_routes(
+        &self,
+        item: NodeId,
+        memo: &mut BTreeMap<NodeId, u64>,
+        visiting: &mut BTreeSet<NodeId>,
+    ) -> u64 {
+        if let Some(&count) = memo.get(&item) {
+            return count;
+        }
+        if !visiting.insert(item) {
+            // Admitted placements form no cycle; count none if one appears.
+            return 0;
+        }
+        let mut total: u64 = 0;
+        for &id in self.placements_by_item.get(&item).into_iter().flatten() {
+            ROUTE_VISITS.with(|count| count.set(count.get() + 1));
+            let via = match self.admitted.get(&id).map(|position| position.parent) {
+                Some(Parent::Root) => 1,
+                Some(Parent::Item(parent)) => self.count_routes(parent, memo, visiting),
+                None => 0,
+            };
+            total = total.saturating_add(via);
+        }
+        visiting.remove(&item);
+        memo.insert(item, total);
+        total
+    }
+
+    /// Items with an admitted path down to `item`, found through the reverse
+    /// placement index. Only these branches can hold a route to `item`.
+    fn ancestors_of(&self, item: NodeId) -> BTreeSet<NodeId> {
+        let mut ancestors = BTreeSet::new();
+        let mut queue = vec![item];
+        while let Some(next) = queue.pop() {
+            for &id in self.placements_by_item.get(&next).into_iter().flatten() {
+                ROUTE_VISITS.with(|count| count.set(count.get() + 1));
+                if let Some(Parent::Item(parent)) =
+                    self.admitted.get(&id).map(|position| position.parent)
+                    && ancestors.insert(parent)
+                {
+                    queue.push(parent);
+                }
+            }
+        }
+        ancestors
+    }
+
+    /// Returns `true` once `limit` routes are collected.
     fn collect_routes(
         &self,
         parent: Parent,
         target: NodeId,
+        ancestors: &BTreeSet<NodeId>,
+        limit: usize,
         current: &mut Route,
         out: &mut Vec<Route>,
-    ) {
+    ) -> bool {
         for placement in self.children(parent) {
+            let reaches = ancestors.contains(&placement.child);
+            if placement.child != target && !reaches {
+                continue;
+            }
+            ROUTE_VISITS.with(|count| count.set(count.get() + 1));
             current.push(placement.id);
             if placement.child == target {
                 out.push(current.clone());
+                if out.len() >= limit {
+                    current.pop();
+                    return true;
+                }
             }
-            self.collect_routes(Parent::Item(placement.child), target, current, out);
+            if reaches
+                && self.collect_routes(
+                    Parent::Item(placement.child),
+                    target,
+                    ancestors,
+                    limit,
+                    current,
+                    out,
+                )
+            {
+                current.pop();
+                return true;
+            }
             current.pop();
         }
+        false
     }
 
     /// Validate a route from `Parent::Root` and return the item at its tip.
@@ -1014,6 +1124,15 @@ impl ItemGraph {
             expected_parent = Parent::Item(placement.child);
         }
         prefix
+    }
+
+    /// Check a cursor route for `item` without listing other routes: whether
+    /// it is still valid, and its closest surviving ancestor prefix.
+    pub fn check_route(&self, route: &[PlacementId], item: NodeId) -> (bool, Route) {
+        (
+            self.resolve_route(route) == Some(item),
+            self.surviving_ancestor(route),
+        )
     }
 
     /// Refresh a cursor route for `item`: reports whether the route is still

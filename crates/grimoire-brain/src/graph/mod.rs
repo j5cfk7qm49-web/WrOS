@@ -31,6 +31,22 @@ impl LibraryId {
     pub fn generate() -> Self {
         Self(loro::LoroDoc::new().peer_id())
     }
+
+    /// The identity a v1-only library takes when it publishes its first graph
+    /// command: derived from its oldest v1 edit, which every device sharing
+    /// the library holds, so devices that publish before they see each
+    /// other's commands still name the same library.
+    pub fn from_oldest_edit(oldest: OpId) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"wros-brain-library-v1");
+        hash.update(oldest.clock.to_be_bytes());
+        hash.update(oldest.device.to_be_bytes());
+        let digest = hash.finalize();
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&digest[..8]);
+        Self(u64::from_be_bytes(bytes))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

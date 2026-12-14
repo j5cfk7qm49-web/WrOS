@@ -16,7 +16,7 @@ use crate::graph::items::{
 };
 use crate::graph::publication::History;
 use crate::graph::{GraphOpId, LibraryId, Lifecycle, OperationId};
-use crate::model::{Change, Edit, NodeId, Place};
+use crate::model::{Change, Edit, NodeId, OpId, Place};
 use crate::projection::{
     OutlineRow, Result, apply_paged_edit, has_stamp, read_children, read_note, stamp_view,
 };
@@ -58,11 +58,14 @@ pub struct OutlineEntry {
 }
 
 /// What a placement action published. `command` is `None` when a library
-/// with no graph commands kept its v1 move. Pass `command` to
-/// [`PagedBrain::undo_placement_change`] to undo it.
+/// with no graph commands kept its v1 move. Pass `undo` to
+/// [`PagedBrain::undo_change`] to undo it, in either kind of library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacementChange {
     pub command: Option<GraphOpId>,
+    /// The edit Ctrl-Z takes back: the graph command, or the v1 move a
+    /// library with no graph commands kept. `None` when nothing changed.
+    pub undo: Option<OperationId>,
     pub placement: Option<PlacementId>,
     pub item: Option<NodeId>,
     /// The requested sibling anchor had gone, so the change appended.
@@ -107,7 +110,19 @@ pub struct ItemLocation {
     pub placement: PlacementId,
     pub parent: Option<NodeId>,
     pub parent_title: String,
+    /// The first routes, in sibling order. [`PagedBrain::locations_page`]
+    /// lists only as many as it was asked for.
     pub routes: Vec<Vec<RouteStep>>,
+    /// Every route to this placement, counted without building them.
+    pub route_count: u64,
+}
+
+/// Whether a cursor route still leads to its item, and the longest part of
+/// it that is still there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteCheck {
+    pub valid: bool,
+    pub surviving_ancestor: Route,
 }
 
 impl PagedBrain {
@@ -299,6 +314,25 @@ impl PagedBrain {
         self.with_graph(|_, cache| Ok(cache.items.status(item)))
     }
 
+    /// True when a save could not be confirmed and the store must be opened
+    /// again from disk before it takes another edit.
+    pub fn needs_reopen(&self) -> bool {
+        self.journal.require_healthy().is_err()
+    }
+
+    /// Check a cursor route without listing the item's other routes, for a
+    /// caller that only needs to know whether it still holds.
+    pub fn check_route(&mut self, route: &[PlacementId], item: NodeId) -> Result<RouteCheck> {
+        self.refresh_view()?;
+        self.with_graph(|_, cache| {
+            let (valid, surviving_ancestor) = cache.items.check_route(route, item);
+            Ok(RouteCheck {
+                valid,
+                surviving_ancestor,
+            })
+        })
+    }
+
     /// Check a cursor route from the outline root against the current
     /// graph. A stale route falls back to its closest surviving ancestor.
     pub fn refresh_route(&mut self, route: &[PlacementId], item: NodeId) -> Result<RouteRefresh> {
@@ -414,11 +448,13 @@ impl PagedBrain {
             && let PlacementId::Legacy(node) = placement
             && let Some((moving, place)) = self.v1_move(node, parent, after)?
         {
-            if let Some(moving) = moving {
-                self.move_legacy_note(moving, place)?;
-            }
+            let undo = match moving {
+                Some(moving) => Some(OperationId::Legacy(self.v1_move_edit(moving, place)?)),
+                None => None,
+            };
             return Ok(PlacementChange {
                 command: None,
+                undo,
                 placement: Some(placement),
                 item: Some(node),
                 stale_anchor: false,
@@ -438,6 +474,20 @@ impl PagedBrain {
             change.placement = Some(placement);
             Ok(change)
         })
+    }
+
+    /// The ordinary v1 move, returning its edit so Ctrl-Z can take it back.
+    fn v1_move_edit(&mut self, node: NodeId, place: Place) -> Result<OpId> {
+        if !matches!(node, NodeId::Note(_))
+            || !crate::projection::move_allowed(&self.view, node, place)?
+        {
+            return Err("Choose a destination outside this note and its children".into());
+        }
+        let edit = self.local_edit(Change::Move { node, place })?;
+        let id = edit.id;
+        self.require_visible(node)?;
+        self.append(edit)?;
+        Ok(id)
     }
 
     /// The last placement under `parent` other than `moving`, so a move
@@ -512,10 +562,11 @@ impl PagedBrain {
                 .ok_or("This place for the note is gone. Refresh the outline")?;
             let (parent, parent_title, parent_routes) = match found.position.parent {
                 Parent::Root => (None, "the outline".to_owned(), 1),
+                // Counted over the placement graph: no route is built.
                 Parent::Item(parent) => (
                     Some(parent),
                     brain.title(cache, parent)?,
-                    cache.items.routes_to(parent).len(),
+                    usize::try_from(cache.items.route_count_to(parent)).unwrap_or(usize::MAX),
                 ),
             };
             Ok(RemovalPreview {
@@ -618,41 +669,74 @@ impl PagedBrain {
     /// Undo one of this device's placement commands, including a removal or
     /// a deletion. Newer edits by others stay available.
     pub fn undo_placement_change(&mut self, command: GraphOpId) -> Result<()> {
+        self.undo_change(OperationId::Graph(command))
+    }
+
+    /// Undo what a placement action published: a graph command, or the v1
+    /// move a library with no graph commands kept. That v1 move is taken back
+    /// with a v1 Undo, so the library stays on v1; once graph commands exist
+    /// the graph undoes it as a legacy operation.
+    pub fn undo_change(&mut self, target: OperationId) -> Result<()> {
         self.refresh_view()?;
+        if let OperationId::Legacy(op) = target
+            && !self.graph_active()
+        {
+            if op.device != self.device {
+                return Err("Only this device's own changes can be undone here".into());
+            }
+            let mut edit = self.local_edit(Change::Undo { target: op })?;
+            edit.dependencies.insert(op);
+            self.append(edit)?;
+            return Ok(());
+        }
         self.with_graph_mut(|brain, cache| {
             let prepared = cache.items.prepare_undo(
                 &cache.history,
                 library(&cache.history),
                 brain.device,
-                OperationId::Graph(command),
+                target,
             )?;
             brain.publish(cache, prepared).map(|_| ())
         })
     }
 
-    /// Every placement of an item and the routes back to each.
+    /// Every placement of an item and every route back to each. A heavily
+    /// shared item can have very many: [`Self::locations_page`] bounds them.
     pub fn locations(&mut self, item: NodeId) -> Result<Vec<ItemLocation>> {
+        self.locations_page(item, usize::MAX)
+    }
+
+    /// Every placement of an item with its route count, and at most `limit`
+    /// routes in all, in sibling order. Routes past the limit are counted,
+    /// not built, and their steps are not titled.
+    pub fn locations_page(&mut self, item: NodeId, limit: usize) -> Result<Vec<ItemLocation>> {
         self.refresh_view()?;
         self.with_graph(|brain, cache| {
-            let routes = cache.items.routes_to(item);
+            let mut left = limit;
             let mut locations = Vec::new();
             for placement in cache.items.placements_of(item) {
-                let (parent, parent_title) = match placement.position.parent {
-                    Parent::Root => (None, "Pages".to_owned()),
-                    Parent::Item(parent) => (Some(parent), brain.title(cache, parent)?),
+                let (parent, parent_title, route_count, prefixes) = match placement.position.parent
+                {
+                    Parent::Root => (None, "Pages".to_owned(), 1, vec![Route::new()]),
+                    Parent::Item(parent) => (
+                        Some(parent),
+                        brain.title(cache, parent)?,
+                        cache.items.route_count_to(parent),
+                        cache.items.routes_to_page(parent, left),
+                    ),
                 };
                 let mut steps = Vec::new();
-                for route in routes
-                    .iter()
-                    .filter(|route| route.last() == Some(&placement.id))
-                {
-                    steps.push(brain.route_steps(cache, route)?);
+                for mut route in prefixes.into_iter().take(left) {
+                    route.push(placement.id);
+                    steps.push(brain.route_steps(cache, &route)?);
                 }
+                left -= steps.len();
                 locations.push(ItemLocation {
                     placement: placement.id,
                     parent,
                     parent_title,
                     routes: steps,
+                    route_count,
                 });
             }
             Ok(locations)
@@ -727,6 +811,7 @@ impl PagedBrain {
         self.wake_readable();
         Ok(PlacementChange {
             command: Some(prepared.command.id),
+            undo: Some(OperationId::Graph(prepared.command.id)),
             placement: prepared.created_placement,
             item: prepared.created_item,
             stale_anchor: prepared.stale_anchor,
@@ -833,6 +918,18 @@ fn live_placement(items: &ItemGraph, placement: PlacementId) -> Option<&Placemen
         .find(|live| live.id == placement && live.lifecycle == Lifecycle::Live)
 }
 
+/// The library identity for the next command. A library that has published
+/// before keeps its identity. A v1-only library takes one derived from its
+/// oldest v1 edit, so two devices that share it and publish their first
+/// commands before seeing each other's still agree on it.
 fn library(history: &History) -> LibraryId {
-    history.library.unwrap_or_else(LibraryId::generate)
+    history.library.unwrap_or_else(|| {
+        history
+            .legacy
+            .keys()
+            .next()
+            .map_or_else(LibraryId::generate, |&oldest| {
+                LibraryId::from_oldest_edit(oldest)
+            })
+    })
 }

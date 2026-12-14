@@ -24,7 +24,8 @@ shows the fix.
   chose. Then move to the spot with the arrows and press `Enter`. The note
   goes below the row you picked.
 - `I` shows a note's details and every place it sits, with the way back to
-  each. Press `1` to `9` to jump to that place.
+  each. Press `1` to `9` to jump to that place. When a place can be reached
+  by many ways, the first few are listed and the rest are counted.
 - If a page sits in two places, a change to its children shows in both. The
   Outline tells you when that happens.
 
@@ -35,7 +36,7 @@ shows the fix.
   puts it back.
 - `Shift-Delete` opens **Delete item everywhere…**. It names the note and
   says how many places it sits in before anything goes. `Enter` deletes it
-  and `Esc` keeps it. `Ctrl-Z` brings it back afterwards.
+  and `Esc` keeps it. `Enter` with `Ctrl` or `Alt` held does nothing here. `Ctrl-Z` brings it back afterwards.
 - **Edit › Unfiled** lists notes with no place yet, so nothing gets lost.
   **Edit › Item locations** and **Edit › Remove this placement** do what `I`
   and `Delete` do.
@@ -48,5 +49,7 @@ can try again.
 
 If the note changed, moved or was deleted while you were writing, the Outline
 asks before it writes. Press `Enter` to save anyway or `Esc` to keep editing.
+If it changes again before you press `Enter`, the Outline asks again, so you
+never write over something you haven't seen.
 If the page you were on went away, you land on the closest page that's still
 there.

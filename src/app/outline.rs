@@ -36,7 +36,7 @@ pub(super) mod commands;
 mod placements;
 use commands::Command;
 pub use placements::OutlineAction;
-use placements::{Confirm, DraftWarning, Placing};
+use placements::{Confirm, DraftSeen, DraftWarning, Placing};
 
 const PAGE_SIZE: u16 = 32;
 
@@ -105,7 +105,7 @@ struct Outline {
     confirm: Option<Confirm>,
     placing: Option<Placing>,
     /// The last placement command, which Ctrl-Z undoes.
-    last_change: Option<(grimoire_brain::graph::GraphOpId, String)>,
+    last_change: Option<(grimoire_brain::graph::OperationId, String)>,
     #[cfg(target_os = "linux")]
     pdf_edit: Option<super::read::pdf::capture::CaptureForm>,
 }
@@ -147,6 +147,8 @@ struct Draft {
     base: Option<String>,
     /// What changed since, shown before writing.
     warning: Option<DraftWarning>,
+    /// The library state that warning was about.
+    seen: Option<DraftSeen>,
     label: Option<String>,
 }
 
@@ -165,6 +167,7 @@ impl Draft {
             create_tag: None,
             base: None,
             warning: None,
+            seen: None,
             label: None,
         }
     }
@@ -297,6 +300,15 @@ impl CommonplaceDesk {
         self.read.set_epub_data_dir(data);
     }
 
+    /// A placement write that failed partway leaves the open library
+    /// refusing writes until it is reopened. Let it go, so the next action
+    /// opens it again from what is on disk.
+    fn reopen_failed_store(&mut self) {
+        if self.store.as_ref().is_some_and(PagedBrain::needs_reopen) {
+            self.store = None;
+        }
+    }
+
     fn open_store(&mut self) -> anyhow::Result<&mut PagedBrain> {
         if self.store.is_none() {
             let path = self.commonplace_path();
@@ -400,7 +412,14 @@ impl CommonplaceDesk {
             } else {
                 editor.undo();
             }
-        } else if !redo && let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) {
+        } else if !redo
+            && self.outline.is_some()
+            && {
+                self.reopen_failed_store();
+                self.store.is_some() || self.open_store().is_ok()
+            }
+            && let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline)
+        {
             // In the list, Undo takes back the last placement change.
             self.notice = Some(match outline.undo_change(store) {
                 Ok(message) => message,
@@ -410,6 +429,7 @@ impl CommonplaceDesk {
     }
 
     fn save(&mut self) -> anyhow::Result<bool> {
+        self.reopen_failed_store();
         if self.store.is_none()
             && self
                 .outline
@@ -444,13 +464,24 @@ impl CommonplaceDesk {
             return Ok(false);
         }
         // A moved, changed or deleted target asks once before writing.
-        let warning = placements::draft_warning(store, draft)?;
-        if let Some(warning) = warning
-            && draft.warning != Some(warning)
-        {
-            draft.warning = Some(warning);
-            self.notice = Some(warning.message().into());
-            return Ok(false);
+        // The second Enter writes only over the state the warning showed;
+        // anything newer asks again, and a warning that no longer holds
+        // writes the plain way.
+        let (warning, seen) = placements::draft_warning(store, draft)?;
+        match warning {
+            Some(warning)
+                if draft.warning != Some(warning) || draft.seen.as_ref() != Some(&seen) =>
+            {
+                draft.warning = Some(warning);
+                draft.seen = Some(seen);
+                self.notice = Some(warning.message().into());
+                return Ok(false);
+            }
+            Some(_) => {}
+            None => {
+                draft.warning = None;
+                draft.seen = None;
+            }
         }
         let here = !draft.append && draft.parent == outline.location.parent;
         let node = match placements::write_draft(store, draft, &body, links, outline.date) {
@@ -479,6 +510,7 @@ impl CommonplaceDesk {
     }
 
     fn browse(&mut self, code: KeyCode, shift: bool) -> anyhow::Result<()> {
+        self.reopen_failed_store();
         if self.store.is_none() && self.outline.is_some() {
             self.open_store()?;
         }
@@ -1339,7 +1371,7 @@ impl App {
             .as_ref()
             .is_some_and(|outline| outline.confirm.is_some())
         {
-            match self.commonplace.confirm_key(key.code) {
+            match self.commonplace.confirm_key(key) {
                 Ok(Some(notice)) => self.msg = notice,
                 Ok(None) => {}
                 Err(error) => self.msg = format!("Could not delete · {error}"),
@@ -1376,6 +1408,7 @@ impl App {
                 KeyCode::Esc if draft.warning.is_some() => {
                     // The first Esc after a warning keeps the words.
                     draft.warning = None;
+                    draft.seen = None;
                     self.msg = "Still editing. Esc again discards the draft.".into();
                 }
                 KeyCode::Esc => {

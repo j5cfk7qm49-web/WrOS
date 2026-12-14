@@ -10,7 +10,7 @@ use grimoire_brain::bounded_store::{DeletePreview, PagedBrain, RouteStep};
 use grimoire_brain::graph::items::PlacementId;
 use grimoire_brain::model::{NodeId, Place};
 use grimoire_core::editor::Editor;
-use ratatui::crossterm::event::KeyCode;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
     App, CommonplaceDesk, DeskView, Draft, Location, Outline, PAGE_SIZE, Prompt, commands,
@@ -161,25 +161,42 @@ fn brain<T>(result: BrainResult<T>) -> anyhow::Result<T> {
 pub(super) fn draft_warning(
     store: &mut PagedBrain,
     draft: &Draft,
-) -> anyhow::Result<Option<DraftWarning>> {
+) -> anyhow::Result<(Option<DraftWarning>, DraftSeen)> {
+    let mut seen = DraftSeen::default();
     if let Some(node) = draft.node {
-        let Some(current) = brain(store.note(node))? else {
-            return Ok(Some(DraftWarning::Deleted));
+        let current = brain(store.note(node))?;
+        seen.note = Some(current.clone());
+        let Some(current) = current else {
+            return Ok((Some(DraftWarning::Deleted), seen));
         };
         if draft.base.as_ref().is_some_and(|base| *base != current) {
-            return Ok(Some(DraftWarning::Changed));
+            return Ok((Some(DraftWarning::Changed), seen));
         }
-        if let Some(placement) = draft.placement
-            && brain(store.placement_state(placement))? != Some((node, draft.parent))
-        {
-            return Ok(Some(DraftWarning::Moved));
+        if let Some(placement) = draft.placement {
+            let state = brain(store.placement_state(placement))?;
+            seen.placement = Some(state);
+            if state != Some((node, draft.parent)) {
+                return Ok((Some(DraftWarning::Moved), seen));
+            }
         }
-    } else if let Some(parent) = draft.parent
-        && brain(store.note(parent))?.is_none()
-    {
-        return Ok(Some(DraftWarning::ParentGone));
+    } else if let Some(parent) = draft.parent {
+        let exists = brain(store.note(parent))?.is_some();
+        seen.parent = Some(exists);
+        if !exists {
+            return Ok((Some(DraftWarning::ParentGone), seen));
+        }
     }
-    Ok(None)
+    Ok((None, seen))
+}
+
+/// What [`draft_warning`] read from the library. **Save anyway** holds
+/// only for the exact state the writer was warned about: if it changes
+/// again before the second Enter, the writer is asked again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DraftSeen {
+    note: Option<Option<String>>,
+    placement: Option<Option<(NodeId, Option<NodeId>)>>,
+    parent: Option<bool>,
 }
 
 /// Write the draft where it was started, or where the writer agreed.
@@ -286,6 +303,10 @@ fn find_row(
     }
 }
 
+/// The most routes **Item locations** lists. A note shared through many
+/// layers can have millions; past this they are counted, not listed.
+const LOCATION_ROUTES: usize = 24;
+
 fn route_text(route: &[RouteStep]) -> String {
     let parents = &route[..route.len().saturating_sub(1)];
     let mut text = match parents.first().map(|step| step.item) {
@@ -311,7 +332,8 @@ pub(super) fn describe_with_locations(
     node: NodeId,
 ) -> anyhow::Result<(Vec<String>, Vec<Vec<RouteStep>>)> {
     let mut lines = commands::describe(store, node)?;
-    let locations = brain(store.locations(node))?;
+    // Only the routes the details can show are built; the rest are counted.
+    let locations = brain(store.locations_page(node, LOCATION_ROUTES))?;
     let mut routes = Vec::new();
     lines.push(String::new());
     if locations.is_empty() {
@@ -333,6 +355,18 @@ pub(super) fn describe_with_locations(
                 } else {
                     lines.push(format!("   {}", route_text(route)));
                 }
+            }
+            let shown = u64::try_from(location.routes.len()).unwrap_or(u64::MAX);
+            match location.route_count.saturating_sub(shown) {
+                0 => {}
+                1 => lines.push(format!(
+                    "   …and 1 more way in under {}",
+                    location.parent_title
+                )),
+                more => lines.push(format!(
+                    "   …and {more} more ways in under {}",
+                    location.parent_title
+                )),
             }
         }
     }
@@ -363,7 +397,9 @@ impl Outline {
                     .filter(|location| location.parent.is_some())
                     .count();
         if let (true, Some(item)) = (checkable, self.location.parent) {
-            let refresh = brain(store.refresh_route(&route, item))?;
+            // Only validity and the surviving prefix matter here, so the
+            // item's other routes are never listed.
+            let refresh = brain(store.check_route(&route, item))?;
             if !refresh.valid {
                 let keep = refresh.surviving_ancestor.len();
                 let mut target = None;
@@ -562,8 +598,8 @@ impl Outline {
         {
             self.location.selected = index;
         }
-        if let Some(command) = change.command {
-            self.last_change = Some((command, format!("placing {}", placing.title)));
+        if let Some(undo) = change.undo {
+            self.last_change = Some((undo, format!("placing {}", placing.title)));
         }
         let count = brain(store.delete_preview(placing.item))?.placements;
         Ok(format!(
@@ -586,8 +622,8 @@ impl Outline {
         };
         let preview = brain(store.removal_preview(placement))?;
         let change = brain(store.remove_placement(placement))?;
-        if let Some(command) = change.command {
-            self.last_change = Some((command, format!("removing {}", preview.title)));
+        if let Some(undo) = change.undo {
+            self.last_change = Some((undo, format!("removing {}", preview.title)));
         }
         let location = self.location.clone();
         self.load(store, location)?;
@@ -632,11 +668,11 @@ impl Outline {
     }
 
     pub(super) fn undo_change(&mut self, store: &mut PagedBrain) -> anyhow::Result<String> {
-        let Some((command, what)) = self.last_change.take() else {
+        let Some((target, what)) = self.last_change.take() else {
             return Ok("Nothing to undo in the list.".into());
         };
-        if let Err(error) = store.undo_placement_change(command) {
-            self.last_change = Some((command, what));
+        if let Err(error) = store.undo_change(target) {
+            self.last_change = Some((target, what));
             return Err(anyhow::Error::msg(error));
         }
         let notice = self.revalidate(store)?;
@@ -713,8 +749,10 @@ impl Outline {
         let change = store
             .move_placement(moving, target, after)
             .map_err(friendly)?;
-        if let Some(command) = change.command {
-            self.last_change = Some((command, format!("moving {title}")));
+        // A library still on v1 returns its v1 move, which Ctrl-Z takes
+        // back the same way.
+        if let Some(undo) = change.undo {
+            self.last_change = Some((undo, format!("moving {title}")));
         }
         let changing_parent = above.is_some();
         let mut location = above.unwrap_or_else(|| self.location.clone());
@@ -753,24 +791,31 @@ impl Outline {
 }
 
 impl CommonplaceDesk {
-    /// Keys in **Delete item everywhere…**. Modal focus stays here.
-    pub(super) fn confirm_key(&mut self, code: KeyCode) -> anyhow::Result<Option<String>> {
+    /// Keys in **Delete item everywhere…**. Modal focus stays here. Only a
+    /// plain Enter or `y` deletes: with Ctrl, Alt or Super held they do
+    /// nothing, so a chord never confirms by accident.
+    pub(super) fn confirm_key(&mut self, key: KeyEvent) -> anyhow::Result<Option<String>> {
+        self.reopen_failed_store();
+        if self.store.is_none() && self.outline.is_some() {
+            self.open_store()?;
+        }
         let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
             return Ok(None);
         };
-        match code {
+        let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+        match key.code {
             KeyCode::Esc | KeyCode::Char('n') => {
                 outline.confirm = None;
                 Ok(Some("Nothing was deleted.".into()))
             }
-            KeyCode::Enter | KeyCode::Char('y') => {
+            KeyCode::Enter | KeyCode::Char('y') if plain => {
                 let Some(confirm) = outline.confirm.take() else {
                     return Ok(None);
                 };
                 let preview = confirm.preview;
                 let change = brain(store.delete_everywhere(preview.item))?;
-                if let Some(command) = change.command {
-                    outline.last_change = Some((command, format!("deleting {}", preview.title)));
+                if let Some(undo) = change.undo {
+                    outline.last_change = Some((undo, format!("deleting {}", preview.title)));
                 }
                 let moved = outline.revalidate(store)?;
                 Ok(Some(match moved {

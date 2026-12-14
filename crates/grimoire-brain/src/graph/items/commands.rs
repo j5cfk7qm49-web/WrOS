@@ -424,7 +424,13 @@ fn restore_item(
     }
 
     let mut legacy_builder = LegacyBuilder::new(history, device)?;
-    if let Some(v1_deletion) = legacy_deletion_for(history, deletion) {
+    // A v1 `Restore` brings back every member of the deletion in Go back.
+    // While another member stays deleted here, Go back keeps the whole
+    // deletion, so it never shows a note this build still hides. The last
+    // member restored mirrors the v1 `Restore` for all of them.
+    if let Some(v1_deletion) = legacy_deletion_for(history, deletion)
+        && !restore_leaves_members_deleted(graph, history, v1_deletion, id, deletion)
+    {
         legacy_builder.push(
             Change::Restore {
                 deletion: v1_deletion,
@@ -899,6 +905,24 @@ fn can_move_in_v1(v1: &dyn V1Outline, node: NodeId, parent: Parent) -> Result<bo
         };
         ancestor = next;
     }
+}
+
+/// True when another member of the v1 deletion `v1_deletion` would stay
+/// deleted by `deletion` after restoring `id`.
+fn restore_leaves_members_deleted(
+    graph: &ItemGraph,
+    history: &History,
+    v1_deletion: OpId,
+    id: NodeId,
+    deletion: OperationId,
+) -> bool {
+    let Some(Change::Delete { members }) = history.legacy.get(&v1_deletion).map(Edit::content)
+    else {
+        return false;
+    };
+    members
+        .iter()
+        .any(|&member| member != id && graph.active_item_deletions(member).contains(&deletion))
 }
 
 fn legacy_deletion_for(history: &History, deletion: OperationId) -> Option<OpId> {
