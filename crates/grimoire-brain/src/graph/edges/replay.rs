@@ -1170,7 +1170,10 @@ fn replay_ready_operations(
             continue;
         }
         for cmd in cmds {
-            if let EdgeCommand::Undo { target, .. } = cmd
+            // Only an unfiltered Redo cancels the whole earlier Undo. A Redo
+            // filtered to one edge inverts just that edge's effects when it
+            // is applied, so the earlier Undo must still run in full.
+            if let EdgeCommand::Undo { target, edge: None } = cmd
                 && undo_ops.contains(target)
                 && causal.depends_on(op, *target)
             {
@@ -1293,13 +1296,17 @@ fn invert_register<T: Clone>(
     prior: &[Version<T>],
     empty_fallback: Option<T>,
 ) -> Vec<Version<T>> {
-    let empty = BTreeSet::new();
+    // Supersede only the target's own version: alternatives the target did
+    // not change stay, so a partial resolution's undo keeps the conflict.
+    let target_only = BTreeSet::from([target]);
     match prior {
         [] => match empty_fallback {
-            Some(fallback) => assign_register(versions, causal, undo_op, fallback, &empty),
+            Some(fallback) => assign_register(versions, causal, undo_op, fallback, &target_only),
             None => Vec::new(),
         },
-        [single] => assign_register(versions, causal, undo_op, single.value.clone(), &empty),
+        [single] => {
+            assign_register(versions, causal, undo_op, single.value.clone(), &target_only)
+        }
         multiple => restore_multiple_versions(versions, causal, target, multiple),
     }
 }
