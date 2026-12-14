@@ -2199,6 +2199,17 @@ fn eval_recursive_reference(
         ka.cmp(&kb)
     });
 
+    // Projection and sorting can also outlive the deadline; check once more
+    // before reporting Complete.
+    if let Some(reason) = check_budget(cancel, deadline) {
+        return Ok(ReferenceEvalOutcome::Incomplete {
+            reason,
+            rounds: total_rounds,
+            staged_candidates,
+            scratch_bytes,
+        });
+    }
+
     Ok(slice_reference_rows(
         sorted,
         limits,
@@ -2348,11 +2359,28 @@ fn eval_body_bounded(
                 return Ok(Err(abort));
             }
             let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
-            envs.retain(|env| {
-                !tuples
-                    .iter()
-                    .any(|tuple| unify_atom(env, &atom.terms, tuple).is_some())
-            });
+            // Check the budget inside the scan too: one anti-join can run
+            // well past the deadline on its own.
+            let mut kept = Vec::with_capacity(envs.len());
+            for env in envs {
+                let mut matched = false;
+                for tuple in &tuples {
+                    ops += 1;
+                    if ops.is_multiple_of(512)
+                        && let Some(abort) = check_budget(cancel, deadline)
+                    {
+                        return Ok(Err(abort));
+                    }
+                    if unify_atom(&env, &atom.terms, tuple).is_some() {
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    kept.push(env);
+                }
+            }
+            envs = kept;
         }
     }
 
@@ -2363,18 +2391,29 @@ fn eval_body_bounded(
             right,
         } = clause
         {
-            envs.retain(|env| {
-                let Some(lv) = resolve_term(left, env) else {
-                    return false;
+            let mut kept = Vec::with_capacity(envs.len());
+            for env in envs {
+                ops += 1;
+                if ops.is_multiple_of(512)
+                    && let Some(abort) = check_budget(cancel, deadline)
+                {
+                    return Ok(Err(abort));
+                }
+                let keep = match (resolve_term(left, &env), resolve_term(right, &env)) {
+                    (Some(lv), Some(rv)) => eval_cell_comparison(lv, *operator, rv),
+                    _ => false,
                 };
-                let Some(rv) = resolve_term(right, env) else {
-                    return false;
-                };
-                eval_cell_comparison(lv, *operator, rv)
-            });
+                if keep {
+                    kept.push(env);
+                }
+            }
+            envs = kept;
         }
     }
 
+    if let Some(abort) = check_budget(cancel, deadline) {
+        return Ok(Err(abort));
+    }
     Ok(Ok(envs))
 }
 

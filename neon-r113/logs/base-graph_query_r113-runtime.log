@@ -1,0 +1,11 @@
+test sqlite_r113::duplicate_rule_rows_do_not_hide_distinct_rows_under_the_candidate_limit ... FAILED
+test a_superseded_requests_error_is_not_returned_for_the_active_request ... FAILED
+thread 'sqlite_r113::duplicate_rule_rows_do_not_hide_distinct_rows_under_the_candidate_limit' (1402) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:231:9:
+assertion `left == right` failed: non-recursive step dropped a row
+  left: [[Item(Note(OpId { clock: 1, device: 1 }))]]
+ right: [[Item(Note(OpId { clock: 1, device: 1 }))], [Item(Note(OpId { clock: 2, device: 1 }))], [Item(Note(OpId { clock: 3, device: 1 }))]]
+thread 'a_superseded_requests_error_is_not_returned_for_the_active_request' (1401) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:103:5:
+assertion `left != right` failed
+  left: Err(StaleRevision)
+ right: Err(StaleRevision)
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s

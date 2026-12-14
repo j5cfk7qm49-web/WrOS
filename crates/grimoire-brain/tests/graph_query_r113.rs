@@ -243,3 +243,86 @@ mod sqlite_r113 {
         assert_eq!(sqlite, reference, "fixed-point seed dropped a row");
     }
 }
+
+/// 4906663267: the recursive reference evaluator checked the deadline only
+/// before the final anti-join scan. A scan that outlives the deadline must
+/// end the run as timed out, not report Complete.
+#[test]
+fn a_final_anti_join_that_outlives_the_deadline_is_not_complete() {
+    use grimoire_brain::graph::Creation;
+    use grimoire_brain::graph::edges::{EdgeId, EdgeKind};
+    use grimoire_brain::graph::query::runner::{
+        IncompleteReason, RequestId, RunOutcome, RunRequest, run_reference_query,
+    };
+    use grimoire_brain::graph::query::sql::ReferenceEdge;
+    use grimoire_brain::graph::query::{CancelHandle, Limit};
+    use std::time::Instant;
+
+    let supports = EdgeKind::Named(Creation {
+        operation: GraphOpId { clock: 900, device: 1 },
+        slot: 0,
+    });
+    let mut catalog = NameCatalog::new();
+    catalog.insert_edge_kind(supports, "supports");
+    let count = 100u64;
+    let mut edges = Vec::new();
+    for i in 0..count {
+        for step in 1..=4 {
+            edges.push(ReferenceEdge {
+                id: EdgeId::Created(Creation {
+                    operation: GraphOpId { clock: 901, device: 1 },
+                    slot: (i * 4 + step) as u32,
+                }),
+                from: node(1 + i),
+                kind: supports,
+                to: node(1 + (i + step) % count),
+            });
+        }
+    }
+    let store = ReferenceStore {
+        items: live_items(1..=count),
+        edges,
+        ..ReferenceStore::default()
+    };
+    // A small recursive rule keeps the run on the recursive evaluator; the
+    // final body's anti-join scans every edge for each of the 10,000 pairs.
+    let (saved, checked) = check(
+        "rule reach(?x, ?y) :- edge(_, ?x, @supports, ?y), item(?x), not item(?y).\n\
+         rule reach(?x, ?z) :- reach(?x, ?y), edge(_, ?y, @supports, ?z).\n\
+         return (?x, ?y) where item(?x), item(?y), not reach(?x, ?y), not edge(_, ?x, @supports, ?y).",
+        &catalog,
+        Limits::default(),
+    );
+    let wall_time = Duration::from_millis(300);
+    let config = RunnerConfig {
+        limits: Limits {
+            wall_time,
+            ..Limits::default()
+        },
+        ..RunnerConfig::default()
+    };
+    let started = Instant::now();
+    let outcome = run_reference_query(
+        &store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config,
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    let elapsed = started.elapsed();
+    match outcome {
+        RunOutcome::Incomplete(run) => {
+            assert_eq!(run.reason, IncompleteReason::LimitReached(Limit::WallTime));
+        }
+        other => panic!(
+            "run took {elapsed:?} against a {wall_time:?} limit but returned {:?}",
+            other.authoritative_complete().map(|page| page.rows().len())
+        ),
+    }
+}
