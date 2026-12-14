@@ -3,6 +3,12 @@
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::epub_reference::{EpubSourceReference, ParsedEpubNote, parse_note_body};
 
+#[cfg(target_os = "linux")]
+const OPEN_NOTE_FIRST: &str = "Finish or close the open Brain note first.";
+#[cfg(target_os = "linux")]
+const RETARGET_CHANGED: &str =
+    "That Brain note changed while you chose. Its target was not changed. Press Shift-R again.";
+
 /// Outline's row text for an EPUB capture: its words and where they came from.
 pub(in crate::app) fn outline_line(body: &str) -> Option<(String, String)> {
     match parse_note_body(body) {
@@ -92,7 +98,7 @@ mod desk {
     use grimoire_brain::model::{NodeId, Place};
     use ratatui::crossterm::event::KeyEvent;
 
-    use super::{EpubEdit, short};
+    use super::{EpubEdit, OPEN_NOTE_FIRST, RETARGET_CHANGED, short};
     use crate::app::App;
     use crate::app::outline::DeskView;
     use crate::app::read::reader::capture::{
@@ -109,6 +115,11 @@ mod desk {
             };
             if book.has_panel() {
                 self.msg = "Close the open list first.".into();
+                return;
+            }
+            // A note being typed stays until it is saved or cancelled.
+            if read.epub.capture.is_some() {
+                self.msg = OPEN_NOTE_FIRST.into();
                 return;
             }
             let captured = match book.capture(highlight_only) {
@@ -198,7 +209,46 @@ mod desk {
                 self.msg = "Commonplace is unavailable.".into();
                 return;
             };
-            match store.update_epub_capture(source.node, &source.user_note, &reference) {
+            // The note may have changed while the writer chose: keep its words
+            // and labels as they are now, and move only the target.
+            let current = match store.note(source.node) {
+                Ok(Some(body)) => body,
+                Ok(None) => {
+                    self.msg = "That Brain note is gone, so there is no target to change.".into();
+                    return;
+                }
+                Err(error) => {
+                    self.msg = format!("Could not save the new target · {error}");
+                    return;
+                }
+            };
+            let ParsedEpubNote::Valid {
+                user_note,
+                reference: now,
+                ..
+            } = parse_note_body(&current)
+            else {
+                self.msg = RETARGET_CHANGED.into();
+                return;
+            };
+            // Another change to the target since Shift-R wins: never undo it.
+            if now.capture != source.reference.capture
+                || now.target != source.reference.target
+                || now.locator != source.reference.locator
+            {
+                self.msg = RETARGET_CHANGED.into();
+                return;
+            }
+            let mut merged = *now;
+            merged.target.media_sha256 = reference.target.media_sha256;
+            merged.locator = reference.locator;
+            if reference.display.section != source.reference.display.section {
+                merged.display.section = reference.display.section;
+            }
+            if reference.display.quote != source.reference.display.quote {
+                merged.display.quote = reference.display.quote;
+            }
+            match store.update_epub_capture(source.node, &user_note, &merged) {
                 Ok(_) => {
                     if let Some(book) = &mut self.commonplace.read.epub.book {
                         book.finish_retarget();
@@ -388,10 +438,12 @@ mod desk {
                 },
             };
             let read = &mut self.commonplace.read;
+            if read.epub.capture.is_some() {
+                return Ok(Err(OPEN_NOTE_FIRST.into()));
+            }
             if let Some(notice) = read.suspend_epub() {
                 return Ok(Err(notice));
             }
-            read.epub.capture = None;
             read.epub.close_dialog();
             read.epub.book = None;
             read.epub.project = self.project.root.clone();

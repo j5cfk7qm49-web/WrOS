@@ -117,7 +117,8 @@ Shift-Tab to move between fields. Enter or Ctrl-S saves, and Esc cancels.
 Each save makes one Brain note under today with a normal link to the work.
 These notes never make study cards, even if the quote or your note looks
 like card syntax. If a save fails, the box stays open, and saving again
-doesn't make a second note.
+doesn't make a second note. While the box is open, WrOS doesn't open
+another note or source until you save it or press Esc.
 
 The note remembers the passage itself, not the screen, so it still finds
 the words after you resize read or change your type. In Outline, the note
@@ -127,7 +128,10 @@ passage with the words selected, or to the saved place.
 In Outline, Shift-E opens **Edit Brain note** to change the note, quote,
 title, author or section. The saved passage stays where it is. Shift-R
 opens the book at the saved passage so you can **Choose a new target**.
-Nothing changes until you press Enter, and Esc keeps the old one. If the
+Nothing changes until you press Enter, and Esc keeps the old one. Edits
+you make to the note meanwhile stay. If the note's target changed some
+other way while you chose, WrOS keeps that one and asks you to start
+again. If the
 selection can't be saved as a highlight, WrOS says so and keeps the old
 target. Select other words, or press Esc to clear the selection and save
 the place only.

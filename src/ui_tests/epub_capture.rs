@@ -683,3 +683,45 @@ fn epub_capture_form_counts_as_a_modal_panel_for_the_desk() {
     desk.key(KeyCode::Esc);
     assert!(!desk.app.pair_modal());
 }
+
+#[test]
+fn saving_a_new_target_keeps_note_edits_made_while_choosing_it() {
+    let (shelf, mut desk) = open_estuary("epub-retarget-keeps-edits", (100, 30));
+    let saved = save_tide_highlight(&mut desk, &shelf);
+    open_in_outline(&mut desk, "Tide note");
+    shift(&mut desk, KeyCode::Char('R'));
+    wait_for_epub_text(&mut desk, "The tide turned");
+    settle(&mut desk);
+
+    // While the writer chooses, the note's words and title change elsewhere.
+    let mut edited = saved.reference.clone();
+    edited.display.title = "Estuary, revised".into();
+    desk.app
+        .commonplace
+        .store_for_test()
+        .update_epub_capture(saved.node, "Tide note, edited in Outline", &edited)
+        .unwrap();
+
+    desk.key(KeyCode::Char('v'));
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.msg, "Saved the Brain note's new target.");
+    let (user_note, reference) = saved_reference(&mut desk, saved.node);
+    assert_eq!(user_note, "Tide note, edited in Outline");
+    assert_eq!(reference.display.title, "Estuary, revised");
+    assert!(!reference.is_highlight(), "the new target is still saved");
+}
+
+#[test]
+fn add_note_never_replaces_a_note_being_typed() {
+    let (_shelf, mut desk) = open_estuary("epub-capture-no-replace", (100, 30));
+    select_words(&mut desk, 7);
+    palette(&mut desk, "Save highlight to Brain");
+    desk.typed("Half a thought");
+    palette(&mut desk, "Add note to Brain");
+    assert!(
+        desk.shows("Half a thought"),
+        "the open note must stay: {:?} · {}",
+        desk.rows(),
+        desk.app.msg
+    );
+}
