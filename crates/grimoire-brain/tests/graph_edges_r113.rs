@@ -20,7 +20,10 @@ fn op(device: u64, clock: u64) -> OperationId {
 }
 
 fn node(clock: u64) -> NodeId {
-    NodeId::Note(OpId { clock, device: DEV_A })
+    NodeId::Note(OpId {
+        clock,
+        device: DEV_A,
+    })
 }
 
 /// 4906653549: one operation creates parallel edges A and B, an unfiltered
@@ -173,6 +176,10 @@ fn undoing_a_partial_resolution_keeps_the_untouched_alternative() {
         .iter()
         .map(|v| v.value.as_deref())
         .collect();
-    assert_eq!(values, vec![Some("B"), Some("A")], "the conflict with B was hidden");
+    assert_eq!(
+        values,
+        vec![Some("B"), Some("A")],
+        "the conflict with B was hidden"
+    );
     assert!(record.has_details_conflict());
 }

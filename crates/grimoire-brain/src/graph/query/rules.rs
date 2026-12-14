@@ -29,8 +29,8 @@ use crate::graph::query::parser::{
 };
 use crate::graph::query::sql::{
     ColumnSpec, CompiledSql, ReferenceStore, SqlCompileError, SqlParam, compare_values_for_query,
-    compile_simple, encode_value_kind, encode_value_sort_key, encode_value_text_rep, eval_reference,
-    literal_phrase,
+    compile_simple, encode_value_kind, encode_value_sort_key, encode_value_text_rep,
+    eval_reference, literal_phrase,
 };
 use crate::graph::query::{
     Atom, CancelHandle, Cell, Clause, Comparison, Limit, Limits, Relation, Rule, Term,
@@ -2329,6 +2329,7 @@ fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)>
     pairs
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_body_bounded(
     store: &ReferenceStore,
     tag_under: &BTreeSet<(NodeId, NodeId)>,

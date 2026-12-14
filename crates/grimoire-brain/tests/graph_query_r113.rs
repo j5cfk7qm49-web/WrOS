@@ -113,7 +113,10 @@ fn placed_store() -> ReferenceStore {
     use grimoire_brain::graph::query::sql::ReferencePlacement;
     let placement = |slot, parent, child| ReferencePlacement {
         id: PlacementId::Created(Creation {
-            operation: GraphOpId { clock: 600, device: 1 },
+            operation: GraphOpId {
+                clock: 600,
+                device: 1,
+            },
             slot,
         }),
         parent,
@@ -204,7 +207,10 @@ fn reference_rows(
 fn link_store() -> (ReferenceStore, NameCatalog) {
     use grimoire_brain::graph::fields::Value;
     use grimoire_brain::model::{Builtin, FieldId};
-    let field = FieldId::Custom(OpId { clock: 700, device: 1 });
+    let field = FieldId::Custom(OpId {
+        clock: 700,
+        device: 1,
+    });
     let mut catalog = NameCatalog::new();
     catalog.insert_field(field, "Ref");
     let store = ReferenceStore {
@@ -231,19 +237,22 @@ fn link_comparisons_use_the_same_order_as_sorting_in_the_reference_engine() {
     // The Book link sorts first, so only (2, 1) has ?x < ?y.
     let expected = vec![vec![Cell::Item(node(2)), Cell::Item(node(1))]];
     assert_eq!(reference_rows(&store, LINK_LESS_SIMPLE, &catalog), expected);
-    assert_eq!(reference_rows(&store, LINK_LESS_RECURSIVE, &catalog), expected);
+    assert_eq!(
+        reference_rows(&store, LINK_LESS_RECURSIVE, &catalog),
+        expected
+    );
 }
 
 #[cfg(feature = "runtime")]
 mod sqlite_r113 {
     use super::*;
+    use grimoire_brain::graph::Creation;
     use grimoire_brain::graph::edges::{EdgeId, EdgeKind};
     use grimoire_brain::graph::query::runner::{
         PinnedSqliteQueryDb, RequestId, RunRequest, run_reference_query, run_sqlite_query,
     };
     use grimoire_brain::graph::query::sql::ReferenceEdge;
     use grimoire_brain::graph::query::{CancelHandle, Cell};
-    use grimoire_brain::graph::Creation;
     use tempfile::TempDir;
 
     fn rows(
@@ -313,7 +322,10 @@ mod sqlite_r113 {
     #[test]
     fn duplicate_rule_rows_do_not_hide_distinct_rows_under_the_candidate_limit() {
         let supports = EdgeKind::Named(Creation {
-            operation: GraphOpId { clock: 900, device: 1 },
+            operation: GraphOpId {
+                clock: 900,
+                device: 1,
+            },
             slot: 0,
         });
         let mut catalog = NameCatalog::new();
@@ -324,7 +336,10 @@ mod sqlite_r113 {
         let mut edge = |from: u64, to: u64| {
             edges.push(ReferenceEdge {
                 id: EdgeId::Created(Creation {
-                    operation: GraphOpId { clock: 901, device: 1 },
+                    operation: GraphOpId {
+                        clock: 901,
+                        device: 1,
+                    },
                     slot,
                 }),
                 from: node(from),
@@ -432,7 +447,10 @@ fn a_final_anti_join_that_outlives_the_deadline_is_not_complete() {
     use std::time::Instant;
 
     let supports = EdgeKind::Named(Creation {
-        operation: GraphOpId { clock: 900, device: 1 },
+        operation: GraphOpId {
+            clock: 900,
+            device: 1,
+        },
         slot: 0,
     });
     let mut catalog = NameCatalog::new();
@@ -443,7 +461,10 @@ fn a_final_anti_join_that_outlives_the_deadline_is_not_complete() {
         for step in 1..=4 {
             edges.push(ReferenceEdge {
                 id: EdgeId::Created(Creation {
-                    operation: GraphOpId { clock: 901, device: 1 },
+                    operation: GraphOpId {
+                        clock: 901,
+                        device: 1,
+                    },
                     slot: (i * 4 + step) as u32,
                 }),
                 from: node(1 + i),

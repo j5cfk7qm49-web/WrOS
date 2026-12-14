@@ -1304,9 +1304,13 @@ fn invert_register<T: Clone>(
             Some(fallback) => assign_register(versions, causal, undo_op, fallback, &target_only),
             None => Vec::new(),
         },
-        [single] => {
-            assign_register(versions, causal, undo_op, single.value.clone(), &target_only)
-        }
+        [single] => assign_register(
+            versions,
+            causal,
+            undo_op,
+            single.value.clone(),
+            &target_only,
+        ),
         multiple => restore_multiple_versions(versions, causal, target, multiple),
     }
 }
