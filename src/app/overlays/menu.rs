@@ -253,6 +253,16 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Preview the selected EPUB passage and insert it into Write with its citation.",
             "read-an-epub",
         ),
+        #[cfg(target_os = "linux")]
+        Action::SaveHighlightToBrain => (
+            "Save the selected EPUB passage as a Brain note linked to its book.",
+            "read-an-epub",
+        ),
+        #[cfg(target_os = "linux")]
+        Action::AddNoteToBrain => (
+            "Write a Brain note about this place in the EPUB, linked to its book.",
+            "read-an-epub",
+        ),
         Action::ImportProjectSources => {
             ("Preview and import CSL-JSON or BibTeX sources.", "compile")
         }

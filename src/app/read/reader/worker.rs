@@ -303,6 +303,8 @@ pub(super) struct Rendered {
     pub chapter: Chapter,
     pub top: usize,
     pub notice: Option<String>,
+    /// What a Brain capture's saved locator found in this chapter.
+    pub source: Option<super::capture::Resolution>,
 }
 
 fn render(
@@ -334,6 +336,7 @@ fn render(
     }
     let model = &open.model;
     let mut notice = None;
+    let mut source = None;
     let row = match request {
         Navigation::Row(row) => row,
         Navigation::End => open.rows.len().saturating_sub(rows),
@@ -354,6 +357,19 @@ fn render(
                     );
                 }
                 row
+            }
+            Landing::Source(locator) => {
+                let found = super::capture::resolve(model, &locator);
+                let start = match &found {
+                    super::capture::Resolution::Exact { start, .. }
+                    | super::capture::Resolution::Recovered { start, .. } => Some(start.clone()),
+                    super::capture::Resolution::Unresolved => None,
+                };
+                source = Some(found);
+                match start {
+                    Some(start) => open.rows.row_for_position(model, &start, check)?,
+                    None => None,
+                }
             }
             Landing::Back(place) => {
                 if let Some(pos) = place.and_then(|p| p.resolve(model)) {
@@ -407,6 +423,7 @@ fn render(
         },
         top,
         notice,
+        source,
     })
 }
 

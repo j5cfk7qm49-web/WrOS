@@ -107,7 +107,9 @@ With text selected, press h for **Save highlight to Brain**. Press a for
 **Add note to Brain…** with a selection or on the current page without one.
 Review the note, quote, title, author and PDF page label, then press Tab to
 move between fields and Enter or Ctrl-S to save. If a word broke across a
-line with a discretionary hyphen, press Ctrl-H to remove or keep it.
+line with a discretionary hyphen, press Ctrl-H to remove or keep it. These
+notes never make study cards, even if the quote or your note looks like
+card syntax.
 
 Saved notes keep a normal Brain link to the work and show as marks on the
 page. In Outline, press Shift-O for **Open source** to jump back to the page
@@ -115,6 +117,13 @@ and selection, or Shift-E to edit the displayed details without moving the
 link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
+
+While you reattach, select text with v to link the note to that passage, or
+select nothing to link it to the page alone. Press Enter to confirm. If the
+selection can't be saved as a highlight, WrOS says so and keeps the old
+source. Select a shorter passage, or press Esc to clear the selection and
+press Enter again to reattach to the page only. Esc with nothing selected
+cancels and keeps the old source.
 
 ## Quote and cite a page
 

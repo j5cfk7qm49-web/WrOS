@@ -71,6 +71,10 @@ pub enum Action {
     ReviewDrops,
     #[cfg(target_os = "linux")]
     QuoteIntoDraft,
+    #[cfg(target_os = "linux")]
+    SaveHighlightToBrain,
+    #[cfg(target_os = "linux")]
+    AddNoteToBrain,
     /// Every conflict copy in the book, to settle.
     Conflicts,
     NextTk,
@@ -635,6 +639,12 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             entry.detail = "Select words in the book first (v, then Shift+arrows).".into();
         }
         v.push(entry);
+        let mut entry = Entry::new("Save highlight to Brain", "", Action::SaveHighlightToBrain);
+        if !app.epub_has_selection() {
+            entry.detail = "Select words in the book first (v, then Shift+arrows).".into();
+        }
+        v.push(entry);
+        v.push(Entry::new("Add note to Brain…", "", Action::AddNoteToBrain));
     }
     if app.deck.live_session {
         v.push(Entry::new(
