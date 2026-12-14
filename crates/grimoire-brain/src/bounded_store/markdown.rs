@@ -1,0 +1,563 @@
+//! Session 15 adapter: pin a [`PagedBrain`] revision, populate
+//! [`ExportSupplement`], and run [`crate::graph::markdown`] export.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use crate::graph::edges::EdgeState;
+use crate::graph::fields::{EntryId, FieldCommand, FieldStore, TaxonomyView};
+use crate::graph::items::{ItemGraph, ItemStatus};
+use crate::graph::markdown::{
+    ExportError, ExportOptions, ExportReport, ExportSupplement, SourceCitation,
+    export_markdown_with_options,
+};
+use crate::graph::projection::{
+    Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ProjectionError,
+    ReferenceProjection, Revision,
+};
+use crate::graph::publication::{Domain, History};
+use crate::graph::query::CancelHandle;
+use crate::graph::taxonomy::{Relation, TagId, TaxonomyState, TypeId};
+use crate::graph::{LibraryId, Lifecycle, OperationId};
+use crate::library::{Edition, EditionKey};
+use crate::model::{NodeId, OpId};
+use crate::pdf_reference::{ParsedNote, PdfSourceReference, parse_note_body};
+use crate::review::{CardKey, cards_for_text};
+
+use super::PagedBrain;
+
+/// A pinned Brain revision ready to render and publish to Markdown, including
+/// on a background thread without holding `&mut PagedBrain` or mutating Loro.
+pub struct PreparedMarkdownExport {
+    history: History,
+    output_dir: PathBuf,
+    options: ExportOptions,
+}
+
+impl PreparedMarkdownExport {
+    /// Render the pinned revision and publish it atomically to `output_dir`.
+    pub fn run(self, cancel: &CancelHandle) -> Result<ExportReport, ExportError> {
+        check_cancel(cancel)?;
+        let (projection, supplement) = build_projection_and_supplement(&self.history, cancel)?;
+        check_cancel(cancel)?;
+        let read = projection.open_read().map_err(ExportError::Projection)?;
+        export_markdown_with_options(&read, &self.output_dir, &self.options, &supplement, cancel)
+    }
+}
+
+impl PagedBrain {
+    /// Pin the current committed revision and validate `output_dir` so the
+    /// export can run synchronously or on a background thread.
+    pub fn prepare_markdown_export(
+        &mut self,
+        output_dir: &Path,
+        options: &ExportOptions,
+    ) -> Result<PreparedMarkdownExport, ExportError> {
+        let mut forbidden: Vec<PathBuf> = vec![self.store_root.clone()];
+        if let Some(root) = &self.library_root {
+            forbidden.push(root.clone());
+            forbidden.push(root.join("store"));
+            forbidden.push(root.join("files"));
+        }
+        let forbidden_refs: Vec<&Path> = forbidden.iter().map(PathBuf::as_path).collect();
+        validate_export_destination(output_dir, &forbidden_refs)?;
+
+        self.journal
+            .require_healthy()
+            .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?;
+        let history = self
+            .journal
+            .graph_history()
+            .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?;
+
+        Ok(PreparedMarkdownExport {
+            history,
+            output_dir: output_dir.to_path_buf(),
+            options: options.clone(),
+        })
+    }
+
+    /// Export a pinned revision of this Brain library to `output_dir` as
+    /// readable Markdown with stable anchors and supplemental metadata.
+    pub fn export_markdown(
+        &mut self,
+        output_dir: &Path,
+        options: &ExportOptions,
+        cancel: &CancelHandle,
+    ) -> Result<ExportReport, ExportError> {
+        check_cancel(cancel)?;
+        let prepared = self.prepare_markdown_export(output_dir, options)?;
+        prepared.run(cancel)
+    }
+}
+
+/// Refuse any destination that is empty, is an existing non-directory file, or
+/// is equal to, inside, or above any protected directory in `forbidden_roots`.
+pub fn validate_export_destination(
+    destination: &Path,
+    forbidden_roots: &[&Path],
+) -> Result<(), ExportError> {
+    if destination.as_os_str().is_empty() {
+        return Err(ExportError::InvalidDestination(
+            "Export destination path is empty".into(),
+        ));
+    }
+    if destination.exists() && !destination.is_dir() {
+        return Err(ExportError::InvalidDestination(format!(
+            "Export destination '{}' exists and is not a directory",
+            destination.display()
+        )));
+    }
+    let normalized_dest = normalize_path(destination)?;
+    for forbidden in forbidden_roots {
+        if forbidden.as_os_str().is_empty() {
+            continue;
+        }
+        let normalized_forbidden = normalize_path(forbidden)?;
+        if normalized_dest.starts_with(&normalized_forbidden)
+            || normalized_forbidden.starts_with(&normalized_dest)
+        {
+            return Err(ExportError::InvalidDestination(format!(
+                "Export destination '{}' overlaps protected folder '{}'",
+                destination.display(),
+                forbidden.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Normalize a path by resolving the deepest existing ancestor through
+/// `fs::canonicalize` and lexically folding any remaining components.
+fn normalize_path(path: &Path) -> Result<PathBuf, ExportError> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let lexical = lexical_normalize(&abs);
+
+    let mut existing = lexical.clone();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        match existing.file_name() {
+            Some(name) => {
+                tail.push(name.to_os_string());
+                if !existing.pop() {
+                    break;
+                }
+            }
+            None => break,
+        }
+    }
+    let mut resolved = if existing.exists() {
+        fs::canonicalize(&existing)?
+    } else {
+        existing
+    };
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
+}
+
+struct ExportTaxonomyView<'a> {
+    taxonomy: &'a TaxonomyState,
+    items: &'a ItemGraph,
+}
+
+impl TaxonomyView for ExportTaxonomyView<'_> {
+    fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
+        self.taxonomy.effective_types(item).into_iter().collect()
+    }
+
+    fn is_type_live(&self, ty: TypeId) -> bool {
+        self.taxonomy
+            .type_definition(ty)
+            .is_some_and(|def| def.lifecycle == Lifecycle::Live)
+    }
+
+    fn is_item_live(&self, item: NodeId) -> bool {
+        matches!(
+            self.items.status(item),
+            ItemStatus::Live | ItemStatus::Unfiled
+        )
+    }
+}
+
+fn check_cancel(cancel: &CancelHandle) -> Result<(), ExportError> {
+    if cancel.is_cancelled() {
+        Err(ExportError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn build_projection_and_supplement(
+    history: &History,
+    cancel: &CancelHandle,
+) -> Result<(ReferenceProjection, ExportSupplement), ExportError> {
+    check_cancel(cancel)?;
+    let snapshot = history.v1_snapshot().map_err(|err| {
+        ExportError::Projection(ProjectionError::Index(format!(
+            "v1 snapshot failed: {err:?}"
+        )))
+    })?;
+    let lift = snapshot.lift_legacy();
+
+    check_cancel(cancel)?;
+    let items = ItemGraph::replay(history).map_err(|err| {
+        ExportError::Projection(ProjectionError::Index(format!("item replay failed: {err}")))
+    })?;
+    check_cancel(cancel)?;
+    let edges = EdgeState::replay_history(history).map_err(|err| {
+        ExportError::Projection(ProjectionError::Index(format!("edge replay failed: {err}")))
+    })?;
+
+    check_cancel(cancel)?;
+    let mut taxonomy = TaxonomyState::from_legacy_lift(&lift);
+    taxonomy.apply_history_commands(history).map_err(|err| {
+        ExportError::Projection(ProjectionError::Index(format!(
+            "taxonomy replay failed: {err}"
+        )))
+    })?;
+
+    check_cancel(cancel)?;
+    let mut fields = FieldStore::from_legacy_lift(&lift);
+    let mut field_ids = BTreeSet::new();
+    let mut entry_ids: BTreeSet<EntryId> = BTreeSet::new();
+
+    for &(_owner, field) in lift.fields.keys() {
+        field_ids.insert(field);
+    }
+    for &entry_id in lift.entries.keys() {
+        entry_ids.insert(entry_id);
+    }
+
+    for (&cmd_id, command) in &history.commands {
+        if history.graph_pending.contains(&cmd_id) {
+            continue;
+        }
+        let origin = OperationId::Graph(cmd_id);
+        for subchange in &command.changes {
+            if subchange.domain != Domain::Fields {
+                continue;
+            }
+            let decoded = FieldCommand::decode(subchange).map_err(|err| {
+                ExportError::Projection(ProjectionError::Index(format!(
+                    "field decode failed: {err}"
+                )))
+            })?;
+            match &decoded {
+                FieldCommand::DefineField { definition, .. } => {
+                    field_ids.insert(definition.id);
+                }
+                FieldCommand::RetireField { field, .. }
+                | FieldCommand::AddChoice { field, .. }
+                | FieldCommand::RetireChoice { field, .. }
+                | FieldCommand::UnbindField { field, .. } => {
+                    field_ids.insert(*field);
+                }
+                FieldCommand::BindField { binding, .. } => {
+                    field_ids.insert(binding.field);
+                }
+                FieldCommand::SetEntry { id, field, .. } => {
+                    field_ids.insert(*field);
+                    entry_ids.insert(*id);
+                }
+            }
+            fields.apply_command(origin, &decoded);
+        }
+    }
+
+    check_cancel(cancel)?;
+    let library = history
+        .commands
+        .values()
+        .next()
+        .map(|cmd| cmd.library)
+        .unwrap_or(LibraryId(0));
+    let revision = Revision {
+        library,
+        frontier: history.tips().clone(),
+        schema: GRAPH_PROJECTION_SCHEMA,
+    };
+
+    let mut facts = Vec::new();
+    for (&id, item) in items.items() {
+        let status = items.status(id);
+        if status == ItemStatus::Missing {
+            continue;
+        }
+        facts.push(FactChange::Item(
+            id,
+            Some(ItemRead {
+                status,
+                item: Some(item.clone()),
+            }),
+        ));
+    }
+    for (&id, placement) in items.placements() {
+        facts.push(FactChange::Placement(id, Some(placement.clone())));
+    }
+    for (&id, record) in edges.edges() {
+        facts.push(FactChange::Edge(id, Some(record.clone())));
+    }
+    for (id, def) in taxonomy.type_definitions() {
+        facts.push(FactChange::Type(id, Some(def)));
+    }
+    for (id, def) in taxonomy.tag_definitions() {
+        facts.push(FactChange::Tag(id, Some(def)));
+    }
+    for (id, assignment) in taxonomy.assignments() {
+        facts.push(FactChange::Assignment(id, Some(assignment)));
+    }
+    for &field_id in &field_ids {
+        if let Some(def) = fields.definition(field_id) {
+            facts.push(FactChange::Field(field_id, Some(def)));
+        }
+    }
+
+    let taxonomy_view = ExportTaxonomyView {
+        taxonomy: &taxonomy,
+        items: &items,
+    };
+    let mut emitted_bindings = BTreeSet::new();
+    for &item_id in items.items().keys() {
+        for read in fields.field_reads(&taxonomy_view, item_id) {
+            for binding in read.bindings {
+                if emitted_bindings.insert((binding.owner, binding.field)) {
+                    facts.push(FactChange::Binding(
+                        binding.owner,
+                        binding.field,
+                        Some(binding),
+                    ));
+                }
+            }
+            if !read.validation.agreed.is_empty() || !read.validation.diagnostics.is_empty() {
+                facts.push(FactChange::FieldValidation(
+                    item_id,
+                    read.definition.id,
+                    Some(read.validation),
+                ));
+            }
+        }
+    }
+    for &entry_id in &entry_ids {
+        if let Some(entry) = fields.entry(entry_id) {
+            facts.push(FactChange::Entry(entry_id, Some(entry)));
+        }
+    }
+    let editions: BTreeMap<EditionKey, Edition> = snapshot
+        .library_editions()
+        .map(|(k, e)| (k, e.clone()))
+        .collect();
+    for (&key, edition) in &editions {
+        facts.push(FactChange::Edition(key, Some(edition.clone())));
+    }
+    for (&node, item) in items.items() {
+        let fallback;
+        let cards = match snapshot.saved_cards(node) {
+            Some(saved) => saved,
+            None => {
+                fallback = cards_for_text(&item.body, &[], initial_card_identity(node));
+                &fallback
+            }
+        };
+        for card in cards {
+            let key = CardKey { node, id: card.id };
+            facts.push(FactChange::Card(key, Some(card.clone())));
+        }
+    }
+    for (op_id, review) in snapshot.review_events() {
+        if review.is_valid() {
+            facts.push(FactChange::Review(op_id, Box::new(*review)));
+        }
+    }
+    for (&node, def) in fields.saved_queries() {
+        facts.push(FactChange::SavedQuery(node, Some(def.clone())));
+    }
+
+    check_cancel(cancel)?;
+    let mut projection = ReferenceProjection::new(revision.clone());
+    projection
+        .apply_delta(&Delta {
+            from: revision.clone(),
+            to: revision,
+            changes: facts,
+        })
+        .map_err(ExportError::Projection)?;
+
+    check_cancel(cancel)?;
+    let supplement = build_supplement(&items, &edges, &taxonomy, &fields, &editions);
+    Ok((projection, supplement))
+}
+
+fn build_supplement(
+    items: &ItemGraph,
+    edges: &EdgeState,
+    taxonomy: &TaxonomyState,
+    fields: &FieldStore,
+    editions: &BTreeMap<EditionKey, Edition>,
+) -> ExportSupplement {
+    let mut supplement = ExportSupplement {
+        unfiled_roots: items.unfiled_roots().to_vec(),
+        ..Default::default()
+    };
+
+    for (creation, named) in edges.named_kinds() {
+        if let Some(label) = named.label()
+            && !label.trim().is_empty()
+        {
+            supplement.named_kinds.insert(creation, label.to_owned());
+        }
+    }
+
+    let mut tag_sets: BTreeMap<NodeId, BTreeSet<TagId>> = BTreeMap::new();
+    for assignment in taxonomy.assignments().into_values() {
+        if assignment.lifecycle != Lifecycle::Live {
+            continue;
+        }
+        if let Relation::TagMembership { item, tag } = assignment.relation {
+            tag_sets.entry(item).or_default().insert(tag);
+        }
+    }
+    for (item, tags) in tag_sets {
+        supplement.tags.insert(item, tags.into_iter().collect());
+    }
+
+    let mut editions_by_work: BTreeMap<NodeId, &Edition> = BTreeMap::new();
+    for (key, edition) in editions {
+        editions_by_work.entry(key.work).or_insert(edition);
+    }
+
+    for (&node, item) in items.items() {
+        if items.status(node) != ItemStatus::Live
+            && let Some(title) = first_non_empty_line(&item.body)
+        {
+            supplement.last_known_titles.insert(node, title);
+        }
+
+        match parse_note_body(&item.body) {
+            ParsedNote::Valid { reference, .. } => {
+                let citation = pdf_source_citation(&reference, editions);
+                supplement.sources.insert(node, citation);
+            }
+            ParsedNote::Invalid { reason, .. } => {
+                supplement.sources.insert(
+                    node,
+                    SourceCitation {
+                        unavailable_reason: Some(reason),
+                        ..Default::default()
+                    },
+                );
+            }
+            ParsedNote::Plain(_) => {
+                if let Some(edition) = editions_by_work.get(&node) {
+                    supplement
+                        .sources
+                        .insert(node, SourceCitation::from_edition(edition));
+                }
+            }
+        }
+    }
+
+    for (&node, def) in fields.saved_queries() {
+        supplement.saved_queries.insert(node, def.clone());
+    }
+
+    supplement
+}
+
+fn pdf_source_citation(
+    reference: &PdfSourceReference,
+    editions: &BTreeMap<EditionKey, Edition>,
+) -> SourceCitation {
+    let mut citation = editions
+        .get(&reference.target.edition)
+        .map(SourceCitation::from_edition)
+        .unwrap_or_default();
+
+    if citation.title.is_none() {
+        let title = reference.display.title.trim();
+        if !title.is_empty() {
+            citation.title = Some(title.to_owned());
+        }
+    }
+    if citation.author.is_none() {
+        let credits = reference.display.credits.trim();
+        if !credits.is_empty() {
+            citation.author = Some(credits.to_owned());
+        }
+    }
+
+    let page_num = reference.target.page_index.saturating_add(1);
+    let file_page = match reference.display.page_count {
+        Some(count) => format!("File page {page_num} of {count}"),
+        None => format!("File page {page_num}"),
+    };
+    let locator = match reference
+        .display
+        .page_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(label) => format!("PDF page label {label} ({file_page})"),
+        None => file_page,
+    };
+    citation.locator = Some(locator);
+
+    let quote = reference
+        .display
+        .quote
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            reference
+                .anchor
+                .as_ref()
+                .map(|a| a.exact_quote.trim())
+                .filter(|s| !s.is_empty())
+        });
+    if let Some(quote) = quote {
+        citation.quote = Some(quote.to_owned());
+    }
+
+    citation
+}
+
+fn first_non_empty_line(body: &str) -> Option<String> {
+    body.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+fn initial_card_identity(node: NodeId) -> OpId {
+    match node {
+        NodeId::Note(id) => id,
+        _ => OpId {
+            clock: 0,
+            device: 0,
+        },
+    }
+}

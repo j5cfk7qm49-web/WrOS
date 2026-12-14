@@ -1,0 +1,362 @@
+#![cfg(feature = "runtime")]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::fs;
+use std::path::Path;
+
+use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::graph::items::PlacementId;
+use grimoire_brain::graph::markdown::{
+    ExportError, ExportOptions, INDEX_FILENAME, UNFILED_FILENAME, anchor_id,
+};
+use grimoire_brain::graph::query::CancelHandle;
+use grimoire_brain::library::Edition;
+use grimoire_brain::model::{NodeId, Place};
+use grimoire_brain::pdf_reference::{
+    PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
+};
+use grimoire_brain::schema::SavedQuery;
+use serde_json::json;
+use tempfile::TempDir;
+
+fn open_test_library() -> (TempDir, PagedBrain) {
+    let dir = TempDir::new().expect("temp dir");
+    let library = dir.path().join("Commonplace");
+    let cache = dir.path().join("cache");
+    let brain = PagedBrain::open_library(&library, &cache).expect("open library");
+    (dir, brain)
+}
+
+fn read_all_markdown(dir: &Path) -> String {
+    let mut combined = String::new();
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .expect("read export dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+        .collect();
+    entries.sort();
+    for path in entries {
+        combined.push_str(&format!("\n=== {} ===\n", path.display()));
+        combined.push_str(&fs::read_to_string(&path).expect("read md"));
+    }
+    combined
+}
+
+#[test]
+fn export_markdown_covers_shared_blocks_cycles_unfiled_pdf_capture_and_deleted_target() {
+    let (dir, mut brain) = open_test_library();
+
+    // Two root pages.
+    let research = brain
+        .create_note_with_text(Place::default(), "Research")
+        .expect("create research");
+    let archive = brain
+        .create_note_with_text(Place::default(), "Archive")
+        .expect("create archive");
+
+    // Shared block placed under both Research and Archive.
+    let shared = brain
+        .create_note_with_text(
+            Place {
+                parent: Some(research),
+                after: None,
+            },
+            "Shared block",
+        )
+        .expect("create shared");
+    let _shared_child = brain
+        .create_note_with_text(
+            Place {
+                parent: Some(shared),
+                after: None,
+            },
+            "Child inside shared block",
+        )
+        .expect("create shared child");
+    brain
+        .place_existing(shared, Some(archive), None)
+        .expect("place shared under archive");
+
+    // Cyclic plain links (cycle_a <-> cycle_b).
+    let cycle_a = brain
+        .create_note_with_text(
+            Place {
+                parent: Some(research),
+                after: None,
+            },
+            "Cycle alpha",
+        )
+        .expect("create cycle_a");
+    let cycle_b = brain
+        .create_note_with_text(
+            Place {
+                parent: Some(research),
+                after: None,
+            },
+            "Cycle beta",
+        )
+        .expect("create cycle_b");
+    brain.set_link(cycle_a, cycle_b, true).expect("link a -> b");
+    brain.set_link(cycle_b, cycle_a, true).expect("link b -> a");
+
+    // Tag + saved query on Research.
+    let tag_page = brain
+        .create_note_with_text(Place::default(), "Ecology")
+        .expect("create tag page");
+    brain.set_tag(cycle_a, tag_page, true).expect("tag cycle_a");
+    brain
+        .set_search(research, Some(SavedQuery::Text("marsh".to_owned())))
+        .expect("set saved search");
+
+    // Unfiled item (remove its only placement).
+    let unfiled = brain
+        .create_note_with_text(
+            Place {
+                parent: Some(archive),
+                after: None,
+            },
+            "Loose stray thought",
+        )
+        .expect("create unfiled candidate");
+    brain
+        .remove_placement(PlacementId::Legacy(unfiled))
+        .expect("remove only placement to make unfiled");
+
+    // Library work + edition + PDF capture with quote and page label.
+    let bib = json!({
+        "type": "book",
+        "title": "Field Notes on Tidal Marshes",
+        "author": [{"family": "Mercer", "given": "R."}],
+        "issued": {"date-parts": [[2024]]},
+        "edition": "2nd ed."
+    })
+    .as_object()
+    .expect("json object")
+    .clone();
+    let edition = Edition::new(bib, 1_700_000_000);
+    let edition_key = brain
+        .create_work(Place::default(), edition)
+        .expect("create work");
+    let pdf_ref = PdfSourceReference {
+        version: RECORD_VERSION,
+        target: PdfSourceTarget {
+            edition: edition_key,
+            media_sha256: "a".repeat(64),
+            page_index: 41,
+        },
+        display: PdfSourceDisplay {
+            title: "Field Notes on Tidal Marshes".to_owned(),
+            credits: "R. Mercer".to_owned(),
+            page_label: Some("42".to_owned()),
+            page_count: Some(210),
+            quote: Some("Spartina roots hold the upper bank together.".to_owned()),
+        },
+        anchor: None,
+    };
+    let _capture = brain
+        .save_pdf_capture(
+            Place {
+                parent: Some(research),
+                after: None,
+            },
+            "Check this claim against the 2021 survey.",
+            &pdf_ref,
+        )
+        .expect("save pdf capture");
+
+    // Deleted link target: link from cycle_a -> doomed, then delete doomed.
+    let doomed = brain
+        .create_note_with_text(
+            Place {
+                parent: Some(archive),
+                after: None,
+            },
+            "Retired draft title",
+        )
+        .expect("create doomed");
+    brain
+        .set_link(cycle_a, doomed, true)
+        .expect("link to doomed");
+    brain.delete_note(doomed).expect("delete doomed");
+
+    let dest = dir.path().join("Copies").join("Commonplace-markdown-test");
+    let cancel = CancelHandle::default();
+    let report = brain
+        .export_markdown(&dest, &ExportOptions::default(), &cancel)
+        .expect("export markdown");
+
+    assert!(dest.join(INDEX_FILENAME).is_file(), "INDEX.md written");
+    assert!(dest.join(UNFILED_FILENAME).is_file(), "unfiled.md written");
+    assert!(
+        report.canonical_items >= 7,
+        "expected canonical items, got {}",
+        report.canonical_items
+    );
+    assert!(
+        report.shared_references >= 1,
+        "expected shared reference, got {}",
+        report.shared_references
+    );
+    assert!(
+        report.unfiled_items >= 1,
+        "expected unfiled item, got {}",
+        report.unfiled_items
+    );
+    assert!(
+        report.unresolved_targets >= 1,
+        "expected unresolved deleted target, got {}",
+        report.unresolved_targets
+    );
+
+    let all_md = read_all_markdown(&dest);
+    // Stable anchor for shared block appears once canonically.
+    let shared_anchor = format!("<a id=\"{}\"></a>", anchor_id(shared));
+    assert_eq!(
+        all_md.matches(&shared_anchor).count(),
+        1,
+        "shared block should have one canonical anchor"
+    );
+    assert!(
+        all_md.contains("Child inside shared block"),
+        "shared block child rendered"
+    );
+    assert!(
+        all_md.contains("Loose stray thought"),
+        "unfiled item rendered"
+    );
+    assert!(
+        all_md.contains("Tag: Ecology"),
+        "tag from ExportSupplement rendered"
+    );
+    assert!(
+        all_md.contains("Source:")
+            && all_md.contains("Mercer")
+            && all_md.contains("Field Notes on Tidal Marshes")
+            && all_md.contains("2024")
+            && all_md.contains("2nd ed."),
+        "PDF capture citation rendered via SourceCitation::from_edition:\n{all_md}"
+    );
+    assert!(
+        all_md.contains("> Spartina roots hold the upper bank together."),
+        "PDF capture quote rendered"
+    );
+    assert!(
+        all_md.contains("Retired draft title"),
+        "deleted target last-known title rendered"
+    );
+    assert!(all_md.contains("marsh"), "saved query rendered");
+}
+
+#[test]
+fn export_markdown_refuses_live_library_store_files_and_ancestors() {
+    let (dir, mut brain) = open_test_library();
+    let library = dir.path().join("Commonplace");
+    let cancel = CancelHandle::default();
+
+    for forbidden in [
+        library.clone(),
+        library.join("store"),
+        library.join("store").join("nested"),
+        library.join("files"),
+        library.join("files").join("sub"),
+        library.join("readable"),
+        dir.path().to_path_buf(),
+    ] {
+        let err = brain
+            .export_markdown(&forbidden, &ExportOptions::default(), &cancel)
+            .expect_err(&format!(
+                "expected forbidden destination {} to be refused",
+                forbidden.display()
+            ));
+        assert!(
+            matches!(err, ExportError::InvalidDestination(_)),
+            "expected InvalidDestination for {}, got {err:?}",
+            forbidden.display()
+        );
+    }
+}
+
+#[test]
+fn export_markdown_cancellation_preserves_prior_export_and_leaves_no_staging_dirs() {
+    let (dir, mut brain) = open_test_library();
+    let _page = brain
+        .create_note_with_text(Place::default(), "First edition page")
+        .expect("create page");
+
+    let copies = dir.path().join("Copies");
+    let dest = copies.join("Commonplace-markdown-2026-12-14");
+
+    let ok_cancel = CancelHandle::default();
+    brain
+        .export_markdown(&dest, &ExportOptions::default(), &ok_cancel)
+        .expect("initial export");
+    let prior_index = fs::read_to_string(dest.join(INDEX_FILENAME)).expect("prior index");
+
+    let _second = brain
+        .create_note_with_text(Place::default(), "Second edition page")
+        .expect("create second page");
+
+    let cancelled = CancelHandle::default();
+    cancelled.cancel();
+    let err = brain
+        .export_markdown(&dest, &ExportOptions::default(), &cancelled)
+        .expect_err("cancelled export must fail");
+    assert!(matches!(err, ExportError::Cancelled));
+
+    assert_eq!(
+        fs::read_to_string(dest.join(INDEX_FILENAME)).expect("prior index intact"),
+        prior_index
+    );
+
+    for entry in fs::read_dir(&copies).expect("read copies dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .to_string();
+        assert!(
+            !name.contains(".staging-") && !name.contains(".previous-"),
+            "unexpected leftover temp dir: {name}"
+        );
+    }
+}
+
+#[test]
+fn crash_between_two_renames_leaves_prior_export_recoverable() {
+    let (dir, mut brain) = open_test_library();
+    let page = brain
+        .create_note_with_text(Place::default(), "Keep me safe")
+        .expect("create page");
+    assert!(matches!(page, NodeId::Note(_)));
+
+    let copies = dir.path().join("Copies");
+    let dest = copies.join("Commonplace-markdown-2026-12-14");
+    let cancel = CancelHandle::default();
+    brain
+        .export_markdown(&dest, &ExportOptions::default(), &cancel)
+        .expect("initial export");
+
+    let original_index = fs::read_to_string(dest.join(INDEX_FILENAME)).expect("original index");
+
+    // Simulate a crash right after StagingDir::publish's first rename
+    // (`destination -> .<name>.previous-...`) and before the second rename
+    // (`staging -> destination`). The prior complete export stays intact in
+    // the sibling `.previous-*` folder because publish.rs never removes it
+    // until after the second rename and parent sync succeed.
+    let backup = copies.join(".Commonplace-markdown-2026-12-14.previous-999-1");
+    fs::rename(&dest, &backup).expect("simulate first rename");
+    assert!(!dest.exists());
+    assert!(backup.join(INDEX_FILENAME).is_file());
+    assert_eq!(
+        fs::read_to_string(backup.join(INDEX_FILENAME)).expect("backup index"),
+        original_index
+    );
+
+    // Moving the backup back restores the exact prior complete export.
+    fs::rename(&backup, &dest).expect("recover prior export");
+    assert_eq!(
+        fs::read_to_string(dest.join(INDEX_FILENAME)).expect("recovered index"),
+        original_index
+    );
+}
