@@ -918,18 +918,10 @@ fn live_placement(items: &ItemGraph, placement: PlacementId) -> Option<&Placemen
         .find(|live| live.id == placement && live.lifecycle == Lifecycle::Live)
 }
 
-/// The library identity for the next command. A library that has published
-/// before keeps its identity. A v1-only library takes one derived from its
-/// oldest v1 edit, so two devices that share it and publish their first
-/// commands before seeing each other's still agree on it.
+/// The library identity for the next command; see
+/// [`History::library_or_derived`]. Only an empty library gets a new one.
 pub(super) fn library(history: &History) -> LibraryId {
-    history.library.unwrap_or_else(|| {
-        history
-            .legacy
-            .keys()
-            .next()
-            .map_or_else(LibraryId::generate, |&oldest| {
-                LibraryId::from_oldest_edit(oldest)
-            })
-    })
+    history
+        .library_or_derived()
+        .unwrap_or_else(LibraryId::generate)
 }

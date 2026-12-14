@@ -36,8 +36,8 @@ pub struct ExportOptions {
     /// Exporting device identity recorded as provenance only. Restores must
     /// allocate a fresh device ID distinct from this value.
     pub source_device: Option<u64>,
-    /// Optional explicit library ID used only when exporting a legacy-only
-    /// library that has not yet published a graph command.
+    /// Optional explicit library ID. It is used only for an empty library;
+    /// any other library already has one, and a different ID is refused.
     pub explicit_library_id: Option<LibraryId>,
 }
 
@@ -116,7 +116,11 @@ fn export_pinned(
         fs::create_dir_all(parent)?;
     }
 
-    let library_id = match (pinned.library_id, options.explicit_library_id) {
+    // A v1-only library has no published identity yet, but its first graph
+    // command will take the one derived from its oldest edit. Record that
+    // one, so a restored copy and the original name the same library.
+    let own = pinned.library_id.or_else(|| history.library_or_derived());
+    let library_id = match (own, options.explicit_library_id) {
         (Some(existing), Some(explicit)) if existing != explicit => {
             return Err(BundleError::LibraryIdMismatch {
                 expected: Some(explicit),

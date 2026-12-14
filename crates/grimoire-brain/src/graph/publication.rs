@@ -246,6 +246,19 @@ impl History {
         &self.tips
     }
 
+    /// The library identity this history has, or the one its next graph
+    /// command takes. A library that has published keeps its identity. A
+    /// v1-only library takes the one derived from its oldest v1 edit, so
+    /// export, restore and the first publication all name the same library.
+    pub fn library_or_derived(&self) -> Option<LibraryId> {
+        self.library.or_else(|| {
+            self.legacy
+                .keys()
+                .next()
+                .map(|&oldest| LibraryId::from_oldest_edit(oldest))
+        })
+    }
+
     pub fn next_graph(
         &self,
         device: u64,

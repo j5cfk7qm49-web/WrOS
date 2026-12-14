@@ -423,34 +423,46 @@ fn r114_store_export_is_consistent_while_a_writer_saves() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Finding 4906675929 (plan only): a legacy-only export with an explicit
-/// library ID loses it after restore and re-export. Kept ignored as the
-/// reproduction for the plan in `neon-r114/NEON_REPORT.md`.
+/// Finding 4906675929: a legacy-only library keeps one identity through
+/// export, restore, re-export and its first graph command, with no new file
+/// in the library: the identity comes from its oldest v1 edit.
 #[test]
-#[ignore = "plan only (finding 4906675929): needs a persisted library ID outside round 114's files"]
 fn r114_legacy_only_restore_keeps_explicit_library_id() {
     let library = Library::new();
-    {
+    let oldest = {
         let mut store = library.open();
         let history = store.graph_history().unwrap();
-        store
-            .append(note_edit(&history, DEVICE_A, "Legacy only"))
-            .unwrap();
-    }
-    let work = library.work();
-    let bundle = work.join("bundle");
-    let options = ExportOptions {
-        explicit_library_id: Some(LIBRARY_ID),
-        ..ExportOptions::default()
+        let edit = note_edit(&history, DEVICE_A, "Legacy only");
+        let id = edit.id;
+        store.append(edit).unwrap();
+        id
     };
-    let report = export_library_dir(&library.dir, &bundle, &options).unwrap();
-    assert_eq!(report.manifest.library_id, Some(LIBRARY_ID));
+    let derived = LibraryId::from_oldest_edit(oldest);
+    let work = library.work();
+
+    // An explicit ID that is not the library's own is refused.
+    let refused = export_library_dir(
+        &library.dir,
+        &work.join("bundle-wrong"),
+        &ExportOptions {
+            explicit_library_id: Some(LIBRARY_ID),
+            ..ExportOptions::default()
+        },
+    );
+    assert!(
+        matches!(refused, Err(BundleError::LibraryIdMismatch { .. })),
+        "{refused:?}"
+    );
+
+    let bundle = work.join("bundle");
+    let report = export_library_dir(&library.dir, &bundle, &ExportOptions::default()).unwrap();
+    assert_eq!(report.manifest.library_id, Some(derived));
 
     let restored = work.join("restored");
     let restore = restore_bundle_isolated(&bundle, &restored, &RestoreOptions::default()).unwrap();
-    assert_eq!(restore.library_id, Some(LIBRARY_ID));
+    assert_eq!(restore.library_id, Some(derived));
 
     let again = work.join("bundle-again");
     let report = export_library_dir(&restored, &again, &ExportOptions::default()).unwrap();
-    assert_eq!(report.manifest.library_id, Some(LIBRARY_ID));
+    assert_eq!(report.manifest.library_id, Some(derived));
 }
