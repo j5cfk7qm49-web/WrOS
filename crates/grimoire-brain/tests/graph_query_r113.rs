@@ -106,6 +106,71 @@ fn a_superseded_requests_error_is_not_returned_for_the_active_request() {
     assert_eq!(coordinator.discarded_count(), 1);
 }
 
+/// 4906663301 fixture: notes 1-3, note 1 placed at root, 2 under 1, 3 under 2.
+fn placed_store() -> ReferenceStore {
+    use grimoire_brain::graph::Creation;
+    use grimoire_brain::graph::items::{Parent, PlacementId};
+    use grimoire_brain::graph::query::sql::ReferencePlacement;
+    let placement = |slot, parent, child| ReferencePlacement {
+        id: PlacementId::Created(Creation {
+            operation: GraphOpId { clock: 600, device: 1 },
+            slot,
+        }),
+        parent,
+        child: node(child),
+    };
+    ReferenceStore {
+        items: live_items(1..=3),
+        placements: vec![
+            placement(0, Parent::Root, 1),
+            placement(1, Parent::Item(node(1)), 2),
+            placement(2, Parent::Item(node(2)), 3),
+        ],
+        ..ReferenceStore::default()
+    }
+}
+
+/// A rule with a `placed` parent alternative and an `item` alternative has an
+/// Item signature, so its rows are items: note parents become items and the
+/// root is left out.
+const PARENT_OR_ITEM: &str = "rule spot(?x) :- placed(_, ?x, _).\n\
+     rule spot(?x) :- item(?x), not placed(_, _, ?x).\n\
+     return (?x) where spot(?x).";
+
+fn expected_spots() -> Vec<Vec<grimoire_brain::graph::query::Cell>> {
+    use grimoire_brain::graph::query::Cell;
+    // Parents 1 and 2; no unplaced items.
+    vec![vec![Cell::Item(node(1))], vec![Cell::Item(node(2))]]
+}
+
+#[test]
+fn simple_reference_rules_coerce_parent_values_to_items() {
+    use grimoire_brain::graph::query::CancelHandle;
+    use grimoire_brain::graph::query::runner::{RequestId, RunRequest, run_reference_query};
+    let store = placed_store();
+    let (saved, checked) = check(PARENT_OR_ITEM, &NameCatalog::new(), Limits::default());
+    let out = run_reference_query(
+        &store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config: RunnerConfig::default(),
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    let mut rows = out
+        .authoritative_complete()
+        .expect("complete")
+        .rows()
+        .to_vec();
+    rows.sort();
+    assert_eq!(rows, expected_spots());
+}
+
 #[cfg(feature = "runtime")]
 mod sqlite_r113 {
     use super::*;
@@ -241,6 +306,41 @@ mod sqlite_r113 {
         );
         assert_eq!(reference.len(), 6);
         assert_eq!(sqlite, reference, "fixed-point seed dropped a row");
+    }
+
+    #[test]
+    fn simple_sqlite_rules_coerce_parent_values_to_items() {
+        let store = placed_store();
+        let (saved, checked) = check(PARENT_OR_ITEM, &NameCatalog::new(), Limits::default());
+        let stamp = stamp(50);
+        let dir = TempDir::new().expect("tempdir");
+        let db = PinnedSqliteQueryDb::create_from_reference(
+            &dir.path().join("q.sqlite"),
+            &store,
+            stamp.clone(),
+        )
+        .expect("sqlite db");
+        let pinned = db.open_pinned_readonly().expect("pinned");
+        let out = run_sqlite_query(
+            pinned.connection(),
+            &stamp,
+            RunRequest {
+                saved: &saved,
+                checked: &checked,
+                cursor: None,
+                config: RunnerConfig::default(),
+                request_id: RequestId(3),
+                cancel: &CancelHandle::default(),
+            },
+        )
+        .expect("sqlite run");
+        let mut rows = out
+            .authoritative_complete()
+            .expect("complete")
+            .rows()
+            .to_vec();
+        rows.sort();
+        assert_eq!(rows, expected_spots());
     }
 }
 

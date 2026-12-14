@@ -1,11 +1,21 @@
+test simple_reference_rules_coerce_parent_values_to_items ... FAILED
+test sqlite_r113::simple_sqlite_rules_coerce_parent_values_to_items ... FAILED
 test sqlite_r113::duplicate_rule_rows_do_not_hide_distinct_rows_under_the_candidate_limit ... FAILED
 test a_superseded_requests_error_is_not_returned_for_the_active_request ... FAILED
-thread 'sqlite_r113::duplicate_rule_rows_do_not_hide_distinct_rows_under_the_candidate_limit' (1402) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:231:9:
+test a_final_anti_join_that_outlives_the_deadline_is_not_complete ... FAILED
+thread 'simple_reference_rules_coerce_parent_values_to_items' (3326) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:171:5:
+assertion `left == right` failed
+  left: [[Parent(Root)], [Parent(Item(Note(OpId { clock: 1, device: 1 })))], [Parent(Item(Note(OpId { clock: 2, device: 1 })))]]
+ right: [[Item(Note(OpId { clock: 1, device: 1 }))], [Item(Note(OpId { clock: 2, device: 1 }))]]
+thread 'sqlite_r113::simple_sqlite_rules_coerce_parent_values_to_items' (3329) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:336:10:
+thread 'sqlite_r113::duplicate_rule_rows_do_not_hide_distinct_rows_under_the_candidate_limit' (3327) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:296:9:
 assertion `left == right` failed: non-recursive step dropped a row
   left: [[Item(Note(OpId { clock: 1, device: 1 }))]]
  right: [[Item(Note(OpId { clock: 1, device: 1 }))], [Item(Note(OpId { clock: 2, device: 1 }))], [Item(Note(OpId { clock: 3, device: 1 }))]]
-thread 'a_superseded_requests_error_is_not_returned_for_the_active_request' (1401) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:103:5:
+thread 'a_superseded_requests_error_is_not_returned_for_the_active_request' (3325) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:103:5:
 assertion `left != right` failed
   left: Err(StaleRevision)
  right: Err(StaleRevision)
-test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+thread 'a_final_anti_join_that_outlives_the_deadline_is_not_complete' (3324) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:423:18:
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
+error: test failed, to rerun pass `-p grimoire-brain --test graph_query_r113`
