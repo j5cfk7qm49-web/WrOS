@@ -6,7 +6,10 @@ use std::path::Path;
 
 use grimoire_brain::graph::edges::EdgeId;
 use grimoire_brain::graph::fields::{DiagnosticKind, EntryId, FiniteNumber, Value};
-use grimoire_brain::graph::items::{Parent, PlacementId};
+use grimoire_brain::graph::items::{
+    ItemGraph, Parent, PlacementId, create_item_command, move_placement_command,
+    place_existing_command,
+};
 use grimoire_brain::graph::publication::{
     Command, Domain, ENVELOPE_VERSION, GraphError, History, LegacyMember, LegacyRole, Subchange,
 };
@@ -683,7 +686,6 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
                 disk.import(&other.append(change).unwrap()).unwrap();
             }
         }
-        let legacy = disk.graph_history().unwrap();
         let conflicts = disk
             .project()
             .unwrap()
@@ -692,21 +694,53 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
             .map(|value| value.map(str::to_owned))
             .collect::<Vec<_>>();
         assert_eq!(conflicts.len(), 1);
-        let (id, dependencies) = legacy.next_legacy(device).unwrap();
-        let mirrored = Edit {
-            id,
-            dependencies,
-            change: Change::SetLink {
-                node: original,
-                target: today,
-                present: true,
-            },
-        };
-        let mixed = command(&legacy, device, vec![member(&mirrored, LegacyRole::Mirror)]);
-        disk.append_graph(&mixed, std::slice::from_ref(&mirrored))
+        // Real placement commands, as RC36 writes them: a create after the
+        // shipped note, a reorder to the top and a second placement at the
+        // root. Go back reads the compatible v1 order at each step.
+        let created = create_item_command(
+            &disk.graph_history().unwrap(),
+            LIBRARY,
+            device,
+            Parent::Item(today),
+            Some(PlacementId::Legacy(original)),
+            "Placed by RC36".into(),
+            None,
+        )
+        .unwrap();
+        disk.append_graph(&created.command, &created.legacy)
             .unwrap();
-        let graph_only = command(&disk.graph_history().unwrap(), device, Vec::new());
-        disk.append_graph(&graph_only, &[]).unwrap();
+        let placed = created.created_item.unwrap();
+        let moved = move_placement_command(
+            &disk.graph_history().unwrap(),
+            LIBRARY,
+            device,
+            created.created_placement.unwrap(),
+            Parent::Item(today),
+            None,
+        )
+        .unwrap();
+        disk.append_graph(&moved.command, &moved.legacy).unwrap();
+        assert_eq!(
+            disk.project().unwrap().children(Some(today)),
+            [placed, original]
+        );
+        let shared = place_existing_command(
+            &disk.graph_history().unwrap(),
+            LIBRARY,
+            device,
+            placed,
+            Parent::Root,
+            None,
+        )
+        .unwrap();
+        disk.append_graph(&shared.command, &shared.legacy).unwrap();
+        let before_go_back: BTreeSet<OpId> = disk
+            .graph_history()
+            .unwrap()
+            .legacy
+            .keys()
+            .copied()
+            .collect();
         if checkpoint {
             // Prune covered journal files to force the checkpoint path.
             disk.checkpoint().unwrap();
@@ -721,6 +755,11 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
         assert_eq!(
             old(&[Path::new("show"), &library, Path::new(&original_id)]).trim(),
             "From the shipped writer"
+        );
+        let placed_id = placed.external_id();
+        assert_eq!(
+            old(&[Path::new("show"), &library, Path::new(&placed_id)]).trim(),
+            "Placed by RC36"
         );
         let recovered = old(&[Path::new("recover"), &seed, Path::new(&seed_id)]);
         assert!(recovered.contains("Recovered the note"));
@@ -741,21 +780,39 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
         let mut restored = Store::open(&restore, restore_device).unwrap();
         let history = restored.graph_history().unwrap();
         assert_eq!(history.library, Some(LIBRARY));
-        assert_eq!(history.commands[&mixed.id], mixed);
-        assert_eq!(history.commands[&graph_only.id], graph_only);
-        assert_eq!(history.members[&id], (mixed.id, LegacyRole::Mirror));
-        let old_id = OpId {
-            clock: mixed.id.clock,
-            device,
-        };
-        assert!(history.legacy.contains_key(&old_id));
-        assert!(!history.members.contains_key(&old_id));
-        assert_eq!(restored.project().unwrap().children(Some(today)).len(), 2);
-        assert_eq!(restored.project().unwrap().links(original), [today]);
+        for prepared in [&created, &moved, &shared] {
+            assert_eq!(history.commands[&prepared.command.id], prepared.command);
+            for edit in &prepared.legacy {
+                assert_eq!(history.members[&edit.id].0, prepared.command.id);
+            }
+        }
+        // RC35's own recover edit is plain v1 history, not a graph member.
+        let go_back: Vec<OpId> = history
+            .legacy
+            .keys()
+            .copied()
+            .filter(|id| !before_go_back.contains(id))
+            .collect();
+        assert!(!go_back.is_empty());
+        assert!(go_back.iter().all(|id| !history.members.contains_key(id)));
+        // RC36 still opens the Outline from what RC35 wrote.
+        let graph = ItemGraph::replay(&history).expect("RC36 reads the Outline after Go back");
+        let under_today: Vec<NodeId> = graph
+            .children(Parent::Item(today))
+            .iter()
+            .map(|placement| placement.child)
+            .collect();
+        assert_eq!(&under_today[..2], &[placed, original]);
+        assert!(
+            graph
+                .children(Parent::Root)
+                .iter()
+                .any(|placement| placement.child == placed)
+        );
+        let project = restored.project().unwrap();
+        assert_eq!(&project.children(Some(today))[..2], &[placed, original]);
         assert_eq!(
-            restored
-                .project()
-                .unwrap()
+            project
                 .field_alternatives(original, field)
                 .into_iter()
                 .map(|value| value.map(str::to_owned))
@@ -763,11 +820,16 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
             conflicts
         );
         let next = command(&history, restore_device, Vec::new());
-        assert!(next.dependencies.contains(&OperationId::Legacy(old_id)));
         assert!(
             next.dependencies
-                .contains(&OperationId::Graph(graph_only.id))
+                .contains(&OperationId::Graph(shared.command.id))
         );
+        assert!(
+            go_back
+                .iter()
+                .any(|id| next.dependencies.contains(&OperationId::Legacy(*id)))
+        );
+        // An envelope-only command still publishes after the restore.
         restored.append_graph(&next, &[]).unwrap();
     }
 }
