@@ -202,3 +202,191 @@ fn a_save_between_the_catch_up_check_and_activation_is_not_reported_current() {
     assert_eq!(read.item(node(7)).unwrap().status, ItemStatus::Missing);
     assert_eq!(report.record.status, StoredIndexStatus::Updating);
 }
+
+/// Two devices make type A extend B and B extend A at the same time. The cycle
+/// check withholds one link, so the rebuilt index has to leave it out of
+/// inheritance: an item typed A must not also count as B.
+fn concurrent_type_cycle_journal(dir: &Path) -> grimoire_brain::graph::taxonomy::RelationId {
+    use grimoire_brain::graph::publication::{Command, Domain, ENVELOPE_VERSION, Subchange};
+    use grimoire_brain::graph::taxonomy::{
+        Relation, RelationId, TAXONOMY_PAYLOAD_VERSION, TaxonomyCommand, TypeId,
+    };
+    use grimoire_brain::graph::{Creation, GraphOpId};
+
+    let mut store = Store::open(dir, DEVICE).unwrap();
+    let mut shared = Vec::new();
+    for clock in 1..=3 {
+        shared.push(store.append(note(clock)).unwrap());
+    }
+    let ty_a = TypeId::Item(node(1));
+    let ty_b = TypeId::Item(node(2));
+    let command = |id: GraphOpId, deps: BTreeSet<_>, relation: Relation| Command {
+        version: ENVELOPE_VERSION,
+        library: LIBRARY,
+        id,
+        dependencies: deps,
+        changes: vec![
+            Subchange::encode(
+                Domain::Taxonomy,
+                TAXONOMY_PAYLOAD_VERSION,
+                &TaxonomyCommand::AddAssignment {
+                    id: RelationId::Created(Creation {
+                        operation: id,
+                        slot: 0,
+                    }),
+                    relation,
+                    observed: BTreeSet::new(),
+                },
+            )
+            .unwrap(),
+        ],
+        legacy: Vec::new(),
+    };
+    let (typed, deps) = store.graph_history().unwrap().next_graph(DEVICE).unwrap();
+    shared.push(
+        store
+            .append_graph(
+                &command(
+                    typed,
+                    deps,
+                    Relation::TypeMembership {
+                        item: node(3),
+                        member_of: ty_a,
+                    },
+                ),
+                &[],
+            )
+            .unwrap(),
+    );
+    // A second device with the same history: both extensions are concurrent.
+    let other_dir = tempfile::tempdir().unwrap();
+    let mut other = Store::open(other_dir.path(), DEVICE + 1).unwrap();
+    for bytes in &shared {
+        other.import(bytes).unwrap();
+    }
+    let (ours, deps) = store.graph_history().unwrap().next_graph(DEVICE).unwrap();
+    store
+        .append_graph(
+            &command(
+                ours,
+                deps,
+                Relation::TypeExtension {
+                    child: ty_a,
+                    parent: ty_b,
+                },
+            ),
+            &[],
+        )
+        .unwrap();
+    let (theirs, deps) = other
+        .graph_history()
+        .unwrap()
+        .next_graph(DEVICE + 1)
+        .unwrap();
+    assert_eq!(theirs.clock, ours.clock);
+    let bytes = other
+        .append_graph(
+            &command(
+                theirs,
+                deps,
+                Relation::TypeExtension {
+                    child: ty_b,
+                    parent: ty_a,
+                },
+            ),
+            &[],
+        )
+        .unwrap();
+    store.import(&bytes).unwrap();
+    RelationId::Created(Creation {
+        operation: ours,
+        slot: 0,
+    })
+}
+
+#[test]
+fn a_withheld_type_extension_is_not_inherited_after_a_rebuild() {
+    use grimoire_brain::graph::taxonomy::TypeId;
+
+    let journal_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    concurrent_type_cycle_journal(journal_dir.path());
+    let space: Arc<dyn SpaceChecker> = Arc::new(AmpleSpace);
+    let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();
+    BoundedRebuilder::new(journal_dir.path(), &manager, config(4), space)
+        .run_to_completion(&CancelHandle::default())
+        .unwrap();
+    let read = manager.open_read().unwrap();
+    // The later device's B -> A wins; A -> B is withheld, so A has no parent.
+    assert_eq!(
+        read.effective_types(node(3)).unwrap(),
+        vec![TypeId::Item(node(1))]
+    );
+}
+
+#[cfg(feature = "runtime")]
+#[test]
+fn a_withheld_type_extension_is_not_inherited_in_the_sqlite_index() {
+    use grimoire_brain::graph::projection::rebuild::SqliteBackend;
+    use grimoire_brain::graph::taxonomy::TypeId;
+
+    let journal_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    concurrent_type_cycle_journal(journal_dir.path());
+    let space: Arc<dyn SpaceChecker> = Arc::new(AmpleSpace);
+    let manager = GenerationManager::open(cache_dir.path(), SqliteBackend).unwrap();
+    BoundedRebuilder::new(journal_dir.path(), &manager, config(4), space)
+        .run_to_completion(&CancelHandle::default())
+        .unwrap();
+    let read = manager.open_read().unwrap();
+    assert_eq!(
+        read.effective_types(node(3)).unwrap(),
+        vec![TypeId::Item(node(1))]
+    );
+}
+
+/// 4906658511: domain replay runs one domain per step, and a cancel between
+/// those steps stops the rebuild before the next domain, with nothing
+/// activated.
+#[test]
+fn domain_replay_takes_several_steps_and_stops_between_them_when_cancelled() {
+    let journal_dir = tempfile::tempdir().unwrap();
+    drop(seed(journal_dir.path(), 3));
+    let space: Arc<dyn SpaceChecker> = Arc::new(AmpleSpace);
+
+    let cache_dir = tempfile::tempdir().unwrap();
+    let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();
+    let mut rebuilder =
+        BoundedRebuilder::new(journal_dir.path(), &manager, config(4), space.clone());
+    step_until(&mut rebuilder, RebuildPhase::ReplayingDomains);
+    let cancel = CancelHandle::default();
+    let mut replay_steps = 0;
+    while rebuilder.phase() == RebuildPhase::ReplayingDomains {
+        match rebuilder.step(&cancel).unwrap() {
+            StepOutcome::Progressed(progress) => {
+                assert_eq!(progress.phase, RebuildPhase::ReplayingDomains);
+                assert_eq!(progress.units_processed, 1);
+            }
+            StepOutcome::Completed(_) => panic!("finished during domain replay"),
+        }
+        replay_steps += 1;
+    }
+    // History and library check, snapshot, items, edges, taxonomy, fields.
+    assert_eq!(replay_steps, 6);
+    assert_eq!(rebuilder.phase(), RebuildPhase::StagingFacts);
+
+    let cache_dir = tempfile::tempdir().unwrap();
+    let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();
+    let mut rebuilder = BoundedRebuilder::new(journal_dir.path(), &manager, config(4), space);
+    step_until(&mut rebuilder, RebuildPhase::ReplayingDomains);
+    for _ in 0..3 {
+        rebuilder.step(&CancelHandle::default()).unwrap();
+        assert_eq!(rebuilder.phase(), RebuildPhase::ReplayingDomains);
+    }
+    let cancel = CancelHandle::default();
+    cancel.cancel();
+    let err = rebuilder.step(&cancel).unwrap_err();
+    assert!(matches!(err, RebuildError::Cancelled), "{err:?}");
+    assert_eq!(rebuilder.phase(), RebuildPhase::Finished);
+    assert!(manager.active_record().is_none());
+}

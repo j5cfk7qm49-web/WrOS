@@ -41,7 +41,7 @@ pub use generations::{
 };
 pub use journal::{JournalPin, SOURCE_PAYLOAD_VERSION, UnknownEnvelope, supported_payload_version};
 
-use facts::{collect_fact_changes, replay_domains};
+use facts::{DomainReplay, collect_fact_changes};
 use generations::{StagedGeneration, check_space};
 use journal::{
     JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
@@ -265,6 +265,21 @@ enum State<B: GenerationBackend> {
         commands: BTreeMap<GraphOpId, Command>,
         unknown_envelopes: Vec<UnknownEnvelope>,
     },
+    /// Domain replay runs one domain per step, so a cancel between steps
+    /// stops it before the next domain starts.
+    ReplayingDomain {
+        pin: JournalPin,
+        engine: Engine,
+        doc: LoroDoc,
+        current_tail: u64,
+        history: Box<History>,
+        replay: Box<DomainReplay>,
+        target_revision: Revision,
+        staging_revision: Revision,
+        unknown_envelopes: Vec<UnknownEnvelope>,
+        legacy_count: usize,
+        command_count: usize,
+    },
     StagingFacts {
         pin: JournalPin,
         engine: Engine,
@@ -351,7 +366,9 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             Some(State::LoadingUpdates { .. }) => RebuildPhase::LoadingUpdates,
             Some(State::ScanningLegacyPages { .. }) => RebuildPhase::ScanningLegacyPages,
             Some(State::ScanningGraphCommands { .. }) => RebuildPhase::ScanningGraphCommands,
-            Some(State::ReplayingDomains { .. }) => RebuildPhase::ReplayingDomains,
+            Some(State::ReplayingDomains { .. } | State::ReplayingDomain { .. }) => {
+                RebuildPhase::ReplayingDomains
+            }
             Some(State::StagingFacts { .. }) => RebuildPhase::StagingFacts,
             Some(State::CheckingCatchUp { .. }) => RebuildPhase::CheckingCatchUp,
             Some(State::Activating { .. }) => RebuildPhase::Activating,
@@ -737,8 +754,74 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     schema: GRAPH_PROJECTION_SCHEMA,
                 };
 
-                let domains = replay_domains(&history)?;
+                Ok((
+                    State::ReplayingDomain {
+                        pin,
+                        engine,
+                        doc,
+                        current_tail,
+                        history: Box::new(history),
+                        replay: Box::new(DomainReplay::new()),
+                        target_revision,
+                        staging_revision,
+                        unknown_envelopes,
+                        legacy_count,
+                        command_count,
+                    },
+                    StepOutcome::Progressed(StepProgress {
+                        phase: RebuildPhase::ReplayingDomains,
+                        units_processed: 1,
+                        total_steps: self.total_steps,
+                        staged_bytes: 0,
+                    }),
+                ))
+            }
+
+            State::ReplayingDomain {
+                pin,
+                engine,
+                doc,
+                current_tail,
+                history,
+                mut replay,
+                target_revision,
+                staging_revision,
+                unknown_envelopes,
+                legacy_count,
+                command_count,
+            } => {
+                check_space(
+                    self.manager.graph_cache_dir(),
+                    0,
+                    &self.config.space_budget,
+                    self.space.as_ref(),
+                )?;
+                let Some(domains) = replay.step(&history)? else {
+                    return Ok((
+                        State::ReplayingDomain {
+                            pin,
+                            engine,
+                            doc,
+                            current_tail,
+                            history,
+                            replay,
+                            target_revision,
+                            staging_revision,
+                            unknown_envelopes,
+                            legacy_count,
+                            command_count,
+                        },
+                        StepOutcome::Progressed(StepProgress {
+                            phase: RebuildPhase::ReplayingDomains,
+                            units_processed: 1,
+                            total_steps: self.total_steps,
+                            staged_bytes: 0,
+                        }),
+                    ));
+                };
+                drop(history);
                 let facts = collect_fact_changes(&domains);
+                drop(domains);
 
                 let staged = self.manager.begin_staging(
                     staging_revision.clone(),
