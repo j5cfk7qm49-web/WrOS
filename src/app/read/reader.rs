@@ -914,6 +914,11 @@ impl Reader {
             KeyCode::Char('n') => self.next_hit(true),
             KeyCode::Char('N') => self.next_hit(false),
             KeyCode::Char('m') => self.open_marks(msg),
+            KeyCode::Char('o') if self.retarget => {
+                *msg =
+                    "Finish choosing the new target first. Enter saves it, Esc keeps the old one."
+                        .into();
+            }
             KeyCode::Char('o') => self.open_note = self.mark_at_caret(),
             KeyCode::Char('v') => {
                 self.caret = self
@@ -1306,11 +1311,11 @@ impl Reader {
             "Choose a new target · t Contents · v Select · Enter Save new target · Esc Keep the old one"
         } else if self.chapter.as_ref().is_some_and(|c| c.note) {
             "↑↓ Scroll · Backspace or Esc Return from note"
-        } else if self.selection.is_some() && self.mark_at_caret().is_some() {
+        } else if !self.retarget && self.selection.is_some() && self.mark_at_caret().is_some() {
             "Arrows Move caret · Shift+arrows Select · q Quote into draft · Esc Clear selection\no Open note in Outline"
         } else if self.selection.is_some() {
             "Arrows Move caret · Shift+arrows Select · q Quote into draft · Esc Clear selection"
-        } else if self.caret.is_some() && self.mark_at_caret().is_some() {
+        } else if !self.retarget && self.caret.is_some() && self.mark_at_caret().is_some() {
             "Arrows Move caret · Shift+arrows Select · Esc Clear selection\no Open note in Outline"
         } else if self.caret.is_some() {
             "Arrows Move caret · Shift+arrows Select · Esc Clear selection"
@@ -1692,6 +1697,84 @@ mod tests {
         assert_eq!(source.user_note, "Tide note");
         assert!(!reference.is_highlight());
         assert_eq!(reference.capture, "c0ffee");
+    }
+
+    fn retarget_reference(reader: &Reader) -> grimoire_brain::epub_reference::EpubSourceReference {
+        let old = reader.capture(false).unwrap();
+        grimoire_brain::epub_reference::EpubSourceReference {
+            version: grimoire_brain::epub_reference::RECORD_VERSION,
+            target: grimoire_brain::epub_reference::EpubSourceTarget {
+                edition: reader.edition,
+                media_sha256: HASH.into(),
+            },
+            display: grimoire_brain::epub_reference::EpubSourceDisplay {
+                title: "Tide".into(),
+                credits: String::new(),
+                section: None,
+                quote: None,
+            },
+            locator: old.locator,
+            capture: "c0ffee".into(),
+        }
+    }
+
+    #[test]
+    fn retargeting_into_a_long_section_heading_produces_a_valid_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(temp.path(), "Quiet water along the bank.\n");
+        let long_heading = "Chapter ".to_owned() + &"VeryLongHeading ".repeat(20);
+        assert!(long_heading.len() > grimoire_brain::epub_reference::MAX_SECTION_BYTES);
+        reader.chapter.as_mut().unwrap().heading = Some(long_heading);
+        if let Some(info) = &mut reader.info {
+            info.contents.clear();
+        }
+        let reference = retarget_reference(&reader);
+        reader.source = Some(capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            user_note: "Tide note".into(),
+            reference,
+            reason: capture::Recovery::Open,
+        });
+        reader.retarget = true;
+        press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
+        let (_, updated) = reader.take_retarget().unwrap().unwrap();
+        assert!(
+            updated.validate().is_ok(),
+            "retargeted record invalid: {:?}",
+            updated.validate()
+        );
+    }
+
+    #[test]
+    fn pressing_o_on_a_mark_during_retarget_does_not_leave_retarget_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(temp.path(), "The tide turned along the bank.\n");
+        let node = grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book);
+        let reference = retarget_reference(&reader);
+        reader.marks = vec![capture::SavedMark {
+            node,
+            user_note: "Tide note".into(),
+            reference: reference.clone(),
+        }];
+        reader.place_marks();
+        reader.source = Some(capture::SourceRecovery {
+            node,
+            user_note: "Tide note".into(),
+            reference,
+            reason: capture::Recovery::Open,
+        });
+        reader.retarget = true;
+        press(&mut reader, KeyCode::Char('v'), KeyModifiers::NONE);
+        assert_eq!(reader.mark_at_caret(), Some(node));
+        let msg = press(&mut reader, KeyCode::Char('o'), KeyModifiers::NONE);
+        assert!(
+            reader.take_open_note().is_none(),
+            "pressing o during retarget must not jump to Outline"
+        );
+        assert!(
+            msg.contains("Finish choosing the new target first"),
+            "{msg}"
+        );
     }
 
     #[test]

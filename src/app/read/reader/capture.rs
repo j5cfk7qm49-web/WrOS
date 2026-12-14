@@ -471,7 +471,13 @@ impl EpubCaptureForm {
             capture: reference.capture.clone(),
             heading: "Edit Brain note",
             field: 0,
-            note: field(user_note, MAX_QUOTE_BYTES),
+            // The writer's own words are not part of the bounded record, so a
+            // long note written in Outline is never cut here.
+            note: {
+                let mut note = Editor::from_text(user_note);
+                note.scene_end();
+                note
+            },
             quote: field(display.quote.as_deref().unwrap_or(""), MAX_QUOTE_BYTES),
             title: field(&display.title, MAX_TITLE_BYTES),
             credits: field(&display.credits, MAX_CREDITS_BYTES),
@@ -548,7 +554,11 @@ impl EpubCaptureForm {
             KeyCode::BackTab => self.field = (self.field + FIELDS - 1) % FIELDS,
             code => {
                 let (editor, limit) = self.active_editor();
-                if !matches!(code, KeyCode::Char(_)) || editor.text().len() < limit {
+                let fits = match code {
+                    KeyCode::Char(ch) => editor.text().len() + ch.len_utf8() <= limit,
+                    _ => true,
+                };
+                if fits {
                     edit(editor, code);
                 }
             }
@@ -831,7 +841,10 @@ impl super::Reader {
             let mut reference = source.reference.clone();
             reference.target.media_sha256.clone_from(&self.record.hash);
             reference.locator = captured.locator;
-            reference.display.section = captured.section;
+            reference.display.section = captured
+                .section
+                .map(|section| truncate(section.trim(), MAX_SECTION_BYTES))
+                .filter(|section| !section.is_empty());
             if let Some(quote) = captured.quote {
                 reference.display.quote = Some(truncate(&quote, MAX_QUOTE_BYTES));
             }
@@ -990,5 +1003,79 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.len(), 16);
         assert!(a.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    fn test_edition() -> EditionKey {
+        EditionKey {
+            work: NodeId::Note(grimoire_brain::model::OpId {
+                clock: 1,
+                device: 1,
+            }),
+            edition: grimoire_brain::model::OpId {
+                clock: 2,
+                device: 1,
+            },
+        }
+    }
+
+    #[test]
+    fn editing_an_existing_note_keeps_commentary_longer_than_the_quote_cap() {
+        let book = chapter(TEXT);
+        let (locator, quote) =
+            capture_span(&book, &at(&book, 1, "tide"), &at(&book, 1, "bank")).expect("span");
+        let reference = EpubSourceReference {
+            version: RECORD_VERSION,
+            target: EpubSourceTarget {
+                edition: test_edition(),
+                media_sha256: "a".repeat(64),
+            },
+            display: EpubSourceDisplay {
+                title: "Along the Estuary".into(),
+                credits: "Mira Rao".into(),
+                section: Some("Section 1".into()),
+                quote: Some(quote),
+            },
+            locator,
+            capture: "0123456789abcdef".into(),
+        };
+        let long_note = "Long commentary sentence. ".repeat(120);
+        assert!(long_note.len() > MAX_QUOTE_BYTES);
+        let form = EpubCaptureForm::for_existing(&long_note, &reference);
+        let (saved_note, saved_ref) = form.reference();
+        assert_eq!(saved_note, long_note);
+        assert!(saved_ref.validate().is_ok());
+    }
+
+    #[test]
+    fn typing_multibyte_text_at_a_field_limit_cannot_invalidate_the_record() {
+        let book = chapter(TEXT);
+        let locator = capture_point(&book, &at(&book, 1, "tide")).expect("point");
+        let near_limit = "a".repeat(MAX_TITLE_BYTES - 1);
+        let mut form = EpubCaptureForm::new(
+            NewCapture {
+                edition: test_edition(),
+                media_sha256: &"a".repeat(64),
+                locator,
+                quote: None,
+                fallback_title: &near_limit,
+                section: Some("Section 1".into()),
+            },
+            None,
+        );
+        form.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        form.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        form.handle_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE));
+        let (_, reference) = form.reference();
+        assert!(
+            reference.display.title.len() <= MAX_TITLE_BYTES,
+            "title len {} exceeded {}",
+            reference.display.title.len(),
+            MAX_TITLE_BYTES
+        );
+        assert!(
+            reference.validate().is_ok(),
+            "record invalid: {:?}",
+            reference.validate()
+        );
     }
 }

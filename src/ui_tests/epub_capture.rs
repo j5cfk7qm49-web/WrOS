@@ -668,3 +668,18 @@ fn shift_r_previews_the_old_target_and_keeps_it_until_enter() {
     assert_eq!(reference.capture, saved.reference.capture);
     assert_eq!(reference.display.title, saved.reference.display.title);
 }
+
+#[test]
+fn epub_capture_form_counts_as_a_modal_panel_for_the_desk() {
+    let (_shelf, mut desk) = open_estuary("epub-capture-modal", (100, 30));
+    assert!(!desk.app.pair_modal());
+    select_words(&mut desk, 7);
+    palette(&mut desk, "Save highlight to Brain");
+    assert!(desk.shows("Save highlight to Brain"), "{:?}", desk.rows());
+    assert!(
+        desk.app.pair_modal(),
+        "open EPUB capture form must report pair_modal() == true"
+    );
+    desk.key(KeyCode::Esc);
+    assert!(!desk.app.pair_modal());
+}

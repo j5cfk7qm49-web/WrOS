@@ -161,7 +161,8 @@ first when:
 The **Open source** box shows the saved quote. Press **t** for **Contents**,
 or **n** to **Choose a new target** where you are. Select the passage, or
 put the caret at the place, then press Enter to save the new target. Esc
-keeps the old one, and the note stays as it was.
+keeps the old one, and the note stays as it was. While you choose, **m** and
+**o** wait until you press Enter or Esc.
 
 If the stored EPUB is missing, your note, quote and Library link stay
 readable in Outline, and the message names the file it needs. Bring the

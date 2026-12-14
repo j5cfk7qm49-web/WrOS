@@ -176,6 +176,7 @@ impl ReadDesk {
         if self.filing.active()
             || self.pdf.has_panel()
             || self.epub.active()
+            || self.epub.capture.is_some()
             || self
                 .epub
                 .book
