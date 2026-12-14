@@ -499,3 +499,51 @@ fn a_final_anti_join_that_outlives_the_deadline_is_not_complete() {
         ),
     }
 }
+
+/// 4906663258 (recursive path): two independent `item` calls build a cross
+/// join. The intermediate bindings must count against the scratch budget even
+/// though the query returns one column.
+#[test]
+fn recursive_reference_joins_charge_intermediate_bindings_to_scratch() {
+    use grimoire_brain::graph::query::CancelHandle;
+    use grimoire_brain::graph::query::Limit;
+    use grimoire_brain::graph::query::runner::{
+        IncompleteReason, RequestId, RunOutcome, RunRequest, run_reference_query,
+    };
+    let store = ReferenceStore {
+        items: live_items(1..=400),
+        ..ReferenceStore::default()
+    };
+    let (saved, checked) = check(
+        "rule r(?x) :- item(?x), not item(?x).\n\
+         rule r(?x) :- r(?x), item(?x).\n\
+         return (?a) where item(?a), item(?b), not r(?b).",
+        &NameCatalog::new(),
+        Limits::default(),
+    );
+    let outcome = run_reference_query(
+        &store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config: RunnerConfig {
+                scratch_budget_bytes: 256 * 1024,
+                ..RunnerConfig::default()
+            },
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    match outcome {
+        RunOutcome::Incomplete(run) => assert_eq!(
+            run.reason,
+            IncompleteReason::LimitReached(Limit::ScratchSpace)
+        ),
+        RunOutcome::Complete(_) => {
+            panic!("160,000 intermediate bindings fit a 256 KiB scratch budget")
+        }
+    }
+}

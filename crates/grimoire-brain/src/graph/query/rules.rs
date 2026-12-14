@@ -1961,6 +1961,12 @@ fn slice_reference_rows(
     }
 }
 
+/// Rough size of one intermediate binding: map overhead plus a fixed charge
+/// per bound variable (cheaper to compute than the row estimate).
+fn estimate_binding_bytes(env: &BTreeMap<String, Cell>) -> usize {
+    64usize.saturating_add(env.len().saturating_mul(48))
+}
+
 fn estimate_row_bytes(row: &[Cell]) -> usize {
     // Conservative B-tree/tuple overhead plus serialized cell payload length.
     let payload: usize = row
@@ -2019,6 +2025,7 @@ fn eval_recursive_reference(
                         &effective_types,
                         &derived_rules,
                         &rule.body,
+                        scratch_budget_bytes.saturating_sub(scratch_bytes),
                         cancel,
                         deadline,
                     )? {
@@ -2092,6 +2099,7 @@ fn eval_recursive_reference(
                             &effective_types,
                             &derived_rules,
                             &rule.body,
+                            scratch_budget_bytes.saturating_sub(scratch_bytes),
                             cancel,
                             deadline,
                         )? {
@@ -2162,6 +2170,7 @@ fn eval_recursive_reference(
         &effective_types,
         &derived_rules,
         &adv.query.body,
+        scratch_budget_bytes.saturating_sub(scratch_bytes),
         cancel,
         deadline,
     )? {
@@ -2326,6 +2335,7 @@ fn eval_body_bounded(
     effective_types: &BTreeSet<(NodeId, TypeId)>,
     derived_rules: &BTreeMap<String, BTreeSet<Vec<Cell>>>,
     body: &[Clause],
+    scratch_budget_bytes: usize,
     cancel: &CancelHandle,
     deadline: Instant,
 ) -> Result<Result<Vec<BTreeMap<String, Cell>>, ReferenceAbort>, SqlCompileError> {
@@ -2336,6 +2346,10 @@ fn eval_body_bounded(
         if let Clause::Positive(atom) = clause {
             let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
             let mut next = Vec::new();
+            // Charge every binding the join retains against the scratch
+            // budget, so a cross join cannot grow without bound before the
+            // projected rows are charged.
+            let mut held_bytes = 0usize;
             for env in envs {
                 for tuple in &tuples {
                     ops += 1;
@@ -2345,6 +2359,10 @@ fn eval_body_bounded(
                         return Ok(Err(abort));
                     }
                     if let Some(extended) = unify_atom(&env, &atom.terms, tuple) {
+                        held_bytes = held_bytes.saturating_add(estimate_binding_bytes(&extended));
+                        if held_bytes > scratch_budget_bytes {
+                            return Ok(Err(ReferenceAbort::LimitReached(Limit::ScratchSpace)));
+                        }
                         next.push(extended);
                     }
                 }
