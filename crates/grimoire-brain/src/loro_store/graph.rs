@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 
-use crate::graph::publication::{Command, ENVELOPE_VERSION, GraphError, History};
+use crate::graph::edges::{EDGE_PAYLOAD_VERSION, EdgeState};
+use crate::graph::publication::{Command, Domain, ENVELOPE_VERSION, GraphError, History};
 
 use super::*;
 
@@ -122,6 +123,24 @@ impl PagedLoroStore {
         let prepared = staged.graph_history()?;
         if prepared.graph_pending.contains(&command.id) {
             return Err(GraphError::Pending(command.id).into());
+        }
+        // An edge command that edge replay rejects would stop every later
+        // rebuild, so it never reaches the journal: a retarget of a v1 link,
+        // for one. Only payloads this build writes are checked, and only a
+        // failure this command causes counts, so a library that already
+        // holds a bad record from elsewhere can still be written.
+        let edges = command
+            .changes
+            .iter()
+            .filter(|change| change.domain == Domain::Edges);
+        if edges.clone().next().is_some()
+            && edges
+                .clone()
+                .all(|change| change.version == EDGE_PAYLOAD_VERSION)
+            && EdgeState::replay_history(&prepared).is_err()
+            && EdgeState::replay_history(&history).is_ok()
+        {
+            return Err(GraphError::InvalidCommand(command.id).into());
         }
         Ok(staged.doc.export(ExportMode::updates(&before))?)
     }

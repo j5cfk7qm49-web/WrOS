@@ -13337,6 +13337,9 @@ mod outline_placement_ui_tests;
 #[path = "outline_connection_ui_tests.rs"]
 mod outline_connection_ui_tests;
 
+#[path = "outline_placement_r112_ui_tests.rs"]
+mod outline_placement_r112_ui_tests;
+
 #[path = "shell_ui_tests.rs"]
 mod shell_ui_tests;
 

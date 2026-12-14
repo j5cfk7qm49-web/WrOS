@@ -46,7 +46,8 @@ pub use connections::{
     ConnectionChange, Direction, EndpointLine, OutlineConnection, RelationshipDetails, edge_id_text,
 };
 pub use placements::{
-    DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteStep,
+    DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteCheck,
+    RouteStep,
 };
 pub use queries::{QueryRow, QueryRun, QueryState};
 pub use schema::{

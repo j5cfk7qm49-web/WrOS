@@ -287,6 +287,20 @@ stop format activation and take the evidence to the coordinator. Keep
 projects, accepted citations, existing backups and unrelated reader data
 in place.
 
+The gate is a recorded run, not a reading of the normal test results:
+`shipped_rc35_round_trips_journal_only_and_checkpoint_stores` is ignored
+in an ordinary `cargo test` because it needs the shipped binary. Before
+format activation, the release owner runs it with
+`WROS_BRAIN_GO_BACK_BINARY` set to the exact shipped RC35 `grimoire`,
+covering its journal-only and checkpoint passes, and keeps the output,
+the binary's SHA-256 and the candidate commit with the qualification
+artifacts. Format activation waits for that recorded pass. The steps are
+in [the release checklist](../../RELEASE_CHECKLIST.md#check-brain-go-back-before-format-activation).
+The fixture publishes real placement commands and checks that RC36 replays
+the Outline after RC35 writes and checkpoints. The part that needs no
+shipped binary runs in every test pass as
+`placement_commands_replay_after_reopen_and_checkpoint_restore_r112`.
+
 [Model](../../../crates/grimoire-brain/src/model.rs) ·
 [Loro adapter](../../../crates/grimoire-brain/src/loro_store.rs) ·
 [Journal](../../../crates/grimoire-brain/src/storage.rs) ·
