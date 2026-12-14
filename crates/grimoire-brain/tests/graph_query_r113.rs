@@ -171,6 +171,69 @@ fn simple_reference_rules_coerce_parent_values_to_items() {
     assert_eq!(rows, expected_spots());
 }
 
+fn reference_rows(
+    store: &ReferenceStore,
+    text: &str,
+    catalog: &NameCatalog,
+) -> Vec<Vec<grimoire_brain::graph::query::Cell>> {
+    use grimoire_brain::graph::query::CancelHandle;
+    use grimoire_brain::graph::query::runner::{RequestId, RunRequest, run_reference_query};
+    let (saved, checked) = check(text, catalog, Limits::default());
+    let out = run_reference_query(
+        store,
+        &stamp(50),
+        RunRequest {
+            saved: &saved,
+            checked: &checked,
+            cursor: None,
+            config: RunnerConfig::default(),
+            request_id: RequestId(1),
+            cancel: &CancelHandle::default(),
+        },
+    )
+    .expect("reference run");
+    out.authoritative_complete()
+        .expect("complete")
+        .rows()
+        .to_vec()
+}
+
+/// 4906663306 fixture: note 1 links to note 9, note 2 links to the built-in
+/// Book. SQLite compares and sorts links by their external ID (`b-book` before
+/// `n-…`); the reference engine compared them by `NodeId` order instead.
+fn link_store() -> (ReferenceStore, NameCatalog) {
+    use grimoire_brain::graph::fields::Value;
+    use grimoire_brain::model::{Builtin, FieldId};
+    let field = FieldId::Custom(OpId { clock: 700, device: 1 });
+    let mut catalog = NameCatalog::new();
+    catalog.insert_field(field, "Ref");
+    let store = ReferenceStore {
+        items: live_items([1, 2, 9]),
+        values: vec![
+            (node(1), field, Value::Link(node(9))),
+            (node(2), field, Value::Link(NodeId::Builtin(Builtin::Book))),
+        ],
+        ..ReferenceStore::default()
+    };
+    (store, catalog)
+}
+
+const LINK_LESS_SIMPLE: &str =
+    "return (?a, ?b) where value(?a, @Ref, ?x), value(?b, @Ref, ?y), ?x < ?y.";
+const LINK_LESS_RECURSIVE: &str = "rule r(?x, ?y) :- value(?x, @Ref, ?y).\n\
+     rule r(?x, ?y) :- r(?x, ?y), item(?x).\n\
+     return (?a, ?b) where r(?a, ?x), r(?b, ?y), ?x < ?y.";
+
+#[test]
+fn link_comparisons_use_the_same_order_as_sorting_in_the_reference_engine() {
+    use grimoire_brain::graph::query::Cell;
+    let (store, catalog) = link_store();
+    // The Book link sorts first, so only (2, 1) has ?x < ?y.
+    let expected = vec![vec![Cell::Item(node(2)), Cell::Item(node(1))]];
+    assert_eq!(reference_rows(&store, LINK_LESS_SIMPLE, &catalog), expected);
+    assert_eq!(reference_rows(&store, LINK_LESS_RECURSIVE, &catalog), expected);
+}
+
 #[cfg(feature = "runtime")]
 mod sqlite_r113 {
     use super::*;
@@ -341,6 +404,16 @@ mod sqlite_r113 {
             .to_vec();
         rows.sort();
         assert_eq!(rows, expected_spots());
+    }
+
+    #[test]
+    fn link_comparisons_agree_between_sqlite_and_reference() {
+        let (store, catalog) = link_store();
+        for text in [LINK_LESS_SIMPLE, LINK_LESS_RECURSIVE] {
+            let (reference, sqlite) = rows(&store, text, &catalog, Limits::default().candidates);
+            assert_eq!(sqlite, reference, "engines disagree on {text}");
+            assert_eq!(reference.len(), 1);
+        }
     }
 }
 

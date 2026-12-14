@@ -1412,6 +1412,16 @@ pub fn encode_value_text_rep(val: &Value) -> String {
     }
 }
 
+/// Order two values of the same kind the way SQLite compares them: numbers by
+/// value, every other kind by its text column (`encode_value_text_rep`). Links
+/// and choices then compare as they sort, by external ID, in both engines.
+pub(crate) fn compare_values_for_query(left: &Value, right: &Value) -> std::cmp::Ordering {
+    match (left, right) {
+        (Value::Number(_), Value::Number(_)) => left.cmp(right),
+        _ => encode_value_text_rep(left).cmp(&encode_value_text_rep(right)),
+    }
+}
+
 /// Locale-independent total sort key matching [`Value::cmp`].
 pub fn encode_value_sort_key(value: &Value) -> String {
     match value {
@@ -2128,7 +2138,7 @@ fn eval_cell_comparison(left: &Cell, op: Comparison, right: &Cell) -> bool {
             if value_kind(lv) != value_kind(rv) {
                 return op == Comparison::Ne;
             }
-            let ord = lv.cmp(rv);
+            let ord = compare_values_for_query(lv, rv);
             match op {
                 Comparison::Eq => ord.is_eq(),
                 Comparison::Ne => ord.is_ne(),

@@ -28,8 +28,8 @@ use crate::graph::query::parser::{
     encode_unavailable_endpoint,
 };
 use crate::graph::query::sql::{
-    ColumnSpec, CompiledSql, ReferenceStore, SqlCompileError, SqlParam, compile_simple,
-    encode_value_kind, encode_value_sort_key, encode_value_text_rep, eval_reference,
+    ColumnSpec, CompiledSql, ReferenceStore, SqlCompileError, SqlParam, compare_values_for_query,
+    compile_simple, encode_value_kind, encode_value_sort_key, encode_value_text_rep, eval_reference,
     literal_phrase,
 };
 use crate::graph::query::{
@@ -2496,7 +2496,7 @@ fn eval_cell_comparison(left: &Cell, op: Comparison, right: &Cell) -> bool {
             if value_kind(lv) != value_kind(rv) {
                 return op == Comparison::Ne;
             }
-            let ord = lv.cmp(rv);
+            let ord = compare_values_for_query(lv, rv);
             match op {
                 Comparison::Eq => ord.is_eq(),
                 Comparison::Ne => ord.is_ne(),
