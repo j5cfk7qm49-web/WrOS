@@ -211,13 +211,52 @@ pub(crate) fn pin_journal(journal_root: &Path) -> Result<PinnedJournalPlan, Jour
     })
 }
 
+/// What the durable journal holds after a sequence number.
+#[derive(Debug)]
+pub(crate) struct JournalTail {
+    /// The newest durable sequence, from update files and the checkpoint.
+    pub tail: u64,
+    /// `.update` files strictly newer than the sequence asked about, in order.
+    pub newer: Vec<(u64, PathBuf)>,
+    /// Whether every sequence after the one asked about, through `tail`,
+    /// still has its own update file. When a checkpoint has folded some in
+    /// and pruned their files, the journal must be pinned again.
+    pub contiguous: bool,
+}
+
+impl JournalTail {
+    /// Whether anything was saved after the sequence asked about.
+    pub fn advanced(&self, after_sequence: u64) -> bool {
+        self.tail > after_sequence || !self.newer.is_empty()
+    }
+}
+
 /// Inspect the current durable `journal_tail` and any `.update` files strictly
 /// newer than `after_sequence`, without mutating the journal directory.
 pub(crate) fn scan_updates_after(
     journal_root: &Path,
     after_sequence: u64,
-) -> Result<(u64, Vec<(u64, PathBuf)>), JournalReadError> {
+) -> Result<JournalTail, JournalReadError> {
     let _publish_guard = lock_publish_shared(journal_root)?;
+    scan_updates_unlocked(journal_root, after_sequence)
+}
+
+/// Like [`scan_updates_after`], but keep the shared publish lock: the writer
+/// cannot save until the returned guard drops, so the scan stays true while
+/// the caller publishes what it decided from it.
+pub(crate) fn scan_updates_after_held(
+    journal_root: &Path,
+    after_sequence: u64,
+) -> Result<(SharedLockGuard, JournalTail), JournalReadError> {
+    let guard = lock_publish_shared(journal_root)?;
+    let tail = scan_updates_unlocked(journal_root, after_sequence)?;
+    Ok((guard, tail))
+}
+
+fn scan_updates_unlocked(
+    journal_root: &Path,
+    after_sequence: u64,
+) -> Result<JournalTail, JournalReadError> {
     let manifest = read_manifest(journal_root)?;
     let mut tail = manifest.map_or(after_sequence, |m| {
         m.active.covered_through.max(after_sequence)
@@ -232,7 +271,16 @@ pub(crate) fn scan_updates_after(
             }
         }
     }
-    Ok((tail, newer))
+    newer.sort_by_key(|(number, _)| *number);
+    let contiguous = newer
+        .iter()
+        .map(|(number, _)| *number)
+        .eq((after_sequence + 1)..=tail);
+    Ok(JournalTail {
+        tail,
+        newer,
+        contiguous,
+    })
 }
 
 /// Import a single checked `.update` file into a read-only `LoroDoc`.
@@ -427,7 +475,7 @@ pub(crate) fn decode_graph_command_entry(
     Ok(())
 }
 
-struct SharedLockGuard(Option<File>);
+pub(crate) struct SharedLockGuard(Option<File>);
 
 impl Drop for SharedLockGuard {
     fn drop(&mut self) {

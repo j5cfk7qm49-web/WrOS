@@ -41,12 +41,13 @@ pub use generations::{
 };
 pub use journal::{JournalPin, SOURCE_PAYLOAD_VERSION, UnknownEnvelope, supported_payload_version};
 
-use facts::{collect_fact_changes, replay_domains};
+use facts::{DomainReplay, collect_fact_changes};
 use generations::{StagedGeneration, check_space};
 use journal::{
-    JournalReadError, PinnedJournalPlan, collect_legacy_map_names, decode_graph_command_entry,
-    decode_legacy_entry, import_checked_update, init_doc_from_plan, pin_journal,
-    read_graph_command_entries, read_legacy_map_entries, scan_updates_after,
+    JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
+    decode_graph_command_entry, decode_legacy_entry, import_checked_update, init_doc_from_plan,
+    pin_journal, read_graph_command_entries, read_legacy_map_entries, scan_updates_after,
+    scan_updates_after_held,
 };
 
 /// Configuration for a bounded graph cache rebuild.
@@ -69,6 +70,9 @@ pub struct RebuildConfig {
     /// Fault-injection switch that aborts activation right before atomically
     /// committing `ACTIVE`, leaving the prior generation intact.
     pub fail_activation_before_commit: bool,
+    /// Fault-injection switch: `ACTIVE` is renamed into place, then syncing
+    /// its directory reports a failure.
+    pub fail_activation_manifest_sync: bool,
 }
 
 impl Default for RebuildConfig {
@@ -80,6 +84,7 @@ impl Default for RebuildConfig {
             expected_library: None,
             catch_up_rounds: 4,
             fail_activation_before_commit: false,
+            fail_activation_manifest_sync: false,
         }
     }
 }
@@ -260,6 +265,21 @@ enum State<B: GenerationBackend> {
         commands: BTreeMap<GraphOpId, Command>,
         unknown_envelopes: Vec<UnknownEnvelope>,
     },
+    /// Domain replay runs one domain per step, so a cancel between steps
+    /// stops it before the next domain starts.
+    ReplayingDomain {
+        pin: JournalPin,
+        engine: Engine,
+        doc: LoroDoc,
+        current_tail: u64,
+        history: Box<History>,
+        replay: Box<DomainReplay>,
+        target_revision: Revision,
+        staging_revision: Revision,
+        unknown_envelopes: Vec<UnknownEnvelope>,
+        legacy_count: usize,
+        command_count: usize,
+    },
     StagingFacts {
         pin: JournalPin,
         engine: Engine,
@@ -288,6 +308,8 @@ enum State<B: GenerationBackend> {
     },
     Activating {
         pin: JournalPin,
+        engine: Engine,
+        doc: LoroDoc,
         current_tail: u64,
         target_revision: Revision,
         final_status: IndexStatus,
@@ -344,7 +366,9 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             Some(State::LoadingUpdates { .. }) => RebuildPhase::LoadingUpdates,
             Some(State::ScanningLegacyPages { .. }) => RebuildPhase::ScanningLegacyPages,
             Some(State::ScanningGraphCommands { .. }) => RebuildPhase::ScanningGraphCommands,
-            Some(State::ReplayingDomains { .. }) => RebuildPhase::ReplayingDomains,
+            Some(State::ReplayingDomains { .. } | State::ReplayingDomain { .. }) => {
+                RebuildPhase::ReplayingDomains
+            }
             Some(State::StagingFacts { .. }) => RebuildPhase::StagingFacts,
             Some(State::CheckingCatchUp { .. }) => RebuildPhase::CheckingCatchUp,
             Some(State::Activating { .. }) => RebuildPhase::Activating,
@@ -389,6 +413,45 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 Err(err)
             }
         }
+    }
+
+    /// Start another bounded catch-up round after the journal moved on.
+    ///
+    /// Newer update files are imported one by one when every newer sequence
+    /// still has its own file. When a checkpoint has folded saves in and
+    /// pruned their files, the journal is pinned again from the checkpoint.
+    fn catch_up(
+        &mut self,
+        mut pin: JournalPin,
+        engine: Engine,
+        doc: LoroDoc,
+        staged: StagedGeneration<B>,
+        journal: JournalTail,
+    ) -> (State<B>, StepOutcome) {
+        staged.discard();
+        self.catch_up_rounds += 1;
+        let progress = StepOutcome::Progressed(StepProgress {
+            phase: RebuildPhase::CheckingCatchUp,
+            units_processed: 1,
+            total_steps: self.total_steps,
+            staged_bytes: 0,
+        });
+        if !journal.contiguous {
+            return (State::PinJournal, progress);
+        }
+        pin.journal_tail = journal.tail;
+        pin.update_count += journal.newer.len();
+        (
+            State::LoadingUpdates {
+                pin,
+                engine,
+                doc,
+                updates: journal.newer,
+                next_update: 0,
+                current_tail: journal.tail,
+            },
+            progress,
+        )
     }
 
     fn abort_and_cleanup(&mut self) {
@@ -691,8 +754,74 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     schema: GRAPH_PROJECTION_SCHEMA,
                 };
 
-                let domains = replay_domains(&history)?;
+                Ok((
+                    State::ReplayingDomain {
+                        pin,
+                        engine,
+                        doc,
+                        current_tail,
+                        history: Box::new(history),
+                        replay: Box::new(DomainReplay::new()),
+                        target_revision,
+                        staging_revision,
+                        unknown_envelopes,
+                        legacy_count,
+                        command_count,
+                    },
+                    StepOutcome::Progressed(StepProgress {
+                        phase: RebuildPhase::ReplayingDomains,
+                        units_processed: 1,
+                        total_steps: self.total_steps,
+                        staged_bytes: 0,
+                    }),
+                ))
+            }
+
+            State::ReplayingDomain {
+                pin,
+                engine,
+                doc,
+                current_tail,
+                history,
+                mut replay,
+                target_revision,
+                staging_revision,
+                unknown_envelopes,
+                legacy_count,
+                command_count,
+            } => {
+                check_space(
+                    self.manager.graph_cache_dir(),
+                    0,
+                    &self.config.space_budget,
+                    self.space.as_ref(),
+                )?;
+                let Some(domains) = replay.step(&history)? else {
+                    return Ok((
+                        State::ReplayingDomain {
+                            pin,
+                            engine,
+                            doc,
+                            current_tail,
+                            history,
+                            replay,
+                            target_revision,
+                            staging_revision,
+                            unknown_envelopes,
+                            legacy_count,
+                            command_count,
+                        },
+                        StepOutcome::Progressed(StepProgress {
+                            phase: RebuildPhase::ReplayingDomains,
+                            units_processed: 1,
+                            total_steps: self.total_steps,
+                            staged_bytes: 0,
+                        }),
+                    ));
+                };
+                drop(history);
                 let facts = collect_fact_changes(&domains);
+                drop(domains);
 
                 let staged = self.manager.begin_staging(
                     staging_revision.clone(),
@@ -821,7 +950,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             }
 
             State::CheckingCatchUp {
-                mut pin,
+                pin,
                 engine,
                 doc,
                 current_tail,
@@ -833,41 +962,24 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 facts_staged,
             } => {
                 let staged_bytes = staged.staged_bytes;
-                let (latest_tail, newer_updates) =
-                    scan_updates_after(&self.journal_root, current_tail)?;
+                let journal = scan_updates_after(&self.journal_root, current_tail)?;
+                let advanced = journal.advanced(current_tail);
 
-                if !newer_updates.is_empty() && self.catch_up_rounds < self.config.catch_up_rounds {
+                if advanced && self.catch_up_rounds < self.config.catch_up_rounds {
                     // Concurrent durable saves arrived during rebuild; discard
                     // the superseded staging file and catch up in bounded steps.
-                    staged.discard();
-                    self.catch_up_rounds += 1;
-                    pin.journal_tail = latest_tail;
-                    pin.update_count += newer_updates.len();
-                    Ok((
-                        State::LoadingUpdates {
-                            pin,
-                            engine,
-                            doc,
-                            updates: newer_updates,
-                            next_update: 0,
-                            current_tail: latest_tail,
-                        },
-                        StepOutcome::Progressed(StepProgress {
-                            phase: RebuildPhase::CheckingCatchUp,
-                            units_processed: 1,
-                            total_steps: self.total_steps,
-                            staged_bytes: 0,
-                        }),
-                    ))
+                    Ok(self.catch_up(pin, engine, doc, staged, journal))
                 } else {
-                    let final_status = if newer_updates.is_empty() {
-                        IndexStatus::Current
-                    } else {
+                    let final_status = if advanced {
                         IndexStatus::Updating
+                    } else {
+                        IndexStatus::Current
                     };
                     Ok((
                         State::Activating {
                             pin,
+                            engine,
+                            doc,
                             current_tail,
                             target_revision,
                             final_status,
@@ -889,6 +1001,8 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
 
             State::Activating {
                 pin,
+                engine,
+                doc,
                 current_tail,
                 target_revision,
                 final_status,
@@ -909,6 +1023,22 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     });
                 }
 
+                // Check the journal again and keep the writer from saving
+                // until `ACTIVE` is published, so a save that landed after the
+                // catch-up check is never hidden behind `Current`.
+                let (publish_guard, journal) =
+                    scan_updates_after_held(&self.journal_root, current_tail)?;
+                let advanced = journal.advanced(current_tail);
+                if advanced && self.catch_up_rounds < self.config.catch_up_rounds {
+                    drop(publish_guard);
+                    return Ok(self.catch_up(pin, engine, doc, staged, journal));
+                }
+                let final_status = if advanced {
+                    IndexStatus::Updating
+                } else {
+                    final_status
+                };
+
                 let record = self.manager.activate(
                     staged,
                     target_revision,
@@ -917,7 +1047,9 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     &self.config.space_budget,
                     self.space.as_ref(),
                     self.config.fail_activation_before_commit,
+                    self.config.fail_activation_manifest_sync,
                 )?;
+                drop(publish_guard);
 
                 Ok((
                     State::Finished,

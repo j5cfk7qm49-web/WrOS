@@ -1180,14 +1180,23 @@ impl ActiveRequest {
     }
 }
 
+/// One worker's result, labelled with the request and revision it ran for, so
+/// a superseded request's error is never taken for the active one's.
+#[derive(Debug)]
+pub struct Completion {
+    pub request_id: RequestId,
+    pub revision: Revision,
+    pub result: Result<RunOutcome, ProjectionError>,
+}
+
 /// Non-blocking coordinator that runs queries on worker threads, cancels
 /// superseded requests immediately, and discards late completions whose
 /// [`RequestId`] or [`Revision`] no longer matches the active view.
 pub struct QueryCoordinator {
     next_id: u64,
     active: Option<ActiveRequest>,
-    tx: Sender<Result<RunOutcome, ProjectionError>>,
-    rx: Receiver<Result<RunOutcome, ProjectionError>>,
+    tx: Sender<Completion>,
+    rx: Receiver<Completion>,
     discarded_count: usize,
 }
 
@@ -1250,6 +1259,7 @@ impl QueryCoordinator {
         });
 
         let tx = self.tx.clone();
+        let revision = stamp.revision.clone();
         thread::spawn(move || {
             let res = run_reference_query(
                 &store,
@@ -1263,7 +1273,11 @@ impl QueryCoordinator {
                     cancel: &cancel,
                 },
             );
-            let _ = tx.send(res);
+            let _ = tx.send(Completion {
+                request_id: id,
+                revision,
+                result: res,
+            });
         });
         id
     }
@@ -1294,6 +1308,7 @@ impl QueryCoordinator {
         });
 
         let tx = self.tx.clone();
+        let revision = stamp.revision.clone();
         thread::spawn(move || {
             let res = (|| -> Result<RunOutcome, ProjectionError> {
                 let conn = Connection::open_with_flags(
@@ -1330,7 +1345,11 @@ impl QueryCoordinator {
                 let _ = conn.execute_batch("ROLLBACK;");
                 outcome
             })();
-            let _ = tx.send(res);
+            let _ = tx.send(Completion {
+                request_id: id,
+                revision,
+                result: res,
+            });
         });
         id
     }
@@ -1355,35 +1374,28 @@ impl QueryCoordinator {
     }
 
     /// Filter a single completion against the active request ID and current
-    /// revision, discarding stale or superseded completions.
+    /// revision, discarding stale or superseded completions, errors included.
     pub fn filter_completion(
         &mut self,
-        msg: Result<RunOutcome, ProjectionError>,
+        msg: Completion,
         current_revision: &Revision,
     ) -> Option<Result<RunOutcome, ProjectionError>> {
         let Some(active) = self.active.as_ref() else {
             self.discarded_count += 1;
             return None;
         };
-        match &msg {
-            Ok(outcome) => {
-                if outcome.request_id() != active.id
-                    || outcome.stamp().revision != *current_revision
-                    || active.revision != *current_revision
-                {
-                    self.discarded_count += 1;
-                    return None;
-                }
-                Some(msg)
-            }
-            Err(_) => {
-                if active.revision != *current_revision {
-                    self.discarded_count += 1;
-                    return None;
-                }
-                Some(msg)
-            }
+        let superseded = msg.request_id != active.id
+            || msg.revision != active.revision
+            || active.revision != *current_revision
+            || msg
+                .result
+                .as_ref()
+                .is_ok_and(|outcome| outcome.stamp().revision != *current_revision);
+        if superseded {
+            self.discarded_count += 1;
+            return None;
         }
+        Some(msg.result)
     }
 
     /// Blocking helper (bounded by `timeout`) useful for tests and batch

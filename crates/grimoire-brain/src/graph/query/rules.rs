@@ -28,9 +28,9 @@ use crate::graph::query::parser::{
     encode_unavailable_endpoint,
 };
 use crate::graph::query::sql::{
-    ColumnSpec, CompiledSql, ReferenceStore, SqlCompileError, SqlParam, compile_simple,
-    encode_value_kind, encode_value_sort_key, encode_value_text_rep, eval_reference,
-    literal_phrase,
+    ColumnSpec, CompiledSql, ReferenceStore, SqlCompileError, SqlParam, compare_values_for_query,
+    compile_simple, encode_value_kind, encode_value_sort_key, encode_value_text_rep,
+    eval_reference, literal_phrase,
 };
 use crate::graph::query::{
     Atom, CancelHandle, Cell, Clause, Comparison, Limit, Limits, Relation, Rule, Term,
@@ -221,8 +221,9 @@ fn compile_staged_plan(
                 let limit_param_idx = builder.params.len();
                 let limit_ph = builder.bind_param(SqlParam::Integer(0));
                 let target_table = &rule_tables[rule_idx].table_name;
+                // DISTINCT before LIMIT so duplicate rows cannot use up the bound.
                 let sql = format!(
-                    "INSERT OR IGNORE INTO {target_table} SELECT * FROM ({}) LIMIT {limit_ph}",
+                    "INSERT OR IGNORE INTO {target_table} SELECT DISTINCT * FROM ({}) LIMIT {limit_ph}",
                     union_parts.join(" UNION ")
                 );
                 needs_tag_under |= builder.needs_tag_under;
@@ -353,8 +354,13 @@ fn compile_staged_plan(
                                 .compile_conjunction(&rule.body, &proj, None, None, false, None)?;
                             let limit_param_idx = builder.params.len();
                             let limit_ph = builder.bind_param(SqlParam::Integer(0));
+                            // Dedupe before LIMIT: duplicate rows, or rows an
+                            // earlier seed clause already staged, must not use
+                            // up the bound and hide a distinct row.
                             let sql = format!(
-                                "INSERT OR IGNORE INTO {next_table} SELECT * FROM ({select_sql}) LIMIT {limit_ph}"
+                                "INSERT OR IGNORE INTO {next_table} \
+                                 SELECT * FROM ({select_sql} EXCEPT SELECT * FROM {next_table}) \
+                                 LIMIT {limit_ph}"
                             );
                             needs_tag_under |= builder.needs_tag_under;
                             needs_effective_type |= builder.needs_effective_type;
@@ -400,7 +406,8 @@ fn compile_staged_plan(
                                 let limit_ph = builder.bind_param(SqlParam::Integer(0));
                                 let sql = format!(
                                     "INSERT OR IGNORE INTO {next_table} \
-                                     SELECT * FROM ({select_sql} EXCEPT SELECT * FROM {full_table}) \
+                                     SELECT * FROM ({select_sql} EXCEPT SELECT * FROM {full_table} \
+                                     EXCEPT SELECT * FROM {next_table}) \
                                      LIMIT {limit_ph}"
                                 );
                                 needs_tag_under |= builder.needs_tag_under;
@@ -1903,19 +1910,9 @@ pub fn eval_reference_rules(
             Ok(slice_reference_rows(all, limits, offset, 0, 0, 0))
         }
         CheckedQuery::Advanced(adv) => {
-            if adv.execution == ExecutionKind::Simple {
-                let cap_plus_one = limits.rows.saturating_add(1);
-                let all = eval_reference(store, checked, cap_plus_one, 0)?;
-                if let Some(abort) = check_budget(cancel, deadline) {
-                    return Ok(ReferenceEvalOutcome::Incomplete {
-                        reason: abort,
-                        rounds: 0,
-                        staged_candidates: 0,
-                        scratch_bytes: 0,
-                    });
-                }
-                return Ok(slice_reference_rows(all, limits, offset, 0, 0, 0));
-            }
+            // Simple advanced queries go through the bounded evaluator too, so
+            // their intermediate join bindings obey the scratch budget, the
+            // cancel handle and the deadline.
             eval_recursive_reference(
                 store,
                 adv,
@@ -1952,6 +1949,12 @@ fn slice_reference_rows(
         staged_candidates,
         scratch_bytes,
     }
+}
+
+/// Rough size of one intermediate binding: map overhead plus a fixed charge
+/// per bound variable (cheaper to compute than the row estimate).
+fn estimate_binding_bytes(env: &BTreeMap<String, Cell>) -> usize {
+    64usize.saturating_add(env.len().saturating_mul(48))
 }
 
 fn estimate_row_bytes(row: &[Cell]) -> usize {
@@ -2012,8 +2015,11 @@ fn eval_recursive_reference(
                         &effective_types,
                         &derived_rules,
                         &rule.body,
-                        cancel,
-                        deadline,
+                        EvalBudget {
+                            scratch_bytes: scratch_budget_bytes.saturating_sub(scratch_bytes),
+                            cancel,
+                            deadline,
+                        },
                     )? {
                         Ok(b) => b,
                         Err(abort) => {
@@ -2085,8 +2091,11 @@ fn eval_recursive_reference(
                             &effective_types,
                             &derived_rules,
                             &rule.body,
-                            cancel,
-                            deadline,
+                            EvalBudget {
+                                scratch_bytes: scratch_budget_bytes.saturating_sub(scratch_bytes),
+                                cancel,
+                                deadline,
+                            },
                         )? {
                             Ok(b) => b,
                             Err(abort) => {
@@ -2155,8 +2164,11 @@ fn eval_recursive_reference(
         &effective_types,
         &derived_rules,
         &adv.query.body,
-        cancel,
-        deadline,
+        EvalBudget {
+            scratch_bytes: scratch_budget_bytes.saturating_sub(scratch_bytes),
+            cancel,
+            deadline,
+        },
     )? {
         Ok(b) => b,
         Err(abort) => {
@@ -2191,6 +2203,17 @@ fn eval_recursive_reference(
         let kb: Vec<String> = b.iter().map(canonical_cell_sort_key).collect();
         ka.cmp(&kb)
     });
+
+    // Projection and sorting can also outlive the deadline; check once more
+    // before reporting Complete.
+    if let Some(reason) = check_budget(cancel, deadline) {
+        return Ok(ReferenceEvalOutcome::Incomplete {
+            reason,
+            rounds: total_rounds,
+            staged_candidates,
+            scratch_bytes,
+        });
+    }
 
     Ok(slice_reference_rows(
         sorted,
@@ -2302,15 +2325,25 @@ fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)>
     pairs
 }
 
+struct EvalBudget<'a> {
+    scratch_bytes: usize,
+    cancel: &'a CancelHandle,
+    deadline: Instant,
+}
+
 fn eval_body_bounded(
     store: &ReferenceStore,
     tag_under: &BTreeSet<(NodeId, NodeId)>,
     effective_types: &BTreeSet<(NodeId, TypeId)>,
     derived_rules: &BTreeMap<String, BTreeSet<Vec<Cell>>>,
     body: &[Clause],
-    cancel: &CancelHandle,
-    deadline: Instant,
+    budget: EvalBudget<'_>,
 ) -> Result<Result<Vec<BTreeMap<String, Cell>>, ReferenceAbort>, SqlCompileError> {
+    let EvalBudget {
+        scratch_bytes: scratch_budget_bytes,
+        cancel,
+        deadline,
+    } = budget;
     let mut envs = vec![BTreeMap::new()];
     let mut ops = 0usize;
 
@@ -2318,6 +2351,10 @@ fn eval_body_bounded(
         if let Clause::Positive(atom) = clause {
             let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
             let mut next = Vec::new();
+            // Charge every binding the join retains against the scratch
+            // budget, so a cross join cannot grow without bound before the
+            // projected rows are charged.
+            let mut held_bytes = 0usize;
             for env in envs {
                 for tuple in &tuples {
                     ops += 1;
@@ -2327,6 +2364,10 @@ fn eval_body_bounded(
                         return Ok(Err(abort));
                     }
                     if let Some(extended) = unify_atom(&env, &atom.terms, tuple) {
+                        held_bytes = held_bytes.saturating_add(estimate_binding_bytes(&extended));
+                        if held_bytes > scratch_budget_bytes {
+                            return Ok(Err(ReferenceAbort::LimitReached(Limit::ScratchSpace)));
+                        }
                         next.push(extended);
                     }
                 }
@@ -2341,11 +2382,28 @@ fn eval_body_bounded(
                 return Ok(Err(abort));
             }
             let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
-            envs.retain(|env| {
-                !tuples
-                    .iter()
-                    .any(|tuple| unify_atom(env, &atom.terms, tuple).is_some())
-            });
+            // Check the budget inside the scan too: one anti-join can run
+            // well past the deadline on its own.
+            let mut kept = Vec::with_capacity(envs.len());
+            for env in envs {
+                let mut matched = false;
+                for tuple in &tuples {
+                    ops += 1;
+                    if ops.is_multiple_of(512)
+                        && let Some(abort) = check_budget(cancel, deadline)
+                    {
+                        return Ok(Err(abort));
+                    }
+                    if unify_atom(&env, &atom.terms, tuple).is_some() {
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    kept.push(env);
+                }
+            }
+            envs = kept;
         }
     }
 
@@ -2356,18 +2414,29 @@ fn eval_body_bounded(
             right,
         } = clause
         {
-            envs.retain(|env| {
-                let Some(lv) = resolve_term(left, env) else {
-                    return false;
+            let mut kept = Vec::with_capacity(envs.len());
+            for env in envs {
+                ops += 1;
+                if ops.is_multiple_of(512)
+                    && let Some(abort) = check_budget(cancel, deadline)
+                {
+                    return Ok(Err(abort));
+                }
+                let keep = match (resolve_term(left, &env), resolve_term(right, &env)) {
+                    (Some(lv), Some(rv)) => eval_cell_comparison(lv, *operator, rv),
+                    _ => false,
                 };
-                let Some(rv) = resolve_term(right, env) else {
-                    return false;
-                };
-                eval_cell_comparison(lv, *operator, rv)
-            });
+                if keep {
+                    kept.push(env);
+                }
+            }
+            envs = kept;
         }
     }
 
+    if let Some(abort) = check_budget(cancel, deadline) {
+        return Ok(Err(abort));
+    }
     Ok(Ok(envs))
 }
 
@@ -2450,7 +2519,7 @@ fn eval_cell_comparison(left: &Cell, op: Comparison, right: &Cell) -> bool {
             if value_kind(lv) != value_kind(rv) {
                 return op == Comparison::Ne;
             }
-            let ord = lv.cmp(rv);
+            let ord = compare_values_for_query(lv, rv);
             match op {
                 Comparison::Eq => ord.is_eq(),
                 Comparison::Ne => ord.is_ne(),

@@ -1,0 +1,52 @@
+diff --git a/crates/grimoire-brain/src/graph/projection/rebuild.rs b/crates/grimoire-brain/src/graph/projection/rebuild.rs
+index 76c208b..5568758 100644
+--- a/crates/grimoire-brain/src/graph/projection/rebuild.rs
++++ b/crates/grimoire-brain/src/graph/projection/rebuild.rs
+@@ -69,6 +69,7 @@ pub struct RebuildConfig {
+     /// Fault-injection switch that aborts activation right before atomically
+     /// committing `ACTIVE`, leaving the prior generation intact.
+     pub fail_activation_before_commit: bool,
++    pub fail_activation_manifest_sync: bool,
+ }
+ 
+ impl Default for RebuildConfig {
+@@ -80,6 +81,7 @@ impl Default for RebuildConfig {
+             expected_library: None,
+             catch_up_rounds: 4,
+             fail_activation_before_commit: false,
++            fail_activation_manifest_sync: false,
+         }
+     }
+ }
+@@ -917,6 +919,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
+                     &self.config.space_budget,
+                     self.space.as_ref(),
+                     self.config.fail_activation_before_commit,
++                    self.config.fail_activation_manifest_sync,
+                 )?;
+ 
+                 Ok((
+diff --git a/crates/grimoire-brain/src/graph/projection/rebuild/generations.rs b/crates/grimoire-brain/src/graph/projection/rebuild/generations.rs
+index a81cc14..379aebb 100644
+--- a/crates/grimoire-brain/src/graph/projection/rebuild/generations.rs
++++ b/crates/grimoire-brain/src/graph/projection/rebuild/generations.rs
+@@ -1064,6 +1064,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
+         budget: &SpaceBudget,
+         space: &dyn SpaceChecker,
+         fail_before_commit: bool,
++        fail_manifest_sync: bool,
+     ) -> Result<GenerationRecord, RebuildError> {
+         check_space(&self.root, staged.staged_bytes, budget, space)?;
+ 
+@@ -1110,7 +1111,10 @@ impl<B: GenerationBackend> GenerationManager<B> {
+             previous: previous.clone(),
+         };
+         let manifest_bytes = serde_json::to_vec(&manifest)?;
+-        if let Err(err) = write_checked(&self.root.join(ACTIVE_MANIFEST), &manifest_bytes) {
++        let written = write_checked(&self.root.join(ACTIVE_MANIFEST), &manifest_bytes).and_then(|()| {
++            if fail_manifest_sync { Err(io::Error::other("injected ACTIVE directory sync failure")) } else { Ok(()) }
++        });
++        if let Err(err) = written {
+             guard
+                 .backend
+                 .remove_generation_files(staged.generation, &staged.final_path);

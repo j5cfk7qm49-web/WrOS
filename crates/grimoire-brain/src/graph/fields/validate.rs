@@ -36,6 +36,16 @@ pub trait TaxonomyView {
     }
 }
 
+/// A link target satisfies a required type only while that type is live: a
+/// retired type never counts, whatever memberships the view reports.
+fn satisfies_target_type(
+    taxonomy: &dyn TaxonomyView,
+    target_types: &BTreeSet<TypeId>,
+    required: TypeId,
+) -> bool {
+    target_types.contains(&required) && taxonomy.is_type_live(required)
+}
+
 /// Simple lookup-backed `TaxonomyView` for standalone callers and tests.
 ///
 /// Callers supply pre-resolved effective types directly; taxonomy traversal
@@ -202,6 +212,8 @@ pub enum WriteRejection {
     CardinalityExceeded,
     #[error("Raw value could not be parsed for kind {0:?}")]
     Unparseable(ValueKind),
+    #[error("Entry {0:?} belongs to another item or field")]
+    EntryMismatch(EntryId),
 }
 
 /// Detailed validation output alongside the shared `Validation` contract.
@@ -504,7 +516,7 @@ pub fn validate_typed_value(
             let satisfies_all = restrictions.target_type_clauses.iter().all(|(_, allowed)| {
                 allowed
                     .iter()
-                    .any(|required| target_types.contains(required))
+                    .any(|required| satisfies_target_type(taxonomy, &target_types, *required))
             });
             if !satisfies_all {
                 return Some(DiagnosticKind::InvalidTarget);
@@ -585,9 +597,9 @@ pub fn validate_new_value(
                     .target_type_clauses
                     .iter()
                     .all(|(_, allowed)| {
-                        allowed
-                            .iter()
-                            .any(|required| target_types.contains(required))
+                        allowed.iter().any(|required| {
+                            satisfies_target_type(taxonomy, &target_types, *required)
+                        })
                     });
             if !satisfies_all {
                 return Err(WriteRejection::InvalidTarget(*target));

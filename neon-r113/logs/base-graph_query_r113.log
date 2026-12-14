@@ -1,0 +1,13 @@
+test link_comparisons_use_the_same_order_as_sorting_in_the_reference_engine ... FAILED
+test simple_reference_rules_coerce_parent_values_to_items ... FAILED
+test a_superseded_requests_error_is_not_returned_for_the_active_request ... FAILED
+test recursive_reference_joins_charge_intermediate_bindings_to_scratch ... FAILED
+test a_final_anti_join_that_outlives_the_deadline_is_not_complete ... FAILED
+thread 'link_comparisons_use_the_same_order_as_sorting_in_the_reference_engine' (6552) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:233:5:
+thread 'simple_reference_rules_coerce_parent_values_to_items' (6555) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:171:5:
+thread 'a_superseded_requests_error_is_not_returned_for_the_active_request' (6551) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:103:5:
+thread 'recursive_reference_joins_charge_intermediate_bindings_to_scratch' (6553) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:546:13:
+160,000 intermediate bindings fit a 256 KiB scratch budget
+thread 'a_final_anti_join_that_outlives_the_deadline_is_not_complete' (6550) panicked at crates/grimoire-brain/tests/graph_query_r113.rs:496:18:
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.59s
+error: test failed, to rerun pass `-p grimoire-brain --test graph_query_r113`

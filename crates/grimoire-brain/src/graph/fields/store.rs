@@ -18,7 +18,7 @@ use crate::graph::publication::{GraphError, Subchange};
 use crate::graph::query::SavedDefinition;
 use crate::graph::taxonomy::TypeId;
 use crate::graph::{Lifecycle, NotBuiltYet, OperationId, Version};
-use crate::model::legacy::LegacyLift;
+use crate::model::legacy::{LegacyLift, field_definition as legacy_field_definition};
 use crate::model::{FieldId, NodeId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +63,11 @@ pub struct FieldStore {
     visibility_overrides: BTreeMap<(NodeId, FieldId), bool>,
     saved_queries: BTreeMap<NodeId, SavedDefinition>,
     item_texts: BTreeMap<NodeId, String>,
+    /// Every definition each field has had, by origin. A schema edit copies
+    /// the newest definition its writer observed, not whatever replay holds
+    /// now, so a concurrent redefinition stays a separate alternative.
+    /// Rebuilt by replay; never saved.
+    definition_history: BTreeMap<FieldId, BTreeMap<OperationId, FieldDefinition>>,
 }
 
 impl FieldStore {
@@ -78,27 +83,73 @@ impl FieldStore {
             store.item_texts.insert(id, item.body.clone());
         }
         for (&(owner, field), legacy_field) in &lift.fields {
-            let origin = legacy_field
-                .versions
-                .iter()
-                .map(|v| v.origin)
-                .max()
-                .unwrap_or(OperationId::Legacy(crate::model::OpId {
+            if legacy_field.versions.is_empty() {
+                // Built-in fields carry no recorded versions: keep the
+                // provisional definition and binding at the legacy origin.
+                let origin = OperationId::Legacy(crate::model::OpId {
                     clock: 0,
                     device: 0,
-                }));
-            store.definitions.entry(field).or_default().seed([Version {
-                origin,
-                value: legacy_field.definition.clone(),
-            }]);
-            store
-                .bindings
-                .entry((owner, field))
-                .or_default()
-                .seed([Version {
+                });
+                store.definitions.entry(field).or_default().seed([Version {
                     origin,
-                    value: Some(legacy_field.binding.clone()),
+                    value: legacy_field.definition.clone(),
                 }]);
+                store
+                    .bindings
+                    .entry((owner, field))
+                    .or_default()
+                    .seed([Version {
+                        origin,
+                        value: Some(legacy_field.binding.clone()),
+                    }]);
+                continue;
+            }
+            // Every concurrent v1 spec becomes its own definition at its own
+            // origin, so the conflict stays visible and resolvable.
+            let lifecycle = legacy_field.definition.lifecycle;
+            let lifted: Vec<(OperationId, FieldDefinition, FieldBinding)> = legacy_field
+                .versions
+                .iter()
+                .map(|version| {
+                    let binding = FieldBinding {
+                        essential: version.value.required,
+                        ..legacy_field.binding.clone()
+                    };
+                    (
+                        version.origin,
+                        legacy_field_definition(field, &version.value, lifecycle),
+                        binding,
+                    )
+                })
+                .collect();
+            store
+                .definitions
+                .entry(field)
+                .or_default()
+                .seed(lifted.iter().map(|(origin, definition, _)| Version {
+                    origin: *origin,
+                    value: definition.clone(),
+                }));
+            // A binding conflict exists only where the bindings differ.
+            let latest = lifted
+                .iter()
+                .max_by_key(|(origin, _, _)| *origin)
+                .map(|(origin, _, binding)| (*origin, binding.clone()));
+            let bindings = store.bindings.entry((owner, field)).or_default();
+            if lifted
+                .iter()
+                .all(|(_, _, binding)| latest.as_ref().is_some_and(|(_, latest)| latest == binding))
+            {
+                bindings.seed(latest.map(|(origin, binding)| Version {
+                    origin,
+                    value: Some(binding),
+                }));
+            } else {
+                bindings.seed(lifted.iter().map(|(origin, _, binding)| Version {
+                    origin: *origin,
+                    value: Some(binding.clone()),
+                }));
+            }
         }
         for (&entry_id, entry) in &lift.entries {
             let mut register = MultiValueRegister::new();
@@ -118,7 +169,51 @@ impl FieldStore {
                 store.saved_queries.insert(node, query.clone());
             }
         }
+        for (&field, register) in &store.definitions {
+            let history = store.definition_history.entry(field).or_default();
+            for version in register.to_versions() {
+                history.insert(version.origin, version.value);
+            }
+        }
         store
+    }
+
+    /// The definition a schema edit starts from: the newest one its writer
+    /// observed, or the current provisional one when the writer observed none
+    /// that replay knows.
+    fn edit_basis(
+        &self,
+        field: FieldId,
+        observed: &BTreeSet<OperationId>,
+    ) -> Option<FieldDefinition> {
+        let seen = self.definition_history.get(&field).and_then(|history| {
+            history
+                .iter()
+                .rev()
+                .find(|(origin, _)| observed.contains(origin))
+                .map(|(_, definition)| definition.clone())
+        });
+        seen.or_else(|| {
+            self.definitions
+                .get(&field)
+                .and_then(|reg| reg.provisional().map(|(_, existing)| existing.clone()))
+        })
+    }
+
+    fn apply_definition(
+        &mut self,
+        origin: OperationId,
+        definition: FieldDefinition,
+        observed: &BTreeSet<OperationId>,
+    ) {
+        self.definition_history
+            .entry(definition.id)
+            .or_default()
+            .insert(origin, definition.clone());
+        self.definitions
+            .entry(definition.id)
+            .or_default()
+            .apply(origin, definition, observed);
     }
 
     /// Apply a versioned `FieldCommand` with its originating `OperationId`.
@@ -128,18 +223,12 @@ impl FieldStore {
                 definition,
                 observed,
             } => {
-                self.definitions.entry(definition.id).or_default().apply(
-                    origin,
-                    definition.clone(),
-                    observed,
-                );
+                self.apply_definition(origin, definition.clone(), observed);
             }
             FieldCommand::RetireField { field, observed } => {
-                let reg = self.definitions.entry(*field).or_default();
-                if let Some((_, existing)) = reg.provisional() {
-                    let mut retired = existing.clone();
+                if let Some(mut retired) = self.edit_basis(*field, observed) {
                     retired.lifecycle = Lifecycle::Removed;
-                    reg.apply(origin, retired, observed);
+                    self.apply_definition(origin, retired, observed);
                 }
             }
             FieldCommand::AddChoice {
@@ -147,15 +236,13 @@ impl FieldStore {
                 choice,
                 observed,
             } => {
-                let reg = self.definitions.entry(*field).or_default();
-                if let Some((_, existing)) = reg.provisional() {
-                    let mut updated = existing.clone();
+                if let Some(mut updated) = self.edit_basis(*field, observed) {
                     if let Some(slot) = updated.choices.iter_mut().find(|c| c.id == choice.id) {
                         *slot = choice.clone();
                     } else {
                         updated.choices.push(choice.clone());
                     }
-                    reg.apply(origin, updated, observed);
+                    self.apply_definition(origin, updated, observed);
                 }
             }
             FieldCommand::RetireChoice {
@@ -163,16 +250,14 @@ impl FieldStore {
                 choice,
                 observed,
             } => {
-                let reg = self.definitions.entry(*field).or_default();
-                if let Some((_, existing)) = reg.provisional() {
-                    let mut updated = existing.clone();
+                if let Some(mut updated) = self.edit_basis(*field, observed) {
                     if let Some(slot) = updated.choices.iter_mut().find(|c| c.id == *choice) {
                         slot.lifecycle = Lifecycle::Removed;
                     }
                     if let Some(permitted) = &mut updated.restrictions.permitted {
                         permitted.remove(&Value::Choice(choice.clone()));
                     }
-                    reg.apply(origin, updated, observed);
+                    self.apply_definition(origin, updated, observed);
                 }
             }
             FieldCommand::BindField { binding, observed } => {
@@ -513,6 +598,30 @@ impl FieldStore {
         validate_new_value(&effective, &entry_refs, taxonomy, value, target_entry)
     }
 
+    /// Reject an entry ID that belongs to another `(item, field)`: a legacy ID
+    /// names its pair, and a stored entry keeps the pair it was created for.
+    fn check_entry_owner(
+        &self,
+        entry_id: EntryId,
+        item: NodeId,
+        field: FieldId,
+    ) -> Result<(), WriteRejection> {
+        if let EntryId::Legacy {
+            item: owner,
+            field: owner_field,
+        } = entry_id
+            && (owner, owner_field) != (item, field)
+        {
+            return Err(WriteRejection::EntryMismatch(entry_id));
+        }
+        if let Some(record) = self.entries.get(&entry_id)
+            && (record.item, record.field) != (item, field)
+        {
+            return Err(WriteRejection::EntryMismatch(entry_id));
+        }
+        Ok(())
+    }
+
     /// Validate and write a new typed value to `(item, field)`.
     ///
     /// Rejects invalid values, retired choices/fields, cardinality violations,
@@ -529,6 +638,7 @@ impl FieldStore {
         original: Option<String>,
         observed: BTreeSet<OperationId>,
     ) -> Result<(), WriteRejection> {
+        self.check_entry_owner(entry_id, item, field)?;
         self.check_new_value(taxonomy, item, field, &value, Some(entry_id))?;
         self.apply_command(
             origin,

@@ -12,6 +12,7 @@ use crate::graph::items::{ItemGraph, ItemStatus};
 use crate::graph::projection::{FactChange, ItemRead};
 use crate::graph::publication::{Domain, History};
 use crate::graph::taxonomy::{TaxonomyState, TypeId};
+use crate::model::legacy::LegacyLift;
 use crate::model::{FieldId, NodeId, OpId, Snapshot};
 use crate::review::{CardKey, cards_for_text};
 
@@ -54,24 +55,120 @@ pub(crate) struct ReplayedDomains {
     pub entry_ids: BTreeSet<crate::graph::fields::EntryId>,
 }
 
-/// Replay all ready domains from a validated `History`.
-pub(crate) fn replay_domains(history: &History) -> Result<ReplayedDomains, RebuildError> {
-    let snapshot = history
-        .v1_snapshot()
-        .map_err(|err| RebuildError::Replay(format!("v1 snapshot failed: {err:?}")))?;
-    let lift = snapshot.lift_legacy();
+/// Which part of the replay a [`DomainReplay`] runs next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplayStage {
+    Snapshot,
+    Items,
+    Edges,
+    Taxonomy,
+    Fields,
+    Done,
+}
 
-    let items = ItemGraph::replay(history)
-        .map_err(|err| RebuildError::Replay(format!("item replay failed: {err}")))?;
-    let edges = EdgeState::replay_history(history)
-        .map_err(|err| RebuildError::Replay(format!("edge replay failed: {err}")))?;
+/// Domain replay split into separate steps, one domain per call, so a
+/// bounded rebuild can stop between domains when it is cancelled.
+///
+/// Each domain still replays whole inside its own step.
+pub(crate) struct DomainReplay {
+    stage: ReplayStage,
+    snapshot: Option<Snapshot>,
+    lift: Option<LegacyLift>,
+    items: Option<ItemGraph>,
+    edges: Option<EdgeState>,
+    taxonomy: Option<TaxonomyState>,
+}
 
-    let mut taxonomy = TaxonomyState::from_legacy_lift(&lift);
-    taxonomy
-        .apply_history_commands(history)
-        .map_err(|err| RebuildError::Replay(format!("taxonomy replay failed: {err}")))?;
+impl DomainReplay {
+    pub(crate) fn new() -> Self {
+        Self {
+            stage: ReplayStage::Snapshot,
+            snapshot: None,
+            lift: None,
+            items: None,
+            edges: None,
+            taxonomy: None,
+        }
+    }
 
-    let mut fields = FieldStore::from_legacy_lift(&lift);
+    /// Run the next domain. Returns the replayed state once the last domain
+    /// has run, and `None` while domains remain.
+    pub(crate) fn step(
+        &mut self,
+        history: &History,
+    ) -> Result<Option<ReplayedDomains>, RebuildError> {
+        match self.stage {
+            ReplayStage::Snapshot => {
+                let snapshot = history
+                    .v1_snapshot()
+                    .map_err(|err| RebuildError::Replay(format!("v1 snapshot failed: {err:?}")))?;
+                self.lift = Some(snapshot.lift_legacy());
+                self.snapshot = Some(snapshot);
+                self.stage = ReplayStage::Items;
+                Ok(None)
+            }
+            ReplayStage::Items => {
+                self.items =
+                    Some(ItemGraph::replay(history).map_err(|err| {
+                        RebuildError::Replay(format!("item replay failed: {err}"))
+                    })?);
+                self.stage = ReplayStage::Edges;
+                Ok(None)
+            }
+            ReplayStage::Edges => {
+                self.edges =
+                    Some(EdgeState::replay_history(history).map_err(|err| {
+                        RebuildError::Replay(format!("edge replay failed: {err}"))
+                    })?);
+                self.stage = ReplayStage::Taxonomy;
+                Ok(None)
+            }
+            ReplayStage::Taxonomy => {
+                let lift = self.take_lift()?;
+                let mut taxonomy = TaxonomyState::from_legacy_lift(lift);
+                taxonomy.apply_history_commands(history).map_err(|err| {
+                    RebuildError::Replay(format!("taxonomy replay failed: {err}"))
+                })?;
+                self.taxonomy = Some(taxonomy);
+                self.stage = ReplayStage::Fields;
+                Ok(None)
+            }
+            ReplayStage::Fields => {
+                let lift = self.lift.take().ok_or_else(Self::out_of_order)?;
+                let (fields, field_ids, entry_ids) = replay_fields(history, &lift)?;
+                let domains = ReplayedDomains {
+                    snapshot: self.snapshot.take().ok_or_else(Self::out_of_order)?,
+                    items: self.items.take().ok_or_else(Self::out_of_order)?,
+                    edges: self.edges.take().ok_or_else(Self::out_of_order)?,
+                    taxonomy: self.taxonomy.take().ok_or_else(Self::out_of_order)?,
+                    fields,
+                    field_ids,
+                    entry_ids,
+                };
+                self.stage = ReplayStage::Done;
+                Ok(Some(domains))
+            }
+            ReplayStage::Done => Err(Self::out_of_order()),
+        }
+    }
+
+    fn take_lift(&self) -> Result<&LegacyLift, RebuildError> {
+        self.lift.as_ref().ok_or_else(Self::out_of_order)
+    }
+
+    fn out_of_order() -> RebuildError {
+        RebuildError::Replay("domain replay ran out of order".into())
+    }
+}
+
+type ReplayedFields = (
+    FieldStore,
+    BTreeSet<FieldId>,
+    BTreeSet<crate::graph::fields::EntryId>,
+);
+
+fn replay_fields(history: &History, lift: &LegacyLift) -> Result<ReplayedFields, RebuildError> {
+    let mut fields = FieldStore::from_legacy_lift(lift);
     let mut field_ids = BTreeSet::new();
     let mut entry_ids = BTreeSet::new();
 
@@ -117,15 +214,7 @@ pub(crate) fn replay_domains(history: &History) -> Result<ReplayedDomains, Rebui
         }
     }
 
-    Ok(ReplayedDomains {
-        snapshot,
-        items,
-        edges,
-        taxonomy,
-        fields,
-        field_ids,
-        entry_ids,
-    })
+    Ok((fields, field_ids, entry_ids))
 }
 
 /// Flatten replayed domain state into a deterministic sequence of `FactChange`
@@ -165,7 +254,19 @@ pub(crate) fn collect_fact_changes(domains: &ReplayedDomains) -> Vec<FactChange>
     for (id, def) in domains.taxonomy.tag_definitions() {
         facts.push(FactChange::Tag(id, Some(def)));
     }
+    // A type extension the cycle check withheld stays in the taxonomy for
+    // conflict review, but never reaches the index, where every live
+    // extension counts for inheritance.
+    let withheld: BTreeSet<_> = domains
+        .taxonomy
+        .type_cycle_conflicts()
+        .iter()
+        .map(|conflict| conflict.id)
+        .collect();
     for (id, assignment) in domains.taxonomy.assignments() {
+        if withheld.contains(&id) {
+            continue;
+        }
         facts.push(FactChange::Assignment(id, Some(assignment)));
     }
 

@@ -774,6 +774,9 @@ fn create_tables(db: &Connection) -> Result<(), ProjectionError> {
             item_key BLOB NOT NULL,
             PRIMARY KEY (field_key, value_json, item_key)
          ) WITHOUT ROWID;
+         -- Rebuilds delete a note's old values by (field, item) before each insert.
+         CREATE INDEX IF NOT EXISTS graph_agreed_values_item
+            ON graph_agreed_values (field_key, item_key);
 
          CREATE TABLE IF NOT EXISTS graph_editions (
             id_key BLOB PRIMARY KEY,

@@ -1064,6 +1064,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
         budget: &SpaceBudget,
         space: &dyn SpaceChecker,
         fail_before_commit: bool,
+        fail_manifest_sync: bool,
     ) -> Result<GenerationRecord, RebuildError> {
         check_space(&self.root, staged.staged_bytes, budget, space)?;
 
@@ -1110,10 +1111,32 @@ impl<B: GenerationBackend> GenerationManager<B> {
             previous: previous.clone(),
         };
         let manifest_bytes = serde_json::to_vec(&manifest)?;
-        if let Err(err) = write_checked(&self.root.join(ACTIVE_MANIFEST), &manifest_bytes) {
+        if let Err(err) = replace_checked(&self.root.join(ACTIVE_MANIFEST), &manifest_bytes) {
+            // `ACTIVE` still names the previous generation.
             guard
                 .backend
                 .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(err.into());
+        }
+        // From here `ACTIVE` names the new generation, so its files must stay.
+        let synced = if fail_manifest_sync {
+            Err(io::Error::other("injected ACTIVE directory sync failure"))
+        } else {
+            sync_directory(&self.root)
+        };
+        if let Err(err) = synced {
+            // The rename may not survive a crash, so keep the previous
+            // generation's files too; reopening removes whichever one
+            // `ACTIVE` no longer names.
+            guard.tracked.insert(
+                new_record.generation,
+                TrackedGeneration {
+                    path: staged.final_path.clone(),
+                    readers: 0,
+                    retired: false,
+                },
+            );
+            guard.active = Some(new_record);
             return Err(err.into());
         }
 
@@ -1194,6 +1217,13 @@ pub(crate) fn write_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing Brain cache directory"))?;
+    replace_checked(path, bytes)?;
+    sync_directory(parent)
+}
+
+/// Write `bytes` with their checksum and rename them over `path`, without
+/// syncing the directory. Once this returns `Ok`, `path` holds the new bytes.
+fn replace_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension(
         path.extension()
             .map(|ext| format!("{}.new", ext.to_string_lossy()))
@@ -1210,6 +1240,5 @@ pub(crate) fn write_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temporary, path)?;
-    sync_directory(parent)
+    fs::rename(&temporary, path)
 }

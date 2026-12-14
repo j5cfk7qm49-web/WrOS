@@ -443,13 +443,24 @@ impl SqlBuilder {
         } else {
             // Rule CTE clause: project every parameter (expanding Value params to 5 columns).
             let mut select_cols = Vec::new();
+            let mut rule_where = where_parts.clone();
             for (var, expected_kind) in project_vars {
                 let binding = env.get(var).ok_or_else(|| {
                     SqlCompileError::Internal(format!("Unbound rule variable `?{var}`"))
                 })?;
                 match (binding, expected_kind) {
-                    (VarExpr::Scalar { col, .. }, _) => {
-                        select_cols.push(col.clone());
+                    // Coerce to the rule's signature as the staged compiler
+                    // does: a note parent becomes its item, root is dropped
+                    // from an Item column, and an item becomes a Parent.
+                    (VarExpr::Scalar { col, kind }, exp) => {
+                        if *kind == ColumnKind::Parent && *exp == ColumnKind::Item {
+                            rule_where.push(format!("{col} LIKE 'item:%'"));
+                            select_cols.push(format!("substr({col}, 6)"));
+                        } else if *kind == ColumnKind::Item && *exp == ColumnKind::Parent {
+                            select_cols.push(format!("('item:' || {col})"));
+                        } else {
+                            select_cols.push(col.clone());
+                        }
                     }
                     (
                         VarExpr::Value {
@@ -474,8 +485,13 @@ impl SqlBuilder {
                     }
                 }
             }
+            let rule_where_sql = if rule_where.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", rule_where.join(" AND "))
+            };
             Ok(format!(
-                "SELECT {} FROM {from_sql}{where_sql}",
+                "SELECT {} FROM {from_sql}{rule_where_sql}",
                 select_cols.join(", ")
             ))
         }
@@ -1396,6 +1412,16 @@ pub fn encode_value_text_rep(val: &Value) -> String {
     }
 }
 
+/// Order two values of the same kind the way SQLite compares them: numbers by
+/// value, every other kind by its text column (`encode_value_text_rep`). Links
+/// and choices then compare as they sort, by external ID, in both engines.
+pub(crate) fn compare_values_for_query(left: &Value, right: &Value) -> std::cmp::Ordering {
+    match (left, right) {
+        (Value::Number(_), Value::Number(_)) => left.cmp(right),
+        _ => encode_value_text_rep(left).cmp(&encode_value_text_rep(right)),
+    }
+}
+
 /// Locale-independent total sort key matching [`Value::cmp`].
 pub fn encode_value_sort_key(value: &Value) -> String {
     match value {
@@ -1908,11 +1934,16 @@ fn eval_advanced_reference(
                         &derived_rules,
                         &rule.body,
                     )?;
+                    let sig = adv.rule_signatures.get(rule_name.as_str());
                     for env in bindings {
                         let mut row = Vec::with_capacity(rule.parameters.len());
-                        for param in &rule.parameters {
-                            if let Some(cell) = env.get(param) {
-                                row.push(cell.clone());
+                        for (idx, param) in rule.parameters.iter().enumerate() {
+                            let expected = sig.and_then(|sig| sig.get(idx)).copied();
+                            if let Some(cell) = env
+                                .get(param)
+                                .and_then(|cell| coerce_rule_cell(cell, expected))
+                            {
+                                row.push(cell);
                             }
                         }
                         if row.len() == rule.parameters.len() {
@@ -1957,6 +1988,16 @@ fn eval_advanced_reference(
     });
 
     Ok(sorted.into_iter().skip(offset).take(limit).collect())
+}
+
+/// Fit a rule cell to its signature column, as the staged compiler does.
+fn coerce_rule_cell(cell: &Cell, expected: Option<ColumnKind>) -> Option<Cell> {
+    match (cell, expected) {
+        (Cell::Parent(Parent::Item(id)), Some(ColumnKind::Item)) => Some(Cell::Item(*id)),
+        (Cell::Parent(Parent::Root), Some(ColumnKind::Item)) => None,
+        (Cell::Item(id), Some(ColumnKind::Parent)) => Some(Cell::Parent(Parent::Item(*id))),
+        _ => Some(cell.clone()),
+    }
 }
 
 fn canonical_cell_sort_key(cell: &Cell) -> String {
@@ -2097,7 +2138,7 @@ fn eval_cell_comparison(left: &Cell, op: Comparison, right: &Cell) -> bool {
             if value_kind(lv) != value_kind(rv) {
                 return op == Comparison::Ne;
             }
-            let ord = lv.cmp(rv);
+            let ord = compare_values_for_query(lv, rv);
             match op {
                 Comparison::Eq => ord.is_eq(),
                 Comparison::Ne => ord.is_ne(),
