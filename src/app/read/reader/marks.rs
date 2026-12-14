@@ -184,7 +184,6 @@ impl Reader {
                 // match, or the recovery panel. Never a guess.
                 self.begin_source(SourceRecovery {
                     node: mark.node,
-                    user_note: mark.user_note,
                     reference: mark.reference,
                     reason: Recovery::Open,
                 });

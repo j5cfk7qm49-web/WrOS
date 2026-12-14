@@ -375,12 +375,8 @@ mod desk {
                     self.msg = format!("Unresolved source: {reason}. Your note text is intact.");
                     true
                 }
-                ParsedEpubNote::Valid {
-                    user_note,
-                    reference,
-                    ..
-                } => {
-                    match self.open_saved_epub(node, user_note, *reference, retarget) {
+                ParsedEpubNote::Valid { reference, .. } => {
+                    match self.open_saved_epub(node, *reference, retarget) {
                         Ok(Ok(notice)) => {
                             self.switch_desk_view(DeskView::Read);
                             self.msg = notice;
@@ -398,7 +394,6 @@ mod desk {
         fn open_saved_epub(
             &mut self,
             node: NodeId,
-            user_note: String,
             reference: EpubSourceReference,
             retarget: bool,
         ) -> anyhow::Result<Result<String, String>> {
@@ -466,7 +461,6 @@ mod desk {
             };
             let source = SourceRecovery {
                 node,
-                user_note,
                 reference,
                 reason,
             };

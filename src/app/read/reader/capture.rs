@@ -363,7 +363,6 @@ pub(crate) fn place_mark(chapter: &ChapterStream, locator: &EpubLocator) -> Mark
 #[derive(Clone, Debug)]
 pub(crate) struct SourceRecovery {
     pub node: NodeId,
-    pub user_note: String,
     pub reference: EpubSourceReference,
     pub reason: Recovery,
 }

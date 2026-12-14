@@ -1659,7 +1659,6 @@ mod tests {
         };
         reader.source = Some(capture::SourceRecovery {
             node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
-            user_note: "Tide note".into(),
             reference,
             reason: capture::Recovery::Open,
         });
@@ -1694,7 +1693,10 @@ mod tests {
         assert!(reader.retarget && reader.selection.is_none());
         press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
         let (source, reference) = reader.take_retarget().unwrap().unwrap();
-        assert_eq!(source.user_note, "Tide note");
+        assert_eq!(
+            source.node,
+            grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book)
+        );
         assert!(!reference.is_highlight());
         assert_eq!(reference.capture, "c0ffee");
     }
@@ -1731,7 +1733,6 @@ mod tests {
         let reference = retarget_reference(&reader);
         reader.source = Some(capture::SourceRecovery {
             node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
-            user_note: "Tide note".into(),
             reference,
             reason: capture::Recovery::Open,
         });
@@ -1759,7 +1760,6 @@ mod tests {
         reader.place_marks();
         reader.source = Some(capture::SourceRecovery {
             node,
-            user_note: "Tide note".into(),
             reference,
             reason: capture::Recovery::Open,
         });
