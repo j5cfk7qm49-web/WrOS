@@ -1,0 +1,2 @@
+PASS: 18 required docs, local links, 92 capability rows, 50 lessons, content/dictionary hashes, notices, offline printable reference
+RELEASE GATE: 73 all-platform Rust packages lack root-level notice files; 0 used by the Linux no-audio build. No legal/hardware/production clearance implied.

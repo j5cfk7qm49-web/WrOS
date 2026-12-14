@@ -3,8 +3,6 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
@@ -159,6 +157,9 @@ fn r114_export_refuses_a_nonempty_folder_it_does_not_own() -> TestResult {
 #[cfg(all(target_os = "linux", feature = "runtime"))]
 #[test]
 fn r114_overwrite_keeps_an_export_visible_throughout() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     let proj = projection();
     let read = proj.open_read()?;
     let cancel = CancelHandle::default();
