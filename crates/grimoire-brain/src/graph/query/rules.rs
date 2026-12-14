@@ -29,8 +29,8 @@ use crate::graph::query::parser::{
 };
 use crate::graph::query::sql::{
     ColumnSpec, CompiledSql, ReferenceStore, SqlCompileError, SqlParam, compare_values_for_query,
-    compile_simple, encode_value_kind, encode_value_sort_key, encode_value_text_rep, eval_reference,
-    literal_phrase,
+    compile_simple, encode_value_kind, encode_value_sort_key, encode_value_text_rep,
+    eval_reference, literal_phrase,
 };
 use crate::graph::query::{
     Atom, CancelHandle, Cell, Clause, Comparison, Limit, Limits, Relation, Rule, Term,
@@ -1910,19 +1910,9 @@ pub fn eval_reference_rules(
             Ok(slice_reference_rows(all, limits, offset, 0, 0, 0))
         }
         CheckedQuery::Advanced(adv) => {
-            if adv.execution == ExecutionKind::Simple {
-                let cap_plus_one = limits.rows.saturating_add(1);
-                let all = eval_reference(store, checked, cap_plus_one, 0)?;
-                if let Some(abort) = check_budget(cancel, deadline) {
-                    return Ok(ReferenceEvalOutcome::Incomplete {
-                        reason: abort,
-                        rounds: 0,
-                        staged_candidates: 0,
-                        scratch_bytes: 0,
-                    });
-                }
-                return Ok(slice_reference_rows(all, limits, offset, 0, 0, 0));
-            }
+            // Simple advanced queries go through the bounded evaluator too, so
+            // their intermediate join bindings obey the scratch budget, the
+            // cancel handle and the deadline.
             eval_recursive_reference(
                 store,
                 adv,
@@ -2025,9 +2015,11 @@ fn eval_recursive_reference(
                         &effective_types,
                         &derived_rules,
                         &rule.body,
-                        scratch_budget_bytes.saturating_sub(scratch_bytes),
-                        cancel,
-                        deadline,
+                        EvalBudget {
+                            scratch_bytes: scratch_budget_bytes.saturating_sub(scratch_bytes),
+                            cancel,
+                            deadline,
+                        },
                     )? {
                         Ok(b) => b,
                         Err(abort) => {
@@ -2099,9 +2091,11 @@ fn eval_recursive_reference(
                             &effective_types,
                             &derived_rules,
                             &rule.body,
-                            scratch_budget_bytes.saturating_sub(scratch_bytes),
-                            cancel,
-                            deadline,
+                            EvalBudget {
+                                scratch_bytes: scratch_budget_bytes.saturating_sub(scratch_bytes),
+                                cancel,
+                                deadline,
+                            },
                         )? {
                             Ok(b) => b,
                             Err(abort) => {
@@ -2170,9 +2164,11 @@ fn eval_recursive_reference(
         &effective_types,
         &derived_rules,
         &adv.query.body,
-        scratch_budget_bytes.saturating_sub(scratch_bytes),
-        cancel,
-        deadline,
+        EvalBudget {
+            scratch_bytes: scratch_budget_bytes.saturating_sub(scratch_bytes),
+            cancel,
+            deadline,
+        },
     )? {
         Ok(b) => b,
         Err(abort) => {
@@ -2329,16 +2325,25 @@ fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)>
     pairs
 }
 
+struct EvalBudget<'a> {
+    scratch_bytes: usize,
+    cancel: &'a CancelHandle,
+    deadline: Instant,
+}
+
 fn eval_body_bounded(
     store: &ReferenceStore,
     tag_under: &BTreeSet<(NodeId, NodeId)>,
     effective_types: &BTreeSet<(NodeId, TypeId)>,
     derived_rules: &BTreeMap<String, BTreeSet<Vec<Cell>>>,
     body: &[Clause],
-    scratch_budget_bytes: usize,
-    cancel: &CancelHandle,
-    deadline: Instant,
+    budget: EvalBudget<'_>,
 ) -> Result<Result<Vec<BTreeMap<String, Cell>>, ReferenceAbort>, SqlCompileError> {
+    let EvalBudget {
+        scratch_bytes: scratch_budget_bytes,
+        cancel,
+        deadline,
+    } = budget;
     let mut envs = vec![BTreeMap::new()];
     let mut ops = 0usize;
 
