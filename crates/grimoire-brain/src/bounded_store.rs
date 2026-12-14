@@ -25,6 +25,7 @@ use crate::schema::{FieldSpec, SavedQuery};
 use crate::search;
 use crate::storage::{Journal, sync_directory};
 
+pub mod bundle;
 mod connections;
 #[cfg(target_os = "linux")]
 mod epub;
