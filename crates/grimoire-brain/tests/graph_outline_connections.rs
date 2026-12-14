@@ -512,3 +512,60 @@ fn starting_a_query_in_a_large_library_is_measured() {
         run.state
     );
 }
+
+#[test]
+fn resolving_a_value_conflict_leaves_an_unseen_concurrent_version_open() {
+    let mut f = Fixture::new();
+    f.brain.add_type(f.claim, "Claim").unwrap();
+    let field = f
+        .brain
+        .add_field_to_type("Claim", "Status", ValueKind::Text, false, true)
+        .unwrap();
+    f.brain.set_field_text(f.claim, field, "open").unwrap();
+    f.brain
+        .set_field_text_concurrently(f.claim, field, "settled")
+        .unwrap();
+    // The writer opens Conflicts and sees two versions.
+    let conflicts = f.brain.value_conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let keep = conflicts[0]
+        .versions
+        .iter()
+        .position(|value| value == "settled")
+        .unwrap();
+    // Another device writes a third version before the writer chooses.
+    f.brain
+        .set_field_text_concurrently(f.claim, field, "withdrawn")
+        .unwrap();
+    f.brain.resolve_value_conflict(&conflicts[0], keep).unwrap();
+
+    let remaining = f.brain.value_conflicts().unwrap();
+    assert_eq!(remaining.len(), 1, "a version nobody saw stays in conflict");
+    let mut versions = remaining[0].versions.clone();
+    versions.sort();
+    assert_eq!(versions, vec!["settled", "withdrawn"]);
+}
+
+#[test]
+fn a_placed_query_sees_live_outline_placements() {
+    let mut f = Fixture::new();
+    let child = f
+        .brain
+        .create_note_with_text(
+            Place {
+                parent: Some(f.claim),
+                after: None,
+            },
+            "Tidal marsh erosion",
+        )
+        .unwrap();
+    let mut run =
+        QueryRun::new("return (?i) where placed(?p, @\"Remote work helps focus\", ?i).".to_owned());
+    run.start(&mut f.brain).unwrap();
+    run.wait(Duration::from_secs(10));
+    let QueryState::Done { rows, .. } = &run.state else {
+        panic!("expected rows, got {:?}", run.state);
+    };
+    assert_eq!(rows.len(), 1, "placed() must see live outline placements");
+    assert_eq!(rows[0].items[0].0, child);
+}

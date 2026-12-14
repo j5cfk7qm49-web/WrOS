@@ -335,3 +335,149 @@ fn a_query_that_cannot_run_says_so_and_keeps_the_text() {
         d.rows().join("\n")
     );
 }
+
+#[test]
+fn esc_closing_edit_query_keeps_its_text() {
+    let Outlined { mut d, _data } = outlined("esc-keeps-query", &["Claim"]);
+    palette(&mut d, "edit query");
+    d.typed("return (?i) where item(?i).");
+    d.key(KeyCode::Esc);
+    assert!(!d.app.outline_panel_open());
+    palette(&mut d, "edit query");
+    assert!(
+        d.shows("return (?i) where item(?i)."),
+        "Esc says the query is kept:\n{}",
+        d.rows().join("\n")
+    );
+}
+
+#[test]
+fn shift_i_in_query_results_shows_placements() {
+    let Outlined { mut d, _data } = outlined("upper-i", &["Claim", "Evidence"]);
+    let (claim, evidence) = (note(&mut d, "Claim"), note(&mut d, "Evidence"));
+    store(&mut d)
+        .add_relationship(evidence, claim, Direction::Outgoing, "supports", None)
+        .unwrap();
+    palette(&mut d, "edit query");
+    d.typed("return (?i) where edge(?e, ?i, @supports, @\"Claim\").");
+    d.key(KeyCode::Enter);
+    d.app.wait_outline_query_for_test();
+    d.draw();
+    assert!(!d.shows("1-9 Open a location"));
+    d.press(KeyEvent::new(KeyCode::Char('I'), KeyModifiers::SHIFT));
+    assert!(
+        d.shows("1-9 Open a location"),
+        "the hint says I Show placements:\n{}",
+        d.rows().join("\n")
+    );
+}
+
+#[test]
+fn the_permitted_values_preview_goes_back_to_types_and_fields() {
+    let Outlined { mut d, _data } = outlined("permitted-back", &["First claim", "Second claim"]);
+    let (first, second) = (note(&mut d, "First claim"), note(&mut d, "Second claim"));
+    {
+        let store = store(&mut d);
+        store.add_type(first, "Claim").unwrap();
+        store.add_type(second, "Claim").unwrap();
+        let status = store
+            .add_field_to_type(
+                "Claim",
+                "Status",
+                grimoire_brain::graph::fields::ValueKind::Text,
+                false,
+                true,
+            )
+            .unwrap();
+        store.set_field_text(first, status, "open").unwrap();
+        store.set_field_text(second, status, "maybe").unwrap();
+    }
+    select(&mut d, "First claim");
+    palette(&mut d, "types and fields");
+    d.key(KeyCode::Down);
+    d.key(KeyCode::Char('p'));
+    d.typed("open, closed");
+    d.key(KeyCode::Enter);
+    assert!(d.shows("Permitted values for Status"));
+    d.key(KeyCode::Esc);
+    assert!(
+        !d.shows("Permitted values, separated by commas"),
+        "Esc from the preview left the input box open:\n{}",
+        d.rows().join("\n")
+    );
+    assert!(d.shows("Types: Claim"), "{}", d.rows().join("\n"));
+
+    d.key(KeyCode::Char('p'));
+    d.typed("open, closed");
+    d.key(KeyCode::Enter);
+    assert!(d.shows("Permitted values for Status"));
+    d.key(KeyCode::Enter);
+    assert!(
+        !d.shows("Permitted values, separated by commas"),
+        "Enter in the preview left the input box open:\n{}",
+        d.rows().join("\n")
+    );
+    assert!(d.shows("Types: Claim"), "{}", d.rows().join("\n"));
+}
+
+#[test]
+fn relationship_details_ignore_earlier_location_numbers() {
+    let Outlined { mut d, _data } = outlined("stale-routes", &["Claim", "Evidence"]);
+    let (claim, evidence) = (note(&mut d, "Claim"), note(&mut d, "Evidence"));
+    store(&mut d)
+        .add_relationship(evidence, claim, Direction::Outgoing, "supports", None)
+        .unwrap();
+    select(&mut d, "Claim");
+    d.key(KeyCode::Char('i'));
+    d.key(KeyCode::Esc);
+
+    select(&mut d, "Evidence");
+    d.key(KeyCode::Char('c'));
+    d.key(KeyCode::Char('i'));
+    assert!(d.shows("Relationship details"), "{}", d.rows().join("\n"));
+    assert!(!d.shows("1-9 Open a location"), "{}", d.rows().join("\n"));
+    d.key(KeyCode::Char('1'));
+    assert!(
+        d.shows("Relationship details"),
+        "1 must not jump to an earlier location:\n{}",
+        d.rows().join("\n")
+    );
+}
+
+#[test]
+fn filling_a_value_from_incomplete_items_goes_back_there_on_esc() {
+    let Outlined { mut d, _data } = outlined("incomplete-back", &["Talk with Ana"]);
+    let ana = note(&mut d, "Talk with Ana");
+    {
+        let store = store(&mut d);
+        store.add_type(ana, "Interview").unwrap();
+        store
+            .add_field_to_type(
+                "Interview",
+                "Source",
+                grimoire_brain::graph::fields::ValueKind::Text,
+                true,
+                true,
+            )
+            .unwrap();
+    }
+    palette(&mut d, "incomplete items");
+    assert!(
+        d.shows("Talk with Ana · needs Source"),
+        "{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Enter);
+    assert!(d.shows("Types: Interview"));
+    d.key(KeyCode::Down);
+    d.key(KeyCode::Enter);
+    d.typed("Ana's notebook");
+    d.key(KeyCode::Enter);
+    assert!(d.shows("Source: Ana's notebook · essential"));
+    d.key(KeyCode::Esc);
+    assert!(
+        d.shows("Every note has its essential values."),
+        "Esc goes back to a refreshed Incomplete items:\n{}",
+        d.rows().join("\n")
+    );
+}

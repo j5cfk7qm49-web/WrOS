@@ -117,7 +117,11 @@ pub(super) enum View {
         item: NodeId,
         rows: Vec<OutlineConnection>,
     },
-    Text(Vec<String>),
+    /// Lines to read; `has_routes` when 1-9 open the locations listed.
+    Text {
+        lines: Vec<String>,
+        has_routes: bool,
+    },
     Schema(SchemaView),
     Query(Box<QueryEditor>),
 }
@@ -178,7 +182,7 @@ impl Panel {
     fn rows(&self) -> usize {
         match &self.view {
             View::Connections { rows, .. } => rows.len(),
-            View::Text(lines) => lines.len(),
+            View::Text { lines, .. } => lines.len(),
             View::Schema(schema) => schema.rows(),
             View::Query(query) => query.rows(),
         }
@@ -292,6 +296,14 @@ impl Outline {
         self.panel = Some(panel);
     }
 
+    /// Swap the top panel for a fresh one, keeping where `Esc` goes back to.
+    fn replace_panel(&mut self, mut panel: Panel) {
+        if let Some(current) = self.panel.take() {
+            panel.back = current.back;
+        }
+        self.panel = Some(panel);
+    }
+
     /// Open the panel's next layer, keeping this one for `Esc`.
     fn push_panel(&mut self, mut panel: Panel) {
         if let Some(current) = self.panel.take() {
@@ -370,7 +382,12 @@ impl CommonplaceDesk {
             match query.key(store, key.code)? {
                 super::query_editor::Step::Stay(notice) => return Ok(notice),
                 super::query_editor::Step::Close => {
-                    outline.panel = None;
+                    // Esc says the query is kept: Edit query… reopens with it.
+                    if let Some(panel) = outline.panel.take()
+                        && let View::Query(editor) = panel.view
+                    {
+                        outline.last_query = Some(editor.text());
+                    }
                     return Ok(None);
                 }
                 super::query_editor::Step::Open(item, title) => {
@@ -387,7 +404,13 @@ impl CommonplaceDesk {
                 }
                 super::query_editor::Step::Placements(item) => {
                     let (lines, routes) = super::placements::describe_with_locations(store, item)?;
-                    let mut text = Panel::new("Show placements", View::Text(lines));
+                    let mut text = Panel::new(
+                        "Show placements",
+                        View::Text {
+                            lines,
+                            has_routes: true,
+                        },
+                    );
                     text.scroll = 0;
                     outline.routes = routes;
                     outline.push_panel(text);
@@ -403,11 +426,21 @@ impl CommonplaceDesk {
         };
         match code {
             KeyCode::Esc => {
-                outline.panel = panel.back.take().map(|back| *back);
+                let mut back = panel.back.take().map(|back| *back);
+                if let Some(Panel {
+                    view: View::Schema(SchemaView::Incomplete(rows)),
+                    selected,
+                    ..
+                }) = &mut back
+                {
+                    *rows = store.incomplete_items().map_err(anyhow::Error::msg)?;
+                    *selected = (*selected).min(rows.len().saturating_sub(1));
+                }
+                outline.panel = back;
                 return Ok(None);
             }
             KeyCode::Up => {
-                if matches!(panel.view, View::Text(_)) {
+                if matches!(panel.view, View::Text { .. }) {
                     panel.scroll = panel.scroll.saturating_sub(1);
                 } else {
                     panel.selected = panel.selected.saturating_sub(1);
@@ -415,7 +448,7 @@ impl CommonplaceDesk {
                 return Ok(None);
             }
             KeyCode::Down => {
-                if matches!(panel.view, View::Text(_)) {
+                if matches!(panel.view, View::Text { .. }) {
                     panel.scroll = (panel.scroll + 1).min(rows.saturating_sub(1));
                 } else {
                     panel.selected = (panel.selected + 1).min(rows.saturating_sub(1));
@@ -439,9 +472,13 @@ impl CommonplaceDesk {
                         let details = store
                             .relationship_details(row.edge)
                             .map_err(anyhow::Error::msg)?;
+                        outline.routes.clear();
                         outline.push_panel(Panel::new(
                             "Relationship details",
-                            View::Text(details_lines(&details)),
+                            View::Text {
+                                lines: details_lines(&details),
+                                has_routes: false,
+                            },
                         ));
                     }
                     (KeyCode::Delete, Some(row)) => {
@@ -472,7 +509,9 @@ impl CommonplaceDesk {
                 let step = schema.key(store, code, selected)?;
                 return step.apply(outline, store);
             }
-            View::Text(_) => {
+            View::Text {
+                has_routes: true, ..
+            } => {
                 if let KeyCode::Char(digit @ '1'..='9') = code
                     && let Some(route) = outline.routes.get(digit as usize - '1' as usize).cloned()
                 {
@@ -480,7 +519,10 @@ impl CommonplaceDesk {
                     return outline.open_route(store, &route);
                 }
             }
-            View::Query(_) => {}
+            View::Text {
+                has_routes: false, ..
+            }
+            | View::Query(_) => {}
         }
         Ok(None)
     }
@@ -561,7 +603,7 @@ fn answer(
         }
         Purpose::Type(item) => {
             store.add_type(item, input).map_err(anyhow::Error::msg)?;
-            outline.open_panel(super::schema::types_panel(store, item)?);
+            outline.replace_panel(super::schema::types_panel(store, item)?);
             Ok(Some(format!("Added the type {input}.")))
         }
         Purpose::Field(item) => {
@@ -576,14 +618,14 @@ fn answer(
             store
                 .add_field_to_type(owner, name, field_kind(kind)?, essential, true)
                 .map_err(anyhow::Error::msg)?;
-            outline.open_panel(super::schema::types_panel(store, item)?);
+            outline.replace_panel(super::schema::types_panel(store, item)?);
             Ok(Some(format!("Added {} to {}.", name.trim(), owner.trim())))
         }
         Purpose::Value(item, field) => {
             store
                 .set_field_text(item, field, input)
                 .map_err(anyhow::Error::msg)?;
-            outline.open_panel(super::schema::types_panel(store, item)?);
+            outline.replace_panel(super::schema::types_panel(store, item)?);
             Ok(Some("Saved.".into()))
         }
         Purpose::Permitted(field) => {
@@ -591,6 +633,10 @@ fn answer(
             let preview = store
                 .preview_permitted_values(field, &values)
                 .map_err(anyhow::Error::msg)?;
+            // The preview goes back to Types and fields, not to this prompt.
+            if let Some(panel) = &mut outline.panel {
+                panel.ask = None;
+            }
             outline.push_panel(super::schema::permitted_panel(preview));
             Ok(None)
         }
@@ -679,7 +725,13 @@ impl App {
                     let (lines, routes) =
                         super::placements::describe_with_locations(store, need(item)?)?;
                     outline.routes = routes;
-                    outline.push_panel(Panel::new("Show placements", View::Text(lines)));
+                    outline.push_panel(Panel::new(
+                        "Show placements",
+                        View::Text {
+                            lines,
+                            has_routes: true,
+                        },
+                    ));
                 }
             }
             Ok(())
@@ -741,9 +793,13 @@ pub(super) fn draw_panel(
             },
             " Enter Open   I Details   A Add   Del Remove   Ctrl-Z Undo   Esc Back",
         ),
-        View::Text(lines) => (
+        View::Text { lines, has_routes } => (
             lines.iter().skip(panel.scroll).cloned().collect(),
-            " ↑↓ Scroll   1-9 Open a location   Esc Back",
+            if *has_routes {
+                " ↑↓ Scroll   1-9 Open a location   Esc Back"
+            } else {
+                " ↑↓ Scroll   Esc Back"
+            },
         ),
         View::Schema(schema) => (schema.lines(), schema.hint()),
         View::Query(query) => {
@@ -763,7 +819,7 @@ pub(super) fn draw_panel(
             return;
         }
     };
-    let selected = (!matches!(panel.view, View::Text(_))).then_some(panel.selected);
+    let selected = (!matches!(panel.view, View::Text { .. })).then_some(panel.selected);
     draw_rows(f, &lines, selected, list, text, accent.bg(theme.sel));
     f.render_widget(Paragraph::new(Line::styled(hint, dim)), keys);
 }

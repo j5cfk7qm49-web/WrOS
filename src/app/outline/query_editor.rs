@@ -185,7 +185,7 @@ impl QueryEditor {
                     return Ok(Step::Open(*item, title.clone()));
                 }
             }
-            KeyCode::Char('i') => {
+            KeyCode::Char('i' | 'I') => {
                 if let Some(item) = self.selected_item() {
                     return Ok(Step::Placements(item));
                 }

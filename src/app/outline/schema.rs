@@ -51,7 +51,7 @@ impl Step {
     pub(super) fn apply(
         self,
         outline: &mut Outline,
-        _store: &mut PagedBrain,
+        store: &mut PagedBrain,
     ) -> anyhow::Result<Option<String>> {
         match self.then {
             Then::Nothing => {}
@@ -71,11 +71,20 @@ impl Step {
                 outline.panel = Some(panel);
             }
             Then::Back => {
-                outline.panel = outline
+                let mut back = outline
                     .panel
                     .take()
                     .and_then(|panel| panel.back)
                     .map(|back| *back);
+                // Types and fields shows what was just saved.
+                if let Some(Panel {
+                    view: View::Schema(SchemaView::Types { item, schema }),
+                    ..
+                }) = &mut back
+                {
+                    *schema = store.item_schema(*item).map_err(anyhow::Error::msg)?;
+                }
+                outline.panel = back;
             }
         }
         Ok(self.notice)

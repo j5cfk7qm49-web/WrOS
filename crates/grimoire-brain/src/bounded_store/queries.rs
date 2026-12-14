@@ -11,10 +11,13 @@ use std::time::Duration;
 
 use crate::graph::Lifecycle;
 use crate::graph::edges::{EdgeKind, EdgeState};
+use crate::graph::fields::DiagnosticKind;
 use crate::graph::items::ItemStatus;
 use crate::graph::projection::{IndexStatus, ReadStamp, Revision};
 use crate::graph::query::runner::{QueryCoordinator, RunOutcome, RunnerConfig};
-use crate::graph::query::sql::{ReferenceAlternative, ReferenceEdge, ReferenceItem};
+use crate::graph::query::sql::{
+    ReferenceAlternative, ReferenceEdge, ReferenceItem, ReferencePlacement,
+};
 use crate::graph::query::{
     Cell, NameCatalog, QUERY_VERSION, QueryDefinition, ReferenceStore, SavedDefinition,
     check_definition, parse_and_bind,
@@ -62,6 +65,14 @@ pub struct QueryRun {
 impl Default for QueryRun {
     fn default() -> Self {
         Self::new(String::new())
+    }
+}
+
+/// Closing Edit query… drops the run; a query still running stops then
+/// rather than finishing on its own.
+impl Drop for QueryRun {
+    fn drop(&mut self) {
+        self.coordinator.cancel_active();
     }
 }
 
@@ -288,6 +299,16 @@ impl PagedBrain {
                     for value in &read.validation.agreed {
                         store.values.push((item, read.definition.id, value.clone()));
                     }
+                    for diagnostic in &read.validation.diagnostics {
+                        if matches!(
+                            diagnostic.kind,
+                            DiagnosticKind::ValueConflict | DiagnosticKind::SchemaConflict
+                        ) {
+                            store
+                                .conflicts
+                                .push((item, read.definition.id, diagnostic.kind));
+                        }
+                    }
                     for entry in read.entries.iter().filter(|entry| entry.versions.len() > 1) {
                         for version in &entry.versions {
                             if let Some(Some(typed)) =
@@ -313,7 +334,25 @@ impl PagedBrain {
                 }
             }
             catalog.insert_edge_kind(EdgeKind::Plain, "link");
+            for placement in cache
+                .items
+                .placements()
+                .values()
+                .filter(|placement| placement.lifecycle == Lifecycle::Live)
+            {
+                store.placements.push(ReferencePlacement {
+                    id: placement.id,
+                    parent: placement.position.parent,
+                    child: placement.child,
+                });
+            }
+            let directory = brain.endpoint_directory(cache)?;
             for record in edges.edges().values().filter(|record| record.is_live()) {
+                for end in [record.edge.from, record.edge.to] {
+                    if let Some(reason) = directory.resolve_endpoint(end).unavailable() {
+                        store.unresolved.push((record.edge.id, end, reason));
+                    }
+                }
                 store.edges.push(ReferenceEdge {
                     id: record.edge.id,
                     from: record.edge.from,

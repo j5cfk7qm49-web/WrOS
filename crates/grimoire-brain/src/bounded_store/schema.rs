@@ -105,6 +105,9 @@ pub struct ValueConflict {
     pub field_name: String,
     /// Each version as written, in a stable order.
     pub versions: Vec<String>,
+    /// The operation that wrote each version, in the same order, so a
+    /// version written after the writer looked is never marked as seen.
+    origins: Vec<OperationId>,
 }
 
 /// The graph domains `g` reads, replayed from one history.
@@ -515,6 +518,11 @@ impl PagedBrain {
                                         .unwrap_or_else(|| "(cleared)".to_owned())
                                 })
                                 .collect(),
+                            origins: entry
+                                .versions
+                                .iter()
+                                .map(|version| version.origin)
+                                .collect(),
                         });
                     }
                 }
@@ -534,17 +542,18 @@ impl PagedBrain {
                 .fields
                 .entry(conflict.entry)
                 .ok_or("That value is gone")?;
+            let origin = *conflict
+                .origins
+                .get(keep)
+                .ok_or("Pick one of the versions shown")?;
             let chosen = entry
                 .versions
-                .get(keep)
-                .ok_or("Pick one of the versions shown")?
+                .iter()
+                .find(|version| version.origin == origin)
+                .ok_or("That version changed since you looked. Open Conflicts again.")?
                 .value
                 .clone();
-            let observed = entry
-                .versions
-                .iter()
-                .map(|version| version.origin)
-                .collect();
+            let observed = conflict.origins.iter().copied().collect();
             let (id, dependencies) = cache.history.next_graph(brain.device)?;
             let changes = vec![
                 FieldCommand::SetEntry {
