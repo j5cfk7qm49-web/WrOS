@@ -88,6 +88,10 @@ screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
 If a project's layout file fills up, WrOS makes room for the current setup by
 dropping layouts it saved least recently.
 
+## Commonplace Markdown exports
+
+Choosing **Export Markdown…** writes a self-contained folder of readable Markdown files (`INDEX.md`, one file per top-level page, and `unfiled.md` for Unfiled notes). The default destination is `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`. WrOS refuses any path equal to, inside, or above `~/Documents/Commonplace` (including `store/` and `files/`) or the open project folder, so an export can never overwrite live data. The background readable copy at `~/Documents/Commonplace/readable` stays separate and unchanged. See *Outline notes and their places*.
+
 ## Your settings
 
 Kept in `~/.config/grimoire/`: `settings.toml`, `theme.toml`, `music.toml`, and `dictionary.txt`, your spelling list for all projects.

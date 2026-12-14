@@ -2902,6 +2902,7 @@ impl App {
             }
             Action::OpenCodex => self.open_codex(),
             Action::Export => self.open_export(),
+            Action::ExportBrainMarkdown => self.open_brain_markdown_export(),
             Action::ManuscriptLook => self.open_look(None),
             Action::AuthorDetails => self.open_author(None),
             Action::Sessions => self.open_sessions(),

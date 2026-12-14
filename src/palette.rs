@@ -42,6 +42,7 @@ pub enum Action {
     Icons,
     SpellingSuggestions,
     Export,
+    ExportBrainMarkdown,
     /// The submission manuscript's look (format, paper, headings…).
     ManuscriptLook,
     /// The byline and the title page's contact block.
@@ -544,6 +545,7 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Action::SpellingSuggestions,
         ),
         Entry::new("Export for readers (Word, PDF, EPUB)", "", Action::Export),
+        Entry::new("Export Markdown…", "", Action::ExportBrainMarkdown),
         Entry::new(
             "Manuscript look (format, paper, headings)",
             "",

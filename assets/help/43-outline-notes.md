@@ -53,3 +53,11 @@ If it changes again before you press `Enter`, the Outline asks again, so you
 never write over something you haven't seen.
 If the page you were on went away, you land on the closest page that's still
 there.
+
+## Exporting to Markdown
+
+Choose **File › Export Markdown…** while Outline, read or Study is showing, or open **Find anything** (`Ctrl-K`) from anywhere and choose **Export Markdown…**.
+
+WrOS pre-fills the destination box with `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`, which you can edit before pressing `Enter`. If that folder already exists and is not empty, WrOS asks before replacing it. Paths equal to, inside, or above Commonplace (`~/Documents/Commonplace`, `store/`, `files/`) or the open project folder are refused.
+
+The export runs in the background so you can keep working, and `Esc` cancels it while leaving any earlier export untouched. When it finishes, the status line reports how many files, canonical items, shared references and unfiled items were written. Each note is written once with a stable anchor, extra placements become links, Unfiled notes go to `unfiled.md`, and reader captures keep their source citations and quotes.
