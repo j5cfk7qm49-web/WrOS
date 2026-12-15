@@ -30,6 +30,9 @@
 //!    files, then sync the chosen folder. Cleanup failures never fail the
 //!    export.
 //!
+//! Steps 4 to 6 hold an exclusive lock on [`EXPORT_MARKER`], so exports to
+//! the same folder publish one at a time.
+//!
 //! A stop at any point leaves [`LATEST_FILENAME`] naming a complete export (or
 //! absent on a first export). Leftovers are removed by the next successful
 //! export.
@@ -186,6 +189,15 @@ impl StagingDir {
             return Err(ExportError::Cancelled);
         }
 
+        // Steps 4 to 6 run under an exclusive lock on the marker file, so a
+        // second export cannot remove this folder between its promotion and
+        // the pointer update, or move LATEST.txt back to an older folder.
+        let _publication = lock_publication(&self.destination)?;
+
+        if cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
+        }
+
         // Step 4: rename staging directory to the next free export-NNNN folder.
         let (version_name, version_path) = self.promote_to_versioned_dir()?;
         storage::sync_directory(&self.destination)?;
@@ -288,6 +300,15 @@ impl Default for PublishHooks<fn(&Path)> {
             before_commit: None,
         }
     }
+}
+
+/// Take the exclusive publication lock for `destination`: a lock on its
+/// [`EXPORT_MARKER`] file, which every export writes before staging and
+/// cleanup never removes. Dropping the returned file releases the lock.
+fn lock_publication(destination: &Path) -> io::Result<File> {
+    let marker = File::open(destination.join(EXPORT_MARKER))?;
+    marker.lock()?;
+    Ok(marker)
 }
 
 fn strip_single_trailing_newline(raw: &str) -> &str {
@@ -628,6 +649,54 @@ mod tests {
         assert_eq!(fs::read(dir3.join("INDEX.md"))?, b"v3");
         assert!(!out.join("export-0001").exists());
         assert!(!out.join("export-0002").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_publishers_never_leave_latest_naming_a_removed_export() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        s1.publish(&cancel)?;
+
+        // Export B publishes while export A sits between promoting its folder
+        // (step 4) and pointing LATEST.txt at it (step 5).
+        let b = StagingDir::create_for(&out)?;
+        stage_file(&b, "INDEX.md", b"b")?;
+        let a = StagingDir::create_for(&out)?;
+        stage_file(&a, "INDEX.md", b"a")?;
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let b_thread = std::cell::RefCell::new(None);
+        let dir_a = a.publish_with_hooks(
+            &cancel,
+            PublishHooks {
+                stop: PublishStop::None,
+                before_commit: Some(|_: &Path| {
+                    let handle = std::thread::spawn(move || {
+                        let result = b.publish(&CancelHandle::default());
+                        let _ = done_tx.send(());
+                        result
+                    });
+                    // Give B the chance to run all the way through, as it
+                    // would if nothing kept the two exports apart.
+                    let _ = done_rx.recv_timeout(std::time::Duration::from_millis(500));
+                    *b_thread.borrow_mut() = Some(handle);
+                }),
+            },
+        )?;
+        let handle = b_thread.borrow_mut().take().ok_or("export B never started")?;
+        let dir_b = handle.join().map_err(|_| "export B panicked")??;
+
+        assert_eq!(dir_a, out.join("export-0002"));
+        assert_eq!(dir_b, out.join("export-0003"));
+        let latest = latest_markdown_export(&out)?.ok_or("LATEST.txt is missing")?;
+        assert!(latest.is_dir(), "LATEST.txt names {latest:?}, which does not exist");
+        assert_eq!(latest, dir_b);
+        assert_eq!(fs::read(latest.join("INDEX.md"))?, b"b");
         Ok(())
     }
 
