@@ -2,14 +2,16 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
 };
 use grimoire_brain::graph::markdown::{
     ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME,
-    export_markdown, export_markdown_with_sink,
+    export_markdown, export_markdown_with_sink, latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection, Revision,
@@ -27,6 +29,11 @@ fn note(clock: u64) -> NodeId {
 
 fn op_id(clock: u64) -> OperationId {
     OperationId::Graph(GraphOpId { clock, device: 1 })
+}
+
+fn latest_dir(chosen: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    latest_markdown_export(chosen)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing LATEST.txt").into())
 }
 
 fn projection() -> ReferenceProjection {
@@ -81,12 +88,15 @@ fn projection() -> ReferenceProjection {
     proj
 }
 
-fn leftovers(parent: &Path) -> Vec<String> {
+fn leftovers(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
-    if let Ok(entries) = fs::read_dir(parent) {
+    if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.contains(".staging-") || name.contains(".previous-") {
+            if name.contains(".staging-")
+                || name.contains(".previous-")
+                || name.starts_with("LATEST.txt.tmp-")
+            {
                 names.push(name);
             }
         }
@@ -120,27 +130,28 @@ fn r114_export_refuses_a_nonempty_folder_it_does_not_own() -> TestResult {
         fs::read(foreign.join("chapter").join("notes.md"))?,
         b"also keep me"
     );
-    assert!(!foreign.join(INDEX_FILENAME).exists());
+    assert!(latest_markdown_export(&foreign)?.is_none());
     assert!(
         leftovers(tmp.path()).is_empty(),
         "{:?}",
         leftovers(tmp.path())
     );
+    assert!(leftovers(&foreign).is_empty(), "{:?}", leftovers(&foreign));
 
     // An empty existing folder is fine to export into.
     let empty = tmp.path().join("empty");
     fs::create_dir(&empty)?;
     export_markdown(&read, &empty, &cancel)?;
-    assert!(empty.join(INDEX_FILENAME).is_file());
+    assert!(latest_dir(&empty)?.join(INDEX_FILENAME).is_file());
 
     // A folder the exporter made can be exported to again and again.
     let owned = tmp.path().join("export");
     export_markdown(&read, &owned, &cancel)?;
     export_markdown(&read, &owned, &cancel)?;
-    assert!(owned.join("first-page.md").is_file());
+    assert!(latest_dir(&owned)?.join("first-page.md").is_file());
 
     // If a writer adds a file to an export folder, the next export still
-    // replaces the folder: the folder says it belongs to the exporter.
+    // cleans it up: the folder says it belongs to the exporter.
     fs::write(owned.join("stray.txt"), b"scratch")?;
     export_markdown(&read, &owned, &cancel)?;
     assert!(!owned.join("stray.txt").exists());
@@ -149,17 +160,14 @@ fn r114_export_refuses_a_nonempty_folder_it_does_not_own() -> TestResult {
         "{:?}",
         leftovers(tmp.path())
     );
+    assert!(leftovers(&owned).is_empty(), "{:?}", leftovers(&owned));
     Ok(())
 }
 
 /// Finding 4906668790: a reader must always see a complete export while it is
-/// overwritten, never a missing folder.
-#[cfg(all(target_os = "linux", feature = "runtime"))]
+/// overwritten, never a missing pointer or missing folder.
 #[test]
 fn r114_overwrite_keeps_an_export_visible_throughout() -> TestResult {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
     let proj = projection();
     let read = proj.open_read()?;
     let cancel = CancelHandle::default();
@@ -172,15 +180,30 @@ fn r114_overwrite_keeps_an_export_visible_throughout() -> TestResult {
     let watcher = {
         let stop = Arc::clone(&stop);
         let gaps = Arc::clone(&gaps);
-        let index = out.join(INDEX_FILENAME);
+        let out = out.clone();
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                match index.symlink_metadata() {
-                    Ok(_) => {}
+                let dir = match latest_markdown_export(&out) {
+                    Ok(Some(dir)) => dir,
+                    _ => {
+                        gaps.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                };
+                match dir.join(INDEX_FILENAME).symlink_metadata() {
+                    Ok(meta) if meta.is_file() => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        // Only acceptable if LATEST.txt already moved to a newer export.
+                        match latest_markdown_export(&out) {
+                            Ok(Some(newer)) if newer != dir => {}
+                            _ => {
+                                gaps.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    _ => {
                         gaps.fetch_add(1, Ordering::Relaxed);
                     }
-                    Err(_) => {}
                 }
             }
         })
@@ -200,6 +223,7 @@ fn r114_overwrite_keeps_an_export_visible_throughout() -> TestResult {
         "{:?}",
         leftovers(tmp.path())
     );
+    assert!(leftovers(&out).is_empty(), "{:?}", leftovers(&out));
     Ok(())
 }
 
@@ -212,8 +236,9 @@ impl ExportSink for FailFirstWrite {
 }
 
 /// Finding 4906668790 (second half): if the process stopped between moving the
-/// old export aside and moving the new one in, the previous export is put back
-/// the next time the exporter runs, even if that export then fails.
+/// old export aside and moving the new one in (legacy swap), the previous
+/// export is put back the next time the exporter runs, even if that export
+/// then fails.
 #[test]
 fn r114_interrupted_swap_restores_the_previous_export() -> TestResult {
     let proj = projection();
@@ -222,9 +247,9 @@ fn r114_interrupted_swap_restores_the_previous_export() -> TestResult {
     let tmp = TempDir::new()?;
     let out = tmp.path().join("export");
     export_markdown(&read, &out, &cancel)?;
-    let before = fs::read(out.join("first-page.md"))?;
+    let before = fs::read(latest_dir(&out)?.join("first-page.md"))?;
 
-    // Simulate a stop between the two renames of the fallback path.
+    // Simulate a stop between the two renames of the legacy fallback path.
     let backup = tmp.path().join(".export.previous-999999-1");
     fs::rename(&out, &backup)?;
     assert!(!out.exists());
@@ -239,12 +264,13 @@ fn r114_interrupted_swap_restores_the_previous_export() -> TestResult {
         &mut sink,
     );
     assert!(matches!(result, Err(ExportError::Io(_))));
-    assert_eq!(fs::read(out.join("first-page.md"))?, before);
+    assert_eq!(fs::read(latest_dir(&out)?.join("first-page.md"))?, before);
     assert!(
         leftovers(tmp.path()).is_empty(),
         "{:?}",
         leftovers(tmp.path())
     );
+    assert!(leftovers(&out).is_empty(), "{:?}", leftovers(&out));
 
     // And a normal export still works afterwards.
     let mut sink = FsExportSink;
@@ -256,6 +282,6 @@ fn r114_interrupted_swap_restores_the_previous_export() -> TestResult {
         &cancel,
         &mut sink,
     )?;
-    assert!(out.join(INDEX_FILENAME).is_file());
+    assert!(latest_dir(&out)?.join(INDEX_FILENAME).is_file());
     Ok(())
 }

@@ -1,8 +1,9 @@
 //! Session 15: Readable Markdown export for the Brain graph.
 //!
-//! Exports a pinned [`ReadRevision`] into a fresh sibling staging folder and
-//! replaces the target output directory only once every file has been written
-//! and synced. Each live item is rendered canonically once with a stable HTML
+//! Exports a pinned [`ReadRevision`] into a fresh staging folder inside the
+//! chosen directory, promotes it to the next `export-NNNN` folder, and
+//! atomically updates `LATEST.txt` only once every file has been written and
+//! synced. Each live item is rendered canonically once with a stable HTML
 //! anchor (`NodeId::external_id()`), additional placements become links to the
 //! canonical anchor without re-expanding their subtrees, and cyclic links or
 //! placements terminate in linear time without expanding every route.
@@ -13,7 +14,7 @@ mod render;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -25,7 +26,9 @@ use crate::library::Edition;
 use crate::model::NodeId;
 
 pub use filenames::{anchor_id, sanitize_link_label, slugify};
-pub use publish::{EXPORT_MARKER, ExportSink, FsExportSink};
+pub use publish::{
+    EXPORT_MARKER, ExportSink, FsExportSink, LATEST_FILENAME, latest_markdown_export,
+};
 pub use render::{INDEX_FILENAME, UNFILED_FILENAME};
 
 /// Configuration for a Markdown export run.
@@ -117,6 +120,8 @@ pub struct ExportedFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportReport {
     pub revision: Revision,
+    /// Path to the published versioned export folder (e.g. `<chosen>/export-0001`).
+    pub published_dir: PathBuf,
     pub files: Vec<ExportedFile>,
     pub canonical_items: usize,
     pub shared_references: usize,
@@ -171,11 +176,12 @@ pub fn export_markdown_with_options<R: ReadRevision>(
 /// Export a pinned [`ReadRevision`] to `output_dir` using a caller-supplied
 /// [`ExportSink`].
 ///
-/// Writes every rendered file into a fresh sibling staging directory and swaps
-/// it into `output_dir` only after every file write succeeds and cancellation
-/// has not been requested. On cancellation or write failure, the staging
-/// directory is removed and any prior complete export in `output_dir` remains
-/// available and unchanged.
+/// Writes every rendered file into a fresh staging folder inside `output_dir`,
+/// promotes it to the next `export-NNNN` folder, and atomically replaces
+/// `LATEST.txt` only after every file write succeeds and cancellation has not
+/// been requested. On cancellation or write failure, the staging directory is
+/// removed and any prior complete export in `output_dir` remains available and
+/// unchanged.
 pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
     read: &R,
     output_dir: &Path,
@@ -199,7 +205,7 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
         sink.write_file(staging.path(), &file.filename, file.contents.as_bytes())?;
     }
 
-    staging.publish(output_dir, cancel)?;
+    let published_dir = staging.publish(cancel)?;
 
     let files = rendered
         .files
@@ -214,6 +220,7 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
 
     Ok(ExportReport {
         revision,
+        published_dir,
         files,
         canonical_items: rendered.stats.canonical_items,
         shared_references: rendered.stats.shared_references,
