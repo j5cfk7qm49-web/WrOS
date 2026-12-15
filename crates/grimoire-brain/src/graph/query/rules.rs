@@ -2181,28 +2181,23 @@ fn eval_recursive_reference(
         }
     };
 
-    let mut results: BTreeSet<Vec<Cell>> = BTreeSet::new();
-    for env in bindings {
-        let mut row = Vec::with_capacity(adv.query.columns.len());
-        for (col, &expected_kind) in adv.query.columns.iter().zip(adv.column_kinds.iter()) {
-            if let Term::Variable(v) = col
-                && let Some(cell) = env.get(v)
-                && let Some(coerced) = coerce_cell(cell, expected_kind)
-            {
-                row.push(coerced);
-            }
+    let sorted = match project_and_sort(
+        &adv.query.columns,
+        &adv.column_kinds,
+        bindings,
+        cancel,
+        deadline,
+    ) {
+        Ok(sorted) => sorted,
+        Err(reason) => {
+            return Ok(ReferenceEvalOutcome::Incomplete {
+                reason,
+                rounds: total_rounds,
+                staged_candidates,
+                scratch_bytes,
+            });
         }
-        if row.len() == adv.query.columns.len() {
-            results.insert(row);
-        }
-    }
-
-    let mut sorted: Vec<Vec<Cell>> = results.into_iter().collect();
-    sorted.sort_by(|a, b| {
-        let ka: Vec<String> = a.iter().map(canonical_cell_sort_key).collect();
-        let kb: Vec<String> = b.iter().map(canonical_cell_sort_key).collect();
-        ka.cmp(&kb)
-    });
+    };
 
     // Projection and sorting can also outlive the deadline; check once more
     // before reporting Complete.
@@ -2223,6 +2218,59 @@ fn eval_recursive_reference(
         staged_candidates,
         scratch_bytes,
     ))
+}
+
+/// Projects the final bindings onto the query's columns and sorts the rows.
+fn project_and_sort(
+    columns: &[Term],
+    kinds: &[ColumnKind],
+    bindings: Vec<BTreeMap<String, Cell>>,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<Vec<Vec<Cell>>, ReferenceAbort> {
+    const CHECK_EVERY: usize = 512;
+    let mut results: BTreeSet<Vec<Cell>> = BTreeSet::new();
+    for (index, env) in bindings.into_iter().enumerate() {
+        if index % CHECK_EVERY == 0
+            && let Some(reason) = check_budget(cancel, deadline)
+        {
+            return Err(reason);
+        }
+        let mut row = Vec::with_capacity(columns.len());
+        for (col, &expected_kind) in columns.iter().zip(kinds.iter()) {
+            if let Term::Variable(v) = col
+                && let Some(cell) = env.get(v)
+                && let Some(coerced) = coerce_cell(cell, expected_kind)
+            {
+                row.push(coerced);
+            }
+        }
+        if row.len() == columns.len() {
+            results.insert(row);
+        }
+    }
+
+    // Work out each row's sort key once, checking the budget as we go, so the
+    // sort itself only compares keys that are already built.
+    let mut keyed: Vec<(Vec<String>, Vec<Cell>)> = Vec::with_capacity(results.len());
+    for (index, row) in results.into_iter().enumerate() {
+        if index % CHECK_EVERY == 0
+            && let Some(reason) = check_budget(cancel, deadline)
+        {
+            return Err(reason);
+        }
+        let key: Vec<String> = row.iter().map(canonical_cell_sort_key).collect();
+        keyed.push((key, row));
+    }
+    if let Some(reason) = check_budget(cancel, deadline) {
+        return Err(reason);
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Some(reason) = check_budget(cancel, deadline) {
+        return Err(reason);
+    }
+    let sorted: Vec<Vec<Cell>> = keyed.into_iter().map(|(_, row)| row).collect();
+    Ok(sorted)
 }
 
 fn check_budget(cancel: &CancelHandle, deadline: Instant) -> Option<ReferenceAbort> {
@@ -2740,4 +2788,69 @@ fn relation_tuples(
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod projection_budget_tests {
+    use super::*;
+
+    fn bindings(count: u64) -> Vec<BTreeMap<String, Cell>> {
+        (0..count)
+            .map(|clock| {
+                BTreeMap::from([(
+                    "x".to_string(),
+                    Cell::Item(NodeId::Note(OpId { clock, device: 1 })),
+                )])
+            })
+            .collect()
+    }
+
+    /// 4906663267: projection and sorting of the final bindings ran with no
+    /// deadline or cancel check, so a large result held a cancelled or
+    /// timed-out run until both had finished. They now stop on their own.
+    #[test]
+    fn projection_and_sorting_stop_when_the_run_is_cancelled() {
+        let cancel = CancelHandle::default();
+        cancel.cancel();
+        let far = Instant::now() + std::time::Duration::from_secs(3600);
+        let outcome = project_and_sort(
+            &[Term::Variable("x".into())],
+            &[ColumnKind::Item],
+            bindings(5_000),
+            &cancel,
+            far,
+        );
+        assert_eq!(outcome, Err(ReferenceAbort::Cancelled));
+    }
+
+    #[test]
+    fn projection_and_sorting_stop_when_the_deadline_has_passed() {
+        let outcome = project_and_sort(
+            &[Term::Variable("x".into())],
+            &[ColumnKind::Item],
+            bindings(5_000),
+            &CancelHandle::default(),
+            Instant::now(),
+        );
+        assert_eq!(outcome, Err(ReferenceAbort::LimitReached(Limit::WallTime)));
+    }
+
+    #[test]
+    fn projection_and_sorting_keep_rows_in_sort_key_order() {
+        let far = Instant::now() + std::time::Duration::from_secs(3600);
+        let rows = project_and_sort(
+            &[Term::Variable("x".into())],
+            &[ColumnKind::Item],
+            bindings(2_000),
+            &CancelHandle::default(),
+            far,
+        )
+        .expect("not cancelled");
+        assert_eq!(rows.len(), 2_000);
+        let keys: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| row.iter().map(canonical_cell_sort_key).collect())
+            .collect();
+        assert!(keys.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
 }
