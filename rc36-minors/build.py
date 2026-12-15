@@ -51,6 +51,18 @@ issue_items = [
 issue_items = [i for i in issue_items if i[0] in ('I246-7', 'I246-8')]  # the rest duplicate CR214/CR233/CR242 thread rows
 for iid, src, path, title in issue_items:
     rows.append(dict(id=iid, pr=None, kind='issue', source=src, sev='Minor', path=path, line=None, title=title, status='candidate' if path in dev else 'check: file gone from development'))
+carry = [
+ ('I243','#243','src/console_lock.rs','Sleep: Grimoire resumes and reports unlocked before the real unlock (lock code, sensitive)'),
+ ('I244','#244','crates/wros-wayland/src/client.rs','Wayland client: keyboard and pointer capability removal is not handled'),
+ ('I186','#186','nixos/scripts/wros-update-engine.py','Retry firmware cleanup after an update proves it starts (updater, root, sensitive)'),
+ ('I187','#187','nixos/scripts/wros-update-engine.py','Walk update bundles through open directories, so a swapped folder cannot redirect the root checker (root, sensitive)'),
+ ('I188','#188','nixos/scripts/wros-update-engine.py','A failed update at restart hangs on the error instead of starting the running version (updater, sensitive)'),
+ ('I191','#191','nixos/scripts/wros-update-engine.py','A failed install leaves its generation behind and blocks later boot menus (updater, sensitive)'),
+ ('I185','#185','nixos/scripts/wros-update-engine.py','Read firmware sticks without kernel filesystem mounts (root, sensitive, large; the firmware helper may live elsewhere)'),
+ ('I192','#192','crates/wros-wayland/src/client.rs','The pointer is slow for the first seconds after start-up (recheck under sway first; may already be gone)'),
+]
+for iid, src, path, title in carry:
+    rows.append(dict(id=iid, pr=None, kind='issue', source=src, sev='Bug', area='Carry-over bugs', path=path, line=None, title=title, status='candidate'))
 json.dump(rows, open('inventory.json', 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
 cand = [r for r in rows if r['status'].startswith(('candidate', 'check'))]
 def area(p):
@@ -61,7 +73,7 @@ def area(p):
         if k in p: return v
     return 'other app code'
 groups = collections.defaultdict(list)
-for r in cand: groups[area(r['path'])].append(r)
+for r in cand: groups[r.get('area') or area(r['path'])].append(r)
 L = ['# rc36 Minor-bug inventory', '',
      f"Built 2026-12-15. development at {open('raw/dev-head.txt').read().strip()}, #250 head {heads.get('250', ['?'])[0]}. Re-run `collect.py` and `build.py` to refresh.", '',
      'Duplicates removed: the deferred lists on #246 and #234 are the same findings as threads CR214-001/006-011, CR233-002/003 and CR242-011..016.', '',
@@ -74,15 +86,6 @@ for g in sorted(groups, key=lambda k: -len(groups[k])):
         src = f"#{r['pr']}" if r['pr'] else r['source']
         L.append(f"- {r['id']} [{r['sev']}, {src}] `{r['path']}{':' + str(r['line']) if r['line'] else ''}` {r['title'] or '(untitled)'}{'' if r['status'] == 'candidate' else ' *(' + r['status'].split('(',1)[-1].rstrip(')') + ')*'}")
     L.append('')
-L += ['## Carry-over bug issues (owner decides whether they go in rc36)', '',
- '- #243 Sleep: Grimoire reports unlocked before the real unlock (lock code).',
- '- #244 Wayland client ignores keyboard/pointer capability removal.',
- '- #186 Retry firmware cleanup after an update proves it starts (update, root).',
- '- #187 Walk update bundles through open directories (root checker).',
- '- #188 A failed update at restart hangs instead of booting the running version (update).',
- '- #191 A failed install leaves its generation behind and blocks later boot menus (update).',
- '- #185 Read firmware sticks without kernel mounts (large hardening project).',
- '- #192 Slow pointer for the first seconds (recheck under sway first).', '',
- "Already fixed and waiting for the owner's laptop check: #183, #184, #193, #194, #195, #197, #198, #199, #200, #201, #202, #204.", '']
+L += ["Already fixed and waiting for the owner's laptop check (not in this pass): #183, #184, #193, #194, #195, #197, #198, #199, #200, #201, #202, #204.", '']
 open('inventory.md', 'w', encoding='utf-8', newline='\n').write('\n'.join(L))
 print(collections.Counter(r['status'] for r in rows)); print({g: len(v) for g, v in groups.items()})

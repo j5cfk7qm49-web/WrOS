@@ -10,7 +10,7 @@ Sources: every CodeRabbit thread on the 23 PRs merged into development since rc3
 
 | Status | Count |
 |---|---|
-| candidate | 132 |
+| candidate | 140 |
 | candidate (#250, recheck after it merges) | 87 |
 | candidate (outdated thread, may be fixed) | 22 |
 | done: reply says fixed | 16 |
@@ -21,7 +21,7 @@ Sources: every CodeRabbit thread on the 23 PRs merged into development since rc3
 | check: file gone from development | 2 |
 | done: landed with #247 (help topic 41, Foot removed) | 2 |
 
-**Candidates for the rc36 pass: 259**, grouped by area below. "outdated" means the code moved after the comment and the finding may already be gone. #250 rows are rechecked once it merges.
+**Candidates for the rc36 pass: 267**, grouped by area below. "outdated" means the code moved after the comment and the finding may already be gone. #250 rows are rechecked once it merges.
 
 ## Brain (86)
 
@@ -301,6 +301,17 @@ Sources: every CodeRabbit thread on the 23 PRs merged into development since rc3
 - CR214-051 [Minor, #214] `src/display/sway.rs:278` Read the primary tile’s width after swapping the containers. *(outdated thread, may be fixed)*
 - CR242-016 [Minor, #242] `src/display/sway.rs:467` Keep the divider movable when an unchanged edge falls between two share values. *(deferred on thread)*
 
+## Carry-over bugs (8)
+
+- I244 [Bug, #244] `crates/wros-wayland/src/client.rs` Wayland client: keyboard and pointer capability removal is not handled
+- I192 [Bug, #192] `crates/wros-wayland/src/client.rs` The pointer is slow for the first seconds after start-up (recheck under sway first; may already be gone)
+- I186 [Bug, #186] `nixos/scripts/wros-update-engine.py` Retry firmware cleanup after an update proves it starts (updater, root, sensitive)
+- I187 [Bug, #187] `nixos/scripts/wros-update-engine.py` Walk update bundles through open directories, so a swapped folder cannot redirect the root checker (root, sensitive)
+- I188 [Bug, #188] `nixos/scripts/wros-update-engine.py` A failed update at restart hangs on the error instead of starting the running version (updater, sensitive)
+- I191 [Bug, #191] `nixos/scripts/wros-update-engine.py` A failed install leaves its generation behind and blocks later boot menus (updater, sensitive)
+- I185 [Bug, #185] `nixos/scripts/wros-update-engine.py` Read firmware sticks without kernel filesystem mounts (root, sensitive, large; the firmware helper may live elsewhere)
+- I243 [Bug, #243] `src/console_lock.rs` Sleep: Grimoire resumes and reports unlocked before the real unlock (lock code, sensitive)
+
 ## NixOS and scripts (5)
 
 - CR249-048 [Minor, #249] `os/scripts/wros-backup:1958` Keep Drive pagination stable when files leave the inbox.
@@ -309,15 +320,4 @@ Sources: every CodeRabbit thread on the 23 PRs merged into development since rc3
 - CR249-050 [Minor, #249] `os/scripts/wros-backup:2092` Clear the offline status after a verified Drive retry.
 - CR217-001 [Minor, #217] `tools/pdf-bakeoff/src/main.rs:97` Keep horizontal line breaks in the vertical-text fix. *(deferred on thread)*
 
-## Carry-over bug issues (owner decides whether they go in rc36)
-
-- #243 Sleep: Grimoire reports unlocked before the real unlock (lock code).
-- #244 Wayland client ignores keyboard/pointer capability removal.
-- #186 Retry firmware cleanup after an update proves it starts (update, root).
-- #187 Walk update bundles through open directories (root checker).
-- #188 A failed update at restart hangs instead of booting the running version (update).
-- #191 A failed install leaves its generation behind and blocks later boot menus (update).
-- #185 Read firmware sticks without kernel mounts (large hardening project).
-- #192 Slow pointer for the first seconds (recheck under sway first).
-
-Already fixed and waiting for the owner's laptop check: #183, #184, #193, #194, #195, #197, #198, #199, #200, #201, #202, #204.
+Already fixed and waiting for the owner's laptop check (not in this pass): #183, #184, #193, #194, #195, #197, #198, #199, #200, #201, #202, #204.

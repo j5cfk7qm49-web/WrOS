@@ -3962,5 +3962,101 @@
   "line": null,
   "title": "PDF metadata accepts Unicode format characters (Cf, e.g. U+202E); strip or reject in protocol.rs and worker.rs",
   "status": "candidate"
+ },
+ {
+  "id": "I243",
+  "pr": null,
+  "kind": "issue",
+  "source": "#243",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "src/console_lock.rs",
+  "line": null,
+  "title": "Sleep: Grimoire resumes and reports unlocked before the real unlock (lock code, sensitive)",
+  "status": "candidate"
+ },
+ {
+  "id": "I244",
+  "pr": null,
+  "kind": "issue",
+  "source": "#244",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "crates/wros-wayland/src/client.rs",
+  "line": null,
+  "title": "Wayland client: keyboard and pointer capability removal is not handled",
+  "status": "candidate"
+ },
+ {
+  "id": "I186",
+  "pr": null,
+  "kind": "issue",
+  "source": "#186",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "nixos/scripts/wros-update-engine.py",
+  "line": null,
+  "title": "Retry firmware cleanup after an update proves it starts (updater, root, sensitive)",
+  "status": "candidate"
+ },
+ {
+  "id": "I187",
+  "pr": null,
+  "kind": "issue",
+  "source": "#187",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "nixos/scripts/wros-update-engine.py",
+  "line": null,
+  "title": "Walk update bundles through open directories, so a swapped folder cannot redirect the root checker (root, sensitive)",
+  "status": "candidate"
+ },
+ {
+  "id": "I188",
+  "pr": null,
+  "kind": "issue",
+  "source": "#188",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "nixos/scripts/wros-update-engine.py",
+  "line": null,
+  "title": "A failed update at restart hangs on the error instead of starting the running version (updater, sensitive)",
+  "status": "candidate"
+ },
+ {
+  "id": "I191",
+  "pr": null,
+  "kind": "issue",
+  "source": "#191",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "nixos/scripts/wros-update-engine.py",
+  "line": null,
+  "title": "A failed install leaves its generation behind and blocks later boot menus (updater, sensitive)",
+  "status": "candidate"
+ },
+ {
+  "id": "I185",
+  "pr": null,
+  "kind": "issue",
+  "source": "#185",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "nixos/scripts/wros-update-engine.py",
+  "line": null,
+  "title": "Read firmware sticks without kernel filesystem mounts (root, sensitive, large; the firmware helper may live elsewhere)",
+  "status": "candidate"
+ },
+ {
+  "id": "I192",
+  "pr": null,
+  "kind": "issue",
+  "source": "#192",
+  "sev": "Bug",
+  "area": "Carry-over bugs",
+  "path": "crates/wros-wayland/src/client.rs",
+  "line": null,
+  "title": "The pointer is slow for the first seconds after start-up (recheck under sway first; may already be gone)",
+  "status": "candidate"
  }
 ]
