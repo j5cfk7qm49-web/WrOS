@@ -761,8 +761,9 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
             old(&[Path::new("show"), &library, Path::new(&placed_id)]).trim(),
             "Placed by RC36"
         );
-        // RC35's own `outline list` reads the same order: the RC36 note
-        // first under Today, and its second place at the top level.
+        // RC35's own `outline list` reads the same order under Today. A
+        // shared placement has no v1 member, so RC35 lists the RC36 note
+        // only there, never at the top level.
         let listed = old(&[Path::new("list"), &library]);
         let lines: Vec<&str> = listed.lines().collect();
         let today_id = today.external_id();
@@ -782,7 +783,7 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
             "RC35's order:\n{listed}"
         );
         assert!(
-            lines
+            !lines
                 .iter()
                 .any(|line| line.starts_with(&format!("{placed_id}  "))),
             "RC35's top level:\n{listed}"
