@@ -1955,15 +1955,7 @@ fn slice_reference_rows(
 /// without building a sort key.
 fn estimate_cell_payload_bytes(cell: &Cell) -> usize {
     match cell {
-        Cell::Value(value) => match value {
-            Value::Text(text) | Value::Url(text) => text.len(),
-            Value::Choice(ChoiceId::Legacy { label, .. }) => label.len(),
-            Value::FileHash(bytes) => bytes.len(),
-            Value::Choice(ChoiceId::Created(_))
-            | Value::Number(_)
-            | Value::Date(_)
-            | Value::Link(_) => 0,
-        },
+        Cell::Value(value) => estimate_value_payload_bytes(value),
         Cell::Item(_)
         | Cell::Parent(_)
         | Cell::Placement(_)
@@ -1975,6 +1967,19 @@ fn estimate_cell_payload_bytes(cell: &Cell) -> usize {
         | Cell::Edition(_)
         | Cell::Diagnostic(_)
         | Cell::Unavailable(_) => 0,
+    }
+}
+
+/// Variable-size payload of one value, worked out without copying it.
+fn estimate_value_payload_bytes(value: &Value) -> usize {
+    match value {
+        Value::Text(text) | Value::Url(text) => text.len(),
+        Value::Choice(ChoiceId::Legacy { label, .. }) => label.len(),
+        Value::FileHash(bytes) => bytes.len(),
+        Value::Choice(ChoiceId::Created(_))
+        | Value::Number(_)
+        | Value::Date(_)
+        | Value::Link(_) => 0,
     }
 }
 
@@ -2867,11 +2872,18 @@ impl From<SqlCompileError> for TupleError {
 /// Rough size of one source tuple: the vector, a fixed charge per cell and
 /// each cell's variable-size payload.
 fn estimate_tuple_bytes(tuple: &[Cell]) -> usize {
-    tuple.iter().fold(24usize, |total, cell| {
-        total
-            .saturating_add(48)
-            .saturating_add(estimate_cell_payload_bytes(cell))
-    })
+    let payload = tuple.iter().fold(0usize, |total, cell| {
+        total.saturating_add(estimate_cell_payload_bytes(cell))
+    });
+    tuple_bytes(tuple.len(), payload)
+}
+
+/// The charge [`estimate_tuple_bytes`] gives a tuple of `cells` cells whose
+/// variable-size payloads add up to `payload` bytes.
+fn tuple_bytes(cells: usize, payload: usize) -> usize {
+    24usize
+        .saturating_add(cells.saturating_mul(48))
+        .saturating_add(payload)
 }
 
 /// Collects a source relation for one atom, charging each tuple against the
@@ -2909,14 +2921,25 @@ impl<'a> TupleSink<'a> {
     }
 
     fn push(&mut self, tuple: Vec<Cell>) -> Result<(), TupleError> {
+        let bytes = estimate_tuple_bytes(&tuple);
+        self.push_sized(bytes, || tuple)
+    }
+
+    /// Charges `bytes` for a tuple and builds it only once the charge fits
+    /// the budget, so a cell larger than the budget is never copied.
+    fn push_sized(
+        &mut self,
+        bytes: usize,
+        build: impl FnOnce() -> Vec<Cell>,
+    ) -> Result<(), TupleError> {
         self.tick()?;
-        self.bytes = self.bytes.saturating_add(estimate_tuple_bytes(&tuple));
+        self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > self.budget {
             return Err(TupleError::Abort(ReferenceAbort::LimitReached(
                 Limit::ScratchSpace,
             )));
         }
-        self.rows.push(tuple);
+        self.rows.push(build());
         Ok(())
     }
 }
@@ -2977,19 +3000,23 @@ fn relation_tuples(
                     if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled)
                         && count_phrase_matches(&tokenize_fts(&item.body), &needle) > 0
                     {
-                        rows.push(vec![
-                            Cell::Item(item.id),
-                            Cell::Value(Value::Text(phrase.clone())),
-                        ])?;
+                        rows.push_sized(tuple_bytes(2, phrase.len()), || {
+                            vec![
+                                Cell::Item(item.id),
+                                Cell::Value(Value::Text(phrase.clone())),
+                            ]
+                        })?;
                     }
                 }
             } else {
                 for item in &store.items {
                     if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled) {
-                        rows.push(vec![
-                            Cell::Item(item.id),
-                            Cell::Value(Value::Text(item.body.clone())),
-                        ])?;
+                        rows.push_sized(tuple_bytes(2, item.body.len()), || {
+                            vec![
+                                Cell::Item(item.id),
+                                Cell::Value(Value::Text(item.body.clone())),
+                            ]
+                        })?;
                     }
                 }
             }
@@ -3026,11 +3053,13 @@ fn relation_tuples(
         Relation::Value => {
             for (item, field, val) in &store.values {
                 if is_live(store, *item) {
-                    rows.push(vec![
-                        Cell::Item(*item),
-                        Cell::Field(*field),
-                        Cell::Value(val.clone()),
-                    ])?;
+                    rows.push_sized(tuple_bytes(3, estimate_value_payload_bytes(val)), || {
+                        vec![
+                            Cell::Item(*item),
+                            Cell::Field(*field),
+                            Cell::Value(val.clone()),
+                        ]
+                    })?;
                 }
             }
         }
@@ -3082,12 +3111,17 @@ fn relation_tuples(
         }
         Relation::Alternative => {
             for alt in &store.alternatives {
-                rows.push(vec![
-                    Cell::Item(alt.item),
-                    Cell::Field(alt.field),
-                    Cell::Value(alt.value.clone()),
-                    Cell::Operation(alt.operation),
-                ])?;
+                rows.push_sized(
+                    tuple_bytes(4, estimate_value_payload_bytes(&alt.value)),
+                    || {
+                        vec![
+                            Cell::Item(alt.item),
+                            Cell::Field(alt.field),
+                            Cell::Value(alt.value.clone()),
+                            Cell::Operation(alt.operation),
+                        ]
+                    },
+                )?;
             }
         }
         Relation::Unresolved => {
@@ -3102,7 +3136,7 @@ fn relation_tuples(
         Relation::Rule(name) => {
             if let Some(tuples) = derived_rules.get(name) {
                 for tuple in tuples {
-                    rows.push(tuple.clone())?;
+                    rows.push_sized(estimate_tuple_bytes(tuple), || tuple.clone())?;
                 }
             }
         }

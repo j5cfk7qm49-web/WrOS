@@ -6,6 +6,7 @@
 //! <chosen folder>/
 //!   .wros-markdown-export   marker file (written once, if missing)
 //!   LATEST.txt              one line: the name of the newest complete folder, e.g. "export-0007"
+//!   .wros-markdown-export.readers   empty lock file that readers share while they read
 //!   export-0007/            the Markdown files of the newest complete export
 //! ```
 //!
@@ -33,6 +34,12 @@
 //! Steps 4 to 6 hold an exclusive lock on [`EXPORT_MARKER`], so exports to
 //! the same folder publish one at a time.
 //!
+//! Readers that call [`open_latest_markdown_export`] hold a shared lock on
+//! [`EXPORT_READERS_LOCK`] until they drop the returned value. Step 6 removes
+//! older `export-*` folders only while it holds that file's exclusive lock,
+//! and leaves them for a later export when a reader holds it, so a folder a
+//! reader was given is never removed while that reader is still using it.
+//!
 //! A stop at any point leaves [`LATEST_FILENAME`] naming a complete export (or
 //! absent on a first export). Leftovers are removed by the next successful
 //! export.
@@ -56,6 +63,11 @@ pub const EXPORT_MARKER: &str = ".wros-markdown-export";
 /// Pointer file inside the chosen folder naming the newest complete
 /// `export-NNNN` folder.
 pub const LATEST_FILENAME: &str = "LATEST.txt";
+
+/// Empty file in the chosen folder that readers lock shared while they read
+/// an export, and that cleanup locks exclusively before it removes older
+/// exports. Cleanup never removes it.
+pub const EXPORT_READERS_LOCK: &str = ".wros-markdown-export.readers";
 
 const EXPORT_DIR_PREFIX: &str = "export-";
 const STAGING_PREFIX: &str = ".staging-";
@@ -84,8 +96,60 @@ impl ExportSink for FsExportSink {
     }
 }
 
+/// The newest complete export, held open for reading. Exports to the same
+/// folder do not remove [`LatestMarkdownExport::path`] until this value is
+/// dropped.
+#[derive(Debug)]
+pub struct LatestMarkdownExport {
+    path: PathBuf,
+    _readers: File,
+}
+
+impl LatestMarkdownExport {
+    /// The `export-NNNN` folder that [`LATEST_FILENAME`] named when this
+    /// value was opened.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Like [`latest_markdown_export`], but keeps the folder it returns in place
+/// until the returned value is dropped: it holds a shared lock on
+/// [`EXPORT_READERS_LOCK`], and cleanup removes older exports only under that
+/// file's exclusive lock. Returns `Ok(None)` if the chosen folder or
+/// [`LATEST_FILENAME`] does not exist.
+pub fn open_latest_markdown_export(chosen: &Path) -> io::Result<Option<LatestMarkdownExport>> {
+    let readers = match open_readers_lock(chosen) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    readers.lock_shared()?;
+    Ok(
+        latest_markdown_export(chosen)?.map(|path| LatestMarkdownExport {
+            path,
+            _readers: readers,
+        }),
+    )
+}
+
+/// Open [`EXPORT_READERS_LOCK`] in `chosen`, creating it if it is missing.
+fn open_readers_lock(chosen: &Path) -> io::Result<File> {
+    let path = chosen.join(EXPORT_READERS_LOCK);
+    match File::open(&path) {
+        Ok(file) => Ok(file),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            OpenOptions::new().append(true).create(true).open(&path)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Read [`LATEST_FILENAME`] inside `chosen` and return the complete versioned
 /// export folder it names, or `Ok(None)` if [`LATEST_FILENAME`] does not exist.
+///
+/// A later export to the same folder may remove the returned folder. To read
+/// its files, use [`open_latest_markdown_export`], which keeps it in place.
 ///
 /// Refuses any value that is not a plain `export-NNNN` folder name (at least
 /// four ASCII digits, with no path separators or `..`).
@@ -450,6 +514,10 @@ fn commit_latest_pointer(destination: &Path, version_name: &str) -> Result<(), E
 /// `LATEST.txt.tmp-*` leftovers, and legacy flat-layout files. Never removes
 /// anything from a folder without [`EXPORT_MARKER`], and never fails the export.
 ///
+/// Older `export-NNNN` folders are removed only while cleanup holds the
+/// exclusive lock on [`EXPORT_READERS_LOCK`]. If a reader holds it shared,
+/// they are left for a later export.
+///
 /// An export that runs at the same time may already have published a higher
 /// `export-NNNN` and pointed `LATEST.txt` at it, so higher numbers are kept.
 /// Staging and pointer leftovers that belong to a process that is still
@@ -464,16 +532,27 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str) {
     if !marker_meta.is_file() {
         return;
     }
+    // Held until cleanup returns, so a reader that opens the latest export
+    // meanwhile waits and then reads the pointer this export already wrote.
+    let readers = open_readers_lock(destination)
+        .ok()
+        .filter(|file| file.try_lock().is_ok());
     let Ok(entries) = fs::read_dir(destination) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name == EXPORT_MARKER || name == LATEST_FILENAME || name == keep_version {
+        if name == EXPORT_MARKER
+            || name == EXPORT_READERS_LOCK
+            || name == LATEST_FILENAME
+            || name == keep_version
+        {
             continue;
         }
         if let Some(name) = name.to_str() {
-            if parse_export_dir_number(name).is_some_and(|number| number >= keep_number) {
+            if let Some(number) = parse_export_dir_number(name)
+                && (number >= keep_number || readers.is_none())
+            {
                 continue;
             }
             if leftover_may_be_in_use(name) {
@@ -649,6 +728,44 @@ mod tests {
         assert_eq!(fs::read(dir3.join("INDEX.md"))?, b"v3");
         assert!(!out.join("export-0001").exists());
         assert!(!out.join("export-0002").exists());
+        Ok(())
+    }
+
+    /// 4906668790: a reader that has read LATEST.txt keeps the folder it
+    /// named while a second export publishes and cleans up; the folder goes
+    /// at the first export after the reader is done.
+    #[test]
+    fn a_reader_keeps_its_export_until_it_is_done() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        s1.publish(&cancel)?;
+
+        let reader = open_latest_markdown_export(&out)?.ok_or("LATEST.txt is missing")?;
+        assert_eq!(reader.path(), out.join("export-0001"));
+
+        // A second export publishes and cleans up before the reader opens
+        // the folder it was given.
+        let s2 = StagingDir::create_for(&out)?;
+        stage_file(&s2, "INDEX.md", b"v2")?;
+        let dir2 = s2.publish(&cancel)?;
+        assert_eq!(latest_markdown_export(&out)?, Some(dir2.clone()));
+        assert_eq!(
+            fs::read(reader.path().join("INDEX.md"))?,
+            b"v1",
+            "the export a reader still holds was removed"
+        );
+
+        drop(reader);
+        let s3 = StagingDir::create_for(&out)?;
+        stage_file(&s3, "INDEX.md", b"v3")?;
+        let dir3 = s3.publish(&cancel)?;
+        assert_eq!(latest_markdown_export(&out)?, Some(dir3));
+        assert!(!out.join("export-0001").exists());
+        assert!(!dir2.exists());
         Ok(())
     }
 

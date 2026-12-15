@@ -11,9 +11,9 @@ use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
 };
 use grimoire_brain::graph::markdown::{
-    EXPORT_MARKER, ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink,
-    INDEX_FILENAME, LATEST_FILENAME, export_markdown, export_markdown_with_sink,
-    latest_markdown_export,
+    EXPORT_MARKER, EXPORT_READERS_LOCK, ExportError, ExportOptions, ExportSink, ExportSupplement,
+    FsExportSink, INDEX_FILENAME, LATEST_FILENAME, export_markdown, export_markdown_with_sink,
+    latest_markdown_export, open_latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection, Revision,
@@ -108,9 +108,10 @@ fn snapshot_tree(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
     Ok(files)
 }
 
-/// Concurrent reader repeatedly reads LATEST.txt and lists the folder it names
-/// during 100 overwrites (without relying on renameat2). It must never see a
-/// missing LATEST.txt, a missing active folder, or an incomplete folder.
+/// Concurrent reader repeatedly opens the latest export and lists the folder
+/// it names during 100 overwrites (without relying on renameat2). It must
+/// never see a missing LATEST.txt, a missing folder, or an incomplete folder,
+/// even when an export publishes and cleans up while it reads.
 #[test]
 fn r128_concurrent_reader_never_sees_gap_or_partial_export() -> TestResult {
     let proj = projection("First Page\nBody one.", "Second Page\nBody two.");
@@ -144,40 +145,25 @@ fn r128_concurrent_reader_never_sees_gap_or_partial_export() -> TestResult {
         let expected = expected.clone();
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let dir = match latest_markdown_export(&out) {
-                    Ok(Some(dir)) => dir,
+                // The reader holds the export open while it lists it, so a
+                // concurrent export's cleanup must leave this folder alone.
+                let held = match open_latest_markdown_export(&out) {
+                    Ok(Some(held)) => held,
                     _ => {
                         missing_latest.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
                 };
-                match fs::read_dir(&dir) {
+                match fs::read_dir(held.path()) {
                     Ok(entries) => {
                         let names: BTreeSet<String> = entries
                             .flatten()
                             .map(|e| e.file_name().to_string_lossy().into_owned())
                             .collect();
-                        if !expected.is_subset(&names) {
-                            // Only acceptable if LATEST.txt already advanced to a newer folder
-                            // and step 6 is now removing this superseded folder.
-                            match latest_markdown_export(&out) {
-                                Ok(Some(newer)) if newer != dir => {}
-                                _ => {
-                                    incomplete_dir.fetch_add(1, Ordering::Relaxed);
-                                }
-                            }
-                        } else {
+                        if expected.is_subset(&names) {
                             successful_reads.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        // A folder deleted after LATEST.txt already advanced is expected;
-                        // a missing LATEST.txt or a pointer still naming the missing folder is a bug.
-                        match latest_markdown_export(&out) {
-                            Ok(Some(newer)) if newer != dir => {}
-                            _ => {
-                                missing_dir.fetch_add(1, Ordering::Relaxed);
-                            }
+                        } else {
+                            incomplete_dir.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                     Err(_) => {
@@ -202,10 +188,13 @@ fn r128_concurrent_reader_never_sees_gap_or_partial_export() -> TestResult {
         "reader thread should complete at least one full check"
     );
 
+    // Cleanup skips older folders while the reader holds one, so they may
+    // remain until an export runs with no reader.
+    export_markdown(&read, &out, &cancel)?;
     let final_dir = latest_markdown_export(&out)?.ok_or("expected LATEST.txt")?;
-    assert_eq!(final_dir, out.join("export-0101"));
+    assert_eq!(final_dir, out.join("export-0102"));
     assert!(final_dir.is_dir());
-    // Only marker, LATEST.txt, and export-0101 remain in the chosen folder.
+    // Only the marker, the readers lock, LATEST.txt, and export-0102 remain.
     let top_entries: BTreeSet<String> = fs::read_dir(&out)?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -214,8 +203,9 @@ fn r128_concurrent_reader_never_sees_gap_or_partial_export() -> TestResult {
         top_entries,
         BTreeSet::from([
             EXPORT_MARKER.to_owned(),
+            EXPORT_READERS_LOCK.to_owned(),
             LATEST_FILENAME.to_owned(),
-            "export-0101".to_owned(),
+            "export-0102".to_owned(),
         ])
     );
     Ok(())
