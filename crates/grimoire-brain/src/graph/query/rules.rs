@@ -17,7 +17,7 @@ use std::str::FromStr;
 use std::time::Instant;
 
 use crate::graph::edges::{EdgeId, EdgeKind, UnavailableEndpoint};
-use crate::graph::fields::{DiagnosticKind, Value};
+use crate::graph::fields::{ChoiceId, DiagnosticKind, Value};
 use crate::graph::items::{ItemStatus, Parent, PlacementId};
 use crate::graph::query::check::{
     CheckedAdvancedQuery, CheckedQuery, ColumnKind, ExecutionKind, value_kind,
@@ -1951,10 +1951,81 @@ fn slice_reference_rows(
     }
 }
 
-/// Rough size of one intermediate binding: map overhead plus a fixed charge
-/// per bound variable (cheaper to compute than the row estimate).
+/// Variable-size heap payload carried by one [`Cell`], computed directly
+/// without building a sort key.
+fn estimate_cell_payload_bytes(cell: &Cell) -> usize {
+    match cell {
+        Cell::Value(value) => match value {
+            Value::Text(text) | Value::Url(text) => text.len(),
+            Value::Choice(ChoiceId::Legacy { label, .. }) => label.len(),
+            Value::FileHash(bytes) => bytes.len(),
+            Value::Choice(ChoiceId::Created(_))
+            | Value::Number(_)
+            | Value::Date(_)
+            | Value::Link(_) => 0,
+        },
+        Cell::Item(_)
+        | Cell::Parent(_)
+        | Cell::Placement(_)
+        | Cell::Edge(_)
+        | Cell::EdgeKind(_)
+        | Cell::Type(_)
+        | Cell::Field(_)
+        | Cell::Operation(_)
+        | Cell::Edition(_)
+        | Cell::Diagnostic(_)
+        | Cell::Unavailable(_) => 0,
+    }
+}
+
+/// Rough size of one intermediate binding: map overhead, plus per entry a
+/// fixed charge, the variable name and the cell's variable-size payload.
 fn estimate_binding_bytes(env: &BTreeMap<String, Cell>) -> usize {
-    64usize.saturating_add(env.len().saturating_mul(48))
+    env.iter().fold(64usize, |total, (name, cell)| {
+        total
+            .saturating_add(48)
+            .saturating_add(name.len())
+            .saturating_add(estimate_cell_payload_bytes(cell))
+    })
+}
+
+/// Estimated B-tree entry size for one `(NodeId, NodeId)` pair in `tag_under`.
+const TAG_CLOSURE_PAIR_BYTES: usize = std::mem::size_of::<(NodeId, NodeId)>() + 16;
+
+/// Estimated B-tree entry size for one `(NodeId, TypeId)` pair in
+/// `effective_types`.
+const TYPE_CLOSURE_PAIR_BYTES: usize = std::mem::size_of::<(NodeId, TypeId)>() + 16;
+
+/// How many closure steps run between cancel and deadline checks.
+const CLOSURE_CHECK_EVERY: usize = 512;
+
+/// Count one closure step, checking cancel and the deadline every
+/// [`CLOSURE_CHECK_EVERY`] steps.
+fn closure_step(
+    steps: &mut usize,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<(), ReferenceAbort> {
+    let check = steps.is_multiple_of(CLOSURE_CHECK_EVERY);
+    *steps += 1;
+    match check.then(|| check_budget(cancel, deadline)).flatten() {
+        Some(abort) => Err(abort),
+        None => Ok(()),
+    }
+}
+
+/// Charge one closure pair against the run's scratch budget.
+fn charge_closure_pair(
+    scratch_bytes: &mut usize,
+    pair_bytes: usize,
+    scratch_budget_bytes: usize,
+) -> Result<(), ReferenceAbort> {
+    *scratch_bytes = scratch_bytes.saturating_add(pair_bytes);
+    if *scratch_bytes > scratch_budget_bytes {
+        Err(ReferenceAbort::LimitReached(Limit::ScratchSpace))
+    } else {
+        Ok(())
+    }
 }
 
 fn estimate_row_bytes(row: &[Cell]) -> usize {
@@ -1975,8 +2046,38 @@ fn eval_recursive_reference(
     cancel: &CancelHandle,
     deadline: Instant,
 ) -> Result<ReferenceEvalOutcome, SqlCompileError> {
-    let tag_under = compute_tag_under(store);
-    let effective_types = compute_effective_types(store);
+    let mut total_rounds = 0usize;
+    let mut staged_candidates = 0usize;
+    // The closures count against the same budget as every later stage.
+    let mut scratch_bytes = 0usize;
+    let closures = compute_tag_under(
+        store,
+        &mut scratch_bytes,
+        scratch_budget_bytes,
+        cancel,
+        deadline,
+    )
+    .and_then(|tag_under| {
+        compute_effective_types(
+            store,
+            &mut scratch_bytes,
+            scratch_budget_bytes,
+            cancel,
+            deadline,
+        )
+        .map(|effective_types| (tag_under, effective_types))
+    });
+    let (tag_under, effective_types) = match closures {
+        Ok(closures) => closures,
+        Err(reason) => {
+            return Ok(ReferenceEvalOutcome::Incomplete {
+                reason,
+                rounds: total_rounds,
+                staged_candidates,
+                scratch_bytes,
+            });
+        }
+    };
 
     let mut grouped: BTreeMap<&str, Vec<&Rule>> = BTreeMap::new();
     for rule in &adv.query.rules {
@@ -1984,9 +2085,6 @@ fn eval_recursive_reference(
     }
 
     let mut derived_rules: BTreeMap<String, BTreeSet<Vec<Cell>>> = BTreeMap::new();
-    let mut total_rounds = 0usize;
-    let mut staged_candidates = 0usize;
-    let mut scratch_bytes = 0usize;
 
     for stratum in &adv.strata {
         if let Some(abort) = check_budget(cancel, deadline) {
@@ -2312,13 +2410,22 @@ fn is_live(store: &ReferenceStore, id: NodeId) -> bool {
         .any(|i| i.id == id && matches!(i.status, ItemStatus::Live | ItemStatus::Unfiled))
 }
 
-fn compute_tag_under(store: &ReferenceStore) -> BTreeSet<(NodeId, NodeId)> {
+fn compute_tag_under(
+    store: &ReferenceStore,
+    scratch_bytes: &mut usize,
+    scratch_budget_bytes: usize,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<BTreeSet<(NodeId, NodeId)>, ReferenceAbort> {
+    let mut steps = 0usize;
     let mut all_tags = BTreeSet::new();
     for &(_, t) in &store.tags {
+        closure_step(&mut steps, cancel, deadline)?;
         all_tags.insert(t);
     }
     let mut adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
     for &(child, parent) in &store.tag_parents {
+        closure_step(&mut steps, cancel, deadline)?;
         all_tags.insert(child);
         all_tags.insert(parent);
         adj.entry(child).or_default().push(parent);
@@ -2331,9 +2438,13 @@ fn compute_tag_under(store: &ReferenceStore) -> BTreeSet<(NodeId, NodeId)> {
         visited.insert(start);
         queue.push_back(start);
         while let Some(curr) = queue.pop_front() {
-            pairs.insert((start, curr));
+            closure_step(&mut steps, cancel, deadline)?;
+            if pairs.insert((start, curr)) {
+                charge_closure_pair(scratch_bytes, TAG_CLOSURE_PAIR_BYTES, scratch_budget_bytes)?;
+            }
             if let Some(parents) = adj.get(&curr) {
                 for &p in parents {
+                    closure_step(&mut steps, cancel, deadline)?;
                     if visited.insert(p) {
                         queue.push_back(p);
                     }
@@ -2341,17 +2452,26 @@ fn compute_tag_under(store: &ReferenceStore) -> BTreeSet<(NodeId, NodeId)> {
             }
         }
     }
-    pairs
+    Ok(pairs)
 }
 
-fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)> {
+fn compute_effective_types(
+    store: &ReferenceStore,
+    scratch_bytes: &mut usize,
+    scratch_budget_bytes: usize,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<BTreeSet<(NodeId, TypeId)>, ReferenceAbort> {
+    let mut steps = 0usize;
     let mut adj: BTreeMap<TypeId, Vec<TypeId>> = BTreeMap::new();
     for &(child, parent) in &store.type_extends {
+        closure_step(&mut steps, cancel, deadline)?;
         adj.entry(child).or_default().push(parent);
     }
 
     let mut pairs = BTreeSet::new();
     for &(item, ty) in &store.direct_types {
+        closure_step(&mut steps, cancel, deadline)?;
         if !is_live(store, item) {
             continue;
         }
@@ -2360,9 +2480,13 @@ fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)>
         visited.insert(ty);
         queue.push_back(ty);
         while let Some(curr) = queue.pop_front() {
-            pairs.insert((item, curr));
+            closure_step(&mut steps, cancel, deadline)?;
+            if pairs.insert((item, curr)) {
+                charge_closure_pair(scratch_bytes, TYPE_CLOSURE_PAIR_BYTES, scratch_budget_bytes)?;
+            }
             if let Some(parents) = adj.get(&curr) {
                 for &p in parents {
+                    closure_step(&mut steps, cancel, deadline)?;
                     if visited.insert(p) {
                         queue.push_back(p);
                     }
@@ -2370,7 +2494,7 @@ fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)>
             }
         }
     }
-    pairs
+    Ok(pairs)
 }
 
 struct EvalBudget<'a> {
