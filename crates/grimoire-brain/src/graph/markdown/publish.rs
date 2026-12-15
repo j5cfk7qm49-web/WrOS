@@ -688,13 +688,19 @@ mod tests {
                 }),
             },
         )?;
-        let handle = b_thread.borrow_mut().take().ok_or("export B never started")?;
+        let handle = b_thread
+            .borrow_mut()
+            .take()
+            .ok_or("export B never started")?;
         let dir_b = handle.join().map_err(|_| "export B panicked")??;
 
         assert_eq!(dir_a, out.join("export-0002"));
         assert_eq!(dir_b, out.join("export-0003"));
         let latest = latest_markdown_export(&out)?.ok_or("LATEST.txt is missing")?;
-        assert!(latest.is_dir(), "LATEST.txt names {latest:?}, which does not exist");
+        assert!(
+            latest.is_dir(),
+            "LATEST.txt names {latest:?}, which does not exist"
+        );
         assert_eq!(latest, dir_b);
         assert_eq!(fs::read(latest.join("INDEX.md"))?, b"b");
         Ok(())

@@ -2360,15 +2360,84 @@ fn project_and_sort(
         let key: Vec<String> = row.iter().map(canonical_cell_sort_key).collect();
         keyed.push((key, row));
     }
-    if let Some(reason) = check_budget(cancel, deadline) {
-        return Err(reason);
-    }
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    if let Some(reason) = check_budget(cancel, deadline) {
-        return Err(reason);
-    }
+    let keyed = sort_keyed_rows(keyed, &mut || check_budget(cancel, deadline))?;
     let sorted: Vec<Vec<Cell>> = keyed.into_iter().map(|(_, row)| row).collect();
     Ok(sorted)
+}
+
+type KeyedRow = (Vec<String>, Vec<Cell>);
+
+/// Rows sorted in one piece before the sort checks the budget again.
+const SORT_CHUNK_ROWS: usize = 1024;
+
+/// Rows moved during a merge between budget checks.
+const SORT_CHECK_EVERY: usize = 512;
+
+/// Sorts rows by key with a stable merge sort that calls `check` between
+/// chunks and while merging, so a cancel or a passed deadline stops a long
+/// sort instead of waiting for it to finish.
+fn sort_keyed_rows(
+    keyed: Vec<KeyedRow>,
+    check: &mut dyn FnMut() -> Option<ReferenceAbort>,
+) -> Result<Vec<KeyedRow>, ReferenceAbort> {
+    if let Some(reason) = check() {
+        return Err(reason);
+    }
+    let mut runs: Vec<Vec<KeyedRow>> = Vec::new();
+    let mut rows = keyed.into_iter();
+    loop {
+        let mut run: Vec<KeyedRow> = rows.by_ref().take(SORT_CHUNK_ROWS).collect();
+        if run.is_empty() {
+            break;
+        }
+        run.sort_by(|a, b| a.0.cmp(&b.0));
+        runs.push(run);
+        if let Some(reason) = check() {
+            return Err(reason);
+        }
+    }
+    while runs.len() > 1 {
+        let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
+        let mut pairs = runs.into_iter();
+        while let Some(left) = pairs.next() {
+            match pairs.next() {
+                Some(right) => merged.push(merge_keyed_runs(left, right, check)?),
+                None => merged.push(left),
+            }
+        }
+        runs = merged;
+    }
+    if let Some(reason) = check() {
+        return Err(reason);
+    }
+    Ok(runs.pop().unwrap_or_default())
+}
+
+/// Merges two sorted runs, taking from `left` on equal keys so the sort stays
+/// stable.
+fn merge_keyed_runs(
+    left: Vec<KeyedRow>,
+    right: Vec<KeyedRow>,
+    check: &mut dyn FnMut() -> Option<ReferenceAbort>,
+) -> Result<Vec<KeyedRow>, ReferenceAbort> {
+    let mut out = Vec::with_capacity(left.len() + right.len());
+    let mut left = left.into_iter().peekable();
+    let mut right = right.into_iter().peekable();
+    loop {
+        let take_left = match (left.peek(), right.peek()) {
+            (Some(l), Some(r)) => l.0 <= r.0,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        out.extend(if take_left { left.next() } else { right.next() });
+        if out.len().is_multiple_of(SORT_CHECK_EVERY)
+            && let Some(reason) = check()
+        {
+            return Err(reason);
+        }
+    }
+    Ok(out)
 }
 
 fn check_budget(cancel: &CancelHandle, deadline: Instant) -> Option<ReferenceAbort> {
@@ -2521,12 +2590,27 @@ fn eval_body_bounded(
 
     for clause in body {
         if let Clause::Positive(atom) = clause {
-            let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
+            // The source tuples are charged before the join keeps them, and
+            // every binding the join retains is charged on top, so neither a
+            // large relation nor a cross join can grow without bound before
+            // the projected rows are charged.
+            let (tuples, tuple_bytes) = match bounded_relation_tuples(
+                store,
+                tag_under,
+                effective_types,
+                derived_rules,
+                atom,
+                EvalBudget {
+                    scratch_bytes: scratch_budget_bytes,
+                    cancel,
+                    deadline,
+                },
+            )? {
+                Ok(found) => found,
+                Err(abort) => return Ok(Err(abort)),
+            };
             let mut next = Vec::new();
-            // Charge every binding the join retains against the scratch
-            // budget, so a cross join cannot grow without bound before the
-            // projected rows are charged.
-            let mut held_bytes = 0usize;
+            let mut held_bytes = tuple_bytes;
             for env in envs {
                 for tuple in &tuples {
                     ops += 1;
@@ -2553,7 +2637,21 @@ fn eval_body_bounded(
             if let Some(abort) = check_budget(cancel, deadline) {
                 return Ok(Err(abort));
             }
-            let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
+            let (tuples, _) = match bounded_relation_tuples(
+                store,
+                tag_under,
+                effective_types,
+                derived_rules,
+                atom,
+                EvalBudget {
+                    scratch_bytes: scratch_budget_bytes,
+                    cancel,
+                    deadline,
+                },
+            )? {
+                Ok(found) => found,
+                Err(abort) => return Ok(Err(abort)),
+            };
             // Check the budget inside the scan too: one anti-join can run
             // well past the deadline on its own.
             let mut kept = Vec::with_capacity(envs.len());
@@ -2754,39 +2852,135 @@ fn count_phrase_matches(haystack: &[String], needle: &[String]) -> usize {
         .count()
 }
 
+/// Why building a source relation stopped.
+enum TupleError {
+    Compile(SqlCompileError),
+    Abort(ReferenceAbort),
+}
+
+impl From<SqlCompileError> for TupleError {
+    fn from(error: SqlCompileError) -> Self {
+        TupleError::Compile(error)
+    }
+}
+
+/// Rough size of one source tuple: the vector, a fixed charge per cell and
+/// each cell's variable-size payload.
+fn estimate_tuple_bytes(tuple: &[Cell]) -> usize {
+    tuple.iter().fold(24usize, |total, cell| {
+        total
+            .saturating_add(48)
+            .saturating_add(estimate_cell_payload_bytes(cell))
+    })
+}
+
+/// Collects a source relation for one atom, charging each tuple against the
+/// scratch budget before keeping it and checking cancel and the deadline as
+/// it scans.
+struct TupleSink<'a> {
+    rows: Vec<Vec<Cell>>,
+    bytes: usize,
+    budget: usize,
+    steps: usize,
+    cancel: &'a CancelHandle,
+    deadline: Instant,
+}
+
+impl<'a> TupleSink<'a> {
+    fn new(budget: usize, cancel: &'a CancelHandle, deadline: Instant) -> Self {
+        TupleSink {
+            rows: Vec::new(),
+            bytes: 0,
+            budget,
+            steps: 0,
+            cancel,
+            deadline,
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), TupleError> {
+        self.steps += 1;
+        if self.steps.is_multiple_of(CLOSURE_CHECK_EVERY)
+            && let Some(abort) = check_budget(self.cancel, self.deadline)
+        {
+            return Err(TupleError::Abort(abort));
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, tuple: Vec<Cell>) -> Result<(), TupleError> {
+        self.tick()?;
+        self.bytes = self.bytes.saturating_add(estimate_tuple_bytes(&tuple));
+        if self.bytes > self.budget {
+            return Err(TupleError::Abort(ReferenceAbort::LimitReached(
+                Limit::ScratchSpace,
+            )));
+        }
+        self.rows.push(tuple);
+        Ok(())
+    }
+}
+
+/// Builds the source relation for `atom` within `budget` scratch bytes.
+/// Returns the tuples and the bytes charged for them.
+#[allow(clippy::type_complexity)]
+fn bounded_relation_tuples(
+    store: &ReferenceStore,
+    tag_under: &BTreeSet<(NodeId, NodeId)>,
+    effective_types: &BTreeSet<(NodeId, TypeId)>,
+    derived_rules: &BTreeMap<String, BTreeSet<Vec<Cell>>>,
+    atom: &Atom,
+    budget: EvalBudget<'_>,
+) -> Result<Result<(Vec<Vec<Cell>>, usize), ReferenceAbort>, SqlCompileError> {
+    let mut sink = TupleSink::new(budget.scratch_bytes, budget.cancel, budget.deadline);
+    match relation_tuples(
+        store,
+        tag_under,
+        effective_types,
+        derived_rules,
+        atom,
+        &mut sink,
+    ) {
+        Ok(()) => Ok(Ok((sink.rows, sink.bytes))),
+        Err(TupleError::Abort(abort)) => Ok(Err(abort)),
+        Err(TupleError::Compile(error)) => Err(error),
+    }
+}
+
 fn relation_tuples(
     store: &ReferenceStore,
     tag_under: &BTreeSet<(NodeId, NodeId)>,
     effective_types: &BTreeSet<(NodeId, TypeId)>,
     derived_rules: &BTreeMap<String, BTreeSet<Vec<Cell>>>,
     atom: &Atom,
-) -> Result<Vec<Vec<Cell>>, SqlCompileError> {
-    let mut rows = Vec::new();
+    rows: &mut TupleSink<'_>,
+) -> Result<(), TupleError> {
     match &atom.relation {
         Relation::Item => {
             for item in &store.items {
                 if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled) {
-                    rows.push(vec![Cell::Item(item.id)]);
+                    rows.push(vec![Cell::Item(item.id)])?;
                 }
             }
         }
         Relation::Text => {
             if let Some(Term::Literal(Cell::Value(Value::Text(phrase)))) = atom.terms.get(1) {
                 if literal_phrase(phrase)?.is_none() {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 let needle = tokenize_fts(phrase);
                 if needle.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 for item in &store.items {
+                    rows.tick()?;
                     if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled)
                         && count_phrase_matches(&tokenize_fts(&item.body), &needle) > 0
                     {
                         rows.push(vec![
                             Cell::Item(item.id),
                             Cell::Value(Value::Text(phrase.clone())),
-                        ]);
+                        ])?;
                     }
                 }
             } else {
@@ -2795,7 +2989,7 @@ fn relation_tuples(
                         rows.push(vec![
                             Cell::Item(item.id),
                             Cell::Value(Value::Text(item.body.clone())),
-                        ]);
+                        ])?;
                     }
                 }
             }
@@ -2803,30 +2997,30 @@ fn relation_tuples(
         Relation::Tag => {
             for &(item, tag) in &store.tags {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item), Cell::Item(tag)]);
+                    rows.push(vec![Cell::Item(item), Cell::Item(tag)])?;
                 }
             }
         }
         Relation::TagUnder => {
             for &(tag, anc) in tag_under {
-                rows.push(vec![Cell::Item(tag), Cell::Item(anc)]);
+                rows.push(vec![Cell::Item(tag), Cell::Item(anc)])?;
             }
         }
         Relation::DirectType => {
             for &(item, ty) in &store.direct_types {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item), Cell::Type(ty)]);
+                    rows.push(vec![Cell::Item(item), Cell::Type(ty)])?;
                 }
             }
         }
         Relation::Type => {
             for &(item, ty) in effective_types {
-                rows.push(vec![Cell::Item(item), Cell::Type(ty)]);
+                rows.push(vec![Cell::Item(item), Cell::Type(ty)])?;
             }
         }
         Relation::Extends => {
             for &(child, parent) in &store.type_extends {
-                rows.push(vec![Cell::Type(child), Cell::Type(parent)]);
+                rows.push(vec![Cell::Type(child), Cell::Type(parent)])?;
             }
         }
         Relation::Value => {
@@ -2836,7 +3030,7 @@ fn relation_tuples(
                         Cell::Item(*item),
                         Cell::Field(*field),
                         Cell::Value(val.clone()),
-                    ]);
+                    ])?;
                 }
             }
         }
@@ -2848,7 +3042,7 @@ fn relation_tuples(
                         Cell::Item(e.from),
                         Cell::EdgeKind(e.kind),
                         Cell::Item(e.to),
-                    ]);
+                    ])?;
                 }
             }
         }
@@ -2859,21 +3053,21 @@ fn relation_tuples(
                         Cell::Placement(pl.id),
                         Cell::Parent(pl.parent),
                         Cell::Item(pl.child),
-                    ]);
+                    ])?;
                 }
             }
         }
         Relation::Source => {
             for &(item, edition) in &store.sources {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item), Cell::Edition(edition)]);
+                    rows.push(vec![Cell::Item(item), Cell::Edition(edition)])?;
                 }
             }
         }
         Relation::Incomplete => {
             for &item in &store.incomplete {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item)]);
+                    rows.push(vec![Cell::Item(item)])?;
                 }
             }
         }
@@ -2883,7 +3077,7 @@ fn relation_tuples(
                     Cell::Item(item),
                     Cell::Field(field),
                     Cell::Diagnostic(kind),
-                ]);
+                ])?;
             }
         }
         Relation::Alternative => {
@@ -2893,7 +3087,7 @@ fn relation_tuples(
                     Cell::Field(alt.field),
                     Cell::Value(alt.value.clone()),
                     Cell::Operation(alt.operation),
-                ]);
+                ])?;
             }
         }
         Relation::Unresolved => {
@@ -2902,16 +3096,18 @@ fn relation_tuples(
                     Cell::Edge(edge),
                     Cell::Item(target),
                     Cell::Unavailable(reason),
-                ]);
+                ])?;
             }
         }
         Relation::Rule(name) => {
             if let Some(tuples) = derived_rules.get(name) {
-                rows.extend(tuples.iter().cloned());
+                for tuple in tuples {
+                    rows.push(tuple.clone())?;
+                }
             }
         }
     }
-    Ok(rows)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2957,6 +3153,59 @@ mod projection_budget_tests {
             Instant::now(),
         );
         assert_eq!(outcome, Err(ReferenceAbort::LimitReached(Limit::WallTime)));
+    }
+
+    fn keyed_rows(count: usize) -> Vec<KeyedRow> {
+        // Keys in reverse order, so the sort has real work to do.
+        (0..count)
+            .rev()
+            .map(|n| {
+                (
+                    vec![format!("{n:08}")],
+                    vec![Cell::Item(NodeId::Note(OpId {
+                        clock: n as u64,
+                        device: 1,
+                    }))],
+                )
+            })
+            .collect()
+    }
+
+    /// 4906663267: the final sort checked cancel and the deadline only before
+    /// and after sorting, so a cancel during a long sort waited for it to end.
+    /// A cancel that arrives after the sort has started must stop it.
+    #[test]
+    fn a_cancel_during_the_final_sort_stops_it() {
+        let mut calls = 0usize;
+        let outcome = sort_keyed_rows(keyed_rows(50_000), &mut || {
+            calls += 1;
+            // The first check runs before sorting starts. A sort that only
+            // checks again once it has finished never makes a third check.
+            (calls >= 3).then_some(ReferenceAbort::Cancelled)
+        });
+        assert_eq!(
+            outcome.err(),
+            Some(ReferenceAbort::Cancelled),
+            "the sort never checked for a cancel while it ran"
+        );
+    }
+
+    /// The sort checks the budget many times while it runs, not only at the
+    /// ends, and still returns every row in key order.
+    #[test]
+    fn the_final_sort_checks_the_budget_while_it_runs() {
+        let mut calls = 0usize;
+        let sorted = sort_keyed_rows(keyed_rows(50_000), &mut || {
+            calls += 1;
+            None
+        })
+        .expect("not cancelled");
+        assert!(
+            calls > 4,
+            "only {calls} budget checks during a 50,000-row sort"
+        );
+        assert_eq!(sorted.len(), 50_000);
+        assert!(sorted.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     }
 
     #[test]
