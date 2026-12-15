@@ -794,7 +794,7 @@ impl PagedBrain {
     ) -> Result<PlacementChange> {
         let view_before = self.projection_stamp();
         self.journal
-            .append_graph(&prepared.command, &prepared.legacy)?;
+            .append_graph_with(&cache.history, &prepared.command, &prepared.legacy)?;
         if self
             .advance_view(&view_before, &prepared.legacy)
             .unwrap_or(false)
@@ -807,6 +807,15 @@ impl PagedBrain {
         if advance_graph(cache, &prepared, stamp).is_err() {
             // An empty stamp never matches, so the next read replays.
             cache.stamp.clear();
+        } else {
+            #[cfg(debug_assertions)]
+            {
+                let full = self.journal.replica().read_graph_history_raw()?;
+                debug_assert_eq!(
+                    cache.history, full,
+                    "cached History diverged from full journal read after publish"
+                );
+            }
         }
         self.wake_readable();
         Ok(PlacementChange {
@@ -859,14 +868,10 @@ impl PagedBrain {
 /// history plus the command, applied as a delta where the replay allows it
 /// and otherwise replayed in memory without reading the journal again.
 fn advance_graph(cache: &mut GraphCache, prepared: &PreparedCommand, stamp: Vec<u8>) -> Result<()> {
-    let mut legacy = std::mem::take(&mut cache.history.legacy);
-    let mut commands = std::mem::take(&mut cache.history.commands);
     cache.stamp.clear();
-    for edit in &prepared.legacy {
-        legacy.insert(edit.id, edit.clone());
-    }
-    commands.insert(prepared.command.id, prepared.command.clone());
-    cache.history = History::new(legacy, commands)?;
+    cache
+        .history
+        .advance_graph(prepared.command.clone(), prepared.legacy.clone())?;
     if cache.items.advance(&cache.history, prepared.command.id)? {
         count(&GRAPH_ADVANCES);
     } else {
@@ -895,13 +900,7 @@ impl GraphCache {
 
     fn try_advance_edit(&mut self, edit: &Edit, stamp: Vec<u8>) -> Result<()> {
         self.stamp.clear();
-        if self.history.legacy.contains_key(&edit.id) {
-            return Err("The edit is already in the cached history".into());
-        }
-        let mut legacy = std::mem::take(&mut self.history.legacy);
-        let commands = std::mem::take(&mut self.history.commands);
-        legacy.insert(edit.id, edit.clone());
-        self.history = History::new(legacy, commands)?;
+        self.history.advance_legacy(edit.clone())?;
         if !self.items.advance_legacy(&self.history, edit.id)? {
             return Err("The edit needs a full replay".into());
         }
