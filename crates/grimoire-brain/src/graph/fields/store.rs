@@ -83,6 +83,14 @@ impl FieldStore {
             store.item_texts.insert(id, item.body.clone());
         }
         for (&(owner, field), legacy_field) in &lift.fields {
+            let lifecycle = legacy_field.definition.lifecycle;
+            let history = store.definition_history.entry(field).or_default();
+            for version in &legacy_field.history {
+                history.insert(
+                    version.origin,
+                    legacy_field_definition(field, &version.value, lifecycle),
+                );
+            }
             if legacy_field.versions.is_empty() {
                 // Built-in fields carry no recorded versions: keep the
                 // provisional definition and binding at the legacy origin.
@@ -106,7 +114,6 @@ impl FieldStore {
             }
             // Every concurrent v1 spec becomes its own definition at its own
             // origin, so the conflict stays visible and resolvable.
-            let lifecycle = legacy_field.definition.lifecycle;
             let lifted: Vec<(OperationId, FieldDefinition, FieldBinding)> = legacy_field
                 .versions
                 .iter()

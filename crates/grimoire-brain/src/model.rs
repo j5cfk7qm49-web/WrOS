@@ -481,14 +481,17 @@ impl Model {
                         .or_default()
                         .assign(self, id, *present);
                 }
-                Change::DefineField { tag, field, spec } => view
-                    .nodes
-                    .entry(*tag)
-                    .or_default()
-                    .schema
-                    .entry(*field)
-                    .or_default()
-                    .assign(self, id, spec.clone()),
+                Change::DefineField { tag, field, spec } => {
+                    let note = view.nodes.entry(*tag).or_default();
+                    note.schema
+                        .entry(*field)
+                        .or_default()
+                        .assign(self, id, spec.clone());
+                    note.schema_history
+                        .entry(*field)
+                        .or_default()
+                        .insert(id, spec.clone());
+                }
                 Change::SetLink {
                     node,
                     target,
@@ -562,6 +565,7 @@ struct Note {
     tags: BTreeMap<NodeId, Values<bool>>,
     links: BTreeMap<NodeId, Values<bool>>,
     schema: BTreeMap<FieldId, Values<FieldSpec>>,
+    schema_history: BTreeMap<FieldId, BTreeMap<OpId, FieldSpec>>,
     query: Values<Option<SavedQuery>>,
 }
 
