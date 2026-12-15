@@ -289,11 +289,41 @@ pub(crate) fn load_store_readonly(store_root: &Path) -> Result<ReadOnlyStore, Bu
             format!("Brain store directory not found: {}", store_root.display()),
         )));
     }
+    load_store_readonly_observed(store_root, || {})
+}
+
+/// [`load_store_readonly`], with `after_unguarded_read` run after a read made
+/// without the publication lock, so tests can start a writer in that window.
+fn load_store_readonly_observed(
+    store_root: &Path,
+    mut after_unguarded_read: impl FnMut(),
+) -> Result<ReadOnlyStore, BundleError> {
     // Hold the writer's publication lock in shared mode for the whole read so
     // CURRENT, the checkpoint slot and the journal tail come from one
     // committed generation, never from the middle of a save or compaction.
     // Shared mode never blocks other readers and never takes writer.lock.
-    let _publication = lock_publication_shared(store_root)?;
+    //
+    // A store restored from a backup has no publish.lock until a writer opens
+    // it, and a read-only path never creates the file. A writer always creates
+    // publish.lock before it saves anything, and nothing removes it while the
+    // store is live. So a read made without the lock is kept only if the file
+    // is still missing afterwards; otherwise a writer started during the read,
+    // and the store is read again under the lock that writer now uses.
+    loop {
+        let publication = lock_publication_shared(store_root)?;
+        let guarded = publication.0.is_some();
+        let loaded = load_store_unlocked(store_root);
+        if guarded {
+            return loaded;
+        }
+        after_unguarded_read();
+        if !store_root.join("publish.lock").exists() {
+            return loaded;
+        }
+    }
+}
+
+fn load_store_unlocked(store_root: &Path) -> Result<ReadOnlyStore, BundleError> {
     // Use an ephemeral peer ID for read-only inspection so we never collide
     // with or reuse the live device's identity.
     let ephemeral_device = loro::LoroDoc::new().peer_id();
@@ -550,4 +580,73 @@ pub(crate) fn extract_records_by_id(
         }
     }
     Ok((legacy, commands))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::bundle::pin_replica;
+    use crate::model::{Change, Edit, Place};
+    use crate::storage::Journal;
+
+    const DEVICE: u64 = 7_401;
+
+    fn save_note(store_root: &Path, text: &str) {
+        let mut store = Journal::<PagedLoroStore>::open(store_root, DEVICE).unwrap();
+        let history = store.graph_history().unwrap();
+        let (id, dependencies) = history.next_legacy(DEVICE).unwrap();
+        store
+            .append(Edit {
+                id,
+                dependencies,
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: text.to_owned(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+    }
+
+    /// Finding 4906675915: a store restored from a backup has no publish.lock.
+    /// When a writer opens it and saves while a bundle read is under way, the
+    /// read must not keep what it saw without the lock.
+    #[test]
+    fn a_read_without_publish_lock_is_redone_when_a_writer_starts_during_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("store");
+        save_note(&store_root, "Saved before the backup");
+        fs::remove_file(store_root.join("publish.lock")).unwrap();
+
+        let mut unguarded_reads = 0;
+        let loaded = load_store_readonly_observed(&store_root, || {
+            unguarded_reads += 1;
+            if unguarded_reads == 1 {
+                save_note(&store_root, "Saved during the read");
+            }
+        })
+        .unwrap();
+
+        assert_eq!(unguarded_reads, 1);
+        let pinned = pin_replica(&loaded.replica).unwrap();
+        assert_eq!(pinned.frontier.legacy_edit_count, 2);
+    }
+
+    /// With no writer at all, a store without publish.lock is read once and
+    /// the read never creates the file.
+    #[test]
+    fn a_store_without_publish_lock_and_no_writer_is_read_once_without_creating_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("store");
+        save_note(&store_root, "Saved before the backup");
+        fs::remove_file(store_root.join("publish.lock")).unwrap();
+
+        let mut unguarded_reads = 0;
+        let loaded = load_store_readonly_observed(&store_root, || unguarded_reads += 1).unwrap();
+
+        assert_eq!(unguarded_reads, 1);
+        assert!(!store_root.join("publish.lock").exists());
+        let pinned = pin_replica(&loaded.replica).unwrap();
+        assert_eq!(pinned.frontier.legacy_edit_count, 1);
+    }
 }
