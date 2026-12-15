@@ -3,8 +3,9 @@
 //!
 //! Prompts for a destination folder pre-filled with
 //! `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`, refuses paths that
-//! overlap the live Commonplace folder or the open project folder, asks before
-//! replacing an existing non-empty folder, runs the export on a background
+//! overlap the live Commonplace folder or the open project folder, refuses a
+//! non-empty folder that is not an earlier export, asks before replacing an
+//! earlier export, runs the export on a background
 //! thread with `CancelHandle` support, and reports completion counts.
 
 use std::fs;
@@ -15,7 +16,7 @@ use std::thread;
 
 use chrono::Local;
 use grimoire_brain::bounded_store::validate_export_destination;
-use grimoire_brain::graph::markdown::{ExportError, ExportOptions, ExportReport};
+use grimoire_brain::graph::markdown::{EXPORT_MARKER, ExportError, ExportOptions, ExportReport};
 use grimoire_brain::graph::query::CancelHandle;
 use grimoire_core::editor::Editor;
 use ratatui::Frame;
@@ -103,6 +104,14 @@ fn dir_is_non_empty(path: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     Ok(fs::read_dir(path)?.next().is_some())
+}
+
+/// The exporter replaces only a folder it made itself, which carries its
+/// marker file. Any other non-empty folder holds the writer's own files.
+fn is_earlier_export(path: &Path) -> bool {
+    path.join(EXPORT_MARKER)
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file())
 }
 
 fn plural(count: usize, singular: &str, plural: &str) -> String {
@@ -230,6 +239,10 @@ impl App {
                                     match self.validate_brain_markdown_destination(&destination) {
                                         Err(reason) => Some(reason),
                                         Ok(()) => match dir_is_non_empty(&destination) {
+                                            Ok(true) if !is_earlier_export(&destination) => Some(
+                                                "That folder already holds files that are not a Markdown export. Choose an empty or new folder."
+                                                    .to_owned(),
+                                            ),
                                             Ok(true) => {
                                                 self.msg.clear();
                                                 self.commonplace.markdown_export =
@@ -416,7 +429,7 @@ pub(super) fn draw_markdown_export(
                 Line::styled("Replace existing folder?", accent),
                 Line::styled(destination.display().to_string(), text),
                 Line::styled(
-                    "That folder is not empty. Press Enter to replace its contents with this Markdown export, or Esc to cancel.",
+                    "That folder holds an earlier Markdown export. Press Enter to replace it with this one, or Esc to cancel.",
                     text,
                 ),
             ];

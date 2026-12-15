@@ -90,32 +90,51 @@ fn ctrl_k_export_markdown_works_from_write_and_confirms_non_empty_folder() {
     d.app.switch_desk_view(DeskView::Write);
     assert_eq!(d.app.desk_view, DeskView::Write);
 
-    // Pre-create a non-empty destination folder.
-    let dest = env.data.path().join("Copies").join("existing-export");
-    fs::create_dir_all(&dest).unwrap();
-    let sentinel = dest.join("keep.txt");
-    fs::write(&sentinel, "do not clobber without asking").unwrap();
+    // A non-empty folder that is not an earlier export holds the writer's own
+    // files: it is refused in the box, never offered for replacement.
+    let own = env.data.path().join("Copies").join("my-files");
+    fs::create_dir_all(&own).unwrap();
+    let own_file = own.join("keep.txt");
+    fs::write(&own_file, "do not clobber").unwrap();
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &own);
+    assert!(
+        d.shows("not a Markdown export") && !d.shows("Replace existing folder?"),
+        "a folder of the writer's own files must be refused:\n{}",
+        d.rows().join("\n")
+    );
+    assert!(d.shows("Export Markdown to folder:"), "the box stays open");
+    d.key(KeyCode::Esc);
+    assert!(!d.app.commonplace.is_markdown_export_running());
+    assert_eq!(fs::read_to_string(&own_file).unwrap(), "do not clobber");
 
-    // Open via Ctrl-K from Write view.
+    // An earlier export may be replaced, after asking.
+    let dest = env.data.path().join("Copies").join("existing-export");
     d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
     d.typed("Export Markdown");
     d.key(KeyCode::Enter);
     replace_prompt_with(d, &dest);
+    wait_for_export(d);
+    assert!(dest.join(INDEX_FILENAME).is_file(), "msg={}", d.app.msg);
+    let stale = dest.join("stale.md");
+    fs::write(&stale, "from an earlier export").unwrap();
 
-    // Should ask before replacing a non-empty folder.
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dest);
     assert!(
-        d.shows("not empty") || d.shows("Replace"),
-        "expected non-empty replace confirmation:\n{}",
+        d.shows("Replace existing folder?"),
+        "expected replace confirmation:\n{}",
         d.rows().join("\n")
     );
-    assert!(
-        sentinel.is_file(),
-        "sentinel must remain before confirmation"
-    );
+    assert!(stale.is_file(), "nothing is replaced before confirmation");
 
     // Esc cancels without replacing.
     d.key(KeyCode::Esc);
-    assert!(sentinel.is_file(), "sentinel must remain after Esc cancel");
+    assert!(stale.is_file(), "nothing is replaced after Esc");
 
     // Re-open via Ctrl-K and confirm replacement with Enter.
     d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
@@ -125,10 +144,10 @@ fn ctrl_k_export_markdown_works_from_write_and_confirms_non_empty_folder() {
     d.key(KeyCode::Enter);
     wait_for_export(d);
 
-    assert!(dest.join(INDEX_FILENAME).is_file());
+    assert!(dest.join(INDEX_FILENAME).is_file(), "msg={}", d.app.msg);
     assert!(
-        !sentinel.exists(),
-        "confirmed replacement should replace old folder contents"
+        !stale.exists(),
+        "confirmed replacement should replace the earlier export"
     );
 }
 
