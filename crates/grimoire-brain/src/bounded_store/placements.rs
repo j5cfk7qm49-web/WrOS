@@ -710,27 +710,61 @@ impl PagedBrain {
     /// routes in all, in sibling order. Routes past the limit are counted,
     /// not built, and their steps are not titled.
     pub fn locations_page(&mut self, item: NodeId, limit: usize) -> Result<Vec<ItemLocation>> {
+        self.locations_page_from(item, 0, limit)
+    }
+
+    /// Every placement of an item with its route count, and at most `limit`
+    /// routes starting at zero-based route `offset`, in sibling order. Routes
+    /// outside `[offset, offset + limit)` are counted, not built, and their
+    /// steps are not titled.
+    pub fn locations_page_from(
+        &mut self,
+        item: NodeId,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Vec<ItemLocation>> {
         self.refresh_view()?;
         self.with_graph(|brain, cache| {
+            let mut skip = offset;
             let mut left = limit;
             let mut locations = Vec::new();
             for placement in cache.items.placements_of(item) {
-                let (parent, parent_title, route_count, prefixes) = match placement.position.parent
-                {
-                    Parent::Root => (None, "Pages".to_owned(), 1, vec![Route::new()]),
+                let (parent, parent_title, route_count) = match placement.position.parent {
+                    Parent::Root => (None, "Pages".to_owned(), 1),
                     Parent::Item(parent) => (
                         Some(parent),
                         brain.title(cache, parent)?,
                         cache.items.route_count_to(parent),
-                        cache.items.routes_to_page(parent, left),
                     ),
                 };
                 let mut steps = Vec::new();
-                for mut route in prefixes.into_iter().take(left) {
-                    route.push(placement.id);
-                    steps.push(brain.route_steps(cache, &route)?);
+                if route_count > 0 {
+                    if route_count < u64::MAX && skip >= route_count {
+                        skip -= route_count;
+                    } else if left > 0 {
+                        let local_offset = skip;
+                        skip = 0;
+                        let prefixes = match placement.position.parent {
+                            Parent::Root => {
+                                if local_offset == 0 {
+                                    vec![Route::new()]
+                                } else {
+                                    Vec::new()
+                                }
+                            }
+                            Parent::Item(parent) => {
+                                cache.items.routes_to_slice(parent, local_offset, left)
+                            }
+                        };
+                        for mut route in prefixes.into_iter().take(left) {
+                            route.push(placement.id);
+                            steps.push(brain.route_steps(cache, &route)?);
+                        }
+                        left -= steps.len();
+                    } else {
+                        skip = 0;
+                    }
                 }
-                left -= steps.len();
                 locations.push(ItemLocation {
                     placement: placement.id,
                     parent,
@@ -923,4 +957,103 @@ pub(super) fn library(history: &History) -> LibraryId {
     history
         .library_or_derived()
         .unwrap_or_else(LibraryId::generate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    const DEVICE: u64 = 1;
+
+    fn date() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()
+    }
+
+    /// A chain of `depth` diamonds under Today: each level has a left and a
+    /// right note, and one join note placed under both, so the last join is
+    /// reached by 2^depth routes.
+    fn layered(depth: usize) -> (tempfile::TempDir, PagedBrain, NodeId) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut brain = PagedBrain::open(dir.path(), DEVICE).unwrap();
+        let mut parent = brain.ensure_today(date()).unwrap();
+        for level in 1..=depth {
+            let (left, _) = brain
+                .create_placed_note(
+                    Some(parent),
+                    None,
+                    &format!("L{level} left"),
+                    None,
+                    BTreeSet::new(),
+                )
+                .unwrap();
+            let (right, _) = brain
+                .create_placed_note(
+                    Some(parent),
+                    None,
+                    &format!("L{level} right"),
+                    None,
+                    BTreeSet::new(),
+                )
+                .unwrap();
+            let (join, _) = brain
+                .create_placed_note(
+                    Some(left),
+                    None,
+                    &format!("L{level} join"),
+                    None,
+                    BTreeSet::new(),
+                )
+                .unwrap();
+            brain.place_existing(join, Some(right), None).unwrap();
+            parent = join;
+        }
+        (dir, brain, parent)
+    }
+
+    fn placements_of(page: Vec<ItemLocation>) -> Vec<Vec<PlacementId>> {
+        page.into_iter()
+            .flat_map(|location| location.routes)
+            .map(|route| route.into_iter().map(|step| step.placement).collect())
+            .collect()
+    }
+
+    #[test]
+    fn locations_page_from_concatenates_to_exact_all_routes() {
+        let (_dir, mut brain, leaf) = layered(5);
+        let all = placements_of(brain.locations(leaf).unwrap());
+        assert_eq!(all.len(), 32);
+
+        let mut paged = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let routes = placements_of(brain.locations_page_from(leaf, offset, 9).unwrap());
+            if routes.is_empty() {
+                break;
+            }
+            paged.extend(routes);
+            offset += 9;
+            assert!(offset < 64, "paging did not stop");
+        }
+        assert_eq!(paged, all);
+    }
+
+    #[test]
+    fn locations_page_from_skips_millions_of_routes_in_bounded_visits() {
+        let (_dir, mut brain, leaf) = layered(23);
+        let before = ItemGraph::route_visits_on_this_thread();
+        let page = brain.locations_page_from(leaf, 4_000_000, 9).unwrap();
+        let visited = ItemGraph::route_visits_on_this_thread() - before;
+
+        let total: u64 = page.iter().map(|location| location.route_count).sum();
+        assert_eq!(total, 1 << 23);
+        let listed: usize = page.iter().map(|location| location.routes.len()).sum();
+        assert_eq!(listed, 9);
+        assert!(visited < 10_000, "visited {visited} placements");
+        for location in &page {
+            for route in &location.routes {
+                assert_eq!(route.last().unwrap().item, leaf);
+            }
+        }
+    }
 }

@@ -24,8 +24,9 @@ shows the fix.
   chose. Then move to the spot with the arrows and press `Enter`. The note
   goes below the row you picked.
 - `I` shows a note's details and every place it sits, with the way back to
-  each. Press `1` to `9` to jump to that place. When a place can be reached
-  by many ways, the first few are listed and the rest are counted.
+  each. Press `1` to `9` to jump to a route on the current page. When there
+  are more than 9 routes, `Page Down` and `Page Up` move between pages so you
+  can reach and open any route.
 - If a page sits in two places, a change to its children shows in both. The
   Outline tells you when that happens.
 

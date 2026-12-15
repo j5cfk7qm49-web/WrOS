@@ -1056,16 +1056,33 @@ impl ItemGraph {
     /// lists them. Only branches that hold an ancestor of `item` are walked,
     /// and the walk stops once `limit` routes are found.
     pub fn routes_to_page(&self, item: NodeId, limit: usize) -> Vec<Route> {
+        self.routes_to_slice(item, 0, limit)
+    }
+
+    /// Up to `limit` routes to `item` starting at zero-based `offset`, in the
+    /// order [`Self::routes_to`] lists them. Only branches that hold an
+    /// ancestor of `item` are walked; when `offset > 0`, whole subtrees whose
+    /// route count fits within the remaining skip are passed over without
+    /// building their routes.
+    pub fn routes_to_slice(&self, item: NodeId, offset: u64, limit: usize) -> Vec<Route> {
         let mut routes = Vec::new();
         if limit == 0 {
             return routes;
         }
-        let ancestors = self.ancestors_of(item);
+        let (ancestors, ways_down) = if offset == 0 {
+            (self.ancestors_of(item), None)
+        } else {
+            let (ancestors, ways) = self.ancestors_and_ways_down(item);
+            (ancestors, Some(ways))
+        };
         let mut stack = Vec::new();
+        let mut skip = offset;
         self.collect_routes(
             Parent::Root,
             item,
             &ancestors,
+            ways_down.as_ref(),
+            &mut skip,
             limit,
             &mut stack,
             &mut routes,
@@ -1128,12 +1145,44 @@ impl ItemGraph {
         ancestors
     }
 
+    /// Items with an admitted path down to `item`, plus for each such item
+    /// (and `item` itself) the saturated count of admitted routes down to
+    /// `item`.
+    fn ancestors_and_ways_down(&self, item: NodeId) -> (BTreeSet<NodeId>, BTreeMap<NodeId, u64>) {
+        let mut ancestors = BTreeSet::new();
+        let mut forward: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        let mut queue = vec![item];
+        while let Some(next) = queue.pop() {
+            for &id in self.placements_by_item.get(&next).into_iter().flatten() {
+                ROUTE_VISITS.with(|count| count.set(count.get() + 1));
+                if let Some(Parent::Item(parent)) =
+                    self.admitted.get(&id).map(|position| position.parent)
+                {
+                    forward.entry(parent).or_default().push(next);
+                    if ancestors.insert(parent) {
+                        queue.push(parent);
+                    }
+                }
+            }
+        }
+        let mut memo = BTreeMap::new();
+        let mut visiting = BTreeSet::new();
+        memo.insert(item, 1);
+        for &ancestor in &ancestors {
+            count_ways_down(ancestor, item, &forward, &mut memo, &mut visiting);
+        }
+        (ancestors, memo)
+    }
+
     /// Returns `true` once `limit` routes are collected.
+    #[allow(clippy::too_many_arguments)]
     fn collect_routes(
         &self,
         parent: Parent,
         target: NodeId,
         ancestors: &BTreeSet<NodeId>,
+        ways_down: Option<&BTreeMap<NodeId, u64>>,
+        skip: &mut u64,
         limit: usize,
         current: &mut Route,
         out: &mut Vec<Route>,
@@ -1143,13 +1192,26 @@ impl ItemGraph {
             if placement.child != target && !reaches {
                 continue;
             }
+            if *skip > 0
+                && let Some(ways) = ways_down
+            {
+                let count = ways.get(&placement.child).copied().unwrap_or(0);
+                if count < u64::MAX && *skip >= count {
+                    *skip -= count;
+                    continue;
+                }
+            }
             ROUTE_VISITS.with(|count| count.set(count.get() + 1));
             current.push(placement.id);
             if placement.child == target {
-                out.push(current.clone());
-                if out.len() >= limit {
-                    current.pop();
-                    return true;
+                if *skip > 0 {
+                    *skip -= 1;
+                } else {
+                    out.push(current.clone());
+                    if out.len() >= limit {
+                        current.pop();
+                        return true;
+                    }
                 }
             }
             if reaches
@@ -1157,6 +1219,8 @@ impl ItemGraph {
                     Parent::Item(placement.child),
                     target,
                     ancestors,
+                    ways_down,
+                    skip,
                     limit,
                     current,
                     out,
@@ -2329,4 +2393,27 @@ fn translate_v1_positions_against_go_back(
     }
 
     translated_orders
+}
+
+fn count_ways_down(
+    node: NodeId,
+    target: NodeId,
+    forward: &BTreeMap<NodeId, Vec<NodeId>>,
+    memo: &mut BTreeMap<NodeId, u64>,
+    visiting: &mut BTreeSet<NodeId>,
+) -> u64 {
+    if let Some(&count) = memo.get(&node) {
+        return count;
+    }
+    if !visiting.insert(node) {
+        return 0;
+    }
+    let mut total: u64 = u64::from(node == target);
+    for &child in forward.get(&node).into_iter().flatten() {
+        let via = count_ways_down(child, target, forward, memo, visiting);
+        total = total.saturating_add(via);
+    }
+    visiting.remove(&node);
+    memo.insert(node, total);
+    total
 }
