@@ -73,6 +73,7 @@ impl App {
             Overlay::None if self.outline_panel_open() => "outline-connections",
             // The Outline's own topic while it has the keyboard.
             Overlay::None if self.outline_actions_available() => "outline-notes",
+            Overlay::ExportWrosLibrary { .. } => "outline-notes",
             Overlay::NewBook { .. }
             | Overlay::Books { .. }
             | Overlay::Import(_)
@@ -149,6 +150,7 @@ impl App {
             | Overlay::Rename { .. }
             | Overlay::Sprint { .. }
             | Overlay::Author { .. }
+            | Overlay::ExportWrosLibrary { .. }
             | Overlay::NewBook { .. }
             | Overlay::Goals { .. }
             | Overlay::Details { .. }

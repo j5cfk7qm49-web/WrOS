@@ -914,6 +914,10 @@ pub enum Overlay {
         files: usize,
         bytes: u64,
     },
+    /// Destination folder prompt for File › Export WrOS library….
+    ExportWrosLibrary {
+        buf: String,
+    },
     CopyPath {
         buf: String,
         back: usize,
@@ -2902,6 +2906,7 @@ impl App {
             }
             Action::OpenCodex => self.open_codex(),
             Action::Export => self.open_export(),
+            Action::ExportWrosLibrary => self.open_export_wros_library(),
             Action::ManuscriptLook => self.open_look(None),
             Action::AuthorDetails => self.open_author(None),
             Action::Sessions => self.open_sessions(),

@@ -88,6 +88,18 @@ screen setup under `~/.local/share/grimoire/desk-layouts/` by default.
 If a project's layout file fills up, WrOS makes room for the current setup by
 dropping layouts it saved least recently.
 
+## WrOS library bundles
+
+**File › Export WrOS library…** (also in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
+
+Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and your device ID stay out of the bundle. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+
+From a terminal, inspect or restore a bundle into a brand-new folder without touching your live Commonplace:
+
+- `grimoire wros outline export-bundle DEST` writes a bundle from the terminal.
+- `grimoire wros outline inspect-bundle BUNDLE` checks checksums, conflicts, unresolved references, missing blobs and blockers without writing anything.
+- `grimoire wros outline restore-bundle BUNDLE NEW_DIR` restores into a new empty folder outside Commonplace with a fresh device ID, then proves the restored store opens against a temporary cache. Add `--require-blobs` to refuse bundles with missing source files. Use `grimoire wros outline list NEW_DIR` to read it.
+
 ## Your settings
 
 Kept in `~/.config/grimoire/`: `settings.toml`, `theme.toml`, `music.toml`, and `dictionary.txt`, your spelling list for all projects.

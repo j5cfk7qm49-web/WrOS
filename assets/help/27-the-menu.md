@@ -25,6 +25,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **New project…** and **Open another project…**: see *Your projects*. On the shelf, *Import a project…* brings in a project from Google Drive, a USB stick or this laptop. Choose *A draft (Word, Markdown, text)* there for a draft file, or *Open a copy…* on the shelf for a project ZIP.
 - **MLA 9 paper details…**: set up the details for an MLA paper before export.
 - **Export…**: the manuscript as a Word file, a PDF, an EPUB or a paperback. See *Compile*.
+- **Export WrOS library…**: saves a self-contained WrOS bundle of Commonplace to a new folder, defaulting to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`. See *Outline notes and their places* and *On disk*.
 - **Compile to Markdown** and **Update the project map**: see *On disk*.
 - **Back up now**: the open project, to the places Settings › Backups and accounts names.
 - **Writing sessions…** and **Save this session now**: your sittings, like a diary. See *Writing sessions*.

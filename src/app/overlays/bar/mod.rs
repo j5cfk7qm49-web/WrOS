@@ -105,6 +105,15 @@ impl App {
                     BarRow::new("New project…", "", Action::NewBook),
                     BarRow::new("Open another project…", "", Action::OpenBook),
                     BarRow::new("Export…", "", Action::Export),
+                ]);
+                if self.desk_view != DeskView::Read {
+                    rows.push(BarRow::new(
+                        "Export WrOS library…",
+                        "",
+                        Action::ExportWrosLibrary,
+                    ));
+                }
+                rows.extend([
                     BarRow::new("Compile to Markdown", "", Action::Compile),
                     BarRow::new("Update the project map", "", Action::ProjectMap),
                     BarRow::new("Back up now", "", Action::BackUpNow),

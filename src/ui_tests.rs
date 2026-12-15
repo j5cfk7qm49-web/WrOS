@@ -13333,6 +13333,8 @@ fn wros_productivity_empty_collection_and_subjective_challenge_do_not_complete_l
 #[path = "spark_ui_tests.rs"]
 mod spark_ui_tests;
 
+#[path = "outline_bundle_ui_tests.rs"]
+mod outline_bundle_ui_tests;
 #[path = "outline_placement_ui_tests.rs"]
 mod outline_placement_ui_tests;
 

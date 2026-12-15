@@ -97,6 +97,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Turn the project into a Word file, a PDF, an EPUB or a paperback, ready for readers.",
             "compile",
         ),
+        Action::ExportWrosLibrary => (
+            "Write a self-contained WrOS library bundle of Commonplace to a new folder.",
+            "outline-notes",
+        ),
         Action::NewBook => (
             "A new novel, short story or blank project, or bring in a draft you already have. \
              This one is saved first.",

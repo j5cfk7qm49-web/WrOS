@@ -65,6 +65,7 @@ impl App {
     pub fn overlay_takes_text(&self) -> bool {
         match &self.overlay {
             Overlay::NewBook { .. }
+            | Overlay::ExportWrosLibrary { .. }
             | Overlay::CopyPath { .. }
             | Overlay::Create { .. }
             | Overlay::Rename { .. }
@@ -186,6 +187,7 @@ impl App {
             Overlay::Voices { .. } => self.on_voices_key(key),
             Overlay::Taught { .. } => self.on_taught_key(key),
             Overlay::Kept { .. } => self.on_kept_key(key),
+            Overlay::ExportWrosLibrary { .. } => self.on_export_wros_library_key(key),
             Overlay::CopyPath { .. } => self.on_copy_path_key(key),
             Overlay::Progress => match key {
                 Key::Char('g') => self.run_action(Action::Goals),
@@ -347,6 +349,9 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Voices { .. } => reading::draw_voices(f, app, area, t),
         Overlay::Taught { .. } => spelling::draw_taught(f, app, area, t),
         Overlay::Kept { .. } => kept::draw_kept(f, app, area, t),
+        Overlay::ExportWrosLibrary { .. } => {
+            crate::app::outline::draw_export_wros_library(f, app, area, t)
+        }
         Overlay::CopyPath { .. } => shelf::draw_copy_path(f, app, area, t),
         Overlay::Player { .. } => player::draw_player(f, app, area, t),
         Overlay::Create { .. } => naming::draw_create(f, app, area, t),

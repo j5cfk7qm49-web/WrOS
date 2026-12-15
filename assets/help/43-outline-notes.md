@@ -53,3 +53,11 @@ If it changes again before you press `Enter`, the Outline asks again, so you
 never write over something you haven't seen.
 If the page you were on went away, you land on the closest page that's still
 there.
+
+## Exporting and restoring Commonplace
+
+Use **File › Export WrOS library…** (or `Ctrl-K`, then type *Export WrOS library*) to write a portable WrOS bundle of your notes, places, links, Library editions, PDF captures and Study review history. WrOS suggests `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD` (or `-2`, `-3` if that folder is taken) and refuses to overwrite an existing folder or write inside Commonplace.
+
+The export runs in the background so you can keep writing. When it finishes, the status line reports how many source files were included, any missing files by hash, and the history summary. Your encrypted backup in Settings remains the main recovery path.
+
+To inspect or restore a bundle from a terminal into a new folder, run `grimoire wros outline inspect-bundle BUNDLE` or `grimoire wros outline restore-bundle BUNDLE NEW_DIR` (add `--require-blobs` to require every source file). See *On disk*.
