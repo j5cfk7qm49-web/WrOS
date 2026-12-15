@@ -36,7 +36,8 @@ shows the fix.
   puts it back.
 - `Shift-Delete` opens **Delete item everywhere…**. It names the note and
   says how many places it sits in before anything goes. `Enter` deletes it
-  and `Esc` keeps it. `Enter` with `Ctrl` or `Alt` held does nothing here. `Ctrl-Z` brings it back afterwards.
+  and `Esc` keeps it. `Enter` with `Ctrl` or `Alt` held does nothing here, and neither do
+  `Ctrl-Z` or `Ctrl-Y` while it asks. `Ctrl-Z` brings it back afterwards.
 - **Edit › Unfiled** lists notes with no place yet, so nothing gets lost.
   **Edit › Item locations** and **Edit › Remove this placement** do what `I`
   and `Delete` do.

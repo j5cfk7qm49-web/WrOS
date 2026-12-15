@@ -1417,7 +1417,14 @@ impl App {
     }
 
     pub fn on_desk_key(&mut self, key: KeyEvent) {
-        if key.modifiers == KeyModifiers::CONTROL {
+        // An open Delete item everywhere… question keeps the keyboard, so
+        // Undo, Redo and Paste cannot change what it is about to delete.
+        let confirming = self
+            .commonplace
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.confirm.is_some());
+        if key.modifiers == KeyModifiers::CONTROL && !confirming {
             match key.code {
                 KeyCode::Char('v') => {
                     self.paste_desk(&self.clipboard_text());

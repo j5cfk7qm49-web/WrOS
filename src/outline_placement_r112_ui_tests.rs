@@ -221,3 +221,29 @@ fn ctrl_z_undoes_a_move_in_a_v1_library_r112() {
     assert_eq!(titles(d, today()), ["First", "Second"]);
     assert!(!store(d).graph_active());
 }
+
+/// 4906668879: while Delete item everywhere… asks, Ctrl-Z and Ctrl-Y change
+/// nothing, so Enter deletes exactly what the question showed.
+#[test]
+fn undo_waits_while_delete_everywhere_asks_r124() {
+    let mut o = shared("undo-confirm");
+    let d = &mut o.d;
+    let (alpha, _) = child(d, today(), "Alpha");
+    d.key(KeyCode::Char('n'));
+    d.typed("Gamma");
+    d.key(KeyCode::Enter);
+    select(d, "Gamma");
+    d.key(KeyCode::Tab);
+    let before = titles(d, today());
+    assert!(!before.iter().any(|title| title == "Gamma"), "{before:?}");
+    select(d, "Alpha");
+    d.press(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT));
+    assert!(d.shows("Delete item everywhere?"));
+    d.press(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+    d.press(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+    assert_eq!(titles(d, today()), before, "Ctrl-Z ran under the question");
+    assert!(d.shows("Delete item everywhere?"));
+    d.key(KeyCode::Esc);
+    assert!(store(d).note(alpha).unwrap().is_some());
+    assert_eq!(titles(d, today()), before);
+}
