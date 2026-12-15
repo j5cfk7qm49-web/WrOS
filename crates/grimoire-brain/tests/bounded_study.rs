@@ -15,6 +15,7 @@ use grimoire_brain::pdf_reference::{
     ANCHOR_VERSION, CharSpan, PdfHighlightAnchor, PdfRect, PdfSourceDisplay, PdfSourceReference,
     PdfSourceTarget, RECORD_VERSION, TEXT_LAYER_VERSION,
 };
+use grimoire_brain::schema::SavedQuery;
 
 fn setup_brain(device: u64) -> (tempfile::TempDir, PagedBrain) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
@@ -539,4 +540,43 @@ fn cancelled_incomplete_truncated_stale_query_filters_rejected() {
             )
             .is_err()
     );
+}
+
+/// Findings 4938259779 and 4938259765 on PR #252: a saved text search kept
+/// at most 128 candidates and 120 rows a page, then reported the result
+/// complete, so Study missed due cards on later matching notes.
+#[test]
+fn saved_text_search_study_reaches_cards_past_the_first_page() {
+    let (_dir, mut brain) = setup_brain(1);
+    for n in 0..130 {
+        brain
+            .create_note_with_text(Place::default(), &format!("Estuary {n} :: tide {n}"))
+            .expect("bounded_study test");
+    }
+
+    let session = brain
+        .study_session_for_saved_query(1_700_000_000, Some(&SavedQuery::Text("estuary".into())))
+        .expect("bounded_study test");
+    assert_eq!(session.due_count(), 130);
+}
+
+/// Finding 4938259779 on PR #252: a tag filter stopped after the first 120
+/// tagged notes, so Study missed due cards on the rest.
+#[test]
+fn tag_study_reaches_cards_past_the_first_page() {
+    let (_dir, mut brain) = setup_brain(1);
+    let tag = brain
+        .create_note_with_text(Place::default(), "Reef")
+        .expect("bounded_study test");
+    for n in 0..121 {
+        let note = brain
+            .create_note_with_text(Place::default(), &format!("Coral {n} :: polyp {n}"))
+            .expect("bounded_study test");
+        brain.set_tag(note, tag, true).expect("bounded_study test");
+    }
+
+    let session = brain
+        .study_session_for_saved_query(1_700_000_000, Some(&SavedQuery::Tagged(tag)))
+        .expect("bounded_study test");
+    assert_eq!(session.due_count(), 121);
 }

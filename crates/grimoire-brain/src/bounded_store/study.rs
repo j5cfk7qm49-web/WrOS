@@ -22,7 +22,6 @@ use crate::search;
 
 use super::PagedBrain;
 
-const SAVED_QUERY_PAGE_SIZE: u16 = 256;
 const SAVED_QUERY_ROW_CAP: usize = 10_000;
 
 fn history_revision(history: &History) -> Revision {
@@ -64,24 +63,8 @@ impl PagedBrain {
         let history = self.journal.graph_history()?;
         let revision = history_revision(&history);
 
-        let mut rows = Vec::new();
-        let mut offset = 0u32;
-        let mut truncated = false;
-        loop {
-            let page = search::search(&self.view, query, offset, SAVED_QUERY_PAGE_SIZE)?;
-            let count = page.len();
-            for row in page {
-                if rows.len() >= SAVED_QUERY_ROW_CAP {
-                    truncated = true;
-                    break;
-                }
-                rows.push(vec![Cell::Item(row.id)]);
-            }
-            if truncated || count < usize::from(SAVED_QUERY_PAGE_SIZE) {
-                break;
-            }
-            offset = offset.saturating_add(u32::from(SAVED_QUERY_PAGE_SIZE));
-        }
+        let (ids, truncated) = search::matching_note_ids(&self.view, query, SAVED_QUERY_ROW_CAP)?;
+        let rows = ids.into_iter().map(|id| vec![Cell::Item(id)]).collect();
 
         let result = QueryFilterResult {
             revision: revision.clone(),

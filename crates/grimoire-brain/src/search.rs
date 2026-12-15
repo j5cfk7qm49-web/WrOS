@@ -296,6 +296,68 @@ pub(crate) fn search(
     }
 }
 
+/// Every live note that `query` matches, in note order, up to `cap` notes,
+/// and whether more than `cap` matched. Unlike [`search`], this has no page
+/// size clamp and no limit on text-search candidates, so a caller that needs
+/// the whole membership (such as a Study filter) never loses later matches.
+pub(crate) fn matching_note_ids(
+    db: &Connection,
+    query: &SavedQuery,
+    cap: usize,
+) -> Result<(Vec<NodeId>, bool)> {
+    const TAGS: &str = "SELECT notes.node FROM note_tags AS hit
+        JOIN live_notes AS notes ON notes.node=hit.node
+        WHERE hit.target=?1 ORDER BY hit.node LIMIT ?2";
+    const LINKS: &str = "SELECT notes.node FROM note_links AS hit
+        JOIN live_notes AS notes ON notes.node=hit.node
+        WHERE hit.target=?1 ORDER BY hit.node LIMIT ?2";
+    const OUTGOING: &str = "SELECT notes.node FROM note_links AS hit
+        JOIN live_notes AS notes ON notes.node=hit.target
+        WHERE hit.node=?1 ORDER BY hit.target LIMIT ?2";
+    const FIELDS: &str = "SELECT notes.node FROM note_fields AS hit
+        JOIN live_notes AS notes ON notes.node=hit.node
+        WHERE hit.field=?1 AND hit.value=?3 ORDER BY hit.node LIMIT ?2";
+    const TEXT: &str = "SELECT notes.node FROM brain_fts
+        JOIN live_notes AS notes ON notes.rowid=brain_fts.rowid
+        WHERE brain_fts MATCH ?1 ORDER BY brain_fts.rowid LIMIT ?2";
+    // One row past the cap shows whether more notes matched.
+    let limit = i64::try_from(cap).unwrap_or(i64::MAX - 1).saturating_add(1);
+    let ids = match query {
+        SavedQuery::Text(value) => {
+            let Some(pattern) = literal_phrase(value)? else {
+                return Ok((Vec::new(), false));
+            };
+            node_ids(db, TEXT, params![pattern, limit])?
+        }
+        SavedQuery::Tagged(tag) => node_ids(db, TAGS, params![serde_json::to_string(tag)?, limit])?,
+        SavedQuery::LinksTo(target) => {
+            node_ids(db, LINKS, params![serde_json::to_string(target)?, limit])?
+        }
+        SavedQuery::LinksFrom(node) => {
+            node_ids(db, OUTGOING, params![serde_json::to_string(node)?, limit])?
+        }
+        SavedQuery::Field { field, value } => node_ids(
+            db,
+            FIELDS,
+            params![serde_json::to_string(field)?, limit, value],
+        )?,
+    };
+    let mut ids = ids;
+    let truncated = ids.len() > cap;
+    ids.truncate(cap);
+    Ok((ids, truncated))
+}
+
+fn node_ids(db: &Connection, sql: &str, parameters: impl Params) -> Result<Vec<NodeId>> {
+    let mut query = db.prepare_cached(sql)?;
+    let mut rows = query.query(parameters)?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        ids.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+    }
+    Ok(ids)
+}
+
 pub(crate) fn backlink_count(db: &Connection, target: NodeId) -> Result<u64> {
     let mut query = db.prepare_cached(
         "SELECT count(*) FROM note_links AS hit JOIN live_notes AS notes ON notes.node=hit.node
