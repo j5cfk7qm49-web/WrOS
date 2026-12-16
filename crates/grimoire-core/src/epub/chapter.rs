@@ -1466,11 +1466,11 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
         .filter_map(|cell| Some((cell.id.as_deref()?, cell.text.trim())))
         .collect();
     let mut col_headers: Vec<Option<&str>> = Vec::new();
-    let mut active_rowspans: Vec<(usize, Option<&RawCell>)> = Vec::new();
+    let mut active_rowspans: Vec<Option<(usize, &RawCell)>> = Vec::new();
     let mut complex = false;
     let mut out_rows: Vec<TableRow> = Vec::new();
 
-    for raw_row in &table.rows {
+    for (row_idx, raw_row) in table.rows.iter().enumerate() {
         let mut expanded = Vec::new();
         let mut col = 0usize;
 
@@ -1479,18 +1479,18 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
                 complex = true;
             }
             for _ in 0..cell.colspan {
-                drain_rowspans(&mut col, &mut active_rowspans, &mut expanded);
+                drain_rowspans(row_idx, &mut col, &mut active_rowspans, &mut expanded);
                 if active_rowspans.len() <= col {
-                    active_rowspans.resize(col + 1, (0, None));
+                    active_rowspans.resize(col + 1, None);
                 }
                 if cell.rowspan > 1 {
-                    active_rowspans[col] = (cell.rowspan - 1, Some(cell));
+                    active_rowspans[col] = Some((row_idx.saturating_add(cell.rowspan), cell));
                 }
                 expanded.push(cell);
                 col += 1;
             }
         }
-        drain_rowspans(&mut col, &mut active_rowspans, &mut expanded);
+        drain_rowspans(row_idx, &mut col, &mut active_rowspans, &mut expanded);
 
         let all_headers = !expanded.is_empty() && expanded.iter().all(|cell| cell.is_header);
         if all_headers {
@@ -1567,15 +1567,19 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
 }
 
 fn drain_rowspans<'a>(
+    row_idx: usize,
     col: &mut usize,
-    active: &mut [(usize, Option<&'a RawCell>)],
+    active: &mut [Option<(usize, &'a RawCell)>],
     expanded: &mut Vec<&'a RawCell>,
 ) {
-    while let Some((remaining, Some(cell))) = active.get_mut(*col) {
-        if *remaining == 0 {
+    while let Some(slot) = active.get_mut(*col) {
+        let Some((end_row, cell)) = *slot else {
+            break;
+        };
+        if row_idx >= end_row {
+            *slot = None;
             break;
         }
-        *remaining -= 1;
         expanded.push(cell);
         *col += 1;
     }
@@ -1936,5 +1940,31 @@ mod rc36_chapter_tests {
         assert_eq!(rows[0].fields.len(), 2);
         assert_eq!(rows[0].fields[0].value, "High tide");
         assert_eq!(rows[0].fields[1].value, "Low tide");
+    }
+
+    #[test]
+    fn rc36_cr214_019_short_row_still_expires_later_column_rowspan() {
+        let ch = parse_simple(
+            r#"<table>
+                <tr><td>A1</td><td>B1</td><td rowspan="2">C1-2</td></tr>
+                <tr><td>A2</td></tr>
+                <tr><td>A3</td><td>B3</td><td>C3</td></tr>
+            </table>"#,
+        );
+        let rows = ch
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                BlockKind::Table(t) => Some(&t.rows),
+                _ => None,
+            })
+            .expect("table block");
+        assert_eq!(rows.len(), 3);
+        let r3: Vec<&str> = rows[2].fields.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(
+            r3,
+            vec!["A3", "B3", "C3"],
+            "rowspan should not leak into row 3: {rows:?}"
+        );
     }
 }
