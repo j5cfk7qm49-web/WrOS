@@ -241,23 +241,34 @@ fn preflight_central_directory<R: Read + Seek>(
         .read_exact(&mut tail)
         .map_err(|e| EpubError::Damaged(format!("failed to read ZIP tail: {e}")))?;
 
-    let mut eocd_rel = None;
+    let mut first_error = None;
     let max_idx = tail.len() - EOCD_MIN_LEN;
     for i in (0..=max_idx).rev() {
         if u32_le(&tail[i..i + 4]) == EOCD_SIG {
             let comment_len = usize::from(u16_le(&tail[i + 20..i + 22]));
             if i + EOCD_MIN_LEN + comment_len == tail.len() {
-                eocd_rel = Some(i);
-                break;
+                match parse_central_directory_at(reader, &tail, scan_start, i) {
+                    Ok(entries) => return Ok(entries),
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
+                    }
+                }
             }
         }
     }
-    let Some(eocd_rel) = eocd_rel else {
-        return Err(EpubError::NotAnEpub(
-            "missing ZIP end-of-central-directory record".into(),
-        ));
-    };
+    Err(first_error.unwrap_or_else(|| {
+        EpubError::NotAnEpub("missing ZIP end-of-central-directory record".into())
+    }))
+}
 
+fn parse_central_directory_at<R: Read + Seek>(
+    reader: &mut R,
+    tail: &[u8],
+    scan_start: u64,
+    eocd_rel: usize,
+) -> Result<HashMap<String, Entry>, EpubError> {
     let eocd_pos = scan_start + eocd_rel as u64;
     let eocd = &tail[eocd_rel..eocd_rel + EOCD_MIN_LEN];
 
@@ -309,6 +320,11 @@ fn preflight_central_directory<R: Read + Seek>(
     if cd_end != eocd_pos {
         return Err(EpubError::Damaged(
             "central directory does not reach EOCD".into(),
+        ));
+    }
+    if u64::from(cd_size) < u64::from(total_entries) * 46 {
+        return Err(EpubError::Damaged(
+            "truncated central directory header".into(),
         ));
     }
 
@@ -802,5 +818,74 @@ mod tests {
             Err(EpubError::Damaged(_))
         ));
         assert_eq!(stream.position(), 30);
+    }
+
+    fn build_single_entry_zip(
+        name: &[u8],
+        body: &[u8],
+        entry_comment: &[u8],
+        zip_comment: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut hasher = flate2::Crc::new();
+        hasher.update(body);
+        let crc = hasher.sum();
+        out.extend_from_slice(&LOCAL_ENTRY_SIG.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(body);
+
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&CD_ENTRY_SIG.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&(entry_comment.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(entry_comment);
+        let cd_size = out.len() as u32 - cd_offset;
+
+        out.extend_from_slice(&EOCD_SIG.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&(zip_comment.len() as u16).to_le_bytes());
+        out.extend_from_slice(zip_comment);
+        out
+    }
+
+    #[test]
+    fn rc36_cr214_007_eocd_inside_zip_comment_falls_back_to_real_eocd() {
+        let mut fake_eocd = vec![0_u8; EOCD_MIN_LEN];
+        fake_eocd[..4].copy_from_slice(&EOCD_SIG.to_le_bytes());
+        fake_eocd[20..22].copy_from_slice(&0_u16.to_le_bytes());
+        let zip = build_single_entry_zip(b"mimetype", b"application/epub+zip", b"", &fake_eocd);
+        let archive =
+            SafeArchive::open(Cursor::new(zip)).expect("real EOCD before comment should open");
+        assert!(archive.contains("mimetype"));
     }
 }
