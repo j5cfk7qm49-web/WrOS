@@ -365,15 +365,58 @@ fn domain_replay_takes_several_steps_and_stops_between_them_when_cancelled() {
         match rebuilder.step(&cancel).unwrap() {
             StepOutcome::Progressed(progress) => {
                 assert_eq!(progress.phase, RebuildPhase::ReplayingDomains);
-                assert_eq!(progress.units_processed, 1);
+                assert!(progress.units_processed <= 4);
             }
             StepOutcome::Completed(_) => panic!("finished during domain replay"),
         }
         replay_steps += 1;
     }
-    // History and library check, snapshot, items, edges, taxonomy, fields.
-    assert_eq!(replay_steps, 6);
+    // History and library check, snapshot, lift, items, edges, taxonomy, fields.
+    assert!(
+        replay_steps >= 6,
+        "expected >= 6 replay steps, got {replay_steps}"
+    );
     assert_eq!(rebuilder.phase(), RebuildPhase::StagingFacts);
+
+    // At batch size 1, domain replay steps must grow with library size.
+    let small_steps = {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();
+        let mut rebuilder =
+            BoundedRebuilder::new(journal_dir.path(), &manager, config(1), space.clone());
+        step_until(&mut rebuilder, RebuildPhase::ReplayingDomains);
+        let mut steps = 0usize;
+        while rebuilder.phase() == RebuildPhase::ReplayingDomains {
+            match rebuilder.step(&cancel).unwrap() {
+                StepOutcome::Progressed(p) => assert!(p.units_processed <= 1),
+                StepOutcome::Completed(_) => panic!("finished during domain replay"),
+            }
+            steps += 1;
+        }
+        steps
+    };
+    let large_dir = tempfile::tempdir().unwrap();
+    drop(seed(large_dir.path(), 15));
+    let large_steps = {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();
+        let mut rebuilder =
+            BoundedRebuilder::new(large_dir.path(), &manager, config(1), space.clone());
+        step_until(&mut rebuilder, RebuildPhase::ReplayingDomains);
+        let mut steps = 0usize;
+        while rebuilder.phase() == RebuildPhase::ReplayingDomains {
+            match rebuilder.step(&cancel).unwrap() {
+                StepOutcome::Progressed(p) => assert!(p.units_processed <= 1),
+                StepOutcome::Completed(_) => panic!("finished during domain replay"),
+            }
+            steps += 1;
+        }
+        steps
+    };
+    assert!(
+        large_steps > small_steps,
+        "expected replay steps at batch 1 to grow with library size: small={small_steps}, large={large_steps}"
+    );
 
     let cache_dir = tempfile::tempdir().unwrap();
     let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();

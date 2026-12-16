@@ -2,10 +2,13 @@
 //! through the integrator. Each domain owns the codec for its payload.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
+use crate::graph::query::CancelHandle;
+use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
 use crate::graph::{GraphOpId, LibraryId, OperationId};
 use crate::model::{Edit, Model, ModelError, OpId, Snapshot};
 
@@ -165,80 +168,9 @@ impl History {
         legacy: BTreeMap<OpId, Edit>,
         commands: BTreeMap<GraphOpId, Command>,
     ) -> Result<Self, GraphError> {
-        let mut library = None;
-        let mut members = BTreeMap::new();
-        let mut legacy_pending = BTreeSet::new();
-        let mut graph_pending = BTreeSet::new();
-        let mut legacy_tips = BTreeSet::new();
-        let mut clock = 0;
-        for (&id, edit) in &legacy {
-            clock = clock.max(id.clock);
-            if edit
-                .dependencies
-                .iter()
-                .any(|dep| legacy_pending.contains(dep) || !legacy.contains_key(dep))
-            {
-                legacy_pending.insert(id);
-            } else {
-                for dep in &edit.dependencies {
-                    legacy_tips.remove(dep);
-                }
-                legacy_tips.insert(id);
-            }
-        }
-
-        let mut tips: BTreeSet<_> = legacy_tips
-            .iter()
-            .copied()
-            .map(OperationId::Legacy)
-            .collect();
-        for (&id, command) in &commands {
-            command.validate()?;
-            if library
-                .replace(command.library)
-                .is_some_and(|prior| prior != command.library)
-            {
-                return Err(GraphError::WrongLibrary);
-            }
-            clock = clock.max(id.clock);
-            for member in &command.legacy {
-                if members.insert(member.id, (id, member.role)).is_some() {
-                    return Err(GraphError::ReusedMember(member.id));
-                }
-            }
-            let legacy_ready = |id| legacy.contains_key(id) && !legacy_pending.contains(id);
-            if command
-                .legacy
-                .iter()
-                .any(|member| !legacy_ready(&member.id))
-                || command.dependencies.iter().any(|dep| match dep {
-                    OperationId::Legacy(id) => !legacy_ready(id),
-                    OperationId::Graph(id) => {
-                        !commands.contains_key(id) || graph_pending.contains(id)
-                    }
-                })
-            {
-                graph_pending.insert(id);
-                continue;
-            }
-            for dependency in &command.dependencies {
-                tips.remove(dependency);
-            }
-            for member in &command.legacy {
-                tips.remove(&OperationId::Legacy(member.id));
-            }
-            tips.insert(OperationId::Graph(id));
-        }
-        Ok(Self {
-            library,
-            legacy,
-            commands,
-            members,
-            legacy_pending,
-            graph_pending,
-            legacy_tips,
-            tips,
-            clock,
+        let mut builder = HistoryBuilder::new(legacy, commands);
+        run_to_completion(UNBOUNDED, &CancelHandle::default(), |budget, cancel| {
+            builder.step(budget, cancel)
         })
     }
 
@@ -486,3 +418,182 @@ impl History {
         Ok(model.snapshot())
     }
 }
+
+#[derive(Debug)]
+enum HistoryStage {
+    Legacy { cursor: Option<OpId> },
+    Commands { cursor: Option<GraphOpId> },
+    Done,
+}
+
+/// Resumable, budgeted builder for [`History`].
+#[derive(Debug)]
+pub(crate) struct HistoryBuilder {
+    legacy: BTreeMap<OpId, Edit>,
+    commands: BTreeMap<GraphOpId, Command>,
+    library: Option<LibraryId>,
+    members: BTreeMap<OpId, (GraphOpId, LegacyRole)>,
+    legacy_pending: BTreeSet<OpId>,
+    graph_pending: BTreeSet<GraphOpId>,
+    legacy_tips: BTreeSet<OpId>,
+    tips: BTreeSet<OperationId>,
+    clock: u64,
+    stage: HistoryStage,
+}
+
+impl HistoryBuilder {
+    pub(crate) fn new(
+        legacy: BTreeMap<OpId, Edit>,
+        commands: BTreeMap<GraphOpId, Command>,
+    ) -> Self {
+        Self {
+            legacy,
+            commands,
+            library: None,
+            members: BTreeMap::new(),
+            legacy_pending: BTreeSet::new(),
+            graph_pending: BTreeSet::new(),
+            legacy_tips: BTreeSet::new(),
+            tips: BTreeSet::new(),
+            clock: 0,
+            stage: HistoryStage::Legacy { cursor: None },
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<History>, GraphError> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        let mut units = 0usize;
+        loop {
+            if cancel.is_cancelled() || units >= budget {
+                return Ok(StepStatus::More { units });
+            }
+            match self.stage {
+                HistoryStage::Legacy { cursor } => {
+                    let range = match cursor {
+                        None => self.legacy.range(..),
+                        Some(last) => self.legacy.range((Bound::Excluded(last), Bound::Unbounded)),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, edit) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        self.clock = self.clock.max(id.clock);
+                        if edit.dependencies.iter().any(|dep| {
+                            self.legacy_pending.contains(dep) || !self.legacy.contains_key(dep)
+                        }) {
+                            self.legacy_pending.insert(id);
+                        } else {
+                            for dep in &edit.dependencies {
+                                self.legacy_tips.remove(dep);
+                                self.tips.remove(&OperationId::Legacy(*dep));
+                            }
+                            self.legacy_tips.insert(id);
+                            self.tips.insert(OperationId::Legacy(id));
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                    }
+                    if stopped {
+                        self.stage = HistoryStage::Legacy {
+                            cursor: next_cursor,
+                        };
+                        return Ok(StepStatus::More { units });
+                    }
+                    self.stage = HistoryStage::Commands { cursor: None };
+                }
+                HistoryStage::Commands { cursor } => {
+                    let range = match cursor {
+                        None => self.commands.range(..),
+                        Some(last) => self
+                            .commands
+                            .range((Bound::Excluded(last), Bound::Unbounded)),
+                    };
+                    let mut next_cursor = cursor;
+                    let mut stopped = false;
+                    for (&id, command) in range {
+                        if cancel.is_cancelled() || units >= budget {
+                            stopped = true;
+                            break;
+                        }
+                        command.validate()?;
+                        if self
+                            .library
+                            .replace(command.library)
+                            .is_some_and(|prior| prior != command.library)
+                        {
+                            return Err(GraphError::WrongLibrary);
+                        }
+                        self.clock = self.clock.max(id.clock);
+                        for member in &command.legacy {
+                            if self.members.insert(member.id, (id, member.role)).is_some() {
+                                return Err(GraphError::ReusedMember(member.id));
+                            }
+                        }
+                        let legacy_ready = |op_id: &OpId| {
+                            self.legacy.contains_key(op_id) && !self.legacy_pending.contains(op_id)
+                        };
+                        if command
+                            .legacy
+                            .iter()
+                            .any(|member| !legacy_ready(&member.id))
+                            || command.dependencies.iter().any(|dep| match dep {
+                                OperationId::Legacy(op_id) => !legacy_ready(op_id),
+                                OperationId::Graph(op_id) => {
+                                    !self.commands.contains_key(op_id)
+                                        || self.graph_pending.contains(op_id)
+                                }
+                            })
+                        {
+                            self.graph_pending.insert(id);
+                        } else {
+                            for dependency in &command.dependencies {
+                                self.tips.remove(dependency);
+                            }
+                            for member in &command.legacy {
+                                self.tips.remove(&OperationId::Legacy(member.id));
+                            }
+                            self.tips.insert(OperationId::Graph(id));
+                        }
+                        next_cursor = Some(id);
+                        units += 1;
+                    }
+                    if stopped {
+                        self.stage = HistoryStage::Commands {
+                            cursor: next_cursor,
+                        };
+                        return Ok(StepStatus::More { units });
+                    }
+                    self.stage = HistoryStage::Done;
+                    return Ok(StepStatus::Done {
+                        value: History {
+                            library: self.library.take(),
+                            legacy: std::mem::take(&mut self.legacy),
+                            commands: std::mem::take(&mut self.commands),
+                            members: std::mem::take(&mut self.members),
+                            legacy_pending: std::mem::take(&mut self.legacy_pending),
+                            graph_pending: std::mem::take(&mut self.graph_pending),
+                            legacy_tips: std::mem::take(&mut self.legacy_tips),
+                            tips: std::mem::take(&mut self.tips),
+                            clock: self.clock,
+                        },
+                        units,
+                    });
+                }
+                HistoryStage::Done => {
+                    unreachable!("HistoryBuilder::step called after completion")
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "publication/r124_tests.rs"]
+mod r124_tests;

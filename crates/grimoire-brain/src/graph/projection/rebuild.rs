@@ -25,10 +25,11 @@ use loro::LoroDoc;
 use thiserror::Error;
 
 use crate::graph::projection::{
-    Delta, FactChange, GRAPH_PROJECTION_SCHEMA, IndexStatus, ProjectionError, Revision,
+    Delta, GRAPH_PROJECTION_SCHEMA, IndexStatus, ProjectionError, Revision,
 };
-use crate::graph::publication::{Command, Domain, GraphError, History};
+use crate::graph::publication::{Command, Domain, GraphError, History, HistoryBuilder};
 use crate::graph::query::CancelHandle;
+use crate::graph::step::StepStatus;
 use crate::graph::{GraphOpId, LibraryId};
 use crate::model::{Edit, OpId};
 use crate::replica::Engine;
@@ -41,7 +42,7 @@ pub use generations::{
 };
 pub use journal::{JournalPin, SOURCE_PAYLOAD_VERSION, UnknownEnvelope, supported_payload_version};
 
-use facts::{DomainReplay, collect_fact_changes};
+use facts::{DomainReplay, FactEmitter, ReplayedDomains};
 use generations::{StagedGeneration, check_space};
 use journal::{
     JournalReadError, JournalTail, PinnedJournalPlan, collect_legacy_map_names,
@@ -256,17 +257,18 @@ enum State<B: GenerationBackend> {
         commands: BTreeMap<GraphOpId, Command>,
         unknown_envelopes: Vec<UnknownEnvelope>,
     },
-    ReplayingDomains {
+    /// Builds the validated causal `History` in bounded steps.
+    BuildingHistory {
         pin: JournalPin,
         engine: Engine,
         doc: LoroDoc,
         current_tail: u64,
-        legacy: BTreeMap<OpId, Edit>,
-        commands: BTreeMap<GraphOpId, Command>,
+        builder: Box<HistoryBuilder>,
         unknown_envelopes: Vec<UnknownEnvelope>,
+        legacy_count: usize,
+        command_count: usize,
     },
-    /// Domain replay runs one domain per step, so a cancel between steps
-    /// stops it before the next domain starts.
+    /// Drives each domain's resumable stepper in bounded steps.
     ReplayingDomain {
         pin: JournalPin,
         engine: Engine,
@@ -280,6 +282,7 @@ enum State<B: GenerationBackend> {
         legacy_count: usize,
         command_count: usize,
     },
+    /// Streams bounded `FactChange` batches into the staged generation.
     StagingFacts {
         pin: JournalPin,
         engine: Engine,
@@ -288,8 +291,9 @@ enum State<B: GenerationBackend> {
         target_revision: Revision,
         staging_revision: Revision,
         staged: StagedGeneration<B>,
-        facts: Vec<FactChange>,
-        next_fact: usize,
+        domains: Box<ReplayedDomains>,
+        emitter: Box<FactEmitter>,
+        facts_staged: usize,
         unknown_envelopes: Vec<UnknownEnvelope>,
         legacy_count: usize,
         command_count: usize,
@@ -366,7 +370,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             Some(State::LoadingUpdates { .. }) => RebuildPhase::LoadingUpdates,
             Some(State::ScanningLegacyPages { .. }) => RebuildPhase::ScanningLegacyPages,
             Some(State::ScanningGraphCommands { .. }) => RebuildPhase::ScanningGraphCommands,
-            Some(State::ReplayingDomains { .. } | State::ReplayingDomain { .. }) => {
+            Some(State::BuildingHistory { .. } | State::ReplayingDomain { .. }) => {
                 RebuildPhase::ReplayingDomains
             }
             Some(State::StagingFacts { .. }) => RebuildPhase::StagingFacts,
@@ -697,15 +701,19 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                         }),
                     ))
                 } else {
+                    let legacy_count = legacy.len();
+                    let command_count = commands.len();
+                    let builder = Box::new(HistoryBuilder::new(legacy, commands));
                     Ok((
-                        State::ReplayingDomains {
+                        State::BuildingHistory {
                             pin,
                             engine,
                             doc,
                             current_tail,
-                            legacy,
-                            commands,
+                            builder,
                             unknown_envelopes,
+                            legacy_count,
+                            command_count,
                         },
                         StepOutcome::Progressed(StepProgress {
                             phase: RebuildPhase::ScanningGraphCommands,
@@ -717,14 +725,15 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 }
             }
 
-            State::ReplayingDomains {
+            State::BuildingHistory {
                 pin,
                 engine,
                 doc,
                 current_tail,
-                legacy,
-                commands,
+                mut builder,
                 unknown_envelopes,
+                legacy_count,
+                command_count,
             } => {
                 check_space(
                     self.manager.graph_cache_dir(),
@@ -732,49 +741,75 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     &self.config.space_budget,
                     self.space.as_ref(),
                 )?;
-                let legacy_count = legacy.len();
-                let command_count = commands.len();
-                let history = History::new(legacy, commands)?;
-                let library = match (self.config.expected_library, history.library) {
-                    (Some(expected), Some(actual)) if expected != actual => {
-                        return Err(RebuildError::LibraryMismatch { expected, actual });
-                    }
-                    (_, Some(actual)) => actual,
-                    (Some(expected), None) => expected,
-                    (None, None) => self.config.default_library,
-                };
-                let target_revision = Revision {
-                    library,
-                    frontier: history.tips().clone(),
-                    schema: GRAPH_PROJECTION_SCHEMA,
-                };
-                let staging_revision = Revision {
-                    library,
-                    frontier: BTreeSet::new(),
-                    schema: GRAPH_PROJECTION_SCHEMA,
-                };
+                let status = builder.step(batch, cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(RebuildError::Cancelled);
+                }
+                match status {
+                    StepStatus::More { units } => Ok((
+                        State::BuildingHistory {
+                            pin,
+                            engine,
+                            doc,
+                            current_tail,
+                            builder,
+                            unknown_envelopes,
+                            legacy_count,
+                            command_count,
+                        },
+                        StepOutcome::Progressed(StepProgress {
+                            phase: RebuildPhase::ReplayingDomains,
+                            units_processed: units,
+                            total_steps: self.total_steps,
+                            staged_bytes: 0,
+                        }),
+                    )),
+                    StepStatus::Done {
+                        value: history,
+                        units,
+                    } => {
+                        let library = match (self.config.expected_library, history.library) {
+                            (Some(expected), Some(actual)) if expected != actual => {
+                                return Err(RebuildError::LibraryMismatch { expected, actual });
+                            }
+                            (_, Some(actual)) => actual,
+                            (Some(expected), None) => expected,
+                            (None, None) => self.config.default_library,
+                        };
+                        let target_revision = Revision {
+                            library,
+                            frontier: history.tips().clone(),
+                            schema: GRAPH_PROJECTION_SCHEMA,
+                        };
+                        let staging_revision = Revision {
+                            library,
+                            frontier: BTreeSet::new(),
+                            schema: GRAPH_PROJECTION_SCHEMA,
+                        };
 
-                Ok((
-                    State::ReplayingDomain {
-                        pin,
-                        engine,
-                        doc,
-                        current_tail,
-                        history: Box::new(history),
-                        replay: Box::new(DomainReplay::new()),
-                        target_revision,
-                        staging_revision,
-                        unknown_envelopes,
-                        legacy_count,
-                        command_count,
-                    },
-                    StepOutcome::Progressed(StepProgress {
-                        phase: RebuildPhase::ReplayingDomains,
-                        units_processed: 1,
-                        total_steps: self.total_steps,
-                        staged_bytes: 0,
-                    }),
-                ))
+                        Ok((
+                            State::ReplayingDomain {
+                                pin,
+                                engine,
+                                doc,
+                                current_tail,
+                                history: Box::new(history),
+                                replay: Box::new(DomainReplay::new()),
+                                target_revision,
+                                staging_revision,
+                                unknown_envelopes,
+                                legacy_count,
+                                command_count,
+                            },
+                            StepOutcome::Progressed(StepProgress {
+                                phase: RebuildPhase::ReplayingDomains,
+                                units_processed: units,
+                                total_steps: self.total_steps,
+                                staged_bytes: 0,
+                            }),
+                        ))
+                    }
+                }
             }
 
             State::ReplayingDomain {
@@ -796,8 +831,12 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     &self.config.space_budget,
                     self.space.as_ref(),
                 )?;
-                let Some(domains) = replay.step(&history)? else {
-                    return Ok((
+                let status = replay.step(&history, batch, cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(RebuildError::Cancelled);
+                }
+                match status {
+                    StepStatus::More { units } => Ok((
                         State::ReplayingDomain {
                             pin,
                             engine,
@@ -813,45 +852,50 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                         },
                         StepOutcome::Progressed(StepProgress {
                             phase: RebuildPhase::ReplayingDomains,
-                            units_processed: 1,
+                            units_processed: units,
                             total_steps: self.total_steps,
                             staged_bytes: 0,
                         }),
-                    ));
-                };
-                drop(history);
-                let facts = collect_fact_changes(&domains);
-                drop(domains);
+                    )),
+                    StepStatus::Done {
+                        value: domains,
+                        units,
+                    } => {
+                        drop(history);
+                        let domains = Box::new(domains);
+                        let emitter = Box::new(FactEmitter::new());
+                        let staged = self.manager.begin_staging(
+                            staging_revision.clone(),
+                            &self.config.space_budget,
+                            self.space.as_ref(),
+                        )?;
+                        let staged_bytes = staged.staged_bytes;
 
-                let staged = self.manager.begin_staging(
-                    staging_revision.clone(),
-                    &self.config.space_budget,
-                    self.space.as_ref(),
-                )?;
-                let staged_bytes = staged.staged_bytes;
-
-                Ok((
-                    State::StagingFacts {
-                        pin,
-                        engine,
-                        doc,
-                        current_tail,
-                        target_revision,
-                        staging_revision,
-                        staged,
-                        facts,
-                        next_fact: 0,
-                        unknown_envelopes,
-                        legacy_count,
-                        command_count,
-                    },
-                    StepOutcome::Progressed(StepProgress {
-                        phase: RebuildPhase::ReplayingDomains,
-                        units_processed: 1,
-                        total_steps: self.total_steps,
-                        staged_bytes,
-                    }),
-                ))
+                        Ok((
+                            State::StagingFacts {
+                                pin,
+                                engine,
+                                doc,
+                                current_tail,
+                                target_revision,
+                                staging_revision,
+                                staged,
+                                domains,
+                                emitter,
+                                facts_staged: 0,
+                                unknown_envelopes,
+                                legacy_count,
+                                command_count,
+                            },
+                            StepOutcome::Progressed(StepProgress {
+                                phase: RebuildPhase::ReplayingDomains,
+                                units_processed: units,
+                                total_steps: self.total_steps,
+                                staged_bytes,
+                            }),
+                        ))
+                    }
+                }
             }
 
             State::StagingFacts {
@@ -862,24 +906,38 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 target_revision,
                 mut staging_revision,
                 mut staged,
-                facts,
-                mut next_fact,
+                mut domains,
+                mut emitter,
+                mut facts_staged,
                 unknown_envelopes,
                 legacy_count,
                 command_count,
             } => {
-                check_space(
+                if let Err(err) = check_space(
                     self.manager.graph_cache_dir(),
                     staged.staged_bytes,
                     &self.config.space_budget,
                     self.space.as_ref(),
-                )?;
+                ) {
+                    staged.discard();
+                    return Err(err);
+                }
 
-                let end = (next_fact + batch).min(facts.len());
-                let slice = facts[next_fact..end].to_vec();
-                let processed = slice.len();
-                next_fact = end;
-                let is_last = next_fact >= facts.len();
+                let fact_batch = match emitter.next_batch(&mut domains, batch, cancel) {
+                    Ok(batch) => batch,
+                    Err(err) => {
+                        staged.discard();
+                        return Err(err);
+                    }
+                };
+                if cancel.is_cancelled() {
+                    staged.discard();
+                    return Err(RebuildError::Cancelled);
+                }
+
+                let facts_in_batch = fact_batch.changes.len();
+                let units = fact_batch.units;
+                let is_last = fact_batch.done;
                 let next_rev = if is_last {
                     target_revision.clone()
                 } else {
@@ -889,17 +947,27 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                 let delta = Delta {
                     from: staging_revision.clone(),
                     to: next_rev.clone(),
-                    changes: slice,
+                    changes: fact_batch.changes,
                 };
-                let staged_bytes = staged.apply_batch(&delta)?;
+                let staged_bytes = match staged.apply_batch(&delta) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        staged.discard();
+                        return Err(err);
+                    }
+                };
                 staging_revision = next_rev;
+                facts_staged += facts_in_batch;
 
-                check_space(
+                if let Err(err) = check_space(
                     self.manager.graph_cache_dir(),
                     staged_bytes,
                     &self.config.space_budget,
                     self.space.as_ref(),
-                )?;
+                ) {
+                    staged.discard();
+                    return Err(err);
+                }
 
                 if !is_last {
                     Ok((
@@ -911,21 +979,21 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                             target_revision,
                             staging_revision,
                             staged,
-                            facts,
-                            next_fact,
+                            domains,
+                            emitter,
+                            facts_staged,
                             unknown_envelopes,
                             legacy_count,
                             command_count,
                         },
                         StepOutcome::Progressed(StepProgress {
                             phase: RebuildPhase::StagingFacts,
-                            units_processed: processed,
+                            units_processed: units,
                             total_steps: self.total_steps,
                             staged_bytes,
                         }),
                     ))
                 } else {
-                    let facts_staged = facts.len();
                     Ok((
                         State::CheckingCatchUp {
                             pin,
@@ -941,7 +1009,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                         },
                         StepOutcome::Progressed(StepProgress {
                             phase: RebuildPhase::StagingFacts,
-                            units_processed: processed,
+                            units_processed: units,
                             total_steps: self.total_steps,
                             staged_bytes,
                         }),

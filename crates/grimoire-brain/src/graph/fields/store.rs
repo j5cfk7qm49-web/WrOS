@@ -2,6 +2,7 @@
 //! validation, and legacy lift import.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use crate::graph::fields::commands::{FieldCommand, MultiValueRegister};
 use crate::graph::fields::validate::{
@@ -14,10 +15,11 @@ use crate::graph::fields::{
     Validation, Value,
 };
 use crate::graph::projection::{FactChange, FieldRead};
-use crate::graph::publication::{GraphError, Subchange};
-use crate::graph::query::SavedDefinition;
-use crate::graph::taxonomy::TypeId;
-use crate::graph::{Lifecycle, NotBuiltYet, OperationId, Version};
+use crate::graph::publication::{Domain, GraphError, History, Subchange};
+use crate::graph::query::{CancelHandle, SavedDefinition};
+use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
+use crate::graph::taxonomy::{Relation, RelationId, TaxonomyState, TypeId};
+use crate::graph::{GraphOpId, Lifecycle, NotBuiltYet, OperationId, Version};
 use crate::model::legacy::{LegacyLift, field_definition as legacy_field_definition};
 use crate::model::{FieldId, NodeId};
 
@@ -78,102 +80,12 @@ impl FieldStore {
     /// Populate a `FieldStore` from Session 1's `LegacyLift` without altering
     /// any v1 field behavior, raw strings, or causal alternatives.
     pub fn from_legacy_lift(lift: &LegacyLift) -> Self {
-        let mut store = Self::new();
-        for (&id, item) in &lift.items {
-            store.item_texts.insert(id, item.body.clone());
-        }
-        for (&(owner, field), legacy_field) in &lift.fields {
-            let lifecycle = legacy_field.definition.lifecycle;
-            let history = store.definition_history.entry(field).or_default();
-            for version in &legacy_field.history {
-                history.insert(
-                    version.origin,
-                    legacy_field_definition(field, &version.value, lifecycle),
-                );
-            }
-            if legacy_field.versions.is_empty() {
-                // Built-in fields carry no recorded versions: keep the
-                // provisional definition and binding at the legacy origin.
-                let origin = OperationId::Legacy(crate::model::OpId {
-                    clock: 0,
-                    device: 0,
-                });
-                store.definitions.entry(field).or_default().seed([Version {
-                    origin,
-                    value: legacy_field.definition.clone(),
-                }]);
-                store
-                    .bindings
-                    .entry((owner, field))
-                    .or_default()
-                    .seed([Version {
-                        origin,
-                        value: Some(legacy_field.binding.clone()),
-                    }]);
-                continue;
-            }
-            // Every concurrent v1 spec becomes its own definition at its own
-            // origin, so the conflict stays visible and resolvable.
-            let lifted: Vec<(OperationId, FieldDefinition, FieldBinding)> = legacy_field
-                .versions
-                .iter()
-                .map(|version| {
-                    let binding = FieldBinding {
-                        essential: version.value.required,
-                        ..legacy_field.binding.clone()
-                    };
-                    (
-                        version.origin,
-                        legacy_field_definition(field, &version.value, lifecycle),
-                        binding,
-                    )
-                })
-                .collect();
-            store
-                .definitions
-                .entry(field)
-                .or_default()
-                .seed(lifted.iter().map(|(origin, definition, _)| Version {
-                    origin: *origin,
-                    value: definition.clone(),
-                }));
-            // Keep every causal origin so an UnbindField observing only some
-            // concurrent v1 origins leaves the unseen binding in place.
-            // Identical bindings are collapsed when resolving conflicts.
-            store
-                .bindings
-                .entry((owner, field))
-                .or_default()
-                .seed(lifted.iter().map(|(origin, _, binding)| Version {
-                    origin: *origin,
-                    value: Some(binding.clone()),
-                }));
-        }
-        for (&entry_id, entry) in &lift.entries {
-            let mut register = MultiValueRegister::new();
-            register.seed(entry.versions.clone());
-            store.entries.insert(
-                entry_id,
-                EntryRecord {
-                    id: entry_id,
-                    item: entry.item,
-                    field: entry.field,
-                    register,
-                },
-            );
-        }
-        for (&node, versions) in &lift.queries {
-            if let Some(Some(query)) = versions.iter().max_by_key(|v| v.origin).map(|v| &v.value) {
-                store.saved_queries.insert(node, query.clone());
-            }
-        }
-        for (&field, register) in &store.definitions {
-            let history = store.definition_history.entry(field).or_default();
-            for version in register.to_versions() {
-                history.insert(version.origin, version.value);
-            }
-        }
-        store
+        let mut stepper = FieldReplayStepper::from_legacy_lift();
+        run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
+            stepper.step(lift, None, None, b, c)
+        })
+        .map(|output| output.store)
+        .unwrap_or_default()
     }
 
     /// The definition a schema edit starts from: the newest one its writer
@@ -561,6 +473,73 @@ impl FieldStore {
             .collect()
     }
 
+    /// Return `FieldRead` records for `item` using pre-built read-only
+    /// [`FieldFactIndexes`], avoiding O(A + B + F) full scans per item during
+    /// fact emission while preserving exact `field_reads` semantics.
+    // Wired into FactEmitter in step 4 of the round-124 plan.
+    pub(crate) fn field_reads_indexed(
+        &self,
+        taxonomy_state: &TaxonomyState,
+        taxonomy_view: &dyn TaxonomyView,
+        indexes: &FieldFactIndexes,
+        item: NodeId,
+    ) -> Vec<FieldRead> {
+        let indexed_view = IndexedTaxonomyView {
+            taxonomy: taxonomy_state,
+            indexes,
+            base: taxonomy_view,
+        };
+        let effective_types = indexed_view.effective_types(item);
+        let mut relevant_fields = BTreeSet::new();
+        for &owner in &effective_types {
+            if indexed_view.is_type_live(owner)
+                && let Some(fields) = indexes.bindings_by_owner.get(&owner)
+            {
+                relevant_fields.extend(fields.iter().copied());
+            }
+        }
+        if let Some(item_entries) = indexes.entries_by_item.get(&item) {
+            relevant_fields.extend(item_entries.keys().copied());
+        }
+
+        relevant_fields
+            .into_iter()
+            .filter_map(|field| {
+                let def_versions = self.definition_versions(field);
+                let mut binding_versions = BTreeMap::new();
+                for &owner in &effective_types {
+                    if let Some(reg) = self.bindings.get(&(owner, field)) {
+                        binding_versions.insert(owner, reg.to_versions());
+                    }
+                }
+                let local_override = self.visibility_overrides.get(&(item, field)).copied();
+                let effective = resolve_effective_field(
+                    field,
+                    &def_versions,
+                    &binding_versions,
+                    &effective_types,
+                    &indexed_view,
+                    local_override,
+                );
+                let entries: Vec<FieldEntry> = indexes
+                    .entries_by_item
+                    .get(&item)
+                    .and_then(|by_field| by_field.get(&field))
+                    .map(|ids| ids.iter().filter_map(|id| self.entry(*id)).collect())
+                    .unwrap_or_default();
+                let entry_refs: Vec<&FieldEntry> = entries.iter().collect();
+                let detailed = validate_entries(item, effective, &entry_refs, &indexed_view);
+                let definition = detailed.effective.definition?;
+                Some(FieldRead {
+                    definition,
+                    bindings: detailed.effective.bindings,
+                    entries,
+                    validation: detailed.validation,
+                })
+            })
+            .collect()
+    }
+
     /// Return all live items from `items` that are currently incomplete
     /// (lacking an agreed, valid, nonblank value for any essential field).
     pub fn incomplete_items(&self, taxonomy: &dyn TaxonomyView, items: &[NodeId]) -> Vec<NodeId> {
@@ -710,3 +689,444 @@ impl<T: TaxonomyView> FieldValidation for FieldValidator<'_, T> {
             .validation)
     }
 }
+
+/// Read-only indexes built at the end of field replay so fact emission computes
+/// per-item field reads in O(direct types + relevant fields) instead of scanning
+/// all taxonomy assignments, bindings, and entries per item.
+// Wired into BoundedRebuilder / FactEmitter in step 4 of the round-124 plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FieldFactIndexes {
+    pub(crate) direct_types_by_item: BTreeMap<NodeId, BTreeSet<TypeId>>,
+    pub(crate) bindings_by_owner: BTreeMap<TypeId, BTreeSet<FieldId>>,
+    pub(crate) entries_by_item: BTreeMap<NodeId, BTreeMap<FieldId, Vec<EntryId>>>,
+}
+
+impl FieldFactIndexes {
+    pub(crate) fn effective_types(
+        &self,
+        taxonomy: &TaxonomyState,
+        item: NodeId,
+    ) -> BTreeSet<TypeId> {
+        let mut effective = BTreeSet::new();
+        if let Some(direct) = self.direct_types_by_item.get(&item) {
+            for &ty in direct {
+                effective.insert(ty);
+                effective.extend(taxonomy.type_ancestors(ty));
+            }
+        }
+        effective
+    }
+}
+
+struct IndexedTaxonomyView<'a> {
+    taxonomy: &'a TaxonomyState,
+    indexes: &'a FieldFactIndexes,
+    base: &'a dyn TaxonomyView,
+}
+
+impl TaxonomyView for IndexedTaxonomyView<'_> {
+    fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
+        self.indexes.effective_types(self.taxonomy, item)
+    }
+
+    fn is_type_live(&self, ty: TypeId) -> bool {
+        self.base.is_type_live(ty)
+    }
+
+    fn is_item_live(&self, item: NodeId) -> bool {
+        self.base.is_item_live(item)
+    }
+
+    fn type_display_name(&self, ty: TypeId) -> Option<String> {
+        self.base.type_display_name(ty)
+    }
+}
+
+/// Complete output of [`FieldReplayStepper`].
+// Wired into BoundedRebuilder in step 4 of the round-124 plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FieldReplayOutput {
+    pub(crate) store: FieldStore,
+    pub(crate) field_ids: BTreeSet<FieldId>,
+    pub(crate) entry_ids: BTreeSet<EntryId>,
+    pub(crate) indexes: FieldFactIndexes,
+}
+
+enum FieldReplayStage {
+    SeedItems { cursor: Option<NodeId> },
+    SeedFields { cursor: Option<(TypeId, FieldId)> },
+    SeedEntries { cursor: Option<EntryId> },
+    SeedQueries { cursor: Option<NodeId> },
+    BackfillDefinitionHistory { cursor: Option<FieldId> },
+    ApplyCommands { cursor: Option<GraphOpId> },
+    IndexDirectTypes { cursor: Option<RelationId> },
+    IndexBindings { cursor: Option<(TypeId, FieldId)> },
+    IndexEntries { cursor: Option<EntryId> },
+    Done,
+}
+
+/// Bounded, resumable stepper for field replay and read-only fact index building.
+pub(crate) struct FieldReplayStepper {
+    stage: FieldReplayStage,
+    store: FieldStore,
+    field_ids: BTreeSet<FieldId>,
+    entry_ids: BTreeSet<EntryId>,
+    indexes: FieldFactIndexes,
+}
+
+impl FieldReplayStepper {
+    // Wired into BoundedRebuilder in step 4 of the round-124 plan.
+    pub(crate) fn new() -> Self {
+        Self {
+            stage: FieldReplayStage::SeedItems { cursor: None },
+            store: FieldStore::new(),
+            field_ids: BTreeSet::new(),
+            entry_ids: BTreeSet::new(),
+            indexes: FieldFactIndexes::default(),
+        }
+    }
+
+    pub(crate) fn from_legacy_lift() -> Self {
+        Self {
+            stage: FieldReplayStage::SeedItems { cursor: None },
+            store: FieldStore::new(),
+            field_ids: BTreeSet::new(),
+            entry_ids: BTreeSet::new(),
+            indexes: FieldFactIndexes::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_name(&self) -> &'static str {
+        match self.stage {
+            FieldReplayStage::SeedItems { .. } => "SeedItems",
+            FieldReplayStage::SeedFields { .. } => "SeedFields",
+            FieldReplayStage::SeedEntries { .. } => "SeedEntries",
+            FieldReplayStage::SeedQueries { .. } => "SeedQueries",
+            FieldReplayStage::BackfillDefinitionHistory { .. } => "BackfillDefinitionHistory",
+            FieldReplayStage::ApplyCommands { .. } => "ApplyCommands",
+            FieldReplayStage::IndexDirectTypes { .. } => "IndexDirectTypes",
+            FieldReplayStage::IndexBindings { .. } => "IndexBindings",
+            FieldReplayStage::IndexEntries { .. } => "IndexEntries",
+            FieldReplayStage::Done => "Done",
+        }
+    }
+
+    fn take_output(&mut self) -> FieldReplayOutput {
+        FieldReplayOutput {
+            store: std::mem::take(&mut self.store),
+            field_ids: std::mem::take(&mut self.field_ids),
+            entry_ids: std::mem::take(&mut self.entry_ids),
+            indexes: std::mem::take(&mut self.indexes),
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        lift: &LegacyLift,
+        history: Option<&History>,
+        taxonomy: Option<&TaxonomyState>,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<FieldReplayOutput>, GraphError> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        if cancel.is_cancelled() {
+            return Ok(StepStatus::More { units: 0 });
+        }
+
+        let mut units = 0;
+        while units < budget {
+            if cancel.is_cancelled() {
+                return Ok(StepStatus::More { units });
+            }
+
+            match self.stage {
+                FieldReplayStage::SeedItems { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, item)) = lift.items.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        self.store.item_texts.insert(id, item.body.clone());
+                    } else {
+                        self.stage = FieldReplayStage::SeedFields { cursor: None };
+                    }
+                }
+                FieldReplayStage::SeedFields { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&(owner, field), legacy_field)) = lift.fields.range(bound).next() {
+                        *cursor = Some((owner, field));
+                        units += 1;
+                        self.field_ids.insert(field);
+
+                        let lifecycle = legacy_field.definition.lifecycle;
+                        let history = self.store.definition_history.entry(field).or_default();
+                        for version in &legacy_field.history {
+                            history.insert(
+                                version.origin,
+                                legacy_field_definition(field, &version.value, lifecycle),
+                            );
+                        }
+                        if legacy_field.versions.is_empty() {
+                            let origin = OperationId::Legacy(crate::model::OpId {
+                                clock: 0,
+                                device: 0,
+                            });
+                            self.store
+                                .definitions
+                                .entry(field)
+                                .or_default()
+                                .seed([Version {
+                                    origin,
+                                    value: legacy_field.definition.clone(),
+                                }]);
+                            self.store
+                                .bindings
+                                .entry((owner, field))
+                                .or_default()
+                                .seed([Version {
+                                    origin,
+                                    value: Some(legacy_field.binding.clone()),
+                                }]);
+                            continue;
+                        }
+                        let lifted: Vec<(OperationId, FieldDefinition, FieldBinding)> =
+                            legacy_field
+                                .versions
+                                .iter()
+                                .map(|version| {
+                                    let binding = FieldBinding {
+                                        essential: version.value.required,
+                                        ..legacy_field.binding.clone()
+                                    };
+                                    (
+                                        version.origin,
+                                        legacy_field_definition(field, &version.value, lifecycle),
+                                        binding,
+                                    )
+                                })
+                                .collect();
+                        self.store
+                            .definitions
+                            .entry(field)
+                            .or_default()
+                            .seed(lifted.iter().map(|(origin, definition, _)| Version {
+                                origin: *origin,
+                                value: definition.clone(),
+                            }));
+                        self.store.bindings.entry((owner, field)).or_default().seed(
+                            lifted.iter().map(|(origin, _, binding)| Version {
+                                origin: *origin,
+                                value: Some(binding.clone()),
+                            }),
+                        );
+                    } else {
+                        self.stage = FieldReplayStage::SeedEntries { cursor: None };
+                    }
+                }
+                FieldReplayStage::SeedEntries { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&entry_id, entry)) = lift.entries.range(bound).next() {
+                        *cursor = Some(entry_id);
+                        units += 1;
+                        self.entry_ids.insert(entry_id);
+                        let mut register = MultiValueRegister::new();
+                        register.seed(entry.versions.clone());
+                        self.store.entries.insert(
+                            entry_id,
+                            EntryRecord {
+                                id: entry_id,
+                                item: entry.item,
+                                field: entry.field,
+                                register,
+                            },
+                        );
+                    } else {
+                        self.stage = FieldReplayStage::SeedQueries { cursor: None };
+                    }
+                }
+                FieldReplayStage::SeedQueries { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&node, versions)) = lift.queries.range(bound).next() {
+                        *cursor = Some(node);
+                        units += 1;
+                        if let Some(Some(query)) =
+                            versions.iter().max_by_key(|v| v.origin).map(|v| &v.value)
+                        {
+                            self.store.saved_queries.insert(node, query.clone());
+                        }
+                    } else {
+                        self.stage = FieldReplayStage::BackfillDefinitionHistory { cursor: None };
+                    }
+                }
+                FieldReplayStage::BackfillDefinitionHistory { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    let next = self
+                        .store
+                        .definitions
+                        .range(bound)
+                        .next()
+                        .map(|(&field, register)| (field, register.to_versions()));
+                    if let Some((field, versions)) = next {
+                        *cursor = Some(field);
+                        units += 1;
+                        let history = self.store.definition_history.entry(field).or_default();
+                        for version in versions {
+                            history.insert(version.origin, version.value);
+                        }
+                    } else if history.is_some() {
+                        self.stage = FieldReplayStage::ApplyCommands { cursor: None };
+                    } else if taxonomy.is_some() {
+                        self.stage = FieldReplayStage::IndexDirectTypes { cursor: None };
+                    } else {
+                        self.stage = FieldReplayStage::Done;
+                        return Ok(StepStatus::Done {
+                            value: self.take_output(),
+                            units,
+                        });
+                    }
+                }
+                FieldReplayStage::ApplyCommands { ref mut cursor } => {
+                    let Some(history) = history else {
+                        self.stage = FieldReplayStage::IndexDirectTypes { cursor: None };
+                        continue;
+                    };
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&cmd_id, command)) = history.commands.range(bound).next() {
+                        *cursor = Some(cmd_id);
+                        units += 1;
+                        if history.graph_pending.contains(&cmd_id) {
+                            continue;
+                        }
+                        let origin = OperationId::Graph(cmd_id);
+                        for subchange in &command.changes {
+                            if subchange.domain != Domain::Fields {
+                                continue;
+                            }
+                            let decoded = FieldCommand::decode(subchange)?;
+                            match &decoded {
+                                FieldCommand::DefineField { definition, .. } => {
+                                    self.field_ids.insert(definition.id);
+                                }
+                                FieldCommand::RetireField { field, .. }
+                                | FieldCommand::AddChoice { field, .. }
+                                | FieldCommand::RetireChoice { field, .. } => {
+                                    self.field_ids.insert(*field);
+                                }
+                                FieldCommand::BindField { binding, .. } => {
+                                    self.field_ids.insert(binding.field);
+                                }
+                                FieldCommand::UnbindField { field, .. } => {
+                                    self.field_ids.insert(*field);
+                                }
+                                FieldCommand::SetEntry { id, field, .. } => {
+                                    self.field_ids.insert(*field);
+                                    self.entry_ids.insert(*id);
+                                }
+                            }
+                            self.store.apply_command(origin, &decoded);
+                        }
+                    } else if taxonomy.is_some() {
+                        self.stage = FieldReplayStage::IndexDirectTypes { cursor: None };
+                    } else {
+                        self.stage = FieldReplayStage::Done;
+                        return Ok(StepStatus::Done {
+                            value: self.take_output(),
+                            units,
+                        });
+                    }
+                }
+                FieldReplayStage::IndexDirectTypes { ref mut cursor } => {
+                    let Some(taxonomy) = taxonomy else {
+                        self.stage = FieldReplayStage::IndexBindings { cursor: None };
+                        continue;
+                    };
+                    if let Some((id, relation, lifecycle)) = taxonomy.next_assignment_after(*cursor)
+                    {
+                        *cursor = Some(id);
+                        units += 1;
+                        if lifecycle == Lifecycle::Live
+                            && let Relation::TypeMembership { item, member_of } = relation
+                        {
+                            self.indexes
+                                .direct_types_by_item
+                                .entry(item)
+                                .or_default()
+                                .insert(member_of);
+                        }
+                    } else {
+                        self.stage = FieldReplayStage::IndexBindings { cursor: None };
+                    }
+                }
+                FieldReplayStage::IndexBindings { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&(owner, field), _)) = self.store.bindings.range(bound).next() {
+                        *cursor = Some((owner, field));
+                        units += 1;
+                        self.indexes
+                            .bindings_by_owner
+                            .entry(owner)
+                            .or_default()
+                            .insert(field);
+                    } else {
+                        self.stage = FieldReplayStage::IndexEntries { cursor: None };
+                    }
+                }
+                FieldReplayStage::IndexEntries { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&entry_id, rec)) = self.store.entries.range(bound).next() {
+                        *cursor = Some(entry_id);
+                        units += 1;
+                        self.indexes
+                            .entries_by_item
+                            .entry(rec.item)
+                            .or_default()
+                            .entry(rec.field)
+                            .or_default()
+                            .push(entry_id);
+                    } else {
+                        self.stage = FieldReplayStage::Done;
+                        return Ok(StepStatus::Done {
+                            value: self.take_output(),
+                            units,
+                        });
+                    }
+                }
+                FieldReplayStage::Done => {
+                    return Ok(StepStatus::Done {
+                        value: self.take_output(),
+                        units,
+                    });
+                }
+            }
+        }
+
+        Ok(StepStatus::More { units })
+    }
+}
+
+#[cfg(test)]
+mod r124_tests;

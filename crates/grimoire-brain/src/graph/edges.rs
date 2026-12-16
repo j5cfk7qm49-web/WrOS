@@ -15,6 +15,8 @@ pub use read::{
     DirectedEdge, EndpointDirectory, EndpointInfo, EndpointState, RecoveryPath, ResolvedEndpoint,
 };
 pub use replay::{EdgeGraph, EdgeState};
+// Wired into BoundedRebuilder in step 4 of the round-124 plan.
+pub(crate) use replay::EdgeReplayStepper;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

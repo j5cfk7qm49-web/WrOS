@@ -1,12 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use crate::graph::publication::{Domain, History};
+use crate::graph::query::CancelHandle;
+use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
 use crate::graph::taxonomy::commands::{MismatchedRelation, TaxonomyCommand, TaxonomyError};
-use crate::graph::taxonomy::cycle::{CycleConflict, CycleGraphKind, EdgeCandidate, ResolvedGraph};
+use crate::graph::taxonomy::cycle::{
+    CycleConflict, CycleGraphKind, EdgeCandidate, ResolvedGraph, ResolvedGraphStepper,
+};
 use crate::graph::taxonomy::{
     Assignment, Relation, RelationId, TagDefinition, TagId, TaxonomyReplay, TypeDefinition, TypeId,
 };
-use crate::graph::{Lifecycle, OperationId, Version};
+use crate::graph::{GraphOpId, Lifecycle, OperationId, Version};
 use crate::model::NodeId;
 use crate::model::legacy::LegacyLift;
 
@@ -206,47 +211,31 @@ impl TaxonomyState {
     /// Seed taxonomy state from a Session 1 [`LegacyLift`], keeping legacy tags
     /// and their [`TypeId::LegacyCompanion`] types distinct and identifiable.
     pub fn from_legacy_lift(lift: &LegacyLift) -> Self {
-        let mut state = Self::new();
-        for (&id, def) in &lift.tags {
-            state
-                .tags
-                .entry(id)
-                .or_insert_with(|| DefinitionRecord::new(id))
-                .seed(def.lifecycle);
-        }
-        for (&id, def) in &lift.companion_types {
-            state
-                .types
-                .entry(id)
-                .or_insert_with(|| DefinitionRecord::new(id))
-                .seed(def.lifecycle);
-        }
-        for (&id, assignment) in &lift.assignments {
-            state
-                .assignments
-                .insert(id, AssignmentRecord::from_legacy(assignment));
-        }
-        state.recompute_graphs();
-        state
+        let mut stepper = TaxonomyReplayStepper::from_legacy_lift();
+        run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
+            stepper.step(Some(lift), None, b, c)
+        })
+        .unwrap_or_default()
     }
 
     /// Replay all ready [`Domain::Taxonomy`] subchanges from a [`History`].
     /// Pending commands are skipped; unsupported payload versions return an error.
     pub fn apply_history_commands(&mut self, history: &History) -> Result<(), TaxonomyError> {
-        for (&id, command) in &history.commands {
-            if history.graph_pending.contains(&id) {
-                continue;
+        let mut stepper = TaxonomyReplayStepper::for_history_commands(std::mem::take(self));
+        let result = run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
+            stepper.step(None, Some(history), b, c)
+        });
+        match result {
+            Ok(state) => {
+                *self = state;
+                Ok(())
             }
-            let op = OperationId::Graph(id);
-            for subchange in &command.changes {
-                if subchange.domain != Domain::Taxonomy {
-                    continue;
-                }
-                let decoded = TaxonomyCommand::from_subchange(subchange)?;
-                self.apply_taxonomy(op, &decoded)?;
+            Err(err) => {
+                *self = stepper.into_partial_state();
+                self.recompute_graphs();
+                Err(err)
             }
         }
-        Ok(())
     }
 
     /// Validate a local command against the current admitted hierarchy graphs
@@ -553,49 +542,78 @@ impl TaxonomyState {
         &self.tag_graph.conflicts
     }
 
-    fn recompute_graphs(&mut self) {
-        let mut type_candidates = Vec::new();
-        let mut tag_candidates = Vec::new();
-
-        for record in self.assignments.values() {
-            let Some(origin) = record.max_live_addition() else {
-                continue;
-            };
-            match record.relation {
-                Relation::TypeExtension { child, parent } => {
-                    type_candidates.push(EdgeCandidate {
-                        id: record.id,
-                        child,
-                        parent,
-                        origin,
-                    });
-                }
-                Relation::TagParentage { child, parent } => {
-                    tag_candidates.push(EdgeCandidate {
-                        id: record.id,
-                        child,
-                        parent,
-                        origin,
-                    });
-                }
-                Relation::TypeMembership { .. } | Relation::TagMembership { .. } => {}
-            }
-        }
-
-        self.type_graph = ResolvedGraph::resolve(type_candidates);
-        self.tag_graph = ResolvedGraph::resolve(tag_candidates);
+    /// Cursor-friendly read-only walk over raw assignments, used by
+    /// `FieldReplayStepper` to index `direct_types_by_item` without cloning.
+    pub(crate) fn next_assignment_after(
+        &self,
+        cursor: Option<RelationId>,
+    ) -> Option<(RelationId, Relation, Lifecycle)> {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.assignments
+            .range(bound)
+            .next()
+            .map(|(&id, rec)| (id, rec.relation, rec.lifecycle()))
     }
-}
 
-impl TaxonomyReplay for TaxonomyState {
-    type Command = TaxonomyCommand;
-    type Error = TaxonomyError;
+    pub(crate) fn type_definitions_after(
+        &self,
+        cursor: Option<TypeId>,
+    ) -> impl Iterator<Item = (TypeId, TypeDefinition)> + '_ {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.types.range(bound).map(|(&id, record)| {
+            (
+                id,
+                TypeDefinition {
+                    id,
+                    lifecycle: record.lifecycle(),
+                },
+            )
+        })
+    }
 
-    fn apply_taxonomy(
+    pub(crate) fn tag_definitions_after(
+        &self,
+        cursor: Option<TagId>,
+    ) -> impl Iterator<Item = (TagId, TagDefinition)> + '_ {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.tags.range(bound).map(|(&id, record)| {
+            (
+                id,
+                TagDefinition {
+                    id,
+                    lifecycle: record.lifecycle(),
+                },
+            )
+        })
+    }
+
+    pub(crate) fn assignments_after(
+        &self,
+        cursor: Option<RelationId>,
+    ) -> impl Iterator<Item = (RelationId, Assignment)> + '_ {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.assignments
+            .range(bound)
+            .map(|(&id, record)| (id, record.to_assignment()))
+    }
+
+    fn apply_taxonomy_without_recompute(
         &mut self,
         operation: OperationId,
-        command: &Self::Command,
-    ) -> Result<(), Self::Error> {
+        command: &TaxonomyCommand,
+    ) -> Result<(), TaxonomyError> {
         match command {
             TaxonomyCommand::DefineType { id, observed } => {
                 self.types
@@ -642,12 +660,6 @@ impl TaxonomyReplay for TaxonomyState {
                     .entry(*id)
                     .or_insert_with(|| AssignmentRecord::new(*id, *relation));
                 record.apply_add(operation, observed);
-                if matches!(
-                    relation,
-                    Relation::TypeExtension { .. } | Relation::TagParentage { .. }
-                ) {
-                    self.recompute_graphs();
-                }
             }
             TaxonomyCommand::RemoveAssignment {
                 id,
@@ -670,14 +682,337 @@ impl TaxonomyReplay for TaxonomyState {
                     .entry(*id)
                     .or_insert_with(|| AssignmentRecord::new(*id, *relation));
                 record.apply_remove(operation, observed);
-                if matches!(
-                    relation,
-                    Relation::TypeExtension { .. } | Relation::TagParentage { .. }
-                ) {
-                    self.recompute_graphs();
-                }
             }
         }
         Ok(())
     }
+
+    fn recompute_graphs(&mut self) {
+        let mut type_candidates = Vec::new();
+        let mut tag_candidates = Vec::new();
+
+        for record in self.assignments.values() {
+            let Some(origin) = record.max_live_addition() else {
+                continue;
+            };
+            match record.relation {
+                Relation::TypeExtension { child, parent } => {
+                    type_candidates.push(EdgeCandidate {
+                        id: record.id,
+                        child,
+                        parent,
+                        origin,
+                    });
+                }
+                Relation::TagParentage { child, parent } => {
+                    tag_candidates.push(EdgeCandidate {
+                        id: record.id,
+                        child,
+                        parent,
+                        origin,
+                    });
+                }
+                Relation::TypeMembership { .. } | Relation::TagMembership { .. } => {}
+            }
+        }
+
+        self.type_graph = ResolvedGraph::resolve(type_candidates);
+        self.tag_graph = ResolvedGraph::resolve(tag_candidates);
+    }
 }
+
+impl TaxonomyReplay for TaxonomyState {
+    type Command = TaxonomyCommand;
+    type Error = TaxonomyError;
+
+    fn apply_taxonomy(
+        &mut self,
+        operation: OperationId,
+        command: &Self::Command,
+    ) -> Result<(), Self::Error> {
+        self.apply_taxonomy_without_recompute(operation, command)?;
+        if matches!(
+            command,
+            TaxonomyCommand::AddAssignment {
+                relation: Relation::TypeExtension { .. } | Relation::TagParentage { .. },
+                ..
+            } | TaxonomyCommand::RemoveAssignment {
+                relation: Relation::TypeExtension { .. } | Relation::TagParentage { .. },
+                ..
+            }
+        ) {
+            self.recompute_graphs();
+        }
+        Ok(())
+    }
+}
+
+enum TaxonomyReplayStage {
+    SeedLegacyTags { cursor: Option<TagId> },
+    SeedLegacyCompanionTypes { cursor: Option<TypeId> },
+    SeedLegacyAssignments { cursor: Option<RelationId> },
+    ApplyCommands { cursor: Option<GraphOpId> },
+    CollectGraphCandidates { cursor: Option<RelationId> },
+    ResolveTypeGraph(ResolvedGraphStepper<TypeId>),
+    ResolveTagGraph(ResolvedGraphStepper<TagId>),
+    Done,
+}
+
+/// Bounded, resumable stepper for taxonomy replay and deferred hierarchy
+/// graph resolution.
+pub(crate) struct TaxonomyReplayStepper {
+    stage: TaxonomyReplayStage,
+    state: TaxonomyState,
+    type_candidates: Vec<EdgeCandidate<TypeId>>,
+    tag_candidates: Vec<EdgeCandidate<TagId>>,
+}
+
+impl TaxonomyReplayStepper {
+    // Wired into BoundedRebuilder in step 4 of the round-124 plan.
+    pub(crate) fn new() -> Self {
+        Self {
+            stage: TaxonomyReplayStage::SeedLegacyTags { cursor: None },
+            state: TaxonomyState::new(),
+            type_candidates: Vec::new(),
+            tag_candidates: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_legacy_lift() -> Self {
+        Self {
+            stage: TaxonomyReplayStage::SeedLegacyTags { cursor: None },
+            state: TaxonomyState::new(),
+            type_candidates: Vec::new(),
+            tag_candidates: Vec::new(),
+        }
+    }
+
+    pub(crate) fn for_history_commands(state: TaxonomyState) -> Self {
+        Self {
+            stage: TaxonomyReplayStage::ApplyCommands { cursor: None },
+            state,
+            type_candidates: Vec::new(),
+            tag_candidates: Vec::new(),
+        }
+    }
+
+    fn into_partial_state(self) -> TaxonomyState {
+        self.state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_name(&self) -> &'static str {
+        match self.stage {
+            TaxonomyReplayStage::SeedLegacyTags { .. } => "SeedLegacyTags",
+            TaxonomyReplayStage::SeedLegacyCompanionTypes { .. } => "SeedLegacyCompanionTypes",
+            TaxonomyReplayStage::SeedLegacyAssignments { .. } => "SeedLegacyAssignments",
+            TaxonomyReplayStage::ApplyCommands { .. } => "ApplyCommands",
+            TaxonomyReplayStage::CollectGraphCandidates { .. } => "CollectGraphCandidates",
+            TaxonomyReplayStage::ResolveTypeGraph(_) => "ResolveTypeGraph",
+            TaxonomyReplayStage::ResolveTagGraph(_) => "ResolveTagGraph",
+            TaxonomyReplayStage::Done => "Done",
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        lift: Option<&LegacyLift>,
+        history: Option<&History>,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<TaxonomyState>, TaxonomyError> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        if cancel.is_cancelled() {
+            return Ok(StepStatus::More { units: 0 });
+        }
+
+        let mut units = 0;
+        while units < budget {
+            if cancel.is_cancelled() {
+                return Ok(StepStatus::More { units });
+            }
+
+            match self.stage {
+                TaxonomyReplayStage::SeedLegacyTags { ref mut cursor } => {
+                    let Some(lift) = lift else {
+                        self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
+                        continue;
+                    };
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, def)) = lift.tags.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        self.state
+                            .tags
+                            .entry(id)
+                            .or_insert_with(|| DefinitionRecord::new(id))
+                            .seed(def.lifecycle);
+                    } else {
+                        self.stage = TaxonomyReplayStage::SeedLegacyCompanionTypes { cursor: None };
+                    }
+                }
+                TaxonomyReplayStage::SeedLegacyCompanionTypes { ref mut cursor } => {
+                    let Some(lift) = lift else {
+                        self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
+                        continue;
+                    };
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, def)) = lift.companion_types.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        self.state
+                            .types
+                            .entry(id)
+                            .or_insert_with(|| DefinitionRecord::new(id))
+                            .seed(def.lifecycle);
+                    } else {
+                        self.stage = TaxonomyReplayStage::SeedLegacyAssignments { cursor: None };
+                    }
+                }
+                TaxonomyReplayStage::SeedLegacyAssignments { ref mut cursor } => {
+                    let Some(lift) = lift else {
+                        self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
+                        continue;
+                    };
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, assignment)) = lift.assignments.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        self.state
+                            .assignments
+                            .insert(id, AssignmentRecord::from_legacy(assignment));
+                    } else if history.is_some() {
+                        self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
+                    } else {
+                        self.stage = TaxonomyReplayStage::CollectGraphCandidates { cursor: None };
+                    }
+                }
+                TaxonomyReplayStage::ApplyCommands { ref mut cursor } => {
+                    let Some(history) = history else {
+                        self.stage = TaxonomyReplayStage::CollectGraphCandidates { cursor: None };
+                        continue;
+                    };
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, command)) = history.commands.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        if history.graph_pending.contains(&id) {
+                            continue;
+                        }
+                        let op = OperationId::Graph(id);
+                        for subchange in &command.changes {
+                            if subchange.domain != Domain::Taxonomy {
+                                continue;
+                            }
+                            let decoded = TaxonomyCommand::from_subchange(subchange)?;
+                            self.state.apply_taxonomy_without_recompute(op, &decoded)?;
+                        }
+                    } else {
+                        self.stage = TaxonomyReplayStage::CollectGraphCandidates { cursor: None };
+                    }
+                }
+                TaxonomyReplayStage::CollectGraphCandidates { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, record)) = self.state.assignments.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        if let Some(origin) = record.max_live_addition() {
+                            match record.relation {
+                                Relation::TypeExtension { child, parent } => {
+                                    self.type_candidates.push(EdgeCandidate {
+                                        id: record.id,
+                                        child,
+                                        parent,
+                                        origin,
+                                    });
+                                }
+                                Relation::TagParentage { child, parent } => {
+                                    self.tag_candidates.push(EdgeCandidate {
+                                        id: record.id,
+                                        child,
+                                        parent,
+                                        origin,
+                                    });
+                                }
+                                Relation::TypeMembership { .. }
+                                | Relation::TagMembership { .. } => {}
+                            }
+                        }
+                    } else {
+                        let type_stepper =
+                            ResolvedGraphStepper::new(std::mem::take(&mut self.type_candidates));
+                        self.stage = TaxonomyReplayStage::ResolveTypeGraph(type_stepper);
+                    }
+                }
+                TaxonomyReplayStage::ResolveTypeGraph(ref mut type_stepper) => {
+                    let remaining = budget - units;
+                    match type_stepper.step(remaining, cancel) {
+                        Ok(StepStatus::More { units: step_units }) => {
+                            units += step_units;
+                            return Ok(StepStatus::More { units });
+                        }
+                        Ok(StepStatus::Done {
+                            value,
+                            units: step_units,
+                        }) => {
+                            units += step_units;
+                            self.state.type_graph = value;
+                            let tag_stepper =
+                                ResolvedGraphStepper::new(std::mem::take(&mut self.tag_candidates));
+                            self.stage = TaxonomyReplayStage::ResolveTagGraph(tag_stepper);
+                        }
+                        Err(never) => match never {},
+                    }
+                }
+                TaxonomyReplayStage::ResolveTagGraph(ref mut tag_stepper) => {
+                    let remaining = budget - units;
+                    match tag_stepper.step(remaining, cancel) {
+                        Ok(StepStatus::More { units: step_units }) => {
+                            units += step_units;
+                            return Ok(StepStatus::More { units });
+                        }
+                        Ok(StepStatus::Done {
+                            value,
+                            units: step_units,
+                        }) => {
+                            units += step_units;
+                            self.state.tag_graph = value;
+                            self.stage = TaxonomyReplayStage::Done;
+                            return Ok(StepStatus::Done {
+                                value: std::mem::take(&mut self.state),
+                                units,
+                            });
+                        }
+                        Err(never) => match never {},
+                    }
+                }
+                TaxonomyReplayStage::Done => {
+                    return Ok(StepStatus::Done {
+                        value: std::mem::take(&mut self.state),
+                        units,
+                    });
+                }
+            }
+        }
+
+        Ok(StepStatus::More { units })
+    }
+}
+
+#[cfg(test)]
+mod r124_tests;

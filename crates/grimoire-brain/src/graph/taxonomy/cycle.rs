@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::convert::Infallible;
 
 use serde::{Deserialize, Serialize};
 
 use crate::graph::OperationId;
+use crate::graph::query::CancelHandle;
+use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
 use crate::graph::taxonomy::RelationId;
 
 /// Identifies which independent hierarchy graph a cycle conflict belongs to.
@@ -67,51 +70,14 @@ impl<N: Copy + Ord> ResolvedGraph<N> {
     /// Admit candidates in descending `(origin, id)` order, checking each edge
     /// against already admitted edges. Rejected candidates remain preserved in
     /// `conflicts` and in the underlying assignment table.
-    pub(crate) fn resolve(mut candidates: Vec<EdgeCandidate<N>>) -> Self {
-        candidates.sort_by_key(|candidate| std::cmp::Reverse((candidate.origin, candidate.id)));
-
-        let mut graph = Self::default();
-        for candidate in candidates {
-            if candidate.child == candidate.parent {
-                graph.conflicts.push(CycleConflict {
-                    id: candidate.id,
-                    child: candidate.child,
-                    parent: candidate.parent,
-                    origin: candidate.origin,
-                    reason: CycleConflictReason::SelfCycle,
-                    blocking_path: vec![candidate.child],
-                });
-                continue;
-            }
-
-            if let Some(mut path) = graph.find_parent_path(candidate.parent, candidate.child) {
-                let mut blocking_path = Vec::with_capacity(path.len() + 1);
-                blocking_path.push(candidate.child);
-                blocking_path.append(&mut path);
-                graph.conflicts.push(CycleConflict {
-                    id: candidate.id,
-                    child: candidate.child,
-                    parent: candidate.parent,
-                    origin: candidate.origin,
-                    reason: CycleConflictReason::Cycle,
-                    blocking_path,
-                });
-                continue;
-            }
-
-            graph
-                .parents
-                .entry(candidate.child)
-                .or_default()
-                .insert(candidate.parent);
-            graph
-                .children
-                .entry(candidate.parent)
-                .or_default()
-                .insert(candidate.child);
-            graph.admitted.push(candidate);
+    pub(crate) fn resolve(candidates: Vec<EdgeCandidate<N>>) -> Self {
+        let mut stepper = ResolvedGraphStepper::new(candidates);
+        match run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
+            stepper.step(b, c)
+        }) {
+            Ok(graph) => graph,
+            Err(never) => match never {},
         }
-        graph
     }
 
     pub(crate) fn direct_parents(&self, node: N) -> BTreeSet<N> {
@@ -217,4 +183,94 @@ fn walk_reachable<N: Copy + Ord>(adjacency: &BTreeMap<N, BTreeSet<N>>, start: N)
         }
     }
     visited
+}
+
+/// Bounded, resumable stepper for deterministic acyclic graph admission.
+pub(crate) struct ResolvedGraphStepper<N: Ord> {
+    candidates: Vec<EdgeCandidate<N>>,
+    next_index: usize,
+    graph: ResolvedGraph<N>,
+}
+
+impl<N: Copy + Ord> ResolvedGraphStepper<N> {
+    pub(crate) fn new(mut candidates: Vec<EdgeCandidate<N>>) -> Self {
+        candidates.sort_by_key(|candidate| std::cmp::Reverse((candidate.origin, candidate.id)));
+        Self {
+            candidates,
+            next_index: 0,
+            graph: ResolvedGraph::default(),
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<ResolvedGraph<N>>, Infallible> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        if cancel.is_cancelled() {
+            return Ok(StepStatus::More { units: 0 });
+        }
+
+        let mut units = 0;
+        while units < budget && self.next_index < self.candidates.len() {
+            if cancel.is_cancelled() {
+                return Ok(StepStatus::More { units });
+            }
+            let candidate = self.candidates[self.next_index];
+            self.next_index += 1;
+            units += 1;
+
+            if candidate.child == candidate.parent {
+                self.graph.conflicts.push(CycleConflict {
+                    id: candidate.id,
+                    child: candidate.child,
+                    parent: candidate.parent,
+                    origin: candidate.origin,
+                    reason: CycleConflictReason::SelfCycle,
+                    blocking_path: vec![candidate.child],
+                });
+                continue;
+            }
+
+            if let Some(mut path) = self
+                .graph
+                .find_parent_path(candidate.parent, candidate.child)
+            {
+                let mut blocking_path = Vec::with_capacity(path.len() + 1);
+                blocking_path.push(candidate.child);
+                blocking_path.append(&mut path);
+                self.graph.conflicts.push(CycleConflict {
+                    id: candidate.id,
+                    child: candidate.child,
+                    parent: candidate.parent,
+                    origin: candidate.origin,
+                    reason: CycleConflictReason::Cycle,
+                    blocking_path,
+                });
+                continue;
+            }
+
+            self.graph
+                .parents
+                .entry(candidate.child)
+                .or_default()
+                .insert(candidate.parent);
+            self.graph
+                .children
+                .entry(candidate.parent)
+                .or_default()
+                .insert(candidate.child);
+            self.graph.admitted.push(candidate);
+        }
+
+        if self.next_index >= self.candidates.len() {
+            Ok(StepStatus::Done {
+                value: std::mem::take(&mut self.graph),
+                units,
+            })
+        } else {
+            Ok(StepStatus::More { units })
+        }
+    }
 }
