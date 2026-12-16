@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app::outline::DeskView;
-use grimoire_brain::graph::markdown::INDEX_FILENAME;
+use grimoire_brain::graph::markdown::{INDEX_FILENAME, latest_markdown_export};
 use std::time::{Duration, Instant};
 
 struct ExportDesk {
@@ -67,10 +67,18 @@ fn file_menu_export_markdown_runs_and_reports_counts_at_80x24() {
     replace_prompt_with(d, &dest);
     wait_for_export(d);
 
+    let published = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("LATEST.txt names the export");
     assert!(
-        dest.join(INDEX_FILENAME).is_file(),
+        published.join(INDEX_FILENAME).is_file(),
         "INDEX.md should exist in {}",
-        dest.display()
+        published.display()
+    );
+    assert!(
+        d.app.msg.contains(&published.display().to_string()),
+        "the status message names the folder that holds the files, got: {}",
+        d.app.msg
     );
     assert!(
         d.app.msg.contains("Exported Markdown")
@@ -117,8 +125,11 @@ fn ctrl_k_export_markdown_works_from_write_and_confirms_non_empty_folder() {
     d.key(KeyCode::Enter);
     replace_prompt_with(d, &dest);
     wait_for_export(d);
-    assert!(dest.join(INDEX_FILENAME).is_file(), "msg={}", d.app.msg);
-    let stale = dest.join("stale.md");
+    let earlier = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("LATEST.txt names the export");
+    assert!(earlier.join(INDEX_FILENAME).is_file(), "msg={}", d.app.msg);
+    let stale = earlier.join("stale.md");
     fs::write(&stale, "from an earlier export").unwrap();
 
     d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
@@ -144,7 +155,11 @@ fn ctrl_k_export_markdown_works_from_write_and_confirms_non_empty_folder() {
     d.key(KeyCode::Enter);
     wait_for_export(d);
 
-    assert!(dest.join(INDEX_FILENAME).is_file(), "msg={}", d.app.msg);
+    let replaced = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("LATEST.txt names the new export");
+    assert_ne!(replaced, earlier, "the new export is a new folder");
+    assert!(replaced.join(INDEX_FILENAME).is_file(), "msg={}", d.app.msg);
     assert!(
         !stale.exists(),
         "confirmed replacement should replace the earlier export"
@@ -221,7 +236,13 @@ fn esc_cancels_active_markdown_export_and_preserves_prior_export() {
         replace_prompt_with(d, &dest);
         wait_for_export(d);
     }
-    let prior_index = fs::read_to_string(dest.join(INDEX_FILENAME)).unwrap();
+    let latest_index = |dest: &std::path::Path| {
+        let folder = latest_markdown_export(dest)
+            .expect("read LATEST.txt")
+            .expect("LATEST.txt names a complete export");
+        fs::read_to_string(folder.join(INDEX_FILENAME)).unwrap()
+    };
+    let prior_index = latest_index(&dest);
 
     // Add a second note, start a second export, and immediately press Esc to cancel.
     {
@@ -243,17 +264,18 @@ fn esc_cancels_active_markdown_export_and_preserves_prior_export() {
 
     // Whether cancelled mid-flight or already finished before Esc arrived,
     // destination must hold a complete export and no temp directories remain.
-    assert!(dest.join(INDEX_FILENAME).is_file());
-    let final_index = fs::read_to_string(dest.join(INDEX_FILENAME)).unwrap();
+    let final_index = latest_index(&dest);
     assert!(
         final_index == prior_index || final_index.contains("Today"),
         "export must leave either the intact prior export or a complete replacement"
     );
-    for entry in fs::read_dir(&copies).unwrap() {
-        let name = entry.unwrap().file_name().to_string_lossy().to_string();
-        assert!(
-            !name.contains(".staging-") && !name.contains(".previous-"),
-            "no leftover temp folder: {name}"
-        );
+    for folder in [&copies, &dest] {
+        for entry in fs::read_dir(folder).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().to_string();
+            assert!(
+                !name.contains(".staging-") && !name.contains(".previous-"),
+                "no leftover temp folder: {name}"
+            );
+        }
     }
 }

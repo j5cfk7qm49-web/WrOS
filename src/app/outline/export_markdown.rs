@@ -122,7 +122,7 @@ fn plural(count: usize, singular: &str, plural: &str) -> String {
     }
 }
 
-fn format_completion(report: &ExportReport, destination: &Path) -> String {
+fn format_completion(report: &ExportReport) -> String {
     format!(
         "Exported Markdown · {}, {}, {}, {} -> {}",
         plural(report.files.len(), "file", "files"),
@@ -133,7 +133,7 @@ fn format_completion(report: &ExportReport, destination: &Path) -> String {
             "shared references"
         ),
         plural(report.unfiled_items, "unfiled item", "unfiled items"),
-        destination.display()
+        report.published_dir.display()
     )
 }
 
@@ -180,13 +180,13 @@ impl App {
             },
             _ => None,
         };
-        let Some((destination, received)) = outcome else {
+        let Some((_destination, received)) = outcome else {
             return;
         };
         self.commonplace.markdown_export = None;
         match received {
             Ok(Ok(report)) => {
-                self.msg = format_completion(&report, &destination);
+                self.msg = format_completion(&report);
             }
             Ok(Err(ExportError::Cancelled)) => {
                 self.msg =

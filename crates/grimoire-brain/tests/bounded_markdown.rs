@@ -7,7 +7,8 @@ use std::path::Path;
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::graph::items::PlacementId;
 use grimoire_brain::graph::markdown::{
-    ExportError, ExportOptions, INDEX_FILENAME, UNFILED_FILENAME, anchor_id,
+    ExportError, ExportOptions, INDEX_FILENAME, LATEST_FILENAME, UNFILED_FILENAME, anchor_id,
+    latest_markdown_export,
 };
 use grimoire_brain::graph::query::CancelHandle;
 use grimoire_brain::library::Edition;
@@ -186,8 +187,18 @@ fn export_markdown_covers_shared_blocks_cycles_unfiled_pdf_capture_and_deleted_t
         .export_markdown(&dest, &ExportOptions::default(), &cancel)
         .expect("export markdown");
 
-    assert!(dest.join(INDEX_FILENAME).is_file(), "INDEX.md written");
-    assert!(dest.join(UNFILED_FILENAME).is_file(), "unfiled.md written");
+    let published = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("LATEST.txt names the export");
+    assert_eq!(
+        published, report.published_dir,
+        "report names the published folder"
+    );
+    assert!(published.join(INDEX_FILENAME).is_file(), "INDEX.md written");
+    assert!(
+        published.join(UNFILED_FILENAME).is_file(),
+        "unfiled.md written"
+    );
     assert!(
         report.canonical_items >= 7,
         "expected canonical items, got {}",
@@ -209,7 +220,7 @@ fn export_markdown_covers_shared_blocks_cycles_unfiled_pdf_capture_and_deleted_t
         report.unresolved_targets
     );
 
-    let all_md = read_all_markdown(&dest);
+    let all_md = read_all_markdown(&published);
     // Stable anchor for shared block appears once canonically.
     let shared_anchor = format!("<a id=\"{}\"></a>", anchor_id(shared));
     assert_eq!(
@@ -288,10 +299,12 @@ fn export_markdown_cancellation_preserves_prior_export_and_leaves_no_staging_dir
     let dest = copies.join("Commonplace-markdown-2026-12-14");
 
     let ok_cancel = CancelHandle::default();
-    brain
+    let first = brain
         .export_markdown(&dest, &ExportOptions::default(), &ok_cancel)
         .expect("initial export");
-    let prior_index = fs::read_to_string(dest.join(INDEX_FILENAME)).expect("prior index");
+    let prior_index =
+        fs::read_to_string(first.published_dir.join(INDEX_FILENAME)).expect("prior index");
+    let prior_latest = fs::read_to_string(dest.join(LATEST_FILENAME)).expect("prior LATEST");
 
     let _second = brain
         .create_note_with_text(Place::default(), "Second edition page")
@@ -305,25 +318,35 @@ fn export_markdown_cancellation_preserves_prior_export_and_leaves_no_staging_dir
     assert!(matches!(err, ExportError::Cancelled));
 
     assert_eq!(
-        fs::read_to_string(dest.join(INDEX_FILENAME)).expect("prior index intact"),
+        fs::read_to_string(dest.join(LATEST_FILENAME)).expect("LATEST intact"),
+        prior_latest,
+        "a cancelled export leaves LATEST.txt naming the prior export"
+    );
+    let still_latest = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("prior export still named");
+    assert_eq!(
+        fs::read_to_string(still_latest.join(INDEX_FILENAME)).expect("prior index intact"),
         prior_index
     );
 
-    for entry in fs::read_dir(&copies).expect("read copies dir") {
-        let name = entry
-            .expect("entry")
-            .file_name()
-            .to_string_lossy()
-            .to_string();
-        assert!(
-            !name.contains(".staging-") && !name.contains(".previous-"),
-            "unexpected leftover temp dir: {name}"
-        );
+    for folder in [&copies, &dest] {
+        for entry in fs::read_dir(folder).expect("read folder") {
+            let name = entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .to_string();
+            assert!(
+                !name.contains(".staging-") && !name.contains(".previous-"),
+                "unexpected leftover temp dir: {name}"
+            );
+        }
     }
 }
 
 #[test]
-fn crash_between_two_renames_leaves_prior_export_recoverable() {
+fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up() {
     let (dir, mut brain) = open_test_library();
     let page = brain
         .create_note_with_text(Place::default(), "Keep me safe")
@@ -333,30 +356,43 @@ fn crash_between_two_renames_leaves_prior_export_recoverable() {
     let copies = dir.path().join("Copies");
     let dest = copies.join("Commonplace-markdown-2026-12-14");
     let cancel = CancelHandle::default();
-    brain
+    let first = brain
         .export_markdown(&dest, &ExportOptions::default(), &cancel)
         .expect("initial export");
+    let original_index =
+        fs::read_to_string(first.published_dir.join(INDEX_FILENAME)).expect("original index");
 
-    let original_index = fs::read_to_string(dest.join(INDEX_FILENAME)).expect("original index");
+    // Simulate a stop after a later export staged its files and wrote its
+    // temporary LATEST file, but before it renamed either into place.
+    let staging = dest.join(".staging-999-1");
+    fs::create_dir(&staging).expect("simulate staging folder");
+    fs::write(staging.join(INDEX_FILENAME), "half-written").expect("simulate staged file");
+    let latest_tmp = dest.join("LATEST.txt.tmp-999-1");
+    fs::write(&latest_tmp, "export-9999\n").expect("simulate temporary LATEST");
 
-    // Simulate a crash right after StagingDir::publish's first rename
-    // (`destination -> .<name>.previous-...`) and before the second rename
-    // (`staging -> destination`). The prior complete export stays intact in
-    // the sibling `.previous-*` folder because publish.rs never removes it
-    // until after the second rename and parent sync succeed.
-    let backup = copies.join(".Commonplace-markdown-2026-12-14.previous-999-1");
-    fs::rename(&dest, &backup).expect("simulate first rename");
-    assert!(!dest.exists());
-    assert!(backup.join(INDEX_FILENAME).is_file());
+    let named = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("prior export still named");
+    assert_eq!(named, first.published_dir);
     assert_eq!(
-        fs::read_to_string(backup.join(INDEX_FILENAME)).expect("backup index"),
+        fs::read_to_string(named.join(INDEX_FILENAME)).expect("prior index intact"),
         original_index
     );
 
-    // Moving the backup back restores the exact prior complete export.
-    fs::rename(&backup, &dest).expect("recover prior export");
+    let second = brain
+        .export_markdown(&dest, &ExportOptions::default(), &cancel)
+        .expect("next export");
+    assert_ne!(second.published_dir, first.published_dir);
+    assert!(
+        !staging.exists(),
+        "the next export removes the stale staging folder"
+    );
+    assert!(
+        !latest_tmp.exists(),
+        "the next export removes the stale LATEST temp file"
+    );
     assert_eq!(
-        fs::read_to_string(dest.join(INDEX_FILENAME)).expect("recovered index"),
-        original_index
+        latest_markdown_export(&dest).expect("read LATEST.txt"),
+        Some(second.published_dir)
     );
 }
