@@ -409,6 +409,13 @@ pub(super) fn selection_overlays(
         .collect()
 }
 
+fn tiles_intersect(a: Tile, b: Tile) -> bool {
+    a.x < b.x.saturating_add(b.width)
+        && a.x.saturating_add(a.width) > b.x
+        && a.y < b.y.saturating_add(b.height)
+        && a.y.saturating_add(a.height) > b.y
+}
+
 fn top_of(y: i32) -> i32 {
     y
 }
@@ -703,7 +710,8 @@ impl PageView {
             self.cancel_pending();
         }
 
-        let mut missing: Option<Tile> = None;
+        let mut exact_placements = Vec::new();
+        let mut missing_tiles = Vec::new();
         for tile in &visible {
             let key = TileKey {
                 page: page_index,
@@ -711,7 +719,7 @@ impl PageView {
             };
             if let Some(pos) = self.cache.iter().position(|entry| entry.key == key) {
                 if let Some(entry) = self.cache.remove(pos) {
-                    layer.push(Placement::tile(
+                    exact_placements.push(Placement::tile(
                         vp.origin_x + tile.x.cast_signed(),
                         vp.origin_y + tile.y.cast_signed(),
                         body,
@@ -719,10 +727,75 @@ impl PageView {
                     ));
                     self.cache.push_back(entry);
                 }
-            } else if missing.is_none() {
-                missing = Some(*tile);
+            } else {
+                missing_tiles.push(*tile);
             }
         }
+
+        let mut tile_request = None;
+        if let Some(&tile) = missing_tiles.first()
+            && self.pending.is_none()
+            && !worker_busy
+            && self.render_error.is_none()
+            && let Some(needed) = tile.byte_len()
+        {
+            let mut can_allocate = true;
+            while Bitmap::available() < needed {
+                let Some(evict) = self
+                    .cache
+                    .iter()
+                    .position(|entry| !visible.contains(&entry.key.tile))
+                else {
+                    self.budget_full = true;
+                    can_allocate = false;
+                    break;
+                };
+                self.cache.remove(evict);
+            }
+            if can_allocate {
+                if let Some(bitmap) = Bitmap::allocate(tile.width, tile.height) {
+                    self.budget_full = false;
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let key = TileKey {
+                        page: page_index,
+                        tile,
+                    };
+                    let generation = self.generation;
+                    self.pending = Some(PendingTile {
+                        generation,
+                        key,
+                        bitmap,
+                        cancel: Arc::clone(&cancel),
+                    });
+                    tile_request = Some(TileRequest {
+                        page: page_index,
+                        tile,
+                        generation,
+                        cancel,
+                    });
+                } else {
+                    self.budget_full = true;
+                }
+            }
+        }
+
+        if !missing_tiles.is_empty() {
+            for entry in &self.cache {
+                if !visible.contains(&entry.key.tile)
+                    && missing_tiles
+                        .iter()
+                        .any(|m| tiles_intersect(entry.key.tile, *m))
+                {
+                    layer.push(Placement::tile(
+                        vp.origin_x + entry.key.tile.x.cast_signed(),
+                        vp.origin_y + entry.key.tile.y.cast_signed(),
+                        body,
+                        Arc::clone(&entry.bitmap),
+                    ));
+                }
+            }
+        }
+        layer.extend(exact_placements);
 
         // Composite page overlays (saved marks, search hits, active selection, caret) on top of tiles.
         for overlay in extra_overlays {
@@ -752,46 +825,7 @@ impl PageView {
             layer.push(Placement::tint(x, y, 2, h, CARET_RGBA, body));
         }
 
-        let tile = missing?;
-        if self.pending.is_some() || worker_busy || self.render_error.is_some() {
-            return None;
-        }
-        let needed = tile.byte_len()?;
-        // Evict non-visible cached tiles before allocating the in-flight tile buffer.
-        while Bitmap::available() < needed {
-            let Some(evict) = self.cache.iter().position(|entry| {
-                !layer
-                    .iter()
-                    .any(|p| p.bitmap().is_some_and(|b| Arc::ptr_eq(&entry.bitmap, b)))
-            }) else {
-                self.budget_full = true;
-                return None;
-            };
-            self.cache.remove(evict);
-        }
-        let Some(bitmap) = Bitmap::allocate(tile.width, tile.height) else {
-            self.budget_full = true;
-            return None;
-        };
-        self.budget_full = false;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let key = TileKey {
-            page: page_index,
-            tile,
-        };
-        let generation = self.generation;
-        self.pending = Some(PendingTile {
-            generation,
-            key,
-            bitmap,
-            cancel: Arc::clone(&cancel),
-        });
-        Some(TileRequest {
-            page: page_index,
-            tile,
-            generation,
-            cancel,
-        })
+        tile_request
     }
 
     pub(super) fn complete_tile(
@@ -1185,5 +1219,53 @@ mod tests {
         assert!(vp.page_height <= 384);
         assert_eq!(vp.max_pan_x, 0);
         assert_eq!(vp.max_pan_y, 0);
+    }
+
+    #[test]
+    fn rc36_cr249_076() {
+        let _guard = BUDGET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+        let facts = PageFacts {
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 500.0,
+                top: 500.0,
+            },
+            width: 500.0,
+            height: 500.0,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: false,
+        };
+        let glyphs = Vec::new();
+        let mut view = PageView::default();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut layer = Vec::new();
+        let _ = view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, true);
+        while view.zoom() < 4.0 {
+            view.zoom_in(&facts);
+        }
+        view.pan = (432, 432);
+        for _ in 0..16 {
+            layer.clear();
+            let Some(req) =
+                view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, false)
+            else {
+                break;
+            };
+            let bgra = vec![200u8; req.tile.byte_len().unwrap_or(0)];
+            assert!(view.complete_tile(req.page, req.tile, req.generation, Ok(bgra)));
+        }
+        assert!(view.scroll_wheel(0, 1, &facts));
+        assert_eq!(view.pan.1, 480);
+        layer.clear();
+        let req = view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, false);
+        assert!(req.is_some());
+        assert!(layer.iter().any(|p| p.bitmap().is_some()));
+        layer.clear();
+        view.retire();
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
     }
 }
