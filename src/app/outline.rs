@@ -1097,7 +1097,10 @@ impl App {
             DeskView::Read => self.commonplace.read.has_input(),
             DeskView::Study => self.commonplace.study.has_input(),
             _ => self.commonplace.outline.as_ref().is_some_and(|outline| {
-                outline.prompt.is_some() || outline.draft.is_some() || outline.card_draft.is_some()
+                outline.prompt.is_some()
+                    || outline.draft.is_some()
+                    || outline.card_draft.is_some()
+                    || outline.has_source_edit()
             }),
         }
     }
@@ -2703,6 +2706,26 @@ mod tests {
                 .flatten(),
             Some(second_placement),
             "saving a draft on the second placement must keep that placement selected"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_rb251_003_has_active_desk_editor_includes_source_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(
+            super::super::read::pdf::capture::CaptureForm::for_existing(note, "Edit", &reference),
+        );
+        assert!(
+            app.has_active_desk_editor(),
+            "has_active_desk_editor must return true while outline.pdf_edit is open"
         );
     }
 }
