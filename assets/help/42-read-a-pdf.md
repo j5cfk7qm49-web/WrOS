@@ -38,7 +38,9 @@ to **Fitted text** and back. WrOS remembers your choice for this PDF on
 this laptop. The text console always shows Fitted text.
 
 Press + or = to zoom in, - to zoom out and 0 to fit the original page
-to the pane. Use the arrows or scroll wheel to look around. Page Up,
+to the pane, even on very large pages. While new tiles render during a
+zoom or pan, WrOS keeps the cached page pixels on screen instead of
+flashing blank. Use the arrows or scroll wheel to look around. Page Up,
 Page Down, Home and End move through a zoomed page.
 
 ## Move through a PDF
@@ -64,7 +66,8 @@ Press Ctrl-F for **Find in book…**. Type a phrase and press Enter to
 search the PDF, starting on the current page and continuing through the
 rest in order. Partial results appear as pages finish, showing the file
 page, any PDF page label and a short snippet. Use the arrows and Enter
-to jump to a match. Outside the box, press n and Shift-N to step through
+to jump to a match. In Original page view, jumping pans the pane so
+the match is in view. Outside the box, press n and Shift-N to step through
 matches after clearing any selection. Esc cancels a running search or closes the box.
 
 Search matches words broken by a line-end hyphen whether you type the
@@ -74,7 +77,8 @@ When pages have no usable text, search reports how many it skipped.
 ## Select and copy text
 
 Press v to place the reading caret on the current page. Use the arrows,
-Home and End to move it, and hold Shift with an arrow to select text.
+Home and End to move it (End places a visible caret cell at the end of
+the row), and hold Shift with an arrow to select text.
 Selections stay on one page. You can also drag across words on the
 original page. Press Ctrl-C or y to copy.
 Copy keeps visible line-end hyphens and joins the broken word. Press Esc
