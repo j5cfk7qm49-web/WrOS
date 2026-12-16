@@ -250,6 +250,126 @@ fn conflicted_card_blocked_from_grading_until_resolved_keeps_reviews() {
 }
 
 #[test]
+fn picking_a_card_set_version_keeps_the_card_kinds() {
+    let mut h = harness("card-set-conflict");
+    let peer1_dir = tempfile::tempdir().unwrap();
+    let peer2_dir = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(peer1_dir.path(), 1).unwrap();
+    let mut peer2 = PagedBrain::open(peer2_dir.path(), 2).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 1,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 1,
+    };
+    let note = NodeId::Note(token);
+    let reverse = "mistletoe ::: gui";
+
+    let u1 = peer1
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&u1).unwrap();
+    let u2 = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+                text: "mistletoe :: gui".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&u2).unwrap();
+
+    // Two devices save different card text at the same time, each with its
+    // own card set.
+    let card_edit = |id: OpId, text: &str| Edit {
+        id,
+        dependencies: BTreeSet::from([token]),
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards: grimoire_brain::review::cards_for_text(text, &[], id),
+            added_links: BTreeSet::new(),
+        },
+    };
+    let a = OpId {
+        clock: 10,
+        device: 1,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 2,
+    };
+    let u_a = peer1.append(card_edit(a, reverse)).unwrap();
+    let u_b = peer2
+        .append(card_edit(b, "{{mistletoe}} grows on oak"))
+        .unwrap();
+    // A plain text edit then settles the text, but not the card sets.
+    let settle = OpId {
+        clock: 20,
+        device: 1,
+    };
+    peer1.import(&u_b).unwrap();
+    let u_settle = peer1
+        .append(Edit {
+            id: settle,
+            dependencies: BTreeSet::from([a, b]),
+            change: Change::EditText {
+                token,
+                text: reverse.into(),
+            },
+        })
+        .unwrap();
+
+    {
+        let s = store(&mut h.d);
+        for update in [&u1, &u2, &u_a, &u_b, &u_settle] {
+            s.import(update).unwrap();
+        }
+        let conflicts = s.study_conflicts().unwrap();
+        assert_eq!(conflicts.len(), 1, "two card sets compete");
+        assert!(
+            conflicts[0].text_alternatives.is_empty(),
+            "only the card sets compete"
+        );
+    }
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(
+        session.due_count(),
+        2,
+        "the reverse card text still makes two cards after the pick"
+    );
+}
+
+#[test]
 fn make_card_from_capture_links_without_mutating_and_shows_due_in_study() {
     let mut h = harness("make-card");
     let capture = {

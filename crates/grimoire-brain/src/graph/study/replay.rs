@@ -231,6 +231,7 @@ impl StudyState {
             item,
             text_alternatives,
             card_set_alternatives,
+            body: record.body.clone(),
             attached_events,
         })
     }

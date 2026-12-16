@@ -199,10 +199,16 @@ impl StudySession {
                         .as_ref()
                         .map(competing_text_alternatives)
                         .unwrap_or_default();
+                    let body = item_read
+                        .item
+                        .as_ref()
+                        .map(|item| item.body.clone())
+                        .unwrap_or_default();
                     conflicted.push(CardConflict {
                         item: key.node,
                         text_alternatives,
                         card_set_alternatives: Vec::new(),
+                        body,
                         attached_events: study.item_review_events(key.node),
                     });
                 }

@@ -112,6 +112,9 @@ pub struct CardConflict {
     /// Causally maximal `NoteCards` versions when >1 compete (or the current
     /// card set alongside a text conflict).
     pub card_set_alternatives: Vec<Version<Vec<Card>>>,
+    /// The item's current text. When `text_alternatives` is empty the text is
+    /// settled, and every card set in `card_set_alternatives` belongs to it.
+    pub body: String,
     /// All historical review events retained for cards belonging to `item`.
     pub attached_events: Vec<(OpId, Review)>,
 }
