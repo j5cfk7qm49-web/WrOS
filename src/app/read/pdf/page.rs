@@ -556,6 +556,64 @@ impl PageView {
         }
     }
 
+    /// Pan Original view so `rect` (in PDF page coordinates) is visible inside `area`,
+    /// clamping both axes to the page bounds.
+    pub(super) fn pan_to_pdf_rect(
+        &mut self,
+        rect: PdfRect,
+        facts: &PageFacts,
+        area: Rect,
+    ) -> bool {
+        let Some(vp) = Viewport::compute(facts, area, self.zoom(), self.pan) else {
+            return false;
+        };
+        let corners = [
+            (rect.left, rect.bottom),
+            (rect.left, rect.top),
+            (rect.right, rect.bottom),
+            (rect.right, rect.top),
+        ];
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (px, py) in corners {
+            let (sx, sy) = vp.pdf_point_to_page_pixel(px, py, facts);
+            min_x = min_x.min(sx);
+            min_y = min_y.min(sy);
+            max_x = max_x.max(sx);
+            max_y = max_y.max(sy);
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return false;
+        }
+        let mut next_x = vp.pan_x;
+        let mut next_y = vp.pan_y;
+        let left = min_x.floor() as i32;
+        let right = max_x.ceil() as i32;
+        let top = min_y.floor() as i32;
+        let bottom = max_y.ceil() as i32;
+        if left < vp.pan_x || right > vp.pan_x + vp.vp_w {
+            let center_x = left.saturating_add(right) / 2;
+            next_x = center_x.saturating_sub(vp.vp_w / 2);
+        }
+        if top < vp.pan_y || bottom > vp.pan_y + vp.vp_h {
+            let center_y = top.saturating_add(bottom) / 2;
+            next_y = center_y.saturating_sub(vp.vp_h / 3);
+        }
+        let clamped = (
+            next_x.clamp(0, vp.max_pan_x),
+            next_y.clamp(0, vp.max_pan_y),
+        );
+        self.pan = clamped;
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn pan_offset(&self) -> (i32, i32) {
+        self.pan
+    }
+
     pub(super) fn scroll_wheel(
         &mut self,
         horizontal: i32,

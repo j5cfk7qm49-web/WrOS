@@ -1730,6 +1730,20 @@ impl Reader {
                 Vec::new()
             };
             if show_original && let (Some(facts), Some(layer)) = (&page.facts, pictures) {
+                if let Some((scroll_page, unit_idx)) = self.pending_scroll_to
+                    && scroll_page == page.index
+                {
+                    let (lo, hi) = self
+                        .search
+                        .active_highlight
+                        .filter(|h| h.0 == page.index)
+                        .map(|(_, s, e)| (s, e))
+                        .unwrap_or((unit_idx, unit_idx.saturating_add(1)));
+                    if let Some(rect) = page.fitted.unit_bounds(&page.layer, lo, hi).next() {
+                        let _ = self.page_view.pan_to_pdf_rect(rect, facts, body);
+                    }
+                    self.pending_scroll_to = None;
+                }
                 tile_to_send = self.page_view.frame(
                     page.index,
                     facts,
@@ -2374,6 +2388,82 @@ mod tests {
         reader.refresh_marks(&mut store);
         assert_eq!(reader.resolved_marks_page, None);
         assert!(reader.resolved_marks.is_empty());
+    }
+
+
+    #[test]
+    fn rc36_cr249_008_original_view_pans_to_offscreen_search_hit_at_high_zoom() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        reader.view_mode = ViewMode::Original;
+        let facts = dummy_facts();
+        // Place a hit near the bottom of the 400pt page (low PDF y = 20..32).
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "needle"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 200.0 + (i as f32) * 8.0,
+                    bottom: 20.0,
+                    right: 207.0 + (i as f32) * 8.0,
+                    top: 32.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((facts.clone(), Ok(glyphs)))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        let theme = crate::theme::Theme::default();
+        let mut pics = crate::display::FramePictures::default();
+        // Initial draw establishes viewport_area, then zoom in to 3x so the bottom is offscreen.
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, Some(&mut pics), true))
+            .expect("draw 1");
+        reader.page_view.zoom_in(&facts);
+        reader.page_view.zoom_in(&facts);
+        reader.page_view.zoom_in(&facts);
+        reader.page_view.zoom_in(&facts);
+        assert_eq!(reader.page_view.pan_offset(), (0, 0));
+
+        // Jump to the search hit at the bottom of the page.
+        reader.search.hits.push(super::text::SearchHit {
+            page: 0,
+            label: None,
+            fitted_start: 0,
+            fitted_end: 6,
+            source_start: 0,
+            source_end: 5,
+            snippet: "needle".into(),
+        });
+        reader.jump_to_hit(0);
+        assert!(reader.pending_scroll_to.is_some());
+
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, Some(&mut pics), true))
+            .expect("draw 2");
+        assert!(reader.pending_scroll_to.is_none());
+        let (_, pan_y) = reader.page_view.pan_offset();
+        assert!(
+            pan_y > 0,
+            "Original view must pan vertically to reveal an offscreen search hit"
+        );
     }
 
     #[test]
