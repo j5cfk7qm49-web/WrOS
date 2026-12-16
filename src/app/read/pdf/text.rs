@@ -137,7 +137,15 @@ impl CachedPage {
             return 0;
         }
         for (row, line) in self.lines.iter().enumerate() {
-            if unit_idx >= line.start && unit_idx <= line.end {
+            if unit_idx >= line.start && unit_idx < line.end {
+                return row;
+            }
+            if unit_idx == line.end
+                && self
+                    .lines
+                    .get(row + 1)
+                    .is_none_or(|next| next.start > line.end)
+            {
                 return row;
             }
             if unit_idx < line.start {
@@ -845,5 +853,51 @@ mod tests {
             sel.copy_text(Some(&page)).as_deref(),
             Some("Line one.\nLine two.")
         );
+    }
+
+    #[test]
+    fn rc36_cr249_037() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let text = "alpha beta gamma";
+        let glyphs: Vec<Glyph> = text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(10); // soft-wraps after "alpha " or "beta "
+        assert!(page.wrapped_lines().len() >= 2);
+        let row1_start = page.wrapped_lines()[1].start;
+        assert_eq!(page.wrapped_lines()[0].end, row1_start);
+        assert_eq!(page.row_for_unit(row1_start), 1);
+
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        assert_eq!(sel.caret, row1_start);
+        assert!(sel.move_caret(&page, KeyCode::Home, false));
+        assert_eq!(sel.caret, row1_start);
     }
 }
