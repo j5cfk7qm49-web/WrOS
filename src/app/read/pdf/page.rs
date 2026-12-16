@@ -146,7 +146,7 @@ impl Viewport {
             return None;
         }
         let fit_scale = (vp_w as f32 / facts.width).min(vp_h as f32 / facts.height);
-        let scale = (fit_scale * zoom).max(0.01);
+        let scale = fit_scale * zoom;
         let page_width = f32_to_u32_clamped(facts.width * scale, MAX_ZOOM_EDGE).max(1);
         let page_height = f32_to_u32_clamped(facts.height * scale, MAX_ZOOM_EDGE).max(1);
         let max_pan_x = (page_width.cast_signed() - vp_w).max(0);
@@ -1161,5 +1161,29 @@ mod tests {
         layer.clear();
         view.retire();
         assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+    }
+
+    #[test]
+    fn rc36_cr249_009() {
+        let facts = PageFacts {
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 50_000.0,
+                top: 50_000.0,
+            },
+            width: 50_000.0,
+            height: 50_000.0,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: false,
+        };
+        let area = Rect::new(0, 0, 80, 24);
+        let vp = Viewport::compute(&facts, area, 1.0, (0, 0)).expect("viewport");
+        assert!(vp.page_width <= 640);
+        assert!(vp.page_height <= 384);
+        assert_eq!(vp.max_pan_x, 0);
+        assert_eq!(vp.max_pan_y, 0);
     }
 }
