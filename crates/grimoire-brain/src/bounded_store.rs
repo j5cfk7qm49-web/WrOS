@@ -49,7 +49,9 @@ pub use crate::search::NoteDetails;
 pub use connections::{
     ConnectionChange, Direction, EndpointLine, OutlineConnection, RelationshipDetails, edge_id_text,
 };
-pub use markdown::{PreparedMarkdownExport, validate_export_destination};
+pub use markdown::{
+    PreparedMarkdownExport, resolve_export_destination, validate_export_destination,
+};
 pub use placements::{
     DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteCheck,
     RouteStep,

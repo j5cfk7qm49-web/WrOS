@@ -344,6 +344,13 @@ pub fn validate_export_destination(
     Ok(())
 }
 
+/// The folder an export to `destination` would write to, resolved the way
+/// [`PagedBrain::prepare_markdown_export`] resolves it, so a check made on it
+/// (such as whether it holds an earlier export) is a check on that folder.
+pub fn resolve_export_destination(destination: &Path) -> Result<PathBuf, ExportError> {
+    normalize_path(destination)
+}
+
 /// Normalize a path by resolving the deepest existing ancestor through
 /// `fs::canonicalize` and lexically folding any remaining components.
 fn normalize_path(path: &Path) -> Result<PathBuf, ExportError> {
