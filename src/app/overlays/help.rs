@@ -875,7 +875,7 @@ mod tests {
                 KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
                 KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
             ] {
-                let _ = app.on_desk_key(key);
+                app.on_desk_key(key);
             }
             app.open_quote_into_draft();
             if matches!(&app.overlay, Overlay::ProjectSources(d) if d.is_quote()) {
