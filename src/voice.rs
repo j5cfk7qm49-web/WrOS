@@ -479,6 +479,14 @@ fn one_at_a_time(
 
 /// The Windows voice, kept open in one PowerShell: it says each line it's
 /// given and answers `done`.
+fn poll_done(done: &Receiver<()>) -> Result<bool, String> {
+    match done.try_recv() {
+        Ok(()) => Ok(true),
+        Err(mpsc::TryRecvError::Empty) => Ok(false),
+        Err(mpsc::TryRecvError::Disconnected) => Err("the voice stopped".into()),
+    }
+}
+
 #[expect(
     clippy::expect_used,
     reason = "the speech process is opened before its input is used"
@@ -554,9 +562,18 @@ fn windows(
                 }
             }
         }
-        if speaking && voice.as_ref().is_some_and(|v| v.done.try_recv().is_ok()) {
-            speaking = false;
-            i += 1;
+        if speaking && let Some(v) = voice.as_ref() {
+            match poll_done(&v.done) {
+                Ok(true) => {
+                    speaking = false;
+                    i += 1;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    close(&mut voice);
+                    return Err(e);
+                }
+            }
         }
         if !paused && !speaking {
             if i >= texts.len() {
@@ -877,4 +894,15 @@ fn piper_reads_every_sentence_in_order() {
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("no end: {seen:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn poll_done_errors_when_voice_channel_disconnects() {
+    let (tx, rx) = mpsc::channel();
+    assert_eq!(poll_done(&rx), Ok(false));
+    tx.send(()).unwrap();
+    assert_eq!(poll_done(&rx), Ok(true));
+    drop(tx);
+    assert!(poll_done(&rx).is_err());
 }
