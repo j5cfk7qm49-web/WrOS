@@ -1123,30 +1123,34 @@ mod tests {
         );
     }
 
-    fn build_minimal_test_epub_bytes() -> Vec<u8> {
-        use std::io::Write;
-        use zip::write::SimpleFileOptions;
-        let mut cursor = std::io::Cursor::new(Vec::new());
-        {
-            let mut w = zip::ZipWriter::new(&mut cursor);
-            w.start_file(
-                "mimetype",
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
-            )
-            .unwrap();
-            w.write_all(b"application/epub+zip").unwrap();
-            w.start_file("META-INF/container.xml", SimpleFileOptions::default())
-                .unwrap();
-            w.write_all(br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#).unwrap();
-            w.start_file("OEBPS/content.opf", SimpleFileOptions::default())
-                .unwrap();
-            w.write_all(br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">urn:uuid:test</dc:identifier><dc:title>Test Tide</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#).unwrap();
-            w.start_file("OEBPS/ch1.xhtml", SimpleFileOptions::default())
-                .unwrap();
-            w.write_all(br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello tide world.</p></body></html>"#).unwrap();
-            w.finish().unwrap();
-        }
-        cursor.into_inner()
+    fn build_test_epub_file(dir: &std::path::Path) -> std::path::PathBuf {
+        use grimoire_core::export::{ExportOptions, Scope, export};
+        use grimoire_core::project::Project;
+        let draft = dir.join("epub-draft");
+        let chapter = draft.join("manuscript/01-Part/01-Chapter");
+        std::fs::create_dir_all(&chapter).unwrap();
+        std::fs::write(draft.join("novel.toml"), "title = \"Test Tide\"").unwrap();
+        std::fs::write(chapter.join("01-Scene.md"), "Hello tide world.\n").unwrap();
+        let report = export(
+            &Project::load(&draft).unwrap(),
+            &ExportOptions {
+                docx: false,
+                pdf: false,
+                epub: true,
+                markdown: false,
+                paperback: false,
+                paperback_pdf: false,
+                trim: None,
+                parts: None,
+                scope: Scope::Whole,
+            },
+        )
+        .unwrap();
+        report
+            .files
+            .into_iter()
+            .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
+            .unwrap()
     }
 
     fn make_test_app(dir: &std::path::Path) -> App {
@@ -1166,17 +1170,19 @@ mod tests {
             .set_paths(dir.join("library"), dir.join("cache"));
         app.commonplace.set_epub_data_dir(dir.join("profile"));
         app.pair.set_record_dir(dir.join("profile"));
-        app.commonplace.open_if_needed();
+        let _ = app.commonplace.store_for_test();
         app
     }
 
     fn stage_test_epub(dir: &std::path::Path, store: &mut PagedBrain) -> StagedEpub {
-        let epub_path = dir.join("test.epub");
-        std::fs::write(&epub_path, build_minimal_test_epub_bytes()).unwrap();
+        let epub_path = build_test_epub_file(dir);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
         grimoire_brain::library::epub::stage_local(
-            &epub_path,
             store.library_root().unwrap(),
-            &std::sync::atomic::AtomicBool::new(false),
+            dir,
+            &epub_path,
+            &cancel,
+            |_, _| {},
         )
         .unwrap()
     }
@@ -1210,7 +1216,7 @@ mod tests {
             .unwrap()
         {
             EpubImport::Saved { key, .. } => key,
-            other => panic!("expected Saved, got {other:?}"),
+            _ => panic!("expected Saved"),
         };
         let file = store
             .epub_attachments(key)
@@ -1274,7 +1280,7 @@ mod tests {
             .unwrap()
         {
             EpubImport::Saved { key, .. } => key,
-            other => panic!("expected Saved, got {other:?}"),
+            _ => panic!("expected Saved"),
         };
         let staged2 = stage_test_epub(dir.path(), store);
         let epub_path = dir.path().join("test.epub");
@@ -1284,7 +1290,7 @@ mod tests {
             path: epub_path,
             kind: DropKind::Epub,
             size: 100,
-            status: DropStatus::New,
+            status: DropStatus::Ready,
             local: None,
             drive: None,
         };
@@ -1344,7 +1350,7 @@ mod tests {
             .unwrap()
         {
             EpubImport::Saved { key, .. } => key,
-            other => panic!("expected Saved, got {other:?}"),
+            _ => panic!("expected Saved"),
         };
         let staged2 = stage_test_epub(dir.path(), store);
         let lib_root = store.library_root().unwrap().to_path_buf();
@@ -1388,7 +1394,7 @@ mod tests {
             .unwrap()
         {
             EpubImport::Saved { key, .. } => key,
-            other => panic!("expected Saved, got {other:?}"),
+            _ => panic!("expected Saved"),
         };
         let file = store
             .epub_attachments(key)

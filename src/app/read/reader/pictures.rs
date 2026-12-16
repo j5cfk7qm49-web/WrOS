@@ -379,11 +379,12 @@ mod tests {
         let mut pictures = Pictures::default();
         // Hold most of the bitmap budget in a visible placement so a huge request cannot fit,
         // while a small picture still fits.
-        let avail = Bitmap::available();
-        let big_pixels = (avail / 4 + 1024).min(MAX_OUTPUT_PIXELS as usize) as u32;
-        let big_w = big_pixels.min(4096).max(1);
-        let big_h = (big_pixels / big_w).max(1);
-        let _ = (big_w, big_h);
+        let too_big = Bitmap::available() / 4 + 1024;
+        if too_big <= MAX_OUTPUT_PIXELS as usize {
+            let big_w = u32::try_from(too_big.clamp(1, 4096)).unwrap();
+            let big_h = u32::try_from(too_big.div_ceil(big_w as usize)).unwrap();
+            assert!(!pictures.make_room(Some((big_w, big_h)), &[]));
+        }
         assert!(pictures.make_room(Some((16, 16)), &[]));
     }
 }

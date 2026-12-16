@@ -2264,7 +2264,8 @@ mod tests {
         settle(&mut reader);
         reader.rows = 10;
         // Simulate an in-flight width reflow (Pending::Window).
-        reader.loading = Some(Pending::Window(60));
+        let model = Arc::clone(&reader.chapter.as_ref().unwrap().model);
+        reader.loading = Some(Pending::Window(model));
         reader.chapter = None;
         let _ = press(&mut reader, KeyCode::End, KeyModifiers::NONE);
         assert!(
@@ -2284,7 +2285,8 @@ mod tests {
             reference,
             reason: super::capture::Recovery::Open,
         };
-        reader.loading = Some(Pending::Window(60));
+        let model = Arc::clone(&reader.chapter.as_ref().unwrap().model);
+        reader.loading = Some(Pending::Window(model));
         reader.begin_source(source);
         assert!(
             !matches!(reader.panel, Some(Panel::Recover)),
@@ -2311,12 +2313,20 @@ mod tests {
         assert_eq!(shown.len(), 1);
         let (first, last) = (*shown[0].start(), *shown[0].end());
         // Select a range strictly enclosing the mark: before `first` to after `last`.
+        let anchor_first = reader.chapter.as_ref().unwrap().model.blocks[first.0]
+            .anchor
+            .clone();
+        let anchor_last = reader.chapter.as_ref().unwrap().model.blocks[last.0]
+            .anchor
+            .clone();
         reader.selection = Some(LogicalPosition {
             block_index: first.0,
+            anchor: anchor_first,
             byte_offset: first.1.saturating_sub(1),
         });
         reader.caret = Some(LogicalPosition {
             block_index: last.0,
+            anchor: anchor_last,
             byte_offset: last.1 + 1,
         });
         assert_eq!(
