@@ -90,10 +90,13 @@ answer, write `front ::` and put each answer line in a child note.
 - If two devices edited the same card, Study shows the competing versions
   numbered `1`, `2`, and so on with their device and time. Press a number to
   load a version into the draft, `E` to edit freely, or `S` to set the conflict
-  aside for this session so you can keep studying other ready cards (press `S`
-  again to bring set-aside conflicts back). Then press `Enter` or `Ctrl-S` to
-  save. If newer versions arrive while the list is open or set aside, Study
-  reloads them instead of saving over them. Grading a conflicted card waits
+  aside for this session so you can keep studying other ready cards. Press `S`
+  again to bring back set-aside conflicts that match your current filter, or
+  clear or change the filter with `F` to reach the others. A blank no-cards
+  option can be saved directly. Then press `Enter` or `Ctrl-S` to save. If
+  newer versions arrive while the list is open or set aside, Study reloads
+  them instead of saving over them, keeping your draft (`E` to edit) and any
+  unchanged no-cards pick. Grading a conflicted card waits
   until the conflict is resolved, and prior reviews stay attached.
 - A cancelled, incomplete, truncated or stale search cannot start a Study
   session. Finish a complete search first.

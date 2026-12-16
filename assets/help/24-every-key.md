@@ -198,8 +198,12 @@ capture to start a separate linked card draft without changing the note.
 When a card has conflicting versions from sync, Study lists them numbered
 with device and time so you can pick one, press `e` to edit, or press `s`
 to set the conflict aside for this session and study ready cards. Press
-`s` again to bring set-aside conflicts back. Picking a version keeps its
-cards, and puts back the note text they were made from.
+`s` again to bring back set-aside conflicts that match your current filter;
+clear or change the filter with `f` to reach the others. Picking a version
+keeps its cards (including a blank no-cards version, which you can save
+directly), and puts back the note text they were made from. If newer
+versions arrive before you save, Study reloads the list while keeping your
+draft (`e` to edit) and any unchanged no-cards pick.
 
 | Key | Does |
 |---|---|
