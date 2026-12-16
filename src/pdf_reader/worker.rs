@@ -801,6 +801,33 @@ fn read_indirect_object(
     None
 }
 
+fn parse_stream_length(
+    dict: &[u8],
+    source: Source<'_>,
+    offsets: &std::collections::HashMap<(u32, u16), u64>,
+) -> Option<usize> {
+    if let Some(len_ref) = parse_indirect_ref(dict, b"/Length") {
+        let obj = read_indirect_object(source, offsets, len_ref, 256)?;
+        let obj_pos = find_bytes(&obj, b"obj")?;
+        let (len, _) = parse_u64_at(&obj, obj_pos + b"obj".len())?;
+        return usize::try_from(len).ok();
+    }
+    let mut search = dict;
+    while let Some(pos) = find_bytes(search, b"/Length") {
+        let after = pos + b"/Length".len();
+        let next = search.get(after).copied();
+        if next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            search = &search[after..];
+            continue;
+        }
+        if let Some((len, _)) = parse_u64_at(search, after) {
+            return usize::try_from(len).ok();
+        }
+        search = &search[after..];
+    }
+    None
+}
+
 fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpMetadata> {
     let startxref = parse_last_startxref(source)?;
     let (root_ref, offsets) = collect_xref_chain(source, startxref);
@@ -809,21 +836,33 @@ fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpM
     let Some(meta_ref) = parse_indirect_ref(&catalog, b"/Metadata") else {
         return Some(XmpMetadata::default());
     };
-    let meta_obj = read_indirect_object(source, &offsets, meta_ref, max_packet + 4096)?;
-    let stream_pos = find_bytes(&meta_obj, b"stream")?;
-    let dict = &meta_obj[..stream_pos];
+    let &meta_offset = offsets.get(&meta_ref)?;
+    let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
+    let stream_pos = find_bytes(&meta_raw, b"stream")?;
+    let dict = &meta_raw[..stream_pos];
     if find_bytes(dict, b"/Filter").is_some() {
         return Some(XmpMetadata::default());
     }
     let mut data_start = stream_pos + b"stream".len();
-    if meta_obj.get(data_start) == Some(&b'\r') && meta_obj.get(data_start + 1) == Some(&b'\n') {
+    if meta_raw.get(data_start) == Some(&b'\r') && meta_raw.get(data_start + 1) == Some(&b'\n') {
         data_start += 2;
-    } else if meta_obj.get(data_start) == Some(&b'\n') {
+    } else if meta_raw.get(data_start) == Some(&b'\n') {
         data_start += 1;
     }
-    let rest = &meta_obj[data_start..];
-    let data_end = find_bytes(rest, b"endstream").unwrap_or(rest.len());
-    let stream_bytes = &rest[..data_end.min(max_packet)];
+    let rest = &meta_raw[data_start..];
+    let stream_bytes = if let Some(declared_len) = parse_stream_length(dict, source, &offsets) {
+        if declared_len > max_packet || declared_len > rest.len() {
+            return Some(XmpMetadata::default());
+        }
+        let after_data = skip_pdf_ws(rest, declared_len);
+        if !rest[after_data..].starts_with(b"endstream") {
+            return Some(XmpMetadata::default());
+        }
+        &rest[..declared_len]
+    } else {
+        let data_end = find_bytes(rest, b"endstream").unwrap_or(rest.len());
+        &rest[..data_end.min(max_packet)]
+    };
     if let Some(packet) = extract_xmp_packet(stream_bytes, max_packet) {
         Some(parse_xmp(packet))
     } else {
@@ -1138,5 +1177,39 @@ mod tests {
         let decoded = decode_xml_entities(&amps);
         assert_eq!(decoded.len(), amps.len());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn rc36_cr256_4952765942_xmp_stream_uses_length_when_title_contains_endstream_and_endobj() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let xmp = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>About endstream and endobj</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/len</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        assert_eq!(parsed.title.as_deref(), Some("About endstream and endobj"));
+        assert_eq!(parsed.doi.as_deref(), Some("10.1000/len"));
     }
 }
