@@ -274,6 +274,15 @@ fn review_cancel_and_lookup_preview_opt_in_make_zero_requests_and_save_nothing()
         "second Esc should close review and return to Library: {:?}",
         desk.rows()
     );
+    assert!(
+        desk.app.commonplace.read.review.is_none(),
+        "second Esc should clear the review overlay"
+    );
+    assert!(
+        desk.shows("Library"),
+        "second Esc should return to the Library view: {:?}",
+        desk.rows()
+    );
     assert!(fetch.requests().is_empty());
     drop(desk);
 
