@@ -280,6 +280,12 @@ impl App {
                                                     return true;
                                                 }
                                                 Ok(DestinationCheck::Ready(consent)) => {
+                                                    #[cfg(test)]
+                                                    if let Some(hook) =
+                                                        test_hooks::take_before_no_confirm_start()
+                                                    {
+                                                        hook(&destination);
+                                                    }
                                                     self.start_brain_markdown_export(
                                                         destination,
                                                         consent,
@@ -516,6 +522,26 @@ pub(super) fn draw_markdown_export(
 }
 
 #[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnOnce(&Path)>;
+
+    thread_local! {
+        static BEFORE_NO_CONFIRM_START: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn set_before_no_confirm_start(hook: impl FnOnce(&Path) + 'static) {
+        BEFORE_NO_CONFIRM_START.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn take_before_no_confirm_start() -> Option<Hook> {
+        BEFORE_NO_CONFIRM_START.with(|slot| slot.borrow_mut().take())
+    }
+}
+
+#[cfg(test)]
 mod r129_tests {
     use super::*;
 
@@ -551,5 +577,113 @@ mod r129_tests {
             !cancel.is_cancelled(),
             "Esc must not claim to cancel once commit rename has started"
         );
+    }
+
+    #[test]
+    fn r135_c_no_confirm_export_through_ui_asks_again_when_newcomer_arrives() {
+        use grimoire_brain::bounded_store::PagedBrain;
+        use grimoire_brain::graph::markdown::latest_markdown_export;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        grimoire_core::project::scaffold(&proj_dir).unwrap();
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.commonplace.set_paths(
+            dir.path().join("Commonplace"),
+            dir.path().join("cache-main"),
+        );
+        app.switch_desk_view(DeskView::Outline);
+
+        let other_lib = dir.path().join("OtherCommonplace");
+        let other_cache = dir.path().join("cache-other");
+
+        let drive_no_confirm_race = |app: &mut App, dest: &Path, marker: &'static [u8]| {
+            let lib = other_lib.clone();
+            let cache = other_cache.clone();
+            test_hooks::set_before_no_confirm_start(move |target: &Path| {
+                let mut other = PagedBrain::open_library(&lib, &cache).unwrap();
+                let report = other
+                    .export_markdown(target, &ExportOptions::default(), &CancelHandle::default())
+                    .unwrap();
+                std::fs::write(report.published_dir.join("newcomer.txt"), marker).unwrap();
+            });
+
+            app.open_brain_markdown_export();
+            assert!(matches!(
+                app.commonplace.markdown_export,
+                Some(MarkdownExportState::Prompt { .. })
+            ));
+            app.on_brain_markdown_export_key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::CONTROL,
+            ));
+            app.on_brain_markdown_export_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+            for ch in dest.display().to_string().chars() {
+                app.on_brain_markdown_export_key(KeyEvent::new(
+                    KeyCode::Char(ch),
+                    KeyModifiers::NONE,
+                ));
+            }
+            // Enter inspects the destination -> Ready (no confirmation prompt)
+            // -> hook publishes newcomer -> UI starts background export.
+            app.on_brain_markdown_export_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(
+                matches!(
+                    app.commonplace.markdown_export,
+                    Some(MarkdownExportState::Running { .. })
+                ),
+                "expected export to start without confirmation, got msg={}",
+                app.msg
+            );
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.commonplace.is_markdown_export_running() && Instant::now() < deadline {
+                app.poll_brain_markdown_export();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            app.poll_brain_markdown_export();
+            assert!(
+                !app.commonplace.is_markdown_export_running(),
+                "export did not finish in time; msg={}",
+                app.msg
+            );
+            assert!(
+                app.msg.contains("Markdown export failed"),
+                "expected failure message, got: {}",
+                app.msg
+            );
+            assert_eq!(
+                latest_markdown_export(dest).unwrap(),
+                Some(dest.join("export-0001"))
+            );
+            assert_eq!(
+                std::fs::read(dest.join("export-0001").join("newcomer.txt")).unwrap(),
+                marker
+            );
+            assert!(
+                matches!(
+                    app.commonplace.markdown_export,
+                    Some(MarkdownExportState::ConfirmReplace { ref destination, .. })
+                        if destination == dest
+                ),
+                "expected ConfirmReplace prompt to appear after newcomer arrived; msg={}",
+                app.msg
+            );
+            // Dismiss ConfirmReplace via Esc.
+            app.on_brain_markdown_export_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(app.commonplace.markdown_export.is_none());
+        };
+
+        // Case 1: missing destination.
+        let dest_missing = dir.path().join("Copies").join("fresh-missing");
+        drive_no_confirm_race(&mut app, &dest_missing, b"theirs-missing");
+
+        // Case 2: empty destination.
+        let dest_empty = dir.path().join("Copies").join("fresh-empty");
+        std::fs::create_dir_all(&dest_empty).unwrap();
+        drive_no_confirm_race(&mut app, &dest_empty, b"theirs-empty");
     }
 }
