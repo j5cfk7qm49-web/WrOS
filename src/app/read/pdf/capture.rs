@@ -67,6 +67,7 @@ pub(crate) struct SelectionSnapshot {
     pub raw_quote: String,
     pub dehyphenated_quote: String,
     pub has_discretionary_hyphen: bool,
+    pub discretionary_offsets: Vec<usize>,
     pub exact_quote: String,
     pub prefix: String,
     pub suffix: String,
@@ -145,10 +146,13 @@ impl MappedPage {
         let mut raw_quote = String::new();
         let mut dehyphenated_quote = String::new();
         let mut has_discretionary_hyphen = false;
+        let mut discretionary_offsets = Vec::new();
         for item in slice {
+            let offset = raw_quote.len();
             raw_quote.push(item.ch);
             if item.discretionary_hyphen {
                 has_discretionary_hyphen = true;
+                discretionary_offsets.push(offset);
             } else {
                 dehyphenated_quote.push(item.ch);
             }
@@ -190,6 +194,7 @@ impl MappedPage {
             raw_quote,
             dehyphenated_quote,
             has_discretionary_hyphen,
+            discretionary_offsets,
             exact_quote,
             prefix,
             suffix,
@@ -289,6 +294,35 @@ fn merge_rect_pairs(rects: &mut Vec<PdfRect>) {
     *rects = next;
 }
 
+fn dehyphenated_prefix(
+    raw_prefix: &str,
+    full_raw: &str,
+    full_dehyph: &str,
+    discretionary_offsets: &[usize],
+) -> String {
+    if !discretionary_offsets.is_empty() {
+        let mut out = String::with_capacity(raw_prefix.len());
+        for (idx, ch) in raw_prefix.char_indices() {
+            if discretionary_offsets.binary_search(&idx).is_err() {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+    if raw_prefix == full_raw {
+        return full_dehyph.to_owned();
+    }
+    let mut out = String::with_capacity(raw_prefix.len());
+    let mut dehyph_chars = full_dehyph.chars().peekable();
+    for ch in raw_prefix.chars() {
+        if dehyph_chars.peek() == Some(&ch) {
+            out.push(ch);
+            dehyph_chars.next();
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fit_capture_to_record_budget(
     target: &PdfSourceTarget,
@@ -299,9 +333,10 @@ fn fit_capture_to_record_budget(
     quote_str: &mut String,
     raw_quote: &mut Option<String>,
     dehyphenated_quote: &mut Option<String>,
+    discretionary_offsets: &[usize],
     anchor: &mut Option<PdfHighlightAnchor>,
 ) {
-    let fits = |q: &str, anc: Option<&PdfHighlightAnchor>| -> bool {
+    let fits_one = |q: &str, anc: Option<&PdfHighlightAnchor>| -> bool {
         let reference = PdfSourceReference {
             version: RECORD_VERSION,
             target: target.clone(),
@@ -319,42 +354,55 @@ fn fit_capture_to_record_budget(
             Err("PDF source record exceeds size limit")
         )
     };
+    let fits_both = |q: &str, dehyph: Option<&str>, anc: Option<&PdfHighlightAnchor>| -> bool {
+        fits_one(q, anc) && dehyph.is_none_or(|d| fits_one(d, anc))
+    };
 
-    if fits(quote_str, anchor.as_ref()) {
+    if fits_both(quote_str, dehyphenated_quote.as_deref(), anchor.as_ref()) {
         return;
     }
 
     if let Some(anc) = anchor.as_mut() {
         while anc.rects.len() > 1 {
             merge_rect_pairs(&mut anc.rects);
-            if fits(quote_str, Some(&*anc)) {
+            if fits_both(quote_str, dehyphenated_quote.as_deref(), Some(&*anc)) {
                 return;
             }
         }
         if !anc.prefix.is_empty() || !anc.suffix.is_empty() {
             anc.prefix.clear();
             anc.suffix.clear();
-            if fits(quote_str, Some(&*anc)) {
+            if fits_both(quote_str, dehyphenated_quote.as_deref(), Some(&*anc)) {
                 return;
             }
         }
-        while !anc.exact_quote.is_empty() && !fits(quote_str, Some(&*anc)) {
+        while !anc.exact_quote.is_empty()
+            && !fits_both(quote_str, dehyphenated_quote.as_deref(), Some(&*anc))
+        {
             let next_len = anc.exact_quote.len() / 2;
             anc.exact_quote = truncate_utf8(&anc.exact_quote, next_len);
         }
-        if fits(quote_str, Some(&*anc)) {
+        if fits_both(quote_str, dehyphenated_quote.as_deref(), Some(&*anc)) {
             return;
         }
     }
 
-    while !quote_str.is_empty() && !fits(quote_str, anchor.as_ref()) {
+    let orig_raw = raw_quote.clone();
+    let orig_dehyph = dehyphenated_quote.clone();
+    while !quote_str.is_empty()
+        && !fits_both(quote_str, dehyphenated_quote.as_deref(), anchor.as_ref())
+    {
         let next_len = quote_str.len().saturating_sub(256).min(quote_str.len() / 2);
         *quote_str = truncate_utf8(quote_str, next_len);
         if let Some(raw) = raw_quote.as_mut() {
             *raw = quote_str.clone();
         }
-        if let Some(dehyph) = dehyphenated_quote.as_mut() {
-            *dehyph = truncate_utf8(dehyph, quote_str.len());
+        if let (Some(dehyph), Some(full_raw), Some(full_dehyph)) = (
+            dehyphenated_quote.as_mut(),
+            orig_raw.as_deref(),
+            orig_dehyph.as_deref(),
+        ) {
+            *dehyph = dehyphenated_prefix(quote_str, full_raw, full_dehyph, discretionary_offsets);
         }
     }
 }
@@ -439,13 +487,24 @@ impl CaptureForm {
             .map(|s| truncate_utf8(s, MAX_LABEL_BYTES))
             .unwrap_or_default();
 
-        let (mut quote_str, mut raw_quote, mut dehyphenated_quote, mut anchor) = match selection {
+        let (
+            mut quote_str,
+            mut raw_quote,
+            mut dehyphenated_quote,
+            discretionary_offsets,
+            mut anchor,
+        ) = match selection {
             Some(snap) => {
                 let quote_str = truncate_utf8(&snap.raw_quote, MAX_QUOTE_BYTES);
                 let raw = snap.has_discretionary_hyphen.then(|| quote_str.clone());
-                let dehyph = snap
-                    .has_discretionary_hyphen
-                    .then(|| truncate_utf8(&snap.dehyphenated_quote, MAX_QUOTE_BYTES));
+                let dehyph = snap.has_discretionary_hyphen.then(|| {
+                    dehyphenated_prefix(
+                        &quote_str,
+                        &snap.raw_quote,
+                        &snap.dehyphenated_quote,
+                        &snap.discretionary_offsets,
+                    )
+                });
                 let anchor = PdfHighlightAnchor {
                     anchor_version: ANCHOR_VERSION,
                     text_layer_version: TEXT_LAYER_VERSION,
@@ -458,9 +517,15 @@ impl CaptureForm {
                     prefix: snap.prefix,
                     suffix: snap.suffix,
                 };
-                (quote_str, raw, dehyph, Some(anchor))
+                (
+                    quote_str,
+                    raw,
+                    dehyph,
+                    snap.discretionary_offsets,
+                    Some(anchor),
+                )
             }
-            None => (String::new(), None, None, None),
+            None => (String::new(), None, None, Vec::new(), None),
         };
 
         fit_capture_to_record_budget(
@@ -472,6 +537,7 @@ impl CaptureForm {
             &mut quote_str,
             &mut raw_quote,
             &mut dehyphenated_quote,
+            &discretionary_offsets,
             &mut anchor,
         );
 
@@ -1093,6 +1159,7 @@ mod tests {
             raw_quote: "line-\nbreak".into(),
             dehyphenated_quote: "linebreak".into(),
             has_discretionary_hyphen: true,
+            discretionary_offsets: Vec::new(),
             exact_quote: "line-\nbreak".into(),
             prefix: String::new(),
             suffix: String::new(),
@@ -1170,6 +1237,7 @@ mod tests {
             raw_quote: full_quote.clone(),
             dehyphenated_quote: full_quote.clone(),
             has_discretionary_hyphen: false,
+            discretionary_offsets: Vec::new(),
             exact_quote: truncate_utf8(&full_quote, MAX_EXACT_QUOTE_BYTES),
             prefix: "p".repeat(MAX_CONTEXT_BYTES),
             suffix: "s".repeat(MAX_CONTEXT_BYTES),
@@ -1284,6 +1352,7 @@ mod tests {
             raw_quote: "Keep this valid quote.".into(),
             dehyphenated_quote: "Keep this valid quote.".into(),
             has_discretionary_hyphen: false,
+            discretionary_offsets: Vec::new(),
             exact_quote: "Keep this valid quote.".into(),
             prefix: "before ".into(),
             suffix: " after".into(),
@@ -1310,10 +1379,10 @@ mod tests {
                         clock: 1,
                         device: 1,
                     }),
-                    edition: NodeId::Note(grimoire_brain::model::OpId {
+                    edition: grimoire_brain::model::OpId {
                         clock: 2,
                         device: 1,
-                    }),
+                    },
                 },
                 media_sha256: "a".repeat(64),
                 page_index: 0,
@@ -1330,5 +1399,104 @@ mod tests {
         assert_eq!(anchor.exact_quote, "Keep this valid quote.");
         assert_eq!(anchor.prefix, "before ");
         assert_eq!(anchor.suffix, " after");
+    }
+
+    #[test]
+    fn rc36_cr256_4952765749_ctrl_h_after_budget_fit_does_not_reveal_past_cut() {
+        // Build a quote with many discretionary hyphens followed by a distinct tail marker
+        // ("TAIL_SHOULD_NOT_APPEAR") that gets truncated away during record-budget fitting.
+        let mut raw = String::new();
+        let mut dehyph = String::new();
+        let mut offsets = Vec::new();
+        for _ in 0..450 {
+            raw.push_str("word");
+            dehyph.push_str("word");
+            offsets.push(raw.len());
+            raw.push('-');
+            offsets.push(raw.len());
+            raw.push('\n');
+            raw.push_str("part ");
+            dehyph.push_str("part ");
+        }
+        // Make raw exceed MAX_QUOTE_BYTES or record budget, with a distinct tail.
+        let tail = " TAIL_SHOULD_NOT_APPEAR";
+        raw.push_str(tail);
+        dehyph.push_str(tail);
+
+        // Use a large title/credits and many char_spans so record budget forces quote truncation.
+        let spans: Vec<CharSpan> = (0..60)
+            .map(|i| CharSpan {
+                start: i * 10,
+                end: i * 10 + 5,
+            })
+            .collect();
+        let snap = SelectionSnapshot {
+            range: (0, raw.len()),
+            raw_quote: raw.clone(),
+            dehyphenated_quote: dehyph,
+            has_discretionary_hyphen: true,
+            discretionary_offsets: offsets,
+            exact_quote: truncate_utf8(&raw, MAX_EXACT_QUOTE_BYTES),
+            prefix: String::new(),
+            suffix: String::new(),
+            char_span: None,
+            char_spans: spans,
+            rects: vec![PdfRect {
+                left: 10.0,
+                bottom: 10.0,
+                right: 100.0,
+                top: 22.0,
+            }],
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 200.0,
+                top: 200.0,
+            },
+            rotation: 0,
+        };
+        let mut bib = serde_json::Map::new();
+        bib.insert("title".into(), serde_json::json!("A".repeat(200)));
+        bib.insert(
+            "author".into(),
+            serde_json::json!([{"literal": "B".repeat(200)}]),
+        );
+        let edition = Edition::new(bib, 0);
+        let mut form = CaptureForm::for_new_capture(
+            PdfSourceTarget {
+                edition: EditionKey {
+                    work: NodeId::Note(grimoire_brain::model::OpId {
+                        clock: 1,
+                        device: 1,
+                    }),
+                    edition: grimoire_brain::model::OpId {
+                        clock: 2,
+                        device: 1,
+                    },
+                },
+                media_sha256: "d".repeat(64),
+                page_index: 0,
+            },
+            Some(&edition),
+            "Fallback",
+            Some(10),
+            Some("1"),
+            Some(snap),
+            false,
+        );
+        // Raw quote must have been shortened so the tail is not present.
+        assert!(
+            !form.quote.text().contains("TAIL_SHOULD_NOT_APPEAR"),
+            "fitted raw quote should drop the tail"
+        );
+        // Toggling Ctrl-H must NOT reveal text past the fitted raw cut.
+        assert!(form.toggle_discretionary_hyphens());
+        assert!(
+            !form.quote.text().contains("TAIL_SHOULD_NOT_APPEAR"),
+            "Ctrl-H must not reveal source text past the fitted cut"
+        );
+        // And the toggled quote must still fit the record budget cleanly.
+        let (_, reference) = form.build_reference();
+        assert!(compose_note_body("", &reference).is_ok());
     }
 }
