@@ -486,7 +486,8 @@ impl Scan {
         }
         if self.cancel.load(Ordering::Relaxed)
             || check(stop, self.deadline).is_err()
-            || self.decoded >= MAX_BOOK_SCAN_BYTES
+            || self.decoded > MAX_BOOK_SCAN_BYTES
+            || (self.decoded == MAX_BOOK_SCAN_BYTES && !book.has_spine_checkpoint(self.index))
         {
             return self.finish(book, events, true, false);
         }

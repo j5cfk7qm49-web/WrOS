@@ -180,6 +180,14 @@ impl<R: Read + Seek> EpubReader<R> {
         result
     }
 
+    /// Whether an in-progress checkpoint is held for `spine_index`.
+    pub fn has_spine_checkpoint(&self, spine_index: usize) -> bool {
+        self.pending_scan
+            .0
+            .as_ref()
+            .is_some_and(|(index, _)| *index == spine_index)
+    }
+
     /// Release the checkpoint after processing a section or abandoning a scan.
     pub fn clear_spine_checkpoint(&mut self) {
         self.pending_scan = SpineRead::default();
@@ -2150,5 +2158,18 @@ mod tests {
         }
         assert!(saw_noteref, "expected WrOS-exported noteref run");
         assert!(saw_note_target, "expected WrOS-exported footnote target");
+    }
+
+    #[test]
+    fn rc36_cr214_033_spine_checkpoint_reports_active_spine_index() {
+        let mut reader = EpubReader::open(Cursor::new(minimal_epub())).expect("open");
+        assert!(!reader.has_spine_checkpoint(0));
+        let _ = reader
+            .resume_spine_item(0, &|| Ok(()))
+            .expect("resume spine item");
+        assert!(reader.has_spine_checkpoint(0));
+        assert!(!reader.has_spine_checkpoint(1));
+        reader.clear_spine_checkpoint();
+        assert!(!reader.has_spine_checkpoint(0));
     }
 }
