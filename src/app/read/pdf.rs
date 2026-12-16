@@ -1969,29 +1969,62 @@ fn original_page_overlays(
     active_highlight: Option<(u32, usize, usize)>,
     selection: Option<&SelectionState>,
 ) -> Vec<PageOverlay> {
-    let mut overlays = Vec::new();
-    for (lo, hi, kind) in marks
-        .iter()
-        .map(|&(i, j)| (i, j, page::OverlayKind::SavedMark))
-        .chain(
-            active_highlight
-                .filter(|h| h.0 == page.index)
-                .map(|(_, i, j)| (i, j, page::OverlayKind::SearchHit)),
-        )
-        .chain(
-            selection
-                .filter(|s| s.page == page.index)
-                .and_then(SelectionState::range)
-                .map(|(i, j)| (i, j, page::OverlayKind::Selection)),
-        )
-    {
+    const LIMIT: usize = 4096;
+
+    // Reserve capacity for the active selection first, then the active search hit,
+    // then spend the remaining allowance on saved marks so dense marks never hide
+    // the writer's live selection.
+    let sel_overlays: Vec<PageOverlay> = selection
+        .filter(|s| s.page == page.index)
+        .and_then(SelectionState::range)
+        .map(|(lo, hi)| {
+            page.fitted
+                .unit_bounds(&page.layer, lo, hi)
+                .take(LIMIT)
+                .map(|rect| PageOverlay {
+                    rect,
+                    kind: page::OverlayKind::Selection,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let hit_room = LIMIT.saturating_sub(sel_overlays.len());
+    let hit_overlays: Vec<PageOverlay> = active_highlight
+        .filter(|h| h.0 == page.index)
+        .map(|(_, lo, hi)| {
+            page.fitted
+                .unit_bounds(&page.layer, lo, hi)
+                .take(hit_room)
+                .map(|rect| PageOverlay {
+                    rect,
+                    kind: page::OverlayKind::SearchHit,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mark_room = LIMIT.saturating_sub(sel_overlays.len() + hit_overlays.len());
+    let mut overlays = Vec::with_capacity(
+        (sel_overlays.len() + hit_overlays.len() + mark_room).min(LIMIT),
+    );
+    for &(lo, hi) in marks {
+        let rem = mark_room.saturating_sub(overlays.len());
+        if rem == 0 {
+            break;
+        }
         overlays.extend(
             page.fitted
                 .unit_bounds(&page.layer, lo, hi)
-                .map(|rect| PageOverlay { rect, kind })
-                .take(4096usize.saturating_sub(overlays.len())),
+                .take(rem)
+                .map(|rect| PageOverlay {
+                    rect,
+                    kind: page::OverlayKind::SavedMark,
+                }),
         );
     }
+    overlays.extend(hit_overlays);
+    overlays.extend(sel_overlays);
     overlays
 }
 
@@ -2732,6 +2765,29 @@ mod overlay_tests {
         assert!(
             overlays.iter().all(|o| o.rect.right < 200.0),
             "right-column glyphs must never be highlighted in Original view: {overlays:?}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_072_active_selection_remains_visible_when_saved_marks_fill_overlay_limit() {
+        let page = two_column_page();
+        let l1_len = "Left one.".chars().count();
+        let mut sel = SelectionState::enter(&page, 0).expect("usable page");
+        sel.anchor = Some(0);
+        sel.caret = l1_len;
+        sel.refresh_cached(&page);
+
+        // Repeat saved marks enough times to exceed 4,096 glyph rectangles on their own.
+        let dense_marks = vec![(0usize, l1_len); 600];
+        let overlays = original_page_overlays(&page, &dense_marks, None, Some(&sel));
+        assert_eq!(overlays.len(), 4096);
+        let sel_count = overlays
+            .iter()
+            .filter(|o| o.kind == page::OverlayKind::Selection)
+            .count();
+        assert_eq!(
+            sel_count, l1_len,
+            "all active selection glyph rects must be preserved even when saved marks fill the cap"
         );
     }
 }
