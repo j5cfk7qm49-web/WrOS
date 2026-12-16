@@ -432,17 +432,28 @@ mod tests {
         // The worker runs with an empty environment, so the shell has no PATH.
         // In a build sandbox its fallback path has no `sleep` or `cat`: the
         // shell would exit at once and the request write could hit a closed pipe.
-        let sleep_five = format!("{} 5", sleep.display());
+        let temp = tempfile::tempdir().unwrap();
+        let timeout_marker = temp.path().join("timeout-live");
+        let cancel_marker = temp.path().join("cancel-live");
+        let sleep_with_marker = |marker: &Path| {
+            format!(
+                "printf live > '{}'; exec {} 5",
+                marker.display(),
+                sleep.display()
+            )
+        };
+        let sleep_timeout = sleep_with_marker(&timeout_marker);
+        let sleep_cancel = sleep_with_marker(&cancel_marker);
         let reply = format!(
             "{} >/dev/null; printf '\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\004\\000\\000\\000\\021\\042\\063\\377'",
             cat.display()
         );
-        // 1. Timed-out child (sleeps 5s) must be killed and reaped promptly.
+        // 1. Timed-out child (sleeps 5s) must start, be killed, and be reaped promptly.
         let started = Instant::now();
         let timed_out = decode_with_worker(
             &sh,
-            &["-c", &sleep_five],
-            Duration::from_millis(60),
+            &["-c", &sleep_timeout],
+            Duration::from_millis(120),
             vec![1, 2, 3, 4],
             "image/png",
             (4, 4),
@@ -450,24 +461,29 @@ mod tests {
             |_| panic!("hung worker should not probe"),
         );
         assert!(timed_out.bitmap.is_none());
+        assert!(timed_out.transient);
+        assert!(
+            timeout_marker.exists(),
+            "timed-out child did not reach live sleep before timeout"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "timed-out worker was not killed promptly: {:?}",
             started.elapsed()
         );
 
-        // 2. Cancelled child must also be killed and release DECODER.
+        // 2. Cancelled child must reach live sleep before cancel, then be killed and release DECODER.
         let cancel = AtomicBool::new(false);
         let started = Instant::now();
         let cancelled = decode_with_worker(
             &sh,
-            &["-c", &sleep_five],
+            &["-c", &sleep_cancel],
             Duration::from_secs(5),
             vec![1, 2, 3, 4],
             "image/png",
             (4, 4),
             || {
-                if started.elapsed() >= Duration::from_millis(40) {
+                if cancel_marker.exists() {
                     cancel.store(true, Ordering::Relaxed);
                 }
                 cancel.load(Ordering::Relaxed)
@@ -475,6 +491,11 @@ mod tests {
             |_| panic!("cancelled worker should not probe"),
         );
         assert!(cancelled.bitmap.is_none());
+        assert!(cancelled.transient);
+        assert!(
+            cancel_marker.exists(),
+            "cancelled child did not reach live sleep before cancel"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "cancelled worker was not killed promptly: {:?}",
