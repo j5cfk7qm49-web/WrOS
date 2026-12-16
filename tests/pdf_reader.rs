@@ -698,7 +698,7 @@ fn synthetic_pdf_with_metadata(info: Option<&str>, xmp: Option<&str>, image_only
 #[test]
 fn real_helper_reads_info_xmp_contradictions_and_image_only_flag() {
     let _serial = TEST_WORKER.lock().unwrap();
-    if std::env::var_os("WROS_PDFIUM_LIB").is_none() {
+    if !has_pdfium() {
         return;
     }
     let xmp = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
