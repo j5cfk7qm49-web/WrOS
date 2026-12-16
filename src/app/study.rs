@@ -434,10 +434,17 @@ impl StudyDesk {
                 error.downcast_ref::<StudyError>(),
                 Some(StudyError::ConflictVersionsChanged(_))
             ) {
-                self.conflict = None;
+                let previous = self.conflict.take();
                 self.revealed = false;
                 self.scroll = 0;
                 self.refresh(store)?;
+                if let (Some(prev), Some(updated)) = (previous, &mut self.conflict)
+                    && updated.item == prev.item
+                {
+                    updated.editor = prev.editor;
+                    updated.picked_text = None;
+                    updated.preferred_cards = None;
+                }
                 anyhow::bail!("Newer versions arrived; review the updated conflict before saving");
             }
             return Err(anyhow::Error::msg(error));

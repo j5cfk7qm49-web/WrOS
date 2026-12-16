@@ -1784,3 +1784,128 @@ fn rc36_cr252_007_conflict_allows_saving_blank_empty_card_set_option() {
         "blank no-cards option must leave 0 due cards for the note"
     );
 }
+
+#[test]
+fn rc36_cr253_039_conflict_versions_changed_preserves_editor_draft() {
+    let mut h = harness("rc36-cr253-039");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+
+    let today_id = today();
+    let base = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base).unwrap();
+    }
+    store(&mut h.d).import(&base).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "River :: Thames".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&create).unwrap();
+    }
+    store(&mut h.d).import(&create).unwrap();
+
+    let v1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 101,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: The Thames".into(),
+            },
+        })
+        .unwrap();
+    let v2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 202,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: River Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&v1).unwrap();
+    store(&mut h.d).import(&v2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Char('e'));
+    for _ in 0..40 {
+        h.d.key(KeyCode::Backspace);
+        h.d.key(KeyCode::Delete);
+    }
+    h.d.typed("My careful draft :: Kept");
+
+    // A third peer's edit arrives before Enter.
+    let v3 = peer3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 303,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: Thames Estuary".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&v3).unwrap();
+
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        h.d.app.msg.contains("Newer versions arrived"),
+        "expected newer versions error, got: {}",
+        h.d.app.msg
+    );
+    // Picker shows the new version; pressing 'e' returns to the preserved draft.
+    assert!(h.d.shows("Thames Estuary"));
+    h.d.key(KeyCode::Char('e'));
+    h.d.draw();
+    assert!(
+        h.d.shows("My careful draft :: Kept"),
+        "writer's draft must be preserved when reopening editor after ConflictVersionsChanged"
+    );
+}
