@@ -44,6 +44,7 @@
 //! absent on a first export). Leftovers are removed by the next successful
 //! export.
 
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -89,7 +90,9 @@ pub struct FsExportSink;
 impl ExportSink for FsExportSink {
     fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
         let path = dir.join(filename);
-        let mut file = File::create(&path)?;
+        // `create_new` never follows a link or reuses a file already there,
+        // so nothing outside the staging folder can be written through.
+        let mut file = File::options().write(true).create_new(true).open(&path)?;
         file.write_all(contents)?;
         file.sync_all()?;
         Ok(())
@@ -177,8 +180,79 @@ pub fn latest_markdown_export(chosen: &Path) -> io::Result<Option<PathBuf>> {
 /// itself automatically if dropped before step 4 promotes it.
 pub struct StagingDir {
     destination: PathBuf,
+    /// The staging folder's name inside `destination`.
     path: PathBuf,
+    /// The staging folder itself, held open so writes go into it even if its
+    /// name is later replaced, and so promotion can check it is still there.
+    held: HeldFolder,
     committed: bool,
+}
+
+/// A folder held open, with its identity on disk.
+struct HeldFolder {
+    folder: File,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl HeldFolder {
+    /// Open the folder just made at `path`, refusing a link or anything that
+    /// changed between looking at it and opening it.
+    fn open(path: &Path) -> io::Result<Self> {
+        let before = path.symlink_metadata()?;
+        if !before.is_dir() {
+            return Err(io::Error::other(format!(
+                "'{}' is not a folder",
+                path.display()
+            )));
+        }
+        let folder = File::open(path)?;
+        let held = Self {
+            #[cfg(unix)]
+            identity: identity(&folder.metadata()?),
+            folder,
+        };
+        if !held.is_at(path)? {
+            return Err(io::Error::other(format!(
+                "'{}' changed while it was being opened",
+                path.display()
+            )));
+        }
+        Ok(held)
+    }
+
+    /// Whether `path` names this folder itself, not a link or another folder.
+    fn is_at(&self, path: &Path) -> io::Result<bool> {
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        #[cfg(unix)]
+        return Ok(meta.is_dir() && identity(&meta) == self.identity);
+        #[cfg(not(unix))]
+        return Ok(meta.is_dir());
+    }
+
+    /// A path that reaches this folder through the open handle where the
+    /// system offers one, so a replaced name cannot redirect it.
+    fn path_or<'a>(&self, name: &'a Path) -> Cow<'a, Path> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let through = Path::new("/proc/self/fd").join(self.folder.as_raw_fd().to_string());
+            if through.exists() {
+                return Cow::Owned(through);
+            }
+        }
+        Cow::Borrowed(name)
+    }
+}
+
+#[cfg(unix)]
+fn identity(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
 }
 
 impl StagingDir {
@@ -207,9 +281,17 @@ impl StagingDir {
             let candidate = destination.join(format!("{STAGING_PREFIX}{pid}-{seq}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => {
+                    let held = match HeldFolder::open(&candidate) {
+                        Ok(held) => held,
+                        Err(err) => {
+                            let _ = fs::remove_dir(&candidate);
+                            return Err(ExportError::Io(err));
+                        }
+                    };
                     return Ok(Self {
                         destination: destination.to_path_buf(),
                         path: candidate,
+                        held,
                         committed: false,
                     });
                 }
@@ -223,8 +305,10 @@ impl StagingDir {
         )))
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Where to write the staged files: the staging folder itself, reached
+    /// through its open handle where the system allows.
+    pub fn path(&self) -> Cow<'_, Path> {
+        self.held.path_or(&self.path)
     }
 
     /// Sync the staging directory, promote it to the next `export-NNNN` folder,
@@ -257,7 +341,7 @@ impl StagingDir {
             return Err(ExportError::Cancelled);
         }
 
-        storage::sync_directory(&self.path)?;
+        self.held.folder.sync_all()?;
 
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
@@ -320,9 +404,15 @@ impl StagingDir {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => return Err(ExportError::Io(err)),
             }
+            if !self.held.is_at(&self.path)? {
+                return Err(self.replaced());
+            }
             match fs::rename(&self.path, &candidate) {
                 Ok(()) => {
                     self.committed = true;
+                    if !self.held.is_at(&candidate)? {
+                        return Err(self.replaced());
+                    }
                     return Ok((name, candidate));
                 }
                 Err(err)
@@ -342,6 +432,15 @@ impl StagingDir {
         Err(ExportError::Io(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "Could not allocate a unique versioned Markdown export directory",
+        )))
+    }
+}
+
+impl StagingDir {
+    fn replaced(&self) -> ExportError {
+        ExportError::Io(io::Error::other(format!(
+            "The Markdown export's staging folder '{}' was replaced while it was in use",
+            self.path.display()
         )))
     }
 }
@@ -367,6 +466,7 @@ pub(crate) mod test_hooks {
         static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
     }
 
+    #[cfg(feature = "runtime")]
     pub(crate) fn set_before_commit(hook: impl FnOnce(&Path) + 'static) {
         BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
@@ -720,7 +820,36 @@ mod tests {
 
     fn stage_file(staging: &StagingDir, name: &str, body: &[u8]) -> io::Result<()> {
         let mut sink = FsExportSink;
-        sink.write_file(staging.path(), name, body)
+        sink.write_file(&staging.path(), name, body)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_folder_swapped_for_a_link_is_not_written_through() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere)?;
+        fs::write(elsewhere.join("INDEX.md"), b"keep")?;
+        let cancel = CancelHandle::default();
+
+        // After the staging folder is made, another process moves it away
+        // and puts a link to a folder of its own in its place.
+        let staging = StagingDir::create_for(&out)?;
+        fs::rename(&staging.path, tmp.path().join("staging-moved"))?;
+        std::os::unix::fs::symlink(&elsewhere, &staging.path)?;
+
+        let _ = stage_file(&staging, "INDEX.md", b"new");
+        let published = staging.publish(&cancel);
+
+        assert_eq!(fs::read(elsewhere.join("INDEX.md"))?, b"keep");
+        assert_eq!(fs::read_dir(&elsewhere)?.count(), 1);
+        assert!(
+            published.is_err(),
+            "a swapped staging folder is not published"
+        );
+        assert_eq!(latest_markdown_export(&out)?, None);
+        Ok(())
     }
 
     #[test]

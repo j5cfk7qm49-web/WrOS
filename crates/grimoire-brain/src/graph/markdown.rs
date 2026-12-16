@@ -12,7 +12,7 @@ mod filenames;
 mod publish;
 #[cfg(feature = "runtime")]
 pub(crate) use publish::recover_interrupted_swap;
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 pub(crate) use publish::test_hooks as publish_test_hooks;
 mod render;
 
@@ -207,7 +207,7 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
-        sink.write_file(staging.path(), &file.filename, file.contents.as_bytes())?;
+        sink.write_file(&staging.path(), &file.filename, file.contents.as_bytes())?;
     }
 
     let published_dir = staging.publish(cancel)?;
