@@ -88,6 +88,14 @@ impl ActiveSearch {
             failed_pages: 0,
         }
     }
+
+    fn remaining_budget(&self) -> Duration {
+        SEARCH_SCAN_LIMIT.saturating_sub(self.active_time)
+    }
+
+    fn budget_exhausted(&self, page_elapsed: Duration) -> bool {
+        self.active_time.saturating_add(page_elapsed) >= SEARCH_SCAN_LIMIT
+    }
 }
 
 impl Worker {
@@ -250,8 +258,39 @@ fn run_loop(
                 continue;
             };
 
+            let remaining = search.remaining_budget();
             let started = Instant::now();
-            let result = page(session, index, cancelled);
+            let deadline = started + remaining;
+            let stop_page = || {
+                cancelled()
+                    || search.cancel.load(Ordering::Relaxed)
+                    || Instant::now() >= deadline
+            };
+            let result = page(session, index, &stop_page);
+
+            if cancelled() {
+                return;
+            }
+            if search.cancel.load(Ordering::Relaxed) {
+                let _ = replies.send(Event::SearchDone {
+                    id: search.id,
+                    status: SearchStatus::Cancelled,
+                    skipped_no_text: search.skipped_no_text,
+                    failed_pages: search.failed_pages,
+                });
+                continue;
+            }
+            if matches!(result, Err(Error::Cancelled) | Ok((_, Err(Error::Cancelled))))
+                || search.budget_exhausted(started.elapsed())
+            {
+                let _ = replies.send(Event::SearchDone {
+                    id: search.id,
+                    status: SearchStatus::TimedOut,
+                    skipped_no_text: search.skipped_no_text,
+                    failed_pages: search.failed_pages,
+                });
+                continue;
+            }
 
             match result {
                 Ok((facts, Ok(glyphs))) => {
@@ -261,7 +300,28 @@ fn run_loop(
                         search.skipped_no_text = search.skipped_no_text.saturating_add(1);
                     } else {
                         let room = MAX_SEARCH_HITS.saturating_sub(search.hits_found);
-                        let found = fitted.search(&search.query, room);
+                        let found = fitted.search_with_cancel(&search.query, room, &stop_page);
+                        if cancelled() {
+                            return;
+                        }
+                        if search.cancel.load(Ordering::Relaxed) {
+                            let _ = replies.send(Event::SearchDone {
+                                id: search.id,
+                                status: SearchStatus::Cancelled,
+                                skipped_no_text: search.skipped_no_text,
+                                failed_pages: search.failed_pages,
+                            });
+                            continue;
+                        }
+                        if search.budget_exhausted(started.elapsed()) {
+                            let _ = replies.send(Event::SearchDone {
+                                id: search.id,
+                                status: SearchStatus::TimedOut,
+                                skipped_no_text: search.skipped_no_text,
+                                failed_pages: search.failed_pages,
+                            });
+                            continue;
+                        }
                         if !found.is_empty() {
                             search.hits_found += found.len();
                             let hits: Vec<SearchHit> = found
@@ -475,5 +535,15 @@ mod tests {
         assert_eq!(id, 2);
         assert_eq!(label, "v");
         assert!(!skip.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn rc36_cr249_040_search_carries_remaining_scan_budget_into_next_page() {
+        let mut search = ActiveSearch::new(1, "needle".into(), 0, 5, Arc::new(AtomicBool::new(false)));
+        search.active_time = SEARCH_SCAN_LIMIT - Duration::from_millis(100);
+        assert_eq!(search.remaining_budget(), Duration::from_millis(100));
+        assert!(!search.budget_exhausted(Duration::from_millis(50)));
+        assert!(search.budget_exhausted(Duration::from_millis(100)));
+        assert!(search.budget_exhausted(Duration::from_millis(150)));
     }
 }
