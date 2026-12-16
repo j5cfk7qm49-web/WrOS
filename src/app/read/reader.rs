@@ -505,9 +505,9 @@ impl Reader {
         }
         self.replay_gestures();
         if self.dirty.is_some_and(|when| when.elapsed() >= SAVE_DELAY) {
-            notice = self.flush_if_dirty().or(notice);
+            notice = combine_notices(notice, self.flush_if_dirty());
         }
-        self.save_notice.take().or(notice)
+        combine_notices(notice, self.save_notice.take())
     }
 
     fn place(&self) -> Option<Place> {
@@ -1526,6 +1526,15 @@ fn position_order(position: &LogicalPosition) -> (usize, usize) {
     (position.block_index, position.byte_offset)
 }
 
+fn combine_notices(primary: Option<String>, secondary: Option<String>) -> Option<String> {
+    match (primary, secondary) {
+        (Some(a), Some(b)) if a != b => Some(format!("{a} · {b}")),
+        (Some(a), _) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn move_row(key: KeyCode, position: usize, len: usize, page: usize) -> usize {
     let last = len.saturating_sub(1);
     match key {
@@ -2218,6 +2227,18 @@ mod tests {
         assert!(
             reader.selection.is_none() && reader.caret.is_none(),
             "late source reply after Esc must not select the old passage"
+        );
+    }
+
+    #[test]
+    fn rc36_cr233_003_save_notice_does_not_drop_navigation_notice() {
+        let combined = combine_notices(
+            Some("That link target is missing or ambiguous.".into()),
+            Some("Could not save reading place.".into()),
+        );
+        assert_eq!(
+            combined.as_deref(),
+            Some("That link target is missing or ambiguous. · Could not save reading place.")
         );
     }
 }
