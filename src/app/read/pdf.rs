@@ -904,6 +904,13 @@ impl Reader {
             self.page_view.on_page_change();
             self.restored_notice = None;
             self.selection = None;
+            if self
+                .pending_restore
+                .as_ref()
+                .is_some_and(|p| p.reference.target.page_index != index)
+            {
+                self.pending_restore = None;
+            }
         }
         self.target = index;
         self.top = 0;
@@ -1034,10 +1041,11 @@ impl Reader {
                         Ok((facts, text)) => CachedPage::from_result(index, facts, text),
                         Err(error) => CachedPage::from_error(index, error),
                     };
-                    if self
-                        .pending_restore
-                        .as_ref()
-                        .is_some_and(|p| p.reference.target.page_index == index)
+                    if index == self.target
+                        && self
+                            .pending_restore
+                            .as_ref()
+                            .is_some_and(|p| p.reference.target.page_index == index)
                         && let Some(mapped) = page.mapped()
                         && let Some(pending) = self.pending_restore.take()
                         && pending.reference.target.page_index == index
@@ -2205,6 +2213,91 @@ mod tests {
         assert!(
             reader.search.hits.is_empty(),
             "hits from a cancelled search must not be added"
+        );
+    }
+
+
+    #[test]
+    fn rc36_cr249_006_late_source_page_reply_does_not_restore_selection_after_page_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        let facts = dummy_facts();
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "Hello world"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 10.0 + (i as f32) * 8.0,
+                    bottom: 300.0,
+                    right: 17.0 + (i as f32) * 8.0,
+                    top: 312.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        reader.pending_restore = Some(capture::PendingRestore {
+            reference: PdfSourceReference {
+                version: grimoire_brain::pdf_reference::RECORD_VERSION,
+                target: grimoire_brain::pdf_reference::PdfSourceTarget {
+                    edition,
+                    media_sha256: reader.media.sha256.clone(),
+                    page_index: 0,
+                },
+                display: grimoire_brain::pdf_reference::PdfSourceDisplay {
+                    title: "Sample".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(5),
+                    quote: Some("Hello".into()),
+                },
+                anchor: Some(PdfHighlightAnchor {
+                    anchor_version: ANCHOR_VERSION,
+                    text_layer_version: TEXT_LAYER_VERSION,
+                    crop: grimoire_brain::pdf_reference::PdfRect {
+                        left: 0.0,
+                        bottom: 0.0,
+                        right: 300.0,
+                        top: 400.0,
+                    },
+                    rotation: 0,
+                    rects: Vec::new(),
+                    char_span: Some(grimoire_brain::pdf_reference::CharSpan { start: 0, end: 5 }),
+                    char_spans: Vec::new(),
+                    exact_quote: "Hello".into(),
+                    prefix: String::new(),
+                    suffix: " world".into(),
+                }),
+            },
+        });
+        events_tx.send(Event::Opened(5)).expect("open");
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.target, 0);
+
+        // Writer turns to page 1 before page 0's reply arrives.
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        assert_eq!(reader.target, 1);
+        assert!(reader.pending_restore.is_none());
+
+        // Late reply for page 0 arrives; selection must NOT be restored.
+        events_tx
+            .send(Event::Page(0, Ok((facts, Ok(glyphs)))))
+            .expect("late page 0");
+        let _ = reader.poll(&mut store);
+        assert!(
+            reader.selection.is_none(),
+            "late page 0 reply must not install selection after writer turned to page 1"
         );
     }
 
