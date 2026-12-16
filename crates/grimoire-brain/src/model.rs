@@ -796,6 +796,31 @@ impl Snapshot {
         self.reviews.iter().map(|(&id, review)| (id, review))
     }
 
+    pub(crate) fn library_editions_after(
+        &self,
+        cursor: Option<EditionKey>,
+    ) -> impl Iterator<Item = (EditionKey, &Edition)> {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.editions
+            .range(bound)
+            .filter(|(key, _)| self.is_visible(key.work))
+            .filter_map(|(&key, versions)| versions.winner().map(|edition| (key, edition)))
+    }
+
+    pub(crate) fn review_events_after(
+        &self,
+        cursor: Option<OpId>,
+    ) -> impl Iterator<Item = (OpId, &Review)> {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.reviews.range(bound).map(|(&id, review)| (id, review))
+    }
+
     pub fn saved_cards(&self, node: NodeId) -> Option<&[Card]> {
         self.card_sets.get(&node)?.winner().map(Vec::as_slice)
     }

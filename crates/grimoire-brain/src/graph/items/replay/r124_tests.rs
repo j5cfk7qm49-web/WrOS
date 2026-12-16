@@ -1560,11 +1560,11 @@ fn build_all_substages_history() -> History {
 
 fn drive_with_budget_checks(history: &History, budget: usize) -> (ItemGraph, usize) {
     let cancel = CancelHandle::default();
-    let mut stepper = ItemReplayStepper::new(history);
+    let mut stepper = ItemReplayStepper::new();
     let mut steps = 0usize;
     loop {
         steps += 1;
-        match stepper.step(budget, &cancel).unwrap() {
+        match stepper.step(history, budget, &cancel).unwrap() {
             StepStatus::More { units } => {
                 assert!(
                     units <= budget,
@@ -1678,13 +1678,13 @@ fn item_stepper_respects_budget_and_cancels_inside_every_substage() {
 
     // Step through at budget=1 and record which step indices belong to each sub-stage.
     let uncancelled = CancelHandle::default();
-    let mut probe = ItemReplayStepper::new(&history);
+    let mut probe = ItemReplayStepper::new();
     let mut stage_steps: BTreeMap<&'static str, Vec<usize>> = BTreeMap::new();
     let mut step_idx = 0usize;
     let probe_result = loop {
         let stage = probe.stage_name();
         stage_steps.entry(stage).or_default().push(step_idx);
-        match probe.step(1, &uncancelled).unwrap() {
+        match probe.step(&history, 1, &uncancelled).unwrap() {
             StepStatus::More { units } => {
                 assert!(
                     units <= 1,
@@ -1752,9 +1752,9 @@ fn item_stepper_respects_budget_and_cancels_inside_every_substage() {
         .collect();
 
         for target_step in sample_points {
-            let mut stepper = ItemReplayStepper::new(&history);
+            let mut stepper = ItemReplayStepper::new();
             for _ in 0..target_step {
-                match stepper.step(1, &uncancelled).unwrap() {
+                match stepper.step(&history, 1, &uncancelled).unwrap() {
                     StepStatus::More { units } => assert!(units <= 1),
                     StepStatus::Done { .. } => panic!("finished before target step {target_step}"),
                 }
@@ -1763,7 +1763,7 @@ fn item_stepper_respects_budget_and_cancels_inside_every_substage() {
 
             let cancelled = CancelHandle::default();
             cancelled.cancel();
-            match stepper.step(128, &cancelled).unwrap() {
+            match stepper.step(&history, 128, &cancelled).unwrap() {
                 StepStatus::More { units } => {
                     assert!(
                         units <= 1,
@@ -1776,7 +1776,8 @@ fn item_stepper_respects_budget_and_cancels_inside_every_substage() {
             }
 
             // Resume with a fresh uncancelled handle and finish to the exact same graph.
-            let resumed = run_to_completion(7, &uncancelled, |b, c| stepper.step(b, c)).unwrap();
+            let resumed =
+                run_to_completion(7, &uncancelled, |b, c| stepper.step(&history, b, c)).unwrap();
             assert_eq!(
                 resumed, expected,
                 "resumed graph after cancel in {stage} at step {target_step} differed"

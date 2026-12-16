@@ -764,10 +764,12 @@ fn field_stepper_and_indexed_reads_match_whole_replay() {
         .collect();
 
     for budget in [1, 2, 3, 7, 32, 128, UNBOUNDED] {
-        let mut stepper = FieldReplayStepper::new(&lift, &history, &taxonomy);
+        let mut stepper = FieldReplayStepper::new();
         let cancel = CancelHandle::default();
-        let output =
-            run_to_completion(budget, &cancel, |b, c| stepper.step(b, c)).expect("field stepper");
+        let output = run_to_completion(budget, &cancel, |b, c| {
+            stepper.step(&lift, Some(&history), Some(&taxonomy), b, c)
+        })
+        .expect("field stepper");
         assert_eq!(
             output.store, expected_store,
             "FieldReplayStepper store diverged at budget={budget}"
@@ -809,13 +811,16 @@ fn field_stepper_respects_budget_and_cancels_inside_every_substage() {
         live_items,
     };
 
-    let mut probe = FieldReplayStepper::new(&lift, &history, &taxonomy);
+    let mut probe = FieldReplayStepper::new();
     let no_cancel = CancelHandle::default();
     let mut stage_steps: Vec<(&'static str, usize)> = Vec::new();
     let mut total_steps = 0usize;
     loop {
         let stage = probe.stage_name();
-        match probe.step(1, &no_cancel).expect("probe step") {
+        match probe
+            .step(&lift, Some(&history), Some(&taxonomy), 1, &no_cancel)
+            .expect("probe step")
+        {
             StepStatus::More { units } => {
                 assert!(units <= 1, "step exceeded budget=1 in stage {stage}");
                 stage_steps.push((stage, total_steps));
@@ -856,9 +861,12 @@ fn field_stepper_respects_budget_and_cancels_inside_every_substage() {
 
         let sample_points = [indices[0], indices[indices.len() / 2]];
         for cancel_at in sample_points {
-            let mut stepper = FieldReplayStepper::new(&lift, &history, &taxonomy);
+            let mut stepper = FieldReplayStepper::new();
             for _ in 0..cancel_at {
-                match stepper.step(1, &no_cancel).expect("pre-cancel step") {
+                match stepper
+                    .step(&lift, Some(&history), Some(&taxonomy), 1, &no_cancel)
+                    .expect("pre-cancel step")
+                {
                     StepStatus::More { units } => assert!(units <= 1),
                     StepStatus::Done { .. } => panic!("finished before cancel point {cancel_at}"),
                 }
@@ -868,7 +876,7 @@ fn field_stepper_respects_budget_and_cancels_inside_every_substage() {
             let cancel = CancelHandle::default();
             cancel.cancel();
             match stepper
-                .step(7, &cancel)
+                .step(&lift, Some(&history), Some(&taxonomy), 7, &cancel)
                 .expect("cancelled step must not return Err")
             {
                 StepStatus::More { units } => {
@@ -879,8 +887,10 @@ fn field_stepper_respects_budget_and_cancels_inside_every_substage() {
                 }
             }
 
-            let resumed = run_to_completion(3, &no_cancel, |b, c| stepper.step(b, c))
-                .expect("resume after cancel");
+            let resumed = run_to_completion(3, &no_cancel, |b, c| {
+                stepper.step(&lift, Some(&history), Some(&taxonomy), b, c)
+            })
+            .expect("resume after cancel");
             assert_eq!(
                 resumed.store, expected_store,
                 "resumed FieldReplayStepper store diverged after cancel in {stage_name} at step {cancel_at}"

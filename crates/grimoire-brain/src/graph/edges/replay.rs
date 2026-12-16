@@ -208,9 +208,9 @@ impl EdgeState {
     /// Deterministically replay all ready legacy link edits and `Domain::Edges`
     /// graph commands from a `publication::History`.
     pub fn replay_history(history: &History) -> Result<Self, EdgeError> {
-        let mut stepper = EdgeReplayStepper::new(history);
+        let mut stepper = EdgeReplayStepper::new();
         run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
-            stepper.step(b, c)
+            stepper.step(Some(history), b, c)
         })
     }
 
@@ -1063,8 +1063,7 @@ enum EdgeReplayStage {
 }
 
 /// Bounded, resumable stepper for deterministic edge replay.
-pub(crate) struct EdgeReplayStepper<'a> {
-    history: Option<&'a History>,
+pub(crate) struct EdgeReplayStepper {
     stage: EdgeReplayStage,
     pending: BTreeSet<OperationId>,
     undone_legacy: BTreeSet<OpId>,
@@ -1076,10 +1075,9 @@ pub(crate) struct EdgeReplayStepper<'a> {
     state: EdgeState,
 }
 
-impl<'a> EdgeReplayStepper<'a> {
-    pub(crate) fn new(history: &'a History) -> Self {
+impl EdgeReplayStepper {
+    pub(crate) fn new() -> Self {
         Self {
-            history: Some(history),
             stage: EdgeReplayStage::CopyLegacyPending { cursor: None },
             pending: BTreeSet::new(),
             undone_legacy: BTreeSet::new(),
@@ -1099,7 +1097,6 @@ impl<'a> EdgeReplayStepper<'a> {
         pending: BTreeSet<OperationId>,
     ) -> Self {
         Self {
-            history: None,
             stage: EdgeReplayStage::CollectUndoOps { cursor: None },
             pending,
             undone_legacy: BTreeSet::new(),
@@ -1129,6 +1126,7 @@ impl<'a> EdgeReplayStepper<'a> {
 
     pub(crate) fn step(
         &mut self,
+        history: Option<&History>,
         budget: usize,
         cancel: &CancelHandle,
     ) -> Result<StepStatus<EdgeState>, EdgeError> {
@@ -1145,7 +1143,7 @@ impl<'a> EdgeReplayStepper<'a> {
 
             match self.stage {
                 EdgeReplayStage::CopyLegacyPending { ref mut cursor } => {
-                    let Some(history) = self.history else {
+                    let Some(history) = history else {
                         self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
                         continue;
                     };
@@ -1162,7 +1160,7 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::CopyGraphPending { ref mut cursor } => {
-                    let Some(history) = self.history else {
+                    let Some(history) = history else {
                         self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
                         continue;
                     };
@@ -1179,7 +1177,7 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::ScanUndoneLegacy { ref mut cursor } => {
-                    let Some(history) = self.history else {
+                    let Some(history) = history else {
                         self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
                         continue;
                     };
@@ -1201,7 +1199,7 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::ScanLegacy { ref mut cursor } => {
-                    let Some(history) = self.history else {
+                    let Some(history) = history else {
                         self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
                         continue;
                     };
@@ -1266,7 +1264,7 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::ScanCommands { ref mut cursor } => {
-                    let Some(history) = self.history else {
+                    let Some(history) = history else {
                         self.stage = EdgeReplayStage::ScanCancelledUndos { cursor: None };
                         continue;
                     };
@@ -1420,7 +1418,7 @@ fn replay_ready_operations(
 ) -> Result<EdgeState, EdgeError> {
     let mut stepper = EdgeReplayStepper::from_ready(causal, legacy_actions, graph_actions, pending);
     run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
-        stepper.step(b, c)
+        stepper.step(None, b, c)
     })
 }
 

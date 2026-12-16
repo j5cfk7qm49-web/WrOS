@@ -211,9 +211,9 @@ impl TaxonomyState {
     /// Seed taxonomy state from a Session 1 [`LegacyLift`], keeping legacy tags
     /// and their [`TypeId::LegacyCompanion`] types distinct and identifiable.
     pub fn from_legacy_lift(lift: &LegacyLift) -> Self {
-        let mut stepper = TaxonomyReplayStepper::from_legacy_lift(lift);
+        let mut stepper = TaxonomyReplayStepper::from_legacy_lift();
         run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
-            stepper.step(b, c)
+            stepper.step(Some(lift), None, b, c)
         })
         .unwrap_or_default()
     }
@@ -221,10 +221,9 @@ impl TaxonomyState {
     /// Replay all ready [`Domain::Taxonomy`] subchanges from a [`History`].
     /// Pending commands are skipped; unsupported payload versions return an error.
     pub fn apply_history_commands(&mut self, history: &History) -> Result<(), TaxonomyError> {
-        let mut stepper =
-            TaxonomyReplayStepper::for_history_commands(std::mem::take(self), history);
+        let mut stepper = TaxonomyReplayStepper::for_history_commands(std::mem::take(self));
         let result = run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
-            stepper.step(b, c)
+            stepper.step(None, Some(history), b, c)
         });
         match result {
             Ok(state) => {
@@ -559,6 +558,57 @@ impl TaxonomyState {
             .map(|(&id, rec)| (id, rec.relation, rec.lifecycle()))
     }
 
+    pub(crate) fn type_definitions_after(
+        &self,
+        cursor: Option<TypeId>,
+    ) -> impl Iterator<Item = (TypeId, TypeDefinition)> + '_ {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.types.range(bound).map(|(&id, record)| {
+            (
+                id,
+                TypeDefinition {
+                    id,
+                    lifecycle: record.lifecycle(),
+                },
+            )
+        })
+    }
+
+    pub(crate) fn tag_definitions_after(
+        &self,
+        cursor: Option<TagId>,
+    ) -> impl Iterator<Item = (TagId, TagDefinition)> + '_ {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.tags.range(bound).map(|(&id, record)| {
+            (
+                id,
+                TagDefinition {
+                    id,
+                    lifecycle: record.lifecycle(),
+                },
+            )
+        })
+    }
+
+    pub(crate) fn assignments_after(
+        &self,
+        cursor: Option<RelationId>,
+    ) -> impl Iterator<Item = (RelationId, Assignment)> + '_ {
+        let bound = match cursor {
+            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        self.assignments
+            .range(bound)
+            .map(|(&id, record)| (id, record.to_assignment()))
+    }
+
     fn apply_taxonomy_without_recompute(
         &mut self,
         operation: OperationId,
@@ -710,22 +760,18 @@ enum TaxonomyReplayStage {
 
 /// Bounded, resumable stepper for taxonomy replay and deferred hierarchy
 /// graph resolution.
-pub(crate) struct TaxonomyReplayStepper<'a> {
-    lift: Option<&'a LegacyLift>,
-    history: Option<&'a History>,
+pub(crate) struct TaxonomyReplayStepper {
     stage: TaxonomyReplayStage,
     state: TaxonomyState,
     type_candidates: Vec<EdgeCandidate<TypeId>>,
     tag_candidates: Vec<EdgeCandidate<TagId>>,
 }
 
-impl<'a> TaxonomyReplayStepper<'a> {
+impl TaxonomyReplayStepper {
     // Wired into BoundedRebuilder in step 4 of the round-124 plan.
     #[allow(dead_code)]
-    pub(crate) fn new(lift: &'a LegacyLift, history: &'a History) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            lift: Some(lift),
-            history: Some(history),
             stage: TaxonomyReplayStage::SeedLegacyTags { cursor: None },
             state: TaxonomyState::new(),
             type_candidates: Vec::new(),
@@ -733,10 +779,8 @@ impl<'a> TaxonomyReplayStepper<'a> {
         }
     }
 
-    pub(crate) fn from_legacy_lift(lift: &'a LegacyLift) -> Self {
+    pub(crate) fn from_legacy_lift() -> Self {
         Self {
-            lift: Some(lift),
-            history: None,
             stage: TaxonomyReplayStage::SeedLegacyTags { cursor: None },
             state: TaxonomyState::new(),
             type_candidates: Vec::new(),
@@ -744,10 +788,8 @@ impl<'a> TaxonomyReplayStepper<'a> {
         }
     }
 
-    pub(crate) fn for_history_commands(state: TaxonomyState, history: &'a History) -> Self {
+    pub(crate) fn for_history_commands(state: TaxonomyState) -> Self {
         Self {
-            lift: None,
-            history: Some(history),
             stage: TaxonomyReplayStage::ApplyCommands { cursor: None },
             state,
             type_candidates: Vec::new(),
@@ -775,6 +817,8 @@ impl<'a> TaxonomyReplayStepper<'a> {
 
     pub(crate) fn step(
         &mut self,
+        lift: Option<&LegacyLift>,
+        history: Option<&History>,
         budget: usize,
         cancel: &CancelHandle,
     ) -> Result<StepStatus<TaxonomyState>, TaxonomyError> {
@@ -791,7 +835,7 @@ impl<'a> TaxonomyReplayStepper<'a> {
 
             match self.stage {
                 TaxonomyReplayStage::SeedLegacyTags { ref mut cursor } => {
-                    let Some(lift) = self.lift else {
+                    let Some(lift) = lift else {
                         self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
                         continue;
                     };
@@ -812,7 +856,7 @@ impl<'a> TaxonomyReplayStepper<'a> {
                     }
                 }
                 TaxonomyReplayStage::SeedLegacyCompanionTypes { ref mut cursor } => {
-                    let Some(lift) = self.lift else {
+                    let Some(lift) = lift else {
                         self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
                         continue;
                     };
@@ -833,7 +877,7 @@ impl<'a> TaxonomyReplayStepper<'a> {
                     }
                 }
                 TaxonomyReplayStage::SeedLegacyAssignments { ref mut cursor } => {
-                    let Some(lift) = self.lift else {
+                    let Some(lift) = lift else {
                         self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
                         continue;
                     };
@@ -847,14 +891,14 @@ impl<'a> TaxonomyReplayStepper<'a> {
                         self.state
                             .assignments
                             .insert(id, AssignmentRecord::from_legacy(assignment));
-                    } else if self.history.is_some() {
+                    } else if history.is_some() {
                         self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
                     } else {
                         self.stage = TaxonomyReplayStage::CollectGraphCandidates { cursor: None };
                     }
                 }
                 TaxonomyReplayStage::ApplyCommands { ref mut cursor } => {
-                    let Some(history) = self.history else {
+                    let Some(history) = history else {
                         self.stage = TaxonomyReplayStage::CollectGraphCandidates { cursor: None };
                         continue;
                     };

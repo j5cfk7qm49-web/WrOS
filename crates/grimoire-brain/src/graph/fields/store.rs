@@ -80,9 +80,9 @@ impl FieldStore {
     /// Populate a `FieldStore` from Session 1's `LegacyLift` without altering
     /// any v1 field behavior, raw strings, or causal alternatives.
     pub fn from_legacy_lift(lift: &LegacyLift) -> Self {
-        let mut stepper = FieldReplayStepper::from_legacy_lift(lift);
+        let mut stepper = FieldReplayStepper::from_legacy_lift();
         run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
-            stepper.step(b, c)
+            stepper.step(lift, None, None, b, c)
         })
         .map(|output| output.store)
         .unwrap_or_default()
@@ -770,10 +770,7 @@ enum FieldReplayStage {
 }
 
 /// Bounded, resumable stepper for field replay and read-only fact index building.
-pub(crate) struct FieldReplayStepper<'a> {
-    lift: &'a LegacyLift,
-    history: Option<&'a History>,
-    taxonomy: Option<&'a TaxonomyState>,
+pub(crate) struct FieldReplayStepper {
     stage: FieldReplayStage,
     store: FieldStore,
     field_ids: BTreeSet<FieldId>,
@@ -781,18 +778,11 @@ pub(crate) struct FieldReplayStepper<'a> {
     indexes: FieldFactIndexes,
 }
 
-impl<'a> FieldReplayStepper<'a> {
+impl FieldReplayStepper {
     // Wired into BoundedRebuilder in step 4 of the round-124 plan.
     #[allow(dead_code)]
-    pub(crate) fn new(
-        lift: &'a LegacyLift,
-        history: &'a History,
-        taxonomy: &'a TaxonomyState,
-    ) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            lift,
-            history: Some(history),
-            taxonomy: Some(taxonomy),
             stage: FieldReplayStage::SeedItems { cursor: None },
             store: FieldStore::new(),
             field_ids: BTreeSet::new(),
@@ -801,11 +791,8 @@ impl<'a> FieldReplayStepper<'a> {
         }
     }
 
-    pub(crate) fn from_legacy_lift(lift: &'a LegacyLift) -> Self {
+    pub(crate) fn from_legacy_lift() -> Self {
         Self {
-            lift,
-            history: None,
-            taxonomy: None,
             stage: FieldReplayStage::SeedItems { cursor: None },
             store: FieldStore::new(),
             field_ids: BTreeSet::new(),
@@ -841,6 +828,9 @@ impl<'a> FieldReplayStepper<'a> {
 
     pub(crate) fn step(
         &mut self,
+        lift: &LegacyLift,
+        history: Option<&History>,
+        taxonomy: Option<&TaxonomyState>,
         budget: usize,
         cancel: &CancelHandle,
     ) -> Result<StepStatus<FieldReplayOutput>, GraphError> {
@@ -861,7 +851,7 @@ impl<'a> FieldReplayStepper<'a> {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
                     };
-                    if let Some((&id, item)) = self.lift.items.range(bound).next() {
+                    if let Some((&id, item)) = lift.items.range(bound).next() {
                         *cursor = Some(id);
                         units += 1;
                         self.store.item_texts.insert(id, item.body.clone());
@@ -874,9 +864,7 @@ impl<'a> FieldReplayStepper<'a> {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
                     };
-                    if let Some((&(owner, field), legacy_field)) =
-                        self.lift.fields.range(bound).next()
-                    {
+                    if let Some((&(owner, field), legacy_field)) = lift.fields.range(bound).next() {
                         *cursor = Some((owner, field));
                         units += 1;
                         self.field_ids.insert(field);
@@ -951,7 +939,7 @@ impl<'a> FieldReplayStepper<'a> {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
                     };
-                    if let Some((&entry_id, entry)) = self.lift.entries.range(bound).next() {
+                    if let Some((&entry_id, entry)) = lift.entries.range(bound).next() {
                         *cursor = Some(entry_id);
                         units += 1;
                         self.entry_ids.insert(entry_id);
@@ -975,7 +963,7 @@ impl<'a> FieldReplayStepper<'a> {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
                     };
-                    if let Some((&node, versions)) = self.lift.queries.range(bound).next() {
+                    if let Some((&node, versions)) = lift.queries.range(bound).next() {
                         *cursor = Some(node);
                         units += 1;
                         if let Some(Some(query)) =
@@ -1005,9 +993,9 @@ impl<'a> FieldReplayStepper<'a> {
                         for version in versions {
                             history.insert(version.origin, version.value);
                         }
-                    } else if self.history.is_some() {
+                    } else if history.is_some() {
                         self.stage = FieldReplayStage::ApplyCommands { cursor: None };
-                    } else if self.taxonomy.is_some() {
+                    } else if taxonomy.is_some() {
                         self.stage = FieldReplayStage::IndexDirectTypes { cursor: None };
                     } else {
                         self.stage = FieldReplayStage::Done;
@@ -1018,7 +1006,7 @@ impl<'a> FieldReplayStepper<'a> {
                     }
                 }
                 FieldReplayStage::ApplyCommands { ref mut cursor } => {
-                    let Some(history) = self.history else {
+                    let Some(history) = history else {
                         self.stage = FieldReplayStage::IndexDirectTypes { cursor: None };
                         continue;
                     };
@@ -1060,7 +1048,7 @@ impl<'a> FieldReplayStepper<'a> {
                             }
                             self.store.apply_command(origin, &decoded);
                         }
-                    } else if self.taxonomy.is_some() {
+                    } else if taxonomy.is_some() {
                         self.stage = FieldReplayStage::IndexDirectTypes { cursor: None };
                     } else {
                         self.stage = FieldReplayStage::Done;
@@ -1071,7 +1059,7 @@ impl<'a> FieldReplayStepper<'a> {
                     }
                 }
                 FieldReplayStage::IndexDirectTypes { ref mut cursor } => {
-                    let Some(taxonomy) = self.taxonomy else {
+                    let Some(taxonomy) = taxonomy else {
                         self.stage = FieldReplayStage::IndexBindings { cursor: None };
                         continue;
                     };

@@ -162,9 +162,9 @@ impl ItemGraph {
     /// Replay the full `publication::History` into a deterministic `ItemGraph`.
     pub fn replay(history: &History) -> Result<Self, ItemsError> {
         FULL_REPLAYS.with(|count| count.set(count.get() + 1));
-        let mut stepper = ItemReplayStepper::new(history);
+        let mut stepper = ItemReplayStepper::new();
         run_to_completion(UNBOUNDED, &CancelHandle::default(), |budget, cancel| {
-            stepper.step(budget, cancel)
+            stepper.step(history, budget, cancel)
         })
     }
 
@@ -1689,11 +1689,11 @@ fn count_ways_down(
 type CandidateEntry = (OperationId, PlacementId, NodeId, Position);
 
 #[derive(Default)]
-struct TranslateGoBackState<'a> {
+struct TranslateGoBackState {
     non_translated_keys: BTreeMap<OperationId, Vec<(NodeId, Parent, OrderKey)>>,
     cmd_after_legacy: BTreeMap<OpId, Vec<GraphOpId>>,
     legacy_free_cmds: Vec<GraphOpId>,
-    go_back_deletions: Vec<(OpId, &'a BTreeSet<NodeId>)>,
+    go_back_deletions: Vec<(OpId, BTreeSet<NodeId>)>,
     go_back: V1Replay,
     graph_keys: BTreeMap<NodeId, (Parent, OrderKey)>,
     free_idx: usize,
@@ -1779,8 +1779,7 @@ enum ItemReplayStage {
 
 /// Bounded, resumable stepper for replaying `publication::History` into an
 /// `ItemGraph`, including round-123 Go-back position translation.
-pub(crate) struct ItemReplayStepper<'a> {
-    history: &'a History,
+pub(crate) struct ItemReplayStepper {
     stage: ItemReplayStage,
     decoded_commands: BTreeMap<GraphOpId, Vec<PlacementCommand>>,
     canonical_overridden_placements: BTreeSet<(GraphOpId, PlacementId)>,
@@ -1800,7 +1799,7 @@ pub(crate) struct ItemReplayStepper<'a> {
     translated_edits: BTreeSet<OpId>,
     v1: V1Replay,
     text_edits_per_item: BTreeMap<NodeId, Vec<OperationId>>,
-    translate_state: Option<TranslateGoBackState<'a>>,
+    translate_state: Option<TranslateGoBackState>,
     translated_orders: BTreeMap<(OperationId, NodeId), OrderKey>,
     placement_children: BTreeMap<PlacementId, NodeId>,
     placement_created_by: BTreeMap<PlacementId, OperationId>,
@@ -1823,10 +1822,9 @@ pub(crate) struct ItemReplayStepper<'a> {
     item_conflicts: Vec<ItemConflict>,
 }
 
-impl<'a> ItemReplayStepper<'a> {
-    pub(crate) fn new(history: &'a History) -> Self {
+impl ItemReplayStepper {
+    pub(crate) fn new() -> Self {
         Self {
-            history,
             stage: ItemReplayStage::DecodeCommands { cursor: None },
             decoded_commands: BTreeMap::new(),
             canonical_overridden_placements: BTreeSet::new(),
@@ -1904,6 +1902,7 @@ impl<'a> ItemReplayStepper<'a> {
 
     pub(crate) fn step(
         &mut self,
+        history: &History,
         budget: usize,
         cancel: &CancelHandle,
     ) -> Result<StepStatus<ItemGraph>, ItemsError> {
@@ -1913,16 +1912,17 @@ impl<'a> ItemReplayStepper<'a> {
         while units < budget && !cancel.is_cancelled() {
             match self.stage {
                 ItemReplayStage::DecodeCommands { cursor } => {
-                    self.step_decode_commands(cursor, budget, cancel, &mut units)?;
+                    self.step_decode_commands(history, cursor, budget, cancel, &mut units)?;
                 }
                 ItemReplayStage::PartitionLegacy { cursor } => {
-                    self.step_partition_legacy(cursor, budget, cancel, &mut units);
+                    self.step_partition_legacy(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::ResolveUndoRestore {
                     legacy_cursor,
                     cmd_cursor,
                 } => {
                     self.step_resolve_undo_restore(
+                        history,
                         legacy_cursor,
                         cmd_cursor,
                         budget,
@@ -1931,37 +1931,37 @@ impl<'a> ItemReplayStepper<'a> {
                     );
                 }
                 ItemReplayStage::ActiveDeletionsLegacy { cursor } => {
-                    self.step_active_deletions_legacy(cursor, budget, cancel, &mut units);
+                    self.step_active_deletions_legacy(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::ActiveDeletionsGraph { cursor } => {
                     self.step_active_deletions_graph(cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::GoBackUndoRestore { cursor } => {
-                    self.step_go_back_undo_restore(cursor, budget, cancel, &mut units);
+                    self.step_go_back_undo_restore(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::MirroredReorderCmds { cursor } => {
-                    self.step_mirrored_reorder_cmds(cursor, budget, cancel, &mut units);
+                    self.step_mirrored_reorder_cmds(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::MinimalReorders { cursor } => {
-                    self.step_minimal_reorders(cursor, budget, cancel, &mut units);
+                    self.step_minimal_reorders(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::TranslatedEdits { cursor } => {
-                    self.step_translated_edits(cursor, budget, cancel, &mut units);
+                    self.step_translated_edits(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::ReplayV1 { cursor } => {
-                    self.step_replay_v1(cursor, budget, cancel, &mut units);
+                    self.step_replay_v1(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::TranslatePrepNonTranslated { index } => {
                     self.step_translate_prep_non_translated(index, budget, cancel, &mut units);
                 }
                 ItemReplayStage::TranslatePrepCommands { cursor } => {
-                    self.step_translate_prep_commands(cursor, budget, cancel, &mut units);
+                    self.step_translate_prep_commands(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::TranslatePrepDeletions { cursor } => {
-                    self.step_translate_prep_deletions(cursor, budget, cancel, &mut units);
+                    self.step_translate_prep_deletions(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::TranslateReplayGoBack { cursor } => {
-                    self.step_translate_replay_go_back(cursor, budget, cancel, &mut units);
+                    self.step_translate_replay_go_back(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::CollectV1Candidates { index } => {
                     self.step_collect_v1_candidates(index, budget, cancel, &mut units);
@@ -1973,7 +1973,7 @@ impl<'a> ItemReplayStepper<'a> {
                     self.step_build_items(cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::PartitionPlacements { cursor } => {
-                    self.step_partition_placements(cursor, budget, cancel, &mut units);
+                    self.step_partition_placements(history, cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::AdmitPlacements => {
                     self.step_admit_placements(budget, cancel, &mut units);
@@ -1994,7 +1994,7 @@ impl<'a> ItemReplayStepper<'a> {
                     self.step_unfiled_roots(cursor, budget, cancel, &mut units);
                 }
                 ItemReplayStage::ItemConflicts { cursor } => {
-                    if self.step_item_conflicts(cursor, budget, cancel, &mut units) {
+                    if self.step_item_conflicts(history, cursor, budget, cancel, &mut units) {
                         let graph = self.finish();
                         return Ok(StepStatus::Done {
                             value: graph,
@@ -2019,15 +2019,15 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_decode_commands(
         &mut self,
+        history: &History,
         mut cursor: Option<GraphOpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) -> Result<(), ItemsError> {
         let range = match cursor {
-            None => self.history.commands.range(..),
-            Some(last) => self
-                .history
+            None => history.commands.range(..),
+            Some(last) => history
                 .commands
                 .range((Bound::Excluded(last), Bound::Unbounded)),
         };
@@ -2038,7 +2038,7 @@ impl<'a> ItemReplayStepper<'a> {
             }
             cursor = Some(cmd_id);
             *units += 1;
-            if self.history.graph_pending.contains(&cmd_id) {
+            if history.graph_pending.contains(&cmd_id) {
                 continue;
             }
             let mut decoded = Vec::new();
@@ -2067,15 +2067,15 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_partition_legacy(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
         let range = match cursor {
-            None => self.history.legacy.range(..),
-            Some(last) => self
-                .history
+            None => history.legacy.range(..),
+            Some(last) => history
                 .legacy
                 .range((Bound::Excluded(last), Bound::Unbounded)),
         };
@@ -2086,16 +2086,16 @@ impl<'a> ItemReplayStepper<'a> {
             }
             cursor = Some(edit_id);
             *units += 1;
-            if self.history.legacy_pending.contains(&edit_id) {
+            if history.legacy_pending.contains(&edit_id) {
                 collect_pending_items(edit_id, edit.content(), &mut self.pending_items);
                 continue;
             }
-            match self.history.members.get(&edit_id) {
+            match history.members.get(&edit_id) {
                 None => {
                     self.applicable_legacy.insert(edit_id);
                 }
                 Some(&(cmd_id, LegacyRole::Canonical)) => {
-                    if self.history.graph_pending.contains(&cmd_id) {
+                    if history.graph_pending.contains(&cmd_id) {
                         collect_pending_items(edit_id, edit.content(), &mut self.pending_items);
                     } else {
                         self.applicable_legacy.insert(edit_id);
@@ -2116,15 +2116,14 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_resolve_undo_restore(
         &mut self,
+        history: &History,
         mut legacy_cursor: Option<OpId>,
         mut cmd_cursor: Option<GraphOpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph {
-            history: self.history,
-        };
+        let causal = CausalGraph { history: history };
         while *units < budget && !cancel.is_cancelled() {
             let next_legacy = match legacy_cursor {
                 None => self.applicable_legacy.iter().next_back().copied(),
@@ -2174,7 +2173,7 @@ impl<'a> ItemReplayStepper<'a> {
             }
             match op {
                 OperationId::Legacy(edit_id) => {
-                    if let Some(edit) = self.history.legacy.get(&edit_id) {
+                    if let Some(edit) = history.legacy.get(&edit_id) {
                         match edit.change {
                             Change::Undo { target } => {
                                 let target_op = OperationId::Legacy(target);
@@ -2241,6 +2240,7 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_active_deletions_legacy(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
@@ -2263,7 +2263,7 @@ impl<'a> ItemReplayStepper<'a> {
             if self.undone.contains(&op) || self.restored_v1_deletions.contains(&edit_id) {
                 continue;
             }
-            if let Some(edit) = self.history.legacy.get(&edit_id)
+            if let Some(edit) = history.legacy.get(&edit_id)
                 && let Change::Delete { members } = &edit.change
             {
                 for &member in members {
@@ -2319,15 +2319,15 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_go_back_undo_restore(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
         let iter = match cursor {
-            None => self.history.legacy.range(..).rev(),
-            Some(last) => self
-                .history
+            None => history.legacy.range(..).rev(),
+            Some(last) => history
                 .legacy
                 .range((Bound::Unbounded, Bound::Excluded(last)))
                 .rev(),
@@ -2339,9 +2339,7 @@ impl<'a> ItemReplayStepper<'a> {
             }
             cursor = Some(edit_id);
             *units += 1;
-            if self.history.legacy_pending.contains(&edit_id)
-                || self.go_back_undone.contains(&edit_id)
-            {
+            if history.legacy_pending.contains(&edit_id) || self.go_back_undone.contains(&edit_id) {
                 continue;
             }
             match edit.change {
@@ -2359,15 +2357,15 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_mirrored_reorder_cmds(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
         let range = match cursor {
-            None => self.history.legacy.range(..),
-            Some(last) => self
-                .history
+            None => history.legacy.range(..),
+            Some(last) => history
                 .legacy
                 .range((Bound::Excluded(last), Bound::Unbounded)),
         };
@@ -2378,15 +2376,15 @@ impl<'a> ItemReplayStepper<'a> {
             }
             cursor = Some(edit_id);
             *units += 1;
-            if self.history.legacy_pending.contains(&edit_id)
+            if history.legacy_pending.contains(&edit_id)
                 || self.go_back_undone.contains(&edit_id)
                 || !matches!(edit.content(), Change::Move { .. })
             {
                 continue;
             }
             if let Some(&(cmd_id, LegacyRole::Mirror | LegacyRole::CompatibilityOnly)) =
-                self.history.members.get(&edit_id)
-                && !self.history.graph_pending.contains(&cmd_id)
+                history.members.get(&edit_id)
+                && !history.graph_pending.contains(&cmd_id)
                 && !self.undone.contains(&OperationId::Graph(cmd_id))
             {
                 self.mirrored_reorder_cmds.insert(cmd_id);
@@ -2401,14 +2399,13 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_minimal_reorders(
         &mut self,
+        history: &History,
         mut cursor: Option<GraphOpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph {
-            history: self.history,
-        };
+        let causal = CausalGraph { history: history };
         let range = match cursor {
             None => self.mirrored_reorder_cmds.range(..),
             Some(last) => self
@@ -2439,14 +2436,13 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_translated_edits(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph {
-            history: self.history,
-        };
+        let causal = CausalGraph { history: history };
         let range = match cursor {
             None => self.applicable_legacy.range(..),
             Some(last) => self
@@ -2460,12 +2456,12 @@ impl<'a> ItemReplayStepper<'a> {
             }
             cursor = Some(edit_id);
             *units += 1;
-            if self.history.members.contains_key(&edit_id)
+            if history.members.contains_key(&edit_id)
                 || self.undone.contains(&OperationId::Legacy(edit_id))
             {
                 continue;
             }
-            let Some(edit) = self.history.legacy.get(&edit_id) else {
+            let Some(edit) = history.legacy.get(&edit_id) else {
                 continue;
             };
             let has_after_anchor = match edit.content() {
@@ -2489,14 +2485,13 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_replay_v1(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph {
-            history: self.history,
-        };
+        let causal = CausalGraph { history: history };
         let range = match cursor {
             None => self.applicable_legacy.range(..),
             Some(last) => self
@@ -2510,14 +2505,13 @@ impl<'a> ItemReplayStepper<'a> {
             }
             cursor = Some(edit_id);
             *units += 1;
-            let Some(edit) = self.history.legacy.get(&edit_id) else {
+            let Some(edit) = history.legacy.get(&edit_id) else {
                 continue;
             };
             let op = OperationId::Legacy(edit_id);
             let active = !self.undone.contains(&op);
             let skip_order = self.translated_edits.contains(&edit_id);
-            let owner_cmd = self
-                .history
+            let owner_cmd = history
                 .members
                 .get(&edit_id)
                 .filter(|(_, role)| *role == LegacyRole::Canonical)
@@ -2647,6 +2641,7 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_translate_prep_commands(
         &mut self,
+        history: &History,
         mut cursor: Option<GraphOpId>,
         budget: usize,
         cancel: &CancelHandle,
@@ -2671,8 +2666,7 @@ impl<'a> ItemReplayStepper<'a> {
             if self.undone.contains(&OperationId::Graph(cmd_id)) {
                 continue;
             }
-            if let Some(last_member) = self
-                .history
+            if let Some(last_member) = history
                 .commands
                 .get(&cmd_id)
                 .and_then(|cmd| cmd.legacy.last())
@@ -2691,6 +2685,7 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_translate_prep_deletions(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
@@ -2700,9 +2695,8 @@ impl<'a> ItemReplayStepper<'a> {
             .translate_state
             .get_or_insert_with(TranslateGoBackState::default);
         let range = match cursor {
-            None => self.history.legacy.range(..),
-            Some(last) => self
-                .history
+            None => history.legacy.range(..),
+            Some(last) => history
                 .legacy
                 .range((Bound::Excluded(last), Bound::Unbounded)),
         };
@@ -2713,14 +2707,14 @@ impl<'a> ItemReplayStepper<'a> {
             }
             cursor = Some(id);
             *units += 1;
-            if self.history.legacy_pending.contains(&id)
+            if history.legacy_pending.contains(&id)
                 || self.go_back_undone.contains(&id)
                 || self.go_back_restored.contains(&id)
             {
                 continue;
             }
             if let Change::Delete { members } = &edit.change {
-                state.go_back_deletions.push((id, members));
+                state.go_back_deletions.push((id, members.clone()));
             }
         }
         self.stage = ItemReplayStage::TranslateReplayGoBack { cursor: None };
@@ -2728,23 +2722,21 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_translate_replay_go_back(
         &mut self,
+        history: &History,
         mut cursor: Option<OpId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph {
-            history: self.history,
-        };
+        let causal = CausalGraph { history: history };
         let state = self
             .translate_state
             .get_or_insert_with(TranslateGoBackState::default);
 
         while *units < budget && !cancel.is_cancelled() {
             let next_entry = match cursor {
-                None => self.history.legacy.iter().next(),
-                Some(last) => self
-                    .history
+                None => history.legacy.iter().next(),
+                Some(last) => history
                     .legacy
                     .range((Bound::Excluded(last), Bound::Unbounded))
                     .next(),
@@ -2755,7 +2747,7 @@ impl<'a> ItemReplayStepper<'a> {
                 return;
             };
 
-            if self.history.legacy_pending.contains(&edit_id) {
+            if history.legacy_pending.contains(&edit_id) {
                 cursor = Some(edit_id);
                 *units += 1;
                 continue;
@@ -2777,7 +2769,8 @@ impl<'a> ItemReplayStepper<'a> {
             let op = OperationId::Legacy(edit_id);
             let active = !self.go_back_undone.contains(&edit_id);
             let blocked = |node: NodeId| {
-                state.go_back_deletions.iter().any(|&(deletion, members)| {
+                state.go_back_deletions.iter().any(|(deletion, members)| {
+                    let deletion = *deletion;
                     members.contains(&node) && !causal.depends_on(OperationId::Legacy(deletion), op)
                 })
             };
@@ -3086,14 +3079,13 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_partition_placements(
         &mut self,
+        history: &History,
         mut cursor: Option<PlacementId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph {
-            history: self.history,
-        };
+        let causal = CausalGraph { history: history };
         let range = match cursor {
             None => self.placement_children.range(..),
             Some(last) => self
@@ -3443,14 +3435,13 @@ impl<'a> ItemReplayStepper<'a> {
 
     fn step_item_conflicts(
         &mut self,
+        history: &History,
         mut cursor: Option<NodeId>,
         budget: usize,
         cancel: &CancelHandle,
         units: &mut usize,
     ) -> bool {
-        let causal = CausalGraph {
-            history: self.history,
-        };
+        let causal = CausalGraph { history: history };
         let range = match cursor {
             None => self.active_item_deletions.range(..),
             Some(last) => self
