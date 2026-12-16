@@ -215,24 +215,26 @@ impl Worker {
                             };
                             let saved = book.decoded_bytes();
                             book.reset_scan();
-                            let result =
-                                book.read_image_checked(&request.path, &check).ok().map_or(
-                                    crate::epub_image::Decoded::default(),
-                                    |(bytes, media_type)| {
-                                        crate::epub_image::decode(
-                                            bytes,
-                                            media_type,
-                                            request.bounds,
-                                            || check().is_err(),
-                                            |size| {
-                                                let _ = events.try_send(Event::PictureSize(
-                                                    request.clone(),
-                                                    size,
-                                                ));
-                                            },
-                                        )
+                            let result = match book.read_image_checked(&request.path, &check) {
+                                Ok((bytes, media_type)) => crate::epub_image::decode(
+                                    bytes,
+                                    media_type,
+                                    request.bounds,
+                                    || check().is_err(),
+                                    |size| {
+                                        let _ = events
+                                            .try_send(Event::PictureSize(request.clone(), size));
                                     },
-                                );
+                                ),
+                                Err(
+                                    EpubError::Cancelled
+                                    | EpubError::LimitExceeded(LimitKind::ReadingTime),
+                                ) => crate::epub_image::Decoded {
+                                    transient: true,
+                                    ..Default::default()
+                                },
+                                Err(_) => crate::epub_image::Decoded::default(),
+                            };
                             book.resume_scan(saved);
                             if events.send(Event::Picture(request, result)).is_err() {
                                 return;

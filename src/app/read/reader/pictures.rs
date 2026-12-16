@@ -73,7 +73,8 @@ impl Pictures {
             return;
         }
         self.pending = None;
-        let failed_at = (result.bitmap.is_none() && !result.cache_full).then_some(job.bounds);
+        let failed_at = (result.bitmap.is_none() && !result.cache_full && !result.transient)
+            .then_some(job.bounds);
         let source = result.source.or_else(|| self.source(&job.path));
         self.remember(Probe {
             path: job.path.clone(),

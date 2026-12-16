@@ -22,6 +22,7 @@ pub struct Decoded {
     pub source: Option<Size>,
     pub bitmap: Option<Bitmap>,
     pub cache_full: bool,
+    pub transient: bool,
 }
 
 fn format_code(media_type: &str) -> Option<u32> {
@@ -221,8 +222,14 @@ fn decode_with_worker(
         }
         result
     };
-    if run().is_err() {
+    if let Err(err) = run() {
         result.bitmap = None;
+        if matches!(
+            err.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+        ) {
+            result.transient = true;
+        }
     }
     result
 }
@@ -495,5 +502,51 @@ mod tests {
             .expect("next job should succeed after killed job");
         assert_eq!(bmp.size(), (1, 1));
         assert_eq!(bmp.pixels_mut(), &[0x11, 0x22, 0x33, 0xff]);
+    }
+
+    #[test]
+    fn rc36_cr214_053_timeout_and_cancel_mark_decoded_as_transient() {
+        let (Some(sh), Some(sleep)) = (find_bin("sh"), find_bin("sleep")) else {
+            return;
+        };
+        let sleep_five = format!("{} 5", sleep.display());
+        let timed_out = decode_with_worker(
+            &sh,
+            &["-c", &sleep_five],
+            Duration::from_millis(40),
+            vec![1, 2, 3, 4],
+            "image/png",
+            (4, 4),
+            || false,
+            |_| {},
+        );
+        assert!(timed_out.bitmap.is_none());
+        assert!(timed_out.transient, "timeout must be marked transient");
+
+        let cancelled = decode_with_worker(
+            &sh,
+            &["-c", &sleep_five],
+            Duration::from_secs(5),
+            vec![1, 2, 3, 4],
+            "image/png",
+            (4, 4),
+            || true,
+            |_| {},
+        );
+        assert!(cancelled.bitmap.is_none());
+        assert!(cancelled.transient, "cancellation must be marked transient");
+
+        // A permanent rejection (unsupported media type) is NOT transient.
+        let unsupported = decode_with_worker(
+            &sh,
+            &["-c", "exit 1"],
+            JOB_TIME,
+            vec![1, 2, 3, 4],
+            "image/bmp",
+            (4, 4),
+            || false,
+            |_| {},
+        );
+        assert!(!unsupported.transient);
     }
 }
