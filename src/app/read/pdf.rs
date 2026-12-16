@@ -171,7 +171,7 @@ impl ReadPdf {
         if page.index != book.target {
             return None;
         }
-        let selection = book.snapshot(page);
+        let selection = book.snapshot(page).ok().flatten();
         if require_selection && selection.is_none() {
             return None;
         }
@@ -539,7 +539,16 @@ impl App {
                 ) && let Some(page) = book.current_page()
                     && page.index == book.target
                 {
-                    let selection = book.snapshot(page);
+                    let selection = match book.snapshot(page) {
+                        Ok(selection) => selection,
+                        Err(capture::SnapshotError::TooManySpans { limit, .. }) => {
+                            self.msg = format!(
+                                "This selection spans too many separate runs to save as a highlight (limit {limit}). Select a shorter passage."
+                            );
+                            return true;
+                        }
+                        Err(capture::SnapshotError::Empty) => None,
+                    };
                     if highlight_only && selection.is_none() {
                         self.msg = "Select words on this page first (v, then Shift+arrows).".into();
                     } else {
@@ -914,7 +923,10 @@ impl Reader {
         self.graphical && self.view_mode == ViewMode::Original
     }
 
-    fn snapshot(&self, page: &CachedPage) -> Option<capture::SelectionSnapshot> {
+    fn snapshot(
+        &self,
+        page: &CachedPage,
+    ) -> Result<Option<capture::SelectionSnapshot>, capture::SnapshotError> {
         selection_snapshot(self.selection.as_ref(), page)
     }
     fn go(&mut self, index: u32) {
@@ -2081,12 +2093,20 @@ fn selection_from_pointer(page: &CachedPage, sel: Selection) -> Option<Selection
 fn selection_snapshot(
     selection: Option<&SelectionState>,
     page: &CachedPage,
-) -> Option<capture::SelectionSnapshot> {
-    let sel = selection.filter(|sel| sel.page == page.index)?;
-    let (anchor, focus) = sel.range()?;
+) -> Result<Option<capture::SelectionSnapshot>, capture::SnapshotError> {
+    let Some(sel) = selection.filter(|sel| sel.page == page.index) else {
+        return Ok(None);
+    };
+    let Some((anchor, focus)) = sel.range() else {
+        return Ok(None);
+    };
     let spans = page.fitted.source_spans(anchor, focus);
-    let mapped = page.mapped()?;
-    mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans).ok()
+    let Some(mapped) = page.mapped() else {
+        return Ok(None);
+    };
+    mapped
+        .selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
+        .map(Some)
 }
 
 /// The highlight a reattach would save. `Ok(None)` means nothing is selected
@@ -2099,9 +2119,10 @@ fn reattach_selection(
 ) -> Result<Option<capture::SelectionSnapshot>, ()> {
     let selected = selection.is_some_and(|sel| sel.page == page.index && sel.range().is_some());
     match selection_snapshot(selection, page) {
-        Some(snapshot) => Ok(Some(snapshot)),
-        None if selected => Err(()),
-        None => Ok(None),
+        Ok(Some(snapshot)) => Ok(Some(snapshot)),
+        Ok(None) if selected => Err(()),
+        Ok(None) => Ok(None),
+        Err(_) => Err(()),
     }
 }
 
@@ -2730,6 +2751,111 @@ mod tests {
         assert!(
             !reader.busy,
             "busy must be cleared after cancelling an unsent label lookup"
+        );
+    }
+
+
+    #[test]
+    fn rc36_cr249_071_highlight_reports_span_limit_for_65_interleaved_column_runs() {
+        let crop = PdfRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 2000.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 2000.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(crate::pdf_reader::Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(PdfRect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 10.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            glyphs.push(crate::pdf_reader::Glyph {
+                offset,
+                value: '\n',
+                bounds: None,
+                generated: true,
+            });
+            offset += 1;
+        };
+        for row in 0..65usize {
+            let y = 1950.0 - (row as f32) * 20.0;
+            push_line(&format!("L{row:02}."), 50.0, y);
+            push_line(&format!("R{row:02}."), 350.0, y);
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((facts, Ok(glyphs)))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+
+        let page = reader.current_page().expect("page 0");
+        let left_end = page
+            .fitted
+            .text
+            .find("\n\nR00.")
+            .expect("two-column separation");
+        let left_units = page.fitted.text[..left_end].chars().count();
+        let mut sel = SelectionState::enter(page, 0).expect("sel");
+        sel.anchor = Some(0);
+        sel.caret = left_units;
+        sel.refresh_cached(page);
+        assert!(matches!(
+            selection_snapshot(Some(&sel), page),
+            Err(capture::SnapshotError::TooManySpans { count: 65, limit: 64 })
+        ));
+
+        reader.selection = Some(sel);
+        let mut app = App::for_test();
+        app.commonplace.store = Some(store);
+        app.commonplace.read.pdf.book = Some(reader);
+
+        assert!(app.on_read_pdf_key(KeyEvent::from(KeyCode::Char('h'))));
+        assert!(
+            app.msg.contains("limit 64"),
+            "expected highlight limit message, got: {}",
+            app.msg
+        );
+        assert!(
+            app.commonplace
+                .read
+                .pdf
+                .book
+                .as_ref()
+                .is_some_and(|b| b.capture.is_none()),
+            "capture form must not open when selection exceeds span limit"
         );
     }
 
