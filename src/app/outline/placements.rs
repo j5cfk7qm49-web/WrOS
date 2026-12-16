@@ -724,9 +724,12 @@ impl Outline {
             Ok(change) => change,
             Err(error) => return Ok(format!("{}.", friendly(error))),
         };
+        if let Some(undo) = change.undo {
+            self.last_change = Some((undo, format!("placing {}", placing.title)));
+        }
         self.placing = None;
         let location = self.location.clone();
-        self.load(store, location)?;
+        self.reload_after_place(store, location)?;
         if let Some(index) = self
             .placements
             .iter()
@@ -734,14 +737,23 @@ impl Outline {
         {
             self.location.selected = index;
         }
-        if let Some(undo) = change.undo {
-            self.last_change = Some((undo, format!("placing {}", placing.title)));
-        }
         let count = brain(store.delete_preview(placing.item))?.placements;
         Ok(format!(
             "Placed {} here. It's in {count} places now, and editing one changes them all. Ctrl-Z undoes it.",
             placing.title
         ))
+    }
+
+    fn reload_after_place(
+        &mut self,
+        store: &mut PagedBrain,
+        location: Location,
+    ) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if r142_tests::take_fail_reload_after_place() {
+            anyhow::bail!("simulated reload failure");
+        }
+        self.load(store, location)
     }
 
     /// `Delete`: take the selected row out of this place only.
@@ -1151,6 +1163,57 @@ mod r142_tests {
                 .iter()
                 .all(|r| r.iter().all(|step| step.item != beta)),
             "open_route must refresh the open locations list"
+        );
+    }
+
+    std::thread_local! {
+        static FAIL_RELOAD_AFTER_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn take_fail_reload_after_place() -> bool {
+        FAIL_RELOAD_AFTER_PLACE.with(|flag| flag.replace(false))
+    }
+
+    #[test]
+    fn rc36_cr250_081_place_here_records_undo_even_if_reload_fails() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let today = store.ensure_today(date).unwrap();
+        let alpha = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Alpha",
+            )
+            .unwrap();
+        let beta = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Beta",
+            )
+            .unwrap();
+
+        let mut outline = Outline::open(&mut store, date, Location::today(date), None).unwrap();
+        outline.placing = Some(Placing {
+            item: alpha,
+            title: "Alpha".into(),
+        });
+        outline.location = Location::new(Some(beta), "Beta".into());
+
+        FAIL_RELOAD_AFTER_PLACE.with(|flag| flag.set(true));
+        let result = outline.place_here(&mut store);
+        assert!(result.is_err(), "expected simulated reload error");
+        assert!(
+            outline.last_change.is_some(),
+            "place_here must record undo handle as soon as store.place_existing commits, before reload"
         );
     }
 }
