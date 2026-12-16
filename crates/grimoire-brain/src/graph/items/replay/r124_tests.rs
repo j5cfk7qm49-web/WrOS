@@ -2036,6 +2036,156 @@ fn build_same_origin_moves_one_command_history(total_moves: usize) -> History {
     History::new(legacy, commands).unwrap()
 }
 
+fn build_concurrent_moves_and_removals_history(num_moves: usize, num_removals: usize) -> History {
+    let create_op = OpId {
+        clock: 1,
+        device: DEV_A,
+    };
+    let item = NodeId::Note(create_op);
+    let placement = PlacementId::Legacy(item);
+
+    let mut legacy = BTreeMap::new();
+    legacy.insert(
+        create_op,
+        Edit {
+            id: create_op,
+            dependencies: BTreeSet::new(),
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: "Concurrent moves and removals".into(),
+                tag: None,
+            },
+        },
+    );
+
+    let mut commands = BTreeMap::new();
+    let create_dep: BTreeSet<OperationId> = [OperationId::Legacy(create_op)].into_iter().collect();
+
+    for idx in 0..num_moves {
+        let cmd_id = GraphOpId {
+            clock: 2 + idx as u64,
+            device: 1000 + idx as u64,
+        };
+        let move_cmd = PlacementCommand::Move {
+            id: placement,
+            position: Position {
+                parent: Parent::Root,
+                order: OrderKey(vec![idx as u64 + 1]),
+                after: None,
+            },
+        };
+        let subchange = Subchange::encode(Domain::Items, PAYLOAD_VERSION, &move_cmd).unwrap();
+        commands.insert(
+            cmd_id,
+            Command {
+                version: ENVELOPE_VERSION,
+                library: LIB,
+                id: cmd_id,
+                dependencies: create_dep.clone(),
+                changes: vec![subchange],
+                legacy: Vec::new(),
+            },
+        );
+    }
+
+    for idx in 0..num_removals {
+        let cmd_id = GraphOpId {
+            clock: 2 + num_moves as u64 + idx as u64,
+            device: 2000 + idx as u64,
+        };
+        let remove_cmd = PlacementCommand::Remove(placement);
+        let subchange = Subchange::encode(Domain::Items, PAYLOAD_VERSION, &remove_cmd).unwrap();
+        commands.insert(
+            cmd_id,
+            Command {
+                version: ENVELOPE_VERSION,
+                library: LIB,
+                id: cmd_id,
+                dependencies: create_dep.clone(),
+                changes: vec![subchange],
+                legacy: Vec::new(),
+            },
+        );
+    }
+
+    History::new(legacy, commands).unwrap()
+}
+
+fn build_concurrent_moves_and_deletions_history(num_moves: usize, num_deletions: usize) -> History {
+    let create_op = OpId {
+        clock: 1,
+        device: DEV_A,
+    };
+    let item = NodeId::Note(create_op);
+    let placement = PlacementId::Legacy(item);
+
+    let mut legacy = BTreeMap::new();
+    legacy.insert(
+        create_op,
+        Edit {
+            id: create_op,
+            dependencies: BTreeSet::new(),
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: "Concurrent moves and deletions".into(),
+                tag: None,
+            },
+        },
+    );
+
+    let mut commands = BTreeMap::new();
+    let create_dep: BTreeSet<OperationId> = [OperationId::Legacy(create_op)].into_iter().collect();
+
+    for idx in 0..num_moves {
+        let cmd_id = GraphOpId {
+            clock: 2 + idx as u64,
+            device: 1000 + idx as u64,
+        };
+        let move_cmd = PlacementCommand::Move {
+            id: placement,
+            position: Position {
+                parent: Parent::Root,
+                order: OrderKey(vec![idx as u64 + 1]),
+                after: None,
+            },
+        };
+        let subchange = Subchange::encode(Domain::Items, PAYLOAD_VERSION, &move_cmd).unwrap();
+        commands.insert(
+            cmd_id,
+            Command {
+                version: ENVELOPE_VERSION,
+                library: LIB,
+                id: cmd_id,
+                dependencies: create_dep.clone(),
+                changes: vec![subchange],
+                legacy: Vec::new(),
+            },
+        );
+    }
+
+    for idx in 0..num_deletions {
+        let cmd_id = GraphOpId {
+            clock: 2 + num_moves as u64 + idx as u64,
+            device: 2000 + idx as u64,
+        };
+        let delete_cmd = PlacementCommand::DeleteItem(item);
+        let subchange = Subchange::encode(Domain::Items, PAYLOAD_VERSION, &delete_cmd).unwrap();
+        commands.insert(
+            cmd_id,
+            Command {
+                version: ENVELOPE_VERSION,
+                library: LIB,
+                id: cmd_id,
+                dependencies: create_dep.clone(),
+                changes: vec![subchange],
+                legacy: Vec::new(),
+            },
+        );
+    }
+
+    History::new(legacy, commands).unwrap()
+}
+
 #[test]
 fn item_stepper_charges_same_origin_moves_in_one_command() {
     let total_moves = 240usize;
@@ -2114,4 +2264,185 @@ fn item_stepper_charges_same_origin_moves_in_one_command() {
 
     let resumed = run_to_completion(7, &uncancelled, |b, c| stepper.step(&history, b, c)).unwrap();
     assert_eq!(resumed, expected);
+}
+
+#[test]
+fn item_stepper_bounds_removal_conflict_collection() {
+    let num_moves = 150usize;
+    let num_removals = 150usize;
+    let history = build_concurrent_moves_and_removals_history(num_moves, num_removals);
+    let expected = replay_reference(&history).unwrap();
+    assert_eq!(expected.placement_conflicts.len(), num_moves * num_removals);
+    let uncancelled = CancelHandle::default();
+
+    for budget in [1usize, 2, 7] {
+        let mut stepper = ItemReplayStepper::new();
+        let mut partition_steps = 0usize;
+        let mut partition_units = 0usize;
+        let mut conflict_steps = 0usize;
+        let actual = loop {
+            let in_partition = stepper.stage_name() == "PartitionPlacements";
+            let before_conflicts = stepper.placement_conflicts.len();
+            match stepper.step(&history, budget, &uncancelled).unwrap() {
+                StepStatus::More { units } => {
+                    assert!(
+                        units <= budget,
+                        "step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                        partition_steps += 1;
+                        partition_units += units;
+                    }
+                    if stepper.placement_conflicts.len() > before_conflicts {
+                        conflict_steps += 1;
+                    }
+                }
+                StepStatus::Done { value, units } => {
+                    assert!(
+                        units <= budget,
+                        "final step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                        partition_steps += 1;
+                        partition_units += units;
+                    }
+                    break value;
+                }
+            }
+        };
+        let min_conflict_steps = (num_moves * num_removals).div_ceil(budget);
+        assert!(
+            conflict_steps >= min_conflict_steps,
+            "removal conflict collection should span many steps at budget={budget}: got {conflict_steps}, expected >= {min_conflict_steps}"
+        );
+        assert!(
+            partition_units >= num_moves * num_moves + num_moves * num_removals,
+            "PartitionPlacements should charge both search and removal conflicts: units={partition_units}, steps={partition_steps}"
+        );
+        assert_eq!(
+            actual, expected,
+            "final ItemGraph (including placement conflicts in order) diverged at budget={budget}"
+        );
+    }
+}
+
+#[test]
+fn item_stepper_bounds_deletion_conflict_collection() {
+    let num_moves = 150usize;
+    let num_deletions = 150usize;
+    let history = build_concurrent_moves_and_deletions_history(num_moves, num_deletions);
+    let expected = replay_reference(&history).unwrap();
+    assert_eq!(
+        expected.placement_conflicts.len(),
+        num_moves * num_deletions
+    );
+    let uncancelled = CancelHandle::default();
+
+    for budget in [1usize, 2, 7] {
+        let mut stepper = ItemReplayStepper::new();
+        let mut partition_steps = 0usize;
+        let mut partition_units = 0usize;
+        let mut conflict_steps = 0usize;
+        let actual = loop {
+            let in_partition = stepper.stage_name() == "PartitionPlacements";
+            let before_conflicts = stepper.placement_conflicts.len();
+            match stepper.step(&history, budget, &uncancelled).unwrap() {
+                StepStatus::More { units } => {
+                    assert!(
+                        units <= budget,
+                        "step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                        partition_steps += 1;
+                        partition_units += units;
+                    }
+                    if stepper.placement_conflicts.len() > before_conflicts {
+                        conflict_steps += 1;
+                    }
+                }
+                StepStatus::Done { value, units } => {
+                    assert!(
+                        units <= budget,
+                        "final step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                        partition_steps += 1;
+                        partition_units += units;
+                    }
+                    break value;
+                }
+            }
+        };
+        let min_conflict_steps = (num_moves * num_deletions).div_ceil(budget);
+        assert!(
+            conflict_steps >= min_conflict_steps,
+            "deletion conflict collection should span many steps at budget={budget}: got {conflict_steps}, expected >= {min_conflict_steps}"
+        );
+        assert!(
+            partition_units >= num_moves * num_moves + num_moves * num_deletions,
+            "PartitionPlacements should charge both search and deletion conflicts: units={partition_units}, steps={partition_steps}"
+        );
+        assert_eq!(
+            actual, expected,
+            "final ItemGraph (including placement conflicts in order) diverged at budget={budget}"
+        );
+    }
+}
+
+#[test]
+fn item_stepper_cancels_inside_conflict_collection_and_resumes() {
+    let cases = [
+        (
+            "removals",
+            build_concurrent_moves_and_removals_history(12, 12),
+        ),
+        (
+            "deletions",
+            build_concurrent_moves_and_deletions_history(12, 12),
+        ),
+    ];
+
+    for (label, history) in cases {
+        let expected = replay_reference(&history).unwrap();
+        assert_eq!(expected.placement_conflicts.len(), 144);
+        let uncancelled = CancelHandle::default();
+
+        let mut stepper = ItemReplayStepper::new();
+        while stepper.placement_conflicts.is_empty() {
+            match stepper.step(&history, 1, &uncancelled).unwrap() {
+                StepStatus::More { units } => assert!(units <= 1),
+                StepStatus::Done { .. } => {
+                    panic!("{label}: finished before collecting any conflict")
+                }
+            }
+        }
+        assert_eq!(
+            stepper.placement_conflicts.len(),
+            1,
+            "{label}: should pause after 1 charged unit inside conflict collection"
+        );
+        assert_eq!(
+            stepper.stage_name(),
+            "PartitionPlacements",
+            "{label}: should remain in PartitionPlacements after 1 conflict unit"
+        );
+
+        let cancelled = CancelHandle::default();
+        cancelled.cancel();
+        match stepper.step(&history, 128, &cancelled).unwrap() {
+            StepStatus::More { units } => {
+                assert_eq!(
+                    units, 0,
+                    "{label}: cancelled step inside conflict collection should return before next unit"
+                );
+            }
+            StepStatus::Done { .. } => panic!("{label}: cancelled step returned Done"),
+        }
+        assert_eq!(stepper.placement_conflicts.len(), 1);
+        assert_eq!(stepper.stage_name(), "PartitionPlacements");
+
+        let resumed =
+            run_to_completion(7, &uncancelled, |b, c| stepper.step(&history, b, c)).unwrap();
+        assert_eq!(resumed, expected, "{label}: resumed graph diverged");
+    }
 }

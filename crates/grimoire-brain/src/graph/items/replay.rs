@@ -1770,6 +1770,28 @@ struct MaximalSearchState {
     survivors: Vec<(OperationId, Position)>,
 }
 
+enum PartitionFinishPhase {
+    Removals {
+        created_by: Option<OperationId>,
+        op_cursor: Option<OperationId>,
+    },
+    UndoneCreation {
+        undo_op: OperationId,
+    },
+    Deletions {
+        op_cursor: Option<OperationId>,
+    },
+    Eligible,
+}
+
+struct PartitionFinishState {
+    placement_id: PlacementId,
+    child: NodeId,
+    maximal: Vec<(OperationId, Position)>,
+    cand_idx: usize,
+    phase: PartitionFinishPhase,
+}
+
 /// Bounded, resumable stepper for replaying `publication::History` into an
 /// `ItemGraph`, including round-123 Go-back position translation.
 pub(crate) struct ItemReplayStepper {
@@ -1802,6 +1824,7 @@ pub(crate) struct ItemReplayStepper {
     items: BTreeMap<NodeId, Item>,
     explicitly_removed: BTreeSet<PlacementId>,
     maximal_search: Option<MaximalSearchState>,
+    partition_finish: Option<PartitionFinishState>,
     eligible_candidates: VecDeque<CandidateEntry>,
     latest_known_position: BTreeMap<PlacementId, Position>,
     placement_conflicts: Vec<PlacementConflict>,
@@ -1848,6 +1871,7 @@ impl ItemReplayStepper {
             items: BTreeMap::new(),
             explicitly_removed: BTreeSet::new(),
             maximal_search: None,
+            partition_finish: None,
             eligible_candidates: VecDeque::new(),
             latest_known_position: BTreeMap::new(),
             placement_conflicts: Vec::new(),
@@ -3082,6 +3106,15 @@ impl ItemReplayStepper {
     ) {
         let causal = CausalGraph { history };
         loop {
+            if let Some(mut finish) = self.partition_finish.take() {
+                if self.step_partition_finish(&causal, &mut finish, budget, cancel, units) {
+                    self.partition_finish = Some(finish);
+                    self.stage = ItemReplayStage::PartitionPlacements { cursor };
+                    return;
+                }
+                continue;
+            }
+
             if let Some(mut search) = self.maximal_search.take() {
                 let candidates = self
                     .position_candidates
@@ -3124,7 +3157,7 @@ impl ItemReplayStepper {
                 let child = search.child;
                 let maximal = search.survivors;
                 cursor = Some(placement_id);
-                self.finish_partition_placement(&causal, placement_id, child, maximal);
+                self.partition_finish = self.start_partition_finish(placement_id, child, maximal);
                 continue;
             }
 
@@ -3150,10 +3183,13 @@ impl ItemReplayStepper {
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             if candidates.len() <= 1 {
-                *units += 1;
                 let maximal = candidates.to_vec();
                 cursor = Some(placement_id);
-                self.finish_partition_placement(&causal, placement_id, child, maximal);
+                if let Some(finish) = self.start_partition_finish(placement_id, child, maximal) {
+                    self.partition_finish = Some(finish);
+                } else {
+                    *units += 1;
+                }
             } else {
                 self.maximal_search = Some(MaximalSearchState {
                     placement_id,
@@ -3171,13 +3207,12 @@ impl ItemReplayStepper {
         self.stage = ItemReplayStage::AdmitPlacements;
     }
 
-    fn finish_partition_placement(
+    fn start_partition_finish(
         &mut self,
-        causal: &CausalGraph<'_>,
         placement_id: PlacementId,
         child: NodeId,
         maximal: Vec<(OperationId, Position)>,
-    ) {
+    ) -> Option<PartitionFinishState> {
         let candidates = self
             .position_candidates
             .get(&placement_id)
@@ -3193,64 +3228,186 @@ impl ItemReplayStepper {
 
         if active_removals.is_some_and(|rems| !rems.is_empty()) || undone_creation.is_some() {
             self.explicitly_removed.insert(placement_id);
-            let created_by = self.placement_created_by.get(&placement_id).copied();
-            for (cand_op, cand_pos) in maximal {
-                if let Some(rems) = active_removals {
-                    for &rem_op in rems {
-                        if !causal.depends_on(rem_op, cand_op) && Some(cand_op) != created_by {
-                            self.placement_conflicts.push(PlacementConflict {
-                                placement: placement_id,
-                                child,
-                                origin: cand_op,
-                                destination: cand_pos.clone(),
-                                reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
-                                    removal: rem_op,
-                                },
-                            });
-                        }
-                    }
-                } else if let Some(undo_op) = undone_creation
-                    && !causal.depends_on(undo_op, cand_op)
-                {
-                    self.placement_conflicts.push(PlacementConflict {
-                        placement: placement_id,
-                        child,
-                        origin: cand_op,
-                        destination: cand_pos,
-                        reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
-                            removal: undo_op,
-                        },
-                    });
-                }
+            if maximal.is_empty() {
+                return None;
             }
-            return;
+            if let Some(rems) = active_removals {
+                if rems.is_empty() {
+                    return None;
+                }
+                let created_by = self.placement_created_by.get(&placement_id).copied();
+                return Some(PartitionFinishState {
+                    placement_id,
+                    child,
+                    maximal,
+                    cand_idx: 0,
+                    phase: PartitionFinishPhase::Removals {
+                        created_by,
+                        op_cursor: None,
+                    },
+                });
+            }
+            if let Some(undo_op) = undone_creation {
+                return Some(PartitionFinishState {
+                    placement_id,
+                    child,
+                    maximal,
+                    cand_idx: 0,
+                    phase: PartitionFinishPhase::UndoneCreation { undo_op },
+                });
+            }
+            return None;
         }
 
         if let Some(dels) = self.active_item_deletions.get(&child) {
-            for (cand_op, cand_pos) in maximal {
-                for &del_op in dels {
-                    if !causal.depends_on(del_op, cand_op) {
+            if maximal.is_empty() || dels.is_empty() {
+                return None;
+            }
+            return Some(PartitionFinishState {
+                placement_id,
+                child,
+                maximal,
+                cand_idx: 0,
+                phase: PartitionFinishPhase::Deletions { op_cursor: None },
+            });
+        }
+
+        if !self.is_live_item(child) || maximal.is_empty() {
+            return None;
+        }
+
+        Some(PartitionFinishState {
+            placement_id,
+            child,
+            maximal,
+            cand_idx: 0,
+            phase: PartitionFinishPhase::Eligible,
+        })
+    }
+
+    fn step_partition_finish(
+        &mut self,
+        causal: &CausalGraph<'_>,
+        finish: &mut PartitionFinishState,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) -> bool {
+        match &mut finish.phase {
+            PartitionFinishPhase::Removals {
+                created_by,
+                op_cursor,
+            } => {
+                let created_by = *created_by;
+                while finish.cand_idx < finish.maximal.len() {
+                    let next_rem = self
+                        .active_placement_removals
+                        .get(&finish.placement_id)
+                        .and_then(|rems| match *op_cursor {
+                            None => rems.iter().next().copied(),
+                            Some(last) => rems
+                                .range((Bound::Excluded(last), Bound::Unbounded))
+                                .next()
+                                .copied(),
+                        });
+                    let Some(rem_op) = next_rem else {
+                        finish.cand_idx += 1;
+                        *op_cursor = None;
+                        continue;
+                    };
+                    if *units >= budget || cancel.is_cancelled() {
+                        return true;
+                    }
+                    *units += 1;
+                    *op_cursor = Some(rem_op);
+                    let (cand_op, cand_pos) = &finish.maximal[finish.cand_idx];
+                    if !causal.depends_on(rem_op, *cand_op) && Some(*cand_op) != created_by {
                         self.placement_conflicts.push(PlacementConflict {
-                            placement: placement_id,
-                            child,
-                            origin: cand_op,
+                            placement: finish.placement_id,
+                            child: finish.child,
+                            origin: *cand_op,
+                            destination: cand_pos.clone(),
+                            reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
+                                removal: rem_op,
+                            },
+                        });
+                    }
+                }
+            }
+            PartitionFinishPhase::UndoneCreation { undo_op } => {
+                let undo_op = *undo_op;
+                while finish.cand_idx < finish.maximal.len() {
+                    if *units >= budget || cancel.is_cancelled() {
+                        return true;
+                    }
+                    *units += 1;
+                    let (cand_op, cand_pos) = &finish.maximal[finish.cand_idx];
+                    if !causal.depends_on(undo_op, *cand_op) {
+                        self.placement_conflicts.push(PlacementConflict {
+                            placement: finish.placement_id,
+                            child: finish.child,
+                            origin: *cand_op,
+                            destination: cand_pos.clone(),
+                            reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
+                                removal: undo_op,
+                            },
+                        });
+                    }
+                    finish.cand_idx += 1;
+                }
+            }
+            PartitionFinishPhase::Deletions { op_cursor } => {
+                while finish.cand_idx < finish.maximal.len() {
+                    let next_del = self
+                        .active_item_deletions
+                        .get(&finish.child)
+                        .and_then(|dels| match *op_cursor {
+                            None => dels.iter().next().copied(),
+                            Some(last) => dels
+                                .range((Bound::Excluded(last), Bound::Unbounded))
+                                .next()
+                                .copied(),
+                        });
+                    let Some(del_op) = next_del else {
+                        finish.cand_idx += 1;
+                        *op_cursor = None;
+                        continue;
+                    };
+                    if *units >= budget || cancel.is_cancelled() {
+                        return true;
+                    }
+                    *units += 1;
+                    *op_cursor = Some(del_op);
+                    let (cand_op, cand_pos) = &finish.maximal[finish.cand_idx];
+                    if !causal.depends_on(del_op, *cand_op) {
+                        self.placement_conflicts.push(PlacementConflict {
+                            placement: finish.placement_id,
+                            child: finish.child,
+                            origin: *cand_op,
                             destination: cand_pos.clone(),
                             reason: PlacementConflictReason::DeletedItem { deletion: del_op },
                         });
                     }
                 }
             }
-            return;
+            PartitionFinishPhase::Eligible => {
+                while finish.cand_idx < finish.maximal.len() {
+                    if *units >= budget || cancel.is_cancelled() {
+                        return true;
+                    }
+                    *units += 1;
+                    let (cand_op, cand_pos) = &finish.maximal[finish.cand_idx];
+                    self.eligible_candidates.push_back((
+                        *cand_op,
+                        finish.placement_id,
+                        finish.child,
+                        cand_pos.clone(),
+                    ));
+                    finish.cand_idx += 1;
+                }
+            }
         }
-
-        if !self.is_live_item(child) {
-            return;
-        }
-
-        for (cand_op, cand_pos) in maximal {
-            self.eligible_candidates
-                .push_back((cand_op, placement_id, child, cand_pos));
-        }
+        false
     }
 
     fn step_admit_placements(&mut self, budget: usize, cancel: &CancelHandle, units: &mut usize) {
