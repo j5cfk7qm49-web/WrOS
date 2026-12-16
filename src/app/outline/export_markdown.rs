@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use chrono::Local;
-use grimoire_brain::bounded_store::validate_export_destination;
+use grimoire_brain::bounded_store::{resolve_export_destination, validate_export_destination};
 use grimoire_brain::graph::markdown::{EXPORT_MARKER, ExportError, ExportOptions, ExportReport};
 use grimoire_brain::graph::query::CancelHandle;
 use grimoire_core::editor::Editor;
@@ -233,9 +233,16 @@ impl App {
                         }
                         KeyCode::Enter => {
                             let raw = editor.text();
-                            let failure = match expand_destination(&raw) {
+                            // Check and use the folder the export will really
+                            // write to, so a path such as `missing/../out`
+                            // still asks before replacing an earlier export.
+                            let resolved = expand_destination(&raw).map(|typed| {
+                                resolve_export_destination(&typed).map_err(|err| err.to_string())
+                            });
+                            let failure = match resolved {
                                 None => Some("Enter a destination folder path.".to_owned()),
-                                Some(destination) => {
+                                Some(Err(reason)) => Some(reason),
+                                Some(Ok(destination)) => {
                                     match self.validate_brain_markdown_destination(&destination) {
                                         Err(reason) => Some(reason),
                                         Ok(()) => match dir_is_non_empty(&destination) {

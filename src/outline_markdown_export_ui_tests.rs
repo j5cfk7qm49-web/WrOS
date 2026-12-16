@@ -279,3 +279,39 @@ fn esc_cancels_active_markdown_export_and_preserves_prior_export() {
         }
     }
 }
+
+#[test]
+fn a_dotted_path_to_an_earlier_export_still_asks_before_replacing_it() {
+    let mut env = export_desk("dotted-confirm", &["Dotted note"]);
+    let d = &mut env.d;
+    let copies = env.data.path().join("Copies");
+    let dest = copies.join("out");
+
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dest);
+    wait_for_export(d);
+    let earlier = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("LATEST.txt names the export");
+
+    // The same folder, typed through a folder that does not exist.
+    let dotted = copies.join("not-created").join("..").join("out");
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dotted);
+    assert!(
+        d.shows("Replace existing folder?"),
+        "expected replace confirmation:\n{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Esc);
+    assert!(!d.app.commonplace.is_markdown_export_running());
+    assert_eq!(
+        latest_markdown_export(&dest).expect("read LATEST.txt"),
+        Some(earlier),
+        "nothing is replaced without confirmation"
+    );
+}
