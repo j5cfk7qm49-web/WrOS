@@ -47,6 +47,8 @@ pub enum StoreError {
     MissingDependency(OpId),
     #[error("Unexpected value in the Brain document")]
     InvalidDocument,
+    #[error(transparent)]
+    Graph(#[from] crate::graph::publication::GraphError),
 }
 
 impl From<ModelError> for StoreError {

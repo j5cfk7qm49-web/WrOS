@@ -25,10 +25,14 @@ use crate::schema::{FieldSpec, SavedQuery};
 use crate::search;
 use crate::storage::{Journal, sync_directory};
 
+mod connections;
 #[cfg(target_os = "linux")]
 mod epub;
 #[cfg(target_os = "linux")]
 mod filing;
+mod placements;
+mod queries;
+mod schema;
 
 #[cfg(target_os = "linux")]
 pub use epub::{EpubAttachment, EpubDestination, EpubImport, EpubPaths};
@@ -40,6 +44,17 @@ pub use crate::pdf_reference::IndexedPdfReference as PdfReferenceRow;
 pub use crate::projection::OutlineRow;
 pub use crate::review_projection::{DueCard, DueCards};
 pub use crate::search::NoteDetails;
+pub use connections::{
+    ConnectionChange, Direction, EndpointLine, OutlineConnection, RelationshipDetails, edge_id_text,
+};
+pub use placements::{
+    DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteCheck,
+    RouteStep,
+};
+pub use queries::{QueryRow, QueryRun, QueryState};
+pub use schema::{
+    AffectedValue, FieldLine, IncompleteItem, ItemSchema, PermittedValuesPreview, ValueConflict,
+};
 
 #[cfg(feature = "qualification")]
 pub use crate::sqlite_ledger::SqliteLedger;
@@ -56,6 +71,7 @@ pub struct PagedBrain {
     device: u64,
     readable: Option<ReadableWorker>,
     readable_started: bool,
+    graph: Option<placements::GraphCache>,
     #[cfg(feature = "qualification")]
     view_file: PathBuf,
 }
@@ -98,6 +114,7 @@ impl PagedBrain {
             device,
             readable: None,
             readable_started: false,
+            graph: None,
             #[cfg(feature = "qualification")]
             view_file: view_file.to_owned(),
         })
@@ -411,6 +428,28 @@ impl PagedBrain {
     }
 
     pub fn move_note(&mut self, node: NodeId, place: Place) -> Result<()> {
+        if self.graph_active() {
+            // After the first graph command, a v1 move could not observe
+            // graph moves of the same placement.
+            // v1's `after: None` appends; the graph's means first.
+            let after = match place.after {
+                Some(anchor) => Some(crate::graph::items::PlacementId::Legacy(anchor)),
+                None => self.last_child_placement(
+                    place.parent,
+                    crate::graph::items::PlacementId::Legacy(node),
+                )?,
+            };
+            self.move_placement(
+                crate::graph::items::PlacementId::Legacy(node),
+                place.parent,
+                after,
+            )?;
+            return Ok(());
+        }
+        self.move_legacy_note(node, place)
+    }
+
+    fn move_legacy_note(&mut self, node: NodeId, place: Place) -> Result<()> {
         self.refresh_view()?;
         if !matches!(node, NodeId::Note(_))
             || !crate::projection::move_allowed(&self.view, node, place)?
@@ -690,6 +729,7 @@ impl PagedBrain {
         let state = read_frontier(&self.view)?;
         let clock = state
             .clock
+            .max(self.graph_clock_floor()?)
             .checked_add(1)
             .ok_or("Brain operation clock exhausted")?;
         Ok((
@@ -752,11 +792,18 @@ impl PagedBrain {
 
     pub fn append(&mut self, edit: Edit) -> Result<Vec<u8>> {
         let before = self.projection_stamp();
+        let graph_before = self.journal.replica().projection_stamp();
         let update = self.journal.append(edit.clone())?;
         if !update.is_empty() {
             // The edit is already durable. If this derived transaction fails,
             // the old stamp makes the next reader rebuild it from the journal.
             let _ = self.advance_projection(&before, &edit);
+            // Typing keeps the cached placement graph current. An edit it
+            // cannot apply exactly leaves it for the next read to replay.
+            let after = self.journal.replica().projection_stamp();
+            if let Some(cache) = &mut self.graph {
+                cache.advance_edit(&graph_before, &edit, after);
+            }
         }
         Ok(update)
     }

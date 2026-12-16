@@ -1334,6 +1334,11 @@ fn every_path_in_help_and_the_tutorial_is_a_real_menu_path() {
                 if resolves(&d.app, Title::ALL[title], &path).is_ok() {
                     ok = true;
                 }
+                // The Outline's own rows show while Outline has the keys.
+                d.app.desk_view = crate::app::outline::DeskView::Outline;
+                if !ok && resolves(&d.app, Title::ALL[title], &path).is_ok() {
+                    ok = true;
+                }
                 d.app.desk_view = crate::app::outline::DeskView::Write;
                 if !ok {
                     let prev_avail = d.app.pair.available;

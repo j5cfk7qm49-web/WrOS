@@ -10,6 +10,26 @@
   cannot open PDF pages or interpret the source record at the end of a
   PDF note. Leave that record in place to reopen the source in rc36.
 
+- Give an Outline note more than one place. Place an existing note somewhere
+  else, see every place it sits with `I`, take it out of one place with
+  `Delete`, or delete it everywhere with `Shift-Delete`. Notes with no place
+  wait in **Unfiled**, and `Ctrl-Z` puts the last change back. Tab, Shift-Tab
+  and Shift-Up or Shift-Down still indent and reorder. Going back to rc35
+  keeps your notes and their words in the same order. A note you placed a
+  second time shows only in its first place there.
+
+- Connect Outline notes and give them structure. `C` lists a note's links and
+  relationships both ways, and **Add relationship…** records how two notes
+  relate, like *supports*, with a reason. **Add type…** and **Types and
+  fields** give a note types and fields; **Incomplete items** finds notes
+  still missing an essential value, and **Conflicts** picks between values two
+  devices changed at once. Limiting a field to permitted values shows every
+  note it touches first and keeps values that don't fit. **Edit query…** runs
+  a query that joins fields and relationships, and `Esc` stops it with its
+  words kept. Going back to rc35 keeps your notes, their words and their old
+  links. It doesn't show relationships, types or fields made here, and it
+  leaves them in place for rc36.
+
 - Save an EPUB highlight or a note about your place to Brain from Ctrl-K.
   In Outline, Shift-O opens the saved passage again at any pane size. If
   the words fit more than one place or the EPUB is a different file, WrOS

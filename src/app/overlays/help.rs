@@ -69,6 +69,10 @@ impl App {
             {
                 "read-an-epub"
             }
+            // A connections, schema or query panel has its own topic.
+            Overlay::None if self.outline_panel_open() => "outline-connections",
+            // The Outline's own topic while it has the keyboard.
+            Overlay::None if self.outline_actions_available() => "outline-notes",
             Overlay::NewBook { .. }
             | Overlay::Books { .. }
             | Overlay::Import(_)

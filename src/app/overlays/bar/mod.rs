@@ -126,12 +126,32 @@ impl App {
                 ));
                 rows
             }
-            Title::Edit if self.desk_accepts_input() => vec![
-                BarRow::new("Undo", format!("{m}Z"), Action::Undo),
-                BarRow::new("Redo", format!("{m}Y"), Action::Redo),
-                BarRow::new("Paste", format!("{m}V"), Action::Paste),
-                BarRow::new("Search the whole project…", "", Action::FindInBook),
-            ],
+            Title::Edit if self.desk_accepts_input() => {
+                let mut rows = vec![
+                    BarRow::new("Undo", format!("{m}Z"), Action::Undo),
+                    BarRow::new("Redo", format!("{m}Y"), Action::Redo),
+                    BarRow::new("Paste", format!("{m}V"), Action::Paste),
+                    BarRow::new("Search the whole project…", "", Action::FindInBook),
+                ];
+                if self.outline_actions_available() {
+                    rows.extend(crate::app::outline::OutlineAction::ALL.into_iter().map(
+                        |action| BarRow::new(action.label(), action.key(), Action::Outline(action)),
+                    ));
+                    // The menu holds twelve rows, so the rest of these are in Ctrl-K.
+                    rows.extend(
+                        crate::app::outline::ConnectionAction::IN_MENU
+                            .into_iter()
+                            .map(|action| {
+                                BarRow::new(
+                                    action.label(),
+                                    action.key(),
+                                    Action::OutlineConnection(action),
+                                )
+                            }),
+                    );
+                }
+                rows
+            }
             Title::Edit => {
                 let mut rows = vec![
                     BarRow::new("Undo", format!("{m}Z"), Action::Undo)
