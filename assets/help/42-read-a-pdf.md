@@ -129,6 +129,10 @@ source. Select a shorter passage, or press Esc to clear the selection and
 press Enter again to reattach to the page only. Esc with nothing selected
 cancels and keeps the old source.
 
+In the `Shift-E` PDF source editor, pasting and `Ctrl-Z` or `Ctrl-Y` edit
+the active field. An open editor stays open across day changes and pair
+switches until you save or press Esc.
+
 ## Quote and cite a page
 
 With text selected, press q for **Quote into draft…**. On any page, press c

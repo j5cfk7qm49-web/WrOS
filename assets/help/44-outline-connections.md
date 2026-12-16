@@ -21,6 +21,9 @@ points at this note and `→` one that goes from it.
   notes and any other connections between them alone. `Ctrl-Z` brings it back.
 - `@` still adds a plain link from the list, as before.
 
+If a card draft or a PDF or EPUB source editor is open, Connections waits
+and asks you to save or cancel what's open first.
+
 **Add relationship…** (`A` in Connections, or in `Ctrl-K`) records how two notes relate, like *this
 interview supports that claim*. Type the relationship, `>` and the other
 note's title, such as `supports > Remote work helps focus`. Use `<` to turn
@@ -67,6 +70,10 @@ relationships, such as
 name with spaces in quotes, like `@"Interview date"`. A long query runs in the
 background, and `Esc` stops it. A stopped or timed-out query keeps its words
 so you can change it and run it again.
+
+Pasting works inside Connections prompts and in the query box while it is
+idle, turning line breaks and tabs into spaces. Paste is ignored while a
+query is running.
 
 Results are notes. `↓` moves into them, `Enter` opens one, and `I` (or
 **Show placements** in `Ctrl-K`) shows every place it sits in the Outline. `↑` from
