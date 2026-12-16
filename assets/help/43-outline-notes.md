@@ -13,6 +13,9 @@ Tab tucks a note under the one above it. Shift-Tab lifts it out a level.
 Shift-Up and Shift-Down change its order. **Edit › New child…** starts a note
 at the end of the chosen note's children.
 
+Outline actions wait while a Connections panel or a PDF or EPUB source
+editor is open. Save or close what's open first to use them again.
+
 ## One note, more than one place
 
 A note can sit in more than one place. It's still one note, so its words and
@@ -23,10 +26,15 @@ shows the fix.
   asks for a note by its title or ID. Leave it empty to use the note you
   chose. Then move to the spot with the arrows and press `Enter`. The note
   goes below the row you picked.
+  While you are placing a note, **Item locations**, **Remove this
+  placement**, and **Delete item everywhere…** stay hidden from the menu
+  and `Ctrl-K` until you press `Enter` to place or `Esc` to cancel.
 - `I` shows a note's details and every place it sits, with the way back to
   each. Press `1` to `9` to jump to a route on the current page. When there
   are more than 9 routes, `Page Down` and `Page Up` move between pages so you
   can reach and open any route.
+  If a route you pick has moved or been removed, the Outline tells you
+  and refreshes the locations list.
 - If a page sits in two places, a change to its children shows in both. The
   Outline tells you when that happens.
 

@@ -23,6 +23,9 @@ points at this note and `→` one that goes from it.
 
 If a card draft or a PDF or EPUB source editor is open, Connections waits
 and asks you to save or cancel what's open first.
+While a Connections panel is open, Outline actions wait until you close
+it with `Esc`. If a placement route you open from **Show placements** has
+disappeared, the list refreshes so you see the current places.
 
 **Add relationship…** (`A` in Connections, or in `Ctrl-K`) records how two notes relate, like *this
 interview supports that claim*. Type the relationship, `>` and the other
