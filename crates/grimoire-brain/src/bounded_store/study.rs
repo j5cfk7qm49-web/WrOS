@@ -8,11 +8,10 @@ use crate::graph::LibraryId;
 use crate::graph::items::PlacementId;
 use crate::graph::projection::{GRAPH_PROJECTION_SCHEMA, Revision};
 use crate::graph::publication::History;
-use crate::graph::query::{Cell, ColumnKind};
 use crate::graph::study::{
-    CardConflict, CardDraft, QueryFilterResult, StudyFilter, StudySession, StudyState,
-    prepare_capture_note_edit, prepare_create_card_note_edit, prepare_edit_capture_note_edit,
-    prepare_grade_edit, prepare_pick_card_set_edit, prepare_resolve_card_conflict_edit,
+    CardConflict, CardDraft, StudyFilter, StudySession, StudyState, prepare_capture_note_edit,
+    prepare_create_card_note_edit, prepare_edit_capture_note_edit, prepare_grade_edit,
+    prepare_pick_card_set_edit, prepare_resolve_card_conflict_edit,
 };
 use crate::model::{NodeId, Place};
 use crate::projection::{Result, read_note};
@@ -22,7 +21,7 @@ use crate::search;
 
 use super::PagedBrain;
 
-const SAVED_QUERY_ROW_CAP: usize = 10_000;
+const SAVED_QUERY_PAGE_SIZE: usize = 1024;
 
 fn history_revision(history: &History) -> Revision {
     Revision {
@@ -63,26 +62,14 @@ impl PagedBrain {
         let history = self.journal.graph_history()?;
         let revision = history_revision(&history);
 
-        let (ids, truncated) = search::matching_note_ids(&self.view, query, SAVED_QUERY_ROW_CAP)?;
-        let rows = ids.into_iter().map(|id| vec![Cell::Item(id)]).collect();
-
-        let result = QueryFilterResult {
-            revision: revision.clone(),
-            columns: vec![ColumnKind::Item],
-            rows,
-            complete: !truncated,
-            cancelled: false,
-            truncated,
-        };
+        let matched =
+            search::collect_matching_note_ids(&mut self.view, query, SAVED_QUERY_PAGE_SIZE)?;
         let study = StudyState::replay(&history)?;
         Ok(StudySession::open(
             revision,
             &study,
             now,
-            StudyFilter::Query {
-                result,
-                item_column: Some(0),
-            },
+            StudyFilter::Items(matched),
         )?)
     }
 
