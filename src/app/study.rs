@@ -4,6 +4,8 @@
     clippy::cast_possible_wrap
 )]
 
+use std::collections::BTreeSet;
+
 use crate::geometry::to_u16;
 use chrono::Local;
 use grimoire_brain::bounded_store::PagedBrain;
@@ -73,27 +75,50 @@ struct ConflictReview {
 impl ConflictReview {
     fn from_conflict(conflict: &CardConflict) -> Self {
         let mut options = Vec::new();
+        let mut matched_card_origins = BTreeSet::new();
         if let Some(token_alts) = conflict.text_alternatives.first() {
             for version in token_alts {
                 let preferred_cards = conflict
                     .card_set_alternatives
                     .iter()
                     .find(|cards| cards.origin == version.origin)
-                    .map(|cards| cards.value.clone());
+                    .map(|cards| {
+                        matched_card_origins.insert(cards.origin);
+                        cards.value.clone()
+                    });
+                let display = if preferred_cards.as_ref().is_some_and(Vec::is_empty) {
+                    format!("{} (no cards)", version.value)
+                } else {
+                    version.value.clone()
+                };
                 options.push(ConflictOption {
                     label: origin_label(version.origin),
-                    display: version.value.clone(),
+                    display,
                     text: version.value.clone(),
                     preferred_cards,
                 });
             }
-        } else {
-            // Only the card sets compete, so the note text is settled. Each
-            // version is shown by its cards and saves the text it was made
-            // from, so the picked reverse or cloze cards are the ones kept.
-            // A version saved without its text keeps the settled text.
-            for version in &conflict.card_set_alternatives {
-                let display = version
+        }
+        // Offer every saved card set whose origin did not pair with a competing
+        // text option (for example, an explicitly empty set saved for a quote
+        // containing `::`, or competing card sets when the note text is settled).
+        for version in &conflict.card_set_alternatives {
+            if matched_card_origins.contains(&version.origin) {
+                continue;
+            }
+            let text = conflict
+                .card_set_texts
+                .get(&version.origin)
+                .cloned()
+                .unwrap_or_else(|| conflict.body.clone());
+            let display = if version.value.is_empty() {
+                if text.is_empty() {
+                    "(no cards)".to_owned()
+                } else {
+                    format!("{text} (no cards)")
+                }
+            } else {
+                version
                     .value
                     .iter()
                     .map(|card| {
@@ -104,18 +129,14 @@ impl ConflictReview {
                         }
                     })
                     .collect::<Vec<_>>()
-                    .join("\n");
-                options.push(ConflictOption {
-                    label: origin_label(version.origin),
-                    display,
-                    text: conflict
-                        .card_set_texts
-                        .get(&version.origin)
-                        .cloned()
-                        .unwrap_or_else(|| conflict.body.clone()),
-                    preferred_cards: Some(version.value.clone()),
-                });
-            }
+                    .join("\n")
+            };
+            options.push(ConflictOption {
+                label: origin_label(version.origin),
+                display,
+                text,
+                preferred_cards: Some(version.value.clone()),
+            });
         }
         let editor = Editor::from_text(
             options
