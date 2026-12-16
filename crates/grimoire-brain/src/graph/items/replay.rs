@@ -1767,7 +1767,6 @@ struct MaximalSearchState {
     child: NodeId,
     i: usize,
     j: usize,
-    charged_any: bool,
     survivors: Vec<(OperationId, Position)>,
 }
 
@@ -3095,18 +3094,13 @@ impl ItemReplayStepper {
                     let op_i = candidates[search.i].0;
                     let mut dominated = false;
                     while search.j < n {
-                        let op_j = candidates[search.j].0;
-                        if op_j == op_i {
-                            search.j += 1;
-                            continue;
-                        }
                         if *units >= budget || cancel.is_cancelled() {
                             paused = true;
                             break;
                         }
                         *units += 1;
-                        search.charged_any = true;
-                        if causal.depends_on(op_j, op_i) {
+                        let op_j = candidates[search.j].0;
+                        if op_j != op_i && causal.depends_on(op_j, op_i) {
                             dominated = true;
                             break;
                         }
@@ -3125,9 +3119,6 @@ impl ItemReplayStepper {
                     self.maximal_search = Some(search);
                     self.stage = ItemReplayStage::PartitionPlacements { cursor };
                     return;
-                }
-                if !search.charged_any {
-                    *units += 1;
                 }
                 let placement_id = search.placement_id;
                 let child = search.child;
@@ -3169,7 +3160,6 @@ impl ItemReplayStepper {
                     child,
                     i: 0,
                     j: 0,
-                    charged_any: false,
                     survivors: Vec::new(),
                 });
             }

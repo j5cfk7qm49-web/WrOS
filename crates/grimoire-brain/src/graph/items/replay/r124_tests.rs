@@ -1896,7 +1896,7 @@ fn item_stepper_bounds_move_comparison_for_one_placement() {
                         units <= budget,
                         "step exceeded budget={budget}: units={units}"
                     );
-                    if in_partition {
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
                         partition_steps += 1;
                     }
                 }
@@ -1905,7 +1905,7 @@ fn item_stepper_bounds_move_comparison_for_one_placement() {
                         units <= budget,
                         "final step exceeded budget={budget}: units={units}"
                     );
-                    if in_partition {
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
                         partition_steps += 1;
                     }
                     break value;
@@ -1963,6 +1963,155 @@ fn item_stepper_cancels_inside_move_comparison_and_resumes() {
     assert_eq!(stepper.stage_name(), "PartitionPlacements");
 
     // Resume to completion and verify equivalence.
+    let resumed = run_to_completion(7, &uncancelled, |b, c| stepper.step(&history, b, c)).unwrap();
+    assert_eq!(resumed, expected);
+}
+
+fn build_same_origin_moves_one_command_history(total_moves: usize) -> History {
+    let create_op = OpId {
+        clock: 1,
+        device: DEV_A,
+    };
+    let item = NodeId::Note(create_op);
+    let placement = PlacementId::Legacy(item);
+
+    let mut legacy = BTreeMap::new();
+    legacy.insert(
+        create_op,
+        Edit {
+            id: create_op,
+            dependencies: BTreeSet::new(),
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: "One command with many moves".into(),
+                tag: None,
+            },
+        },
+    );
+
+    let cmd_id = GraphOpId {
+        clock: 2,
+        device: DEV_A,
+    };
+    let mut changes = Vec::with_capacity(total_moves + 1);
+    let place_cmd = PlacementCommand::Place(Placement {
+        id: placement,
+        child: item,
+        position: Position {
+            parent: Parent::Root,
+            order: OrderKey(vec![1]),
+            after: None,
+        },
+        lifecycle: Lifecycle::Live,
+    });
+    changes.push(Subchange::encode(Domain::Items, PAYLOAD_VERSION, &place_cmd).unwrap());
+    for idx in 0..total_moves {
+        let move_cmd = PlacementCommand::Move {
+            id: placement,
+            position: Position {
+                parent: Parent::Root,
+                order: OrderKey(vec![idx as u64 + 2]),
+                after: None,
+            },
+        };
+        changes.push(Subchange::encode(Domain::Items, PAYLOAD_VERSION, &move_cmd).unwrap());
+    }
+
+    let mut commands = BTreeMap::new();
+    commands.insert(
+        cmd_id,
+        Command {
+            version: ENVELOPE_VERSION,
+            library: LIB,
+            id: cmd_id,
+            dependencies: BTreeSet::new(),
+            changes,
+            legacy: vec![LegacyMember {
+                id: create_op,
+                role: LegacyRole::Canonical,
+            }],
+        },
+    );
+
+    History::new(legacy, commands).unwrap()
+}
+
+#[test]
+fn item_stepper_charges_same_origin_moves_in_one_command() {
+    let total_moves = 240usize;
+    let history = build_same_origin_moves_one_command_history(total_moves);
+    let expected = replay_reference(&history).unwrap();
+    let uncancelled = CancelHandle::default();
+
+    for budget in [1usize, 2, 7] {
+        let mut stepper = ItemReplayStepper::new();
+        let mut partition_steps = 0usize;
+        let actual = loop {
+            let in_partition = stepper.stage_name() == "PartitionPlacements";
+            match stepper.step(&history, budget, &uncancelled).unwrap() {
+                StepStatus::More { units } => {
+                    assert!(
+                        units <= budget,
+                        "step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                        partition_steps += 1;
+                    }
+                }
+                StepStatus::Done { value, units } => {
+                    assert!(
+                        units <= budget,
+                        "final step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition || stepper.stage_name() == "PartitionPlacements" {
+                        partition_steps += 1;
+                    }
+                    break value;
+                }
+            }
+        };
+        let min_pairs = (total_moves + 1) * (total_moves + 1);
+        assert!(
+            partition_steps >= min_pairs.div_ceil(budget),
+            "same-origin move search should span many steps at budget={budget}, got {partition_steps}"
+        );
+        assert_eq!(
+            actual, expected,
+            "final ItemGraph diverged from replay_reference at budget={budget}"
+        );
+    }
+
+    // Cancel after one charged unit inside the same-origin search and resume.
+    let mut stepper = ItemReplayStepper::new();
+    while stepper.stage_name() != "PartitionPlacements" {
+        match stepper.step(&history, 1, &uncancelled).unwrap() {
+            StepStatus::More { units } => assert!(units <= 1),
+            StepStatus::Done { .. } => panic!("finished before PartitionPlacements"),
+        }
+    }
+    match stepper.step(&history, 1, &uncancelled).unwrap() {
+        StepStatus::More { units } => assert_eq!(units, 1),
+        StepStatus::Done { .. } => panic!("finished after 1 unit in PartitionPlacements"),
+    }
+    assert_eq!(
+        stepper.stage_name(),
+        "PartitionPlacements",
+        "same-origin search should remain in PartitionPlacements after 1 unit"
+    );
+
+    let cancelled = CancelHandle::default();
+    cancelled.cancel();
+    match stepper.step(&history, 128, &cancelled).unwrap() {
+        StepStatus::More { units } => {
+            assert_eq!(
+                units, 0,
+                "cancelled step inside same-origin search should return before next unit"
+            );
+        }
+        StepStatus::Done { .. } => panic!("cancelled step returned Done"),
+    }
+    assert_eq!(stepper.stage_name(), "PartitionPlacements");
+
     let resumed = run_to_completion(7, &uncancelled, |b, c| stepper.step(&history, b, c)).unwrap();
     assert_eq!(resumed, expected);
 }
