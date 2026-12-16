@@ -730,6 +730,8 @@ struct Reader {
     graphical: bool,
     view_mode: ViewMode,
     marks_page: Option<u32>,
+    resolved_marks: Vec<(usize, usize)>,
+    resolved_marks_page: Option<u32>,
     pending_page: Option<u32>,
     pending_tile: Option<Job>,
     pending_label: Option<Job>,
@@ -784,6 +786,8 @@ impl Reader {
             graphical: false,
             view_mode,
             marks_page: None,
+            resolved_marks: Vec::new(),
+            resolved_marks_page: None,
             pending_page: None,
             pending_tile: None,
             pending_label: None,
@@ -797,6 +801,8 @@ impl Reader {
         self.marks = store
             .pdf_references_for_page(&self.media.sha256, page_index)
             .unwrap_or_default();
+        self.resolved_marks.clear();
+        self.resolved_marks_page = None;
     }
 
     fn current_page(&self) -> Option<&CachedPage> {
@@ -1089,6 +1095,10 @@ impl Reader {
                     }
                     if index == self.target {
                         self.refresh_marks(store);
+                    }
+                    if self.resolved_marks_page == Some(index) {
+                        self.resolved_marks.clear();
+                        self.resolved_marks_page = None;
                     }
                     self.cache
                         .insert(page, self.target, self.search.approx_bytes());
@@ -1697,17 +1707,22 @@ impl Reader {
         } else if let Some(page) = self.cache.get_mut(self.target) {
             page.ensure_wrapped(body.width);
 
-            let marks = if self.marks.is_empty() || self.marks_page != Some(page.index) {
-                Vec::new()
-            } else {
-                page.mapped()
-                    .map(|m| capture::mark_ranges_for_page(&m, &page.fitted, &self.marks))
-                    .unwrap_or_default()
-            };
+            if self.resolved_marks_page != Some(page.index) {
+                self.resolved_marks =
+                    if self.marks.is_empty() || self.marks_page != Some(page.index) {
+                        Vec::new()
+                    } else {
+                        page.mapped()
+                            .map(|m| capture::mark_ranges_for_page(&m, &page.fitted, &self.marks))
+                            .unwrap_or_default()
+                    };
+                self.resolved_marks_page = Some(page.index);
+            }
+            let marks = &self.resolved_marks;
             let overlays = if show_original {
                 original_page_overlays(
                     page,
-                    &marks,
+                    marks,
                     self.search.active_highlight,
                     self.selection.as_ref(),
                 )
@@ -1755,7 +1770,7 @@ impl Reader {
                     page,
                     self.selection.as_ref(),
                     self.search.active_highlight,
-                    &marks,
+                    marks,
                     theme,
                 );
                 frame.render_widget(Paragraph::new(lines).scroll((to_u16(self.top), 0)), body);
@@ -2104,6 +2119,8 @@ mod tests {
             graphical: false,
             view_mode: ViewMode::Fitted,
             marks_page: None,
+            resolved_marks: Vec::new(),
+            resolved_marks_page: None,
             pending_page: None,
             pending_tile: None,
             pending_label: None,
@@ -2299,6 +2316,64 @@ mod tests {
             reader.selection.is_none(),
             "late page 0 reply must not install selection after writer turned to page 1"
         );
+    }
+
+
+    #[test]
+    fn rc36_cr249_007_resolved_brain_marks_are_cached_across_redraws() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        let facts = dummy_facts();
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "Cached mark text"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 10.0 + (i as f32) * 8.0,
+                    bottom: 300.0,
+                    right: 17.0 + (i as f32) * 8.0,
+                    top: 312.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((facts, Ok(glyphs)))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        let theme = crate::theme::Theme::default();
+        assert_eq!(reader.resolved_marks_page, None);
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, None, true))
+            .expect("draw 1");
+        assert_eq!(reader.resolved_marks_page, Some(0));
+
+        // Seed a sentinel in the cache to verify the second draw reuses it without recomputing.
+        reader.resolved_marks.push((0, 6));
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, None, true))
+            .expect("draw 2");
+        assert_eq!(reader.resolved_marks, vec![(0, 6)]);
+
+        // Refreshing marks invalidates the cached resolution.
+        reader.refresh_marks(&mut store);
+        assert_eq!(reader.resolved_marks_page, None);
+        assert!(reader.resolved_marks.is_empty());
     }
 
     #[test]
