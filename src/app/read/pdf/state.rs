@@ -23,8 +23,10 @@ pub(super) struct Record {
     #[serde(default)]
     pub graphical_view: Option<super::page::ViewMode>,
     pub bookmarks: Vec<Bookmark>,
+    /// Set when an existing record could not be read; cleared by the first save that
+    /// replaces it once it is gone.
     #[serde(skip)]
-    write_inhibited: bool,
+    write_inhibited: std::cell::Cell<bool>,
 }
 
 impl Record {
@@ -40,7 +42,7 @@ impl Record {
             last: None,
             graphical_view: None,
             bookmarks: Vec::new(),
-            write_inhibited,
+            write_inhibited: std::cell::Cell::new(write_inhibited),
         }
     }
 
@@ -74,8 +76,9 @@ impl Record {
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        // Never overwrite a record that could not be read while it is still there.
         anyhow::ensure!(
-            !self.write_inhibited,
+            !(self.write_inhibited.get() && record_still_present(path)),
             "Existing PDF reader record could not be read"
         );
         let folder = path
@@ -84,7 +87,20 @@ impl Record {
         fs::create_dir_all(folder)?;
         let bytes = serde_json::to_vec(self)?;
         anyhow::ensure!(bytes.len() as u64 <= RECORD_BYTES, "Reader record is full");
-        grimoire_core::atomic::write(path, &bytes)
+        grimoire_core::atomic::write(path, &bytes)?;
+        self.write_inhibited.set(false);
+        Ok(())
+    }
+}
+
+/// Whether something other than "nothing" sits at the record path.
+fn record_still_present(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(err) => !matches!(
+            err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
     }
 }
 
@@ -113,6 +129,13 @@ mod tests {
         assert_eq!(record.last, Some(7));
         assert_eq!(record.bookmarks.len(), 1);
 
+        fs::remove_file(&record_path).unwrap();
+        record
+            .save(&record_path)
+            .expect("once the unreadable record is gone, saving is safe again");
+        record
+            .save(&record_path)
+            .expect("the record this reader wrote may be saved again");
         fs::remove_file(&record_path).unwrap();
         let mut fresh = Record::load(&record_path, HASH.to_string());
         fresh.last = Some(3);

@@ -264,7 +264,10 @@ fn run_loop(
             let stop_page = || {
                 cancelled() || search.cancel.load(Ordering::Relaxed) || Instant::now() >= deadline
             };
-            let result = page(session, index, stop_page);
+            // Only closing the reader may interrupt the helper mid-reply: an interrupted
+            // request retires the session, and the next page would then fail. Search
+            // cancel and the deadline are checked between pages and while matching.
+            let result = page(session, index, cancelled);
 
             if cancelled() {
                 return;

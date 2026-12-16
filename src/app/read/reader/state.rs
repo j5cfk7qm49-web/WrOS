@@ -21,8 +21,10 @@ pub(super) struct Record {
     pub(super) hash: String,
     pub last: Option<Place>,
     pub bookmarks: Vec<Bookmark>,
+    /// Set when an existing record could not be read; cleared by the first save that
+    /// replaces it once it is gone.
     #[serde(skip)]
-    write_inhibited: bool,
+    write_inhibited: std::cell::Cell<bool>,
 }
 
 pub(super) fn path(data: &Path, hash: &str) -> Option<PathBuf> {
@@ -40,7 +42,7 @@ impl Record {
             hash,
             last: None,
             bookmarks: Vec::new(),
-            write_inhibited,
+            write_inhibited: std::cell::Cell::new(write_inhibited),
         }
     }
 
@@ -71,7 +73,7 @@ impl Record {
         // overwritten. If it is gone by now (the writer moved it, or the folder was
         // a file and has been fixed), there is nothing left to protect.
         anyhow::ensure!(
-            !(self.write_inhibited && record_still_present(path)),
+            !(self.write_inhibited.get() && record_still_present(path)),
             "Existing reader record could not be read"
         );
         let folder = path
@@ -85,6 +87,7 @@ impl Record {
         file.as_file().sync_all()?;
         file.persist(path)?;
         File::open(folder)?.sync_all()?;
+        self.write_inhibited.set(false);
         Ok(())
     }
 }
@@ -130,6 +133,9 @@ mod tests {
         record
             .save(&record_path)
             .expect("once the unreadable record is gone, saving is safe again");
+        record
+            .save(&record_path)
+            .expect("the record this reader wrote may be saved again");
         fs::remove_file(&record_path).unwrap();
         let fresh = Record::load(&record_path, HASH.to_string());
         fresh.save(&record_path).unwrap();

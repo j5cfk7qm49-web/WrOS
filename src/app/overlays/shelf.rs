@@ -466,6 +466,11 @@ impl App {
         if let Some(notice) = self.commonplace.read.suspend_epub() {
             return Err(format!("{notice} · so this project stays open for now"));
         }
+        // The switch closes the readers, so a PDF place that can't be saved would be lost.
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.flush_pdf() {
+            return Err(format!("{notice} · so this project stays open for now"));
+        }
         let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let here =
             fs::canonicalize(&self.project.root).unwrap_or_else(|_| self.project.root.clone());
@@ -494,8 +499,6 @@ impl App {
             background: self.background,
         };
         let mut next = App::with(project, setup).map_err(cant)?;
-        #[cfg(target_os = "linux")]
-        let _ = self.commonplace.read.flush_pdf();
         next.books_home = self.books_home.clone();
         next.commonplace = std::mem::take(&mut self.commonplace);
         #[cfg(target_os = "linux")]
