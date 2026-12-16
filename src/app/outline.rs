@@ -452,7 +452,7 @@ impl CommonplaceDesk {
         )
     }
 
-    fn open_today(&mut self, date: NaiveDate) -> anyhow::Result<()> {
+    fn open_today(&mut self, date: NaiveDate) -> anyhow::Result<bool> {
         if let Some(outline) = &mut self.outline
             && (outline.date == date
                 || outline.draft.is_some()
@@ -472,7 +472,7 @@ impl CommonplaceDesk {
                 }
                 outline.refresh_backlinks(store);
             }
-            return Ok(());
+            return Ok(false);
         }
         let store = self.open_store()?;
         let today = store.ensure_today(date).map_err(anyhow::Error::msg)?;
@@ -483,7 +483,7 @@ impl CommonplaceDesk {
             Location::today(date),
             backlinks,
         )?);
-        Ok(())
+        Ok(true)
     }
 
     fn paste(&mut self, text: &str) {
@@ -1116,7 +1116,7 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn open_outline_for_date_for_test(&mut self, date: NaiveDate) -> anyhow::Result<()> {
-        self.commonplace.open_today(date)
+        self.commonplace.open_today(date).map(|_| ())
     }
 
     pub fn toggle_outline_beside(&mut self) {
@@ -1211,11 +1211,15 @@ impl App {
         if view == self.desk_view {
             return;
         }
-        if view == DeskView::Outline
-            && let Err(error) = self.commonplace.open_today(Local::now().date_naive())
-        {
-            self.msg = format!("Could not open Outline · {error}");
-            return;
+        if view == DeskView::Outline {
+            match self.commonplace.open_today(Local::now().date_naive()) {
+                Ok(true) => self.pair.outline_ready = false,
+                Ok(false) => {}
+                Err(error) => {
+                    self.msg = format!("Could not open Outline · {error}");
+                    return;
+                }
+            }
         }
         if view == DeskView::Read
             && let Err(error) = self.commonplace.refresh_read()
@@ -2754,6 +2758,24 @@ mod tests {
         assert!(
             app.commonplace.outline.is_some(),
             "returning to a saved pair from Solo must prepare the paired Outline view"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_038_open_today_date_rollover_resets_pair_outline_ready() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        // Backdate the open outline so switching back to Outline triggers a Today rollover.
+        let yesterday = Local::now().date_naive() - chrono::Duration::days(1);
+        app.commonplace.outline.as_mut().unwrap().date = yesterday;
+        app.pair.outline_ready = true;
+        app.switch_desk_view(DeskView::Write);
+
+        app.switch_desk_view(DeskView::Outline);
+        assert!(
+            !app.pair.outline_ready,
+            "replacing Outline with Today must clear pair.outline_ready"
         );
     }
 }
