@@ -456,7 +456,22 @@ impl CaptureForm {
         }
     }
 
+    pub(crate) fn can_toggle_discretionary_hyphens(&self) -> bool {
+        let (Some(raw), Some(dehyph)) = (&self.raw_quote, &self.dehyphenated_quote) else {
+            return false;
+        };
+        let expected = if self.strip_discretionary_hyphens {
+            dehyph
+        } else {
+            raw
+        };
+        self.quote.text() == *expected
+    }
+
     pub(crate) fn toggle_discretionary_hyphens(&mut self) -> bool {
+        if !self.can_toggle_discretionary_hyphens() {
+            return false;
+        }
         let (Some(raw), Some(dehyph)) = (&self.raw_quote, &self.dehyphenated_quote) else {
             return false;
         };
@@ -554,7 +569,7 @@ impl CaptureForm {
             Some(count) => format!("File page {page_num} of {count}"),
             None => format!("File page {page_num}"),
         };
-        let hyphen_hint = if self.raw_quote.is_some() {
+        let hyphen_hint = if self.can_toggle_discretionary_hyphens() {
             if self.strip_discretionary_hyphens {
                 " · Ctrl-H Keep line-end hyphens"
             } else {
@@ -948,5 +963,56 @@ mod tests {
         // A 1-byte ASCII character still fits exactly.
         form.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
         assert_eq!(form.quote.text().len(), MAX_QUOTE_BYTES);
+    }
+
+    #[test]
+    fn rc36_cr249_032_toggle_hyphens_preserves_manual_quote_edits() {
+        let snap = SelectionSnapshot {
+            range: (0, 12),
+            raw_quote: "line-\nbreak".into(),
+            dehyphenated_quote: "linebreak".into(),
+            has_discretionary_hyphen: true,
+            exact_quote: "line-\nbreak".into(),
+            prefix: String::new(),
+            suffix: String::new(),
+            char_span: Some(CharSpan { start: 0, end: 11 }),
+            char_spans: Vec::new(),
+            rects: Vec::new(),
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 100.0,
+                top: 100.0,
+            },
+            rotation: 0,
+        };
+        let mut form = CaptureForm::for_new_capture(
+            PdfSourceTarget {
+                edition: EditionKey {
+                    work: NodeId(1),
+                    edition: NodeId(2),
+                },
+                media_sha256: "b".repeat(64),
+                page_index: 0,
+            },
+            None,
+            "Book",
+            Some(1),
+            Some("1"),
+            Some(snap),
+            false,
+        );
+        // Before manual edits, toggling works both ways.
+        assert!(form.toggle_discretionary_hyphens());
+        assert_eq!(form.quote.text(), "linebreak");
+        assert!(form.toggle_discretionary_hyphens());
+        assert_eq!(form.quote.text(), "line-\nbreak");
+
+        // After the writer edits Quote, Ctrl-H must not discard their edit.
+        form.field = 1;
+        form.handle_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
+        assert_eq!(form.quote.text(), "line-\nbreak!");
+        assert!(!form.toggle_discretionary_hyphens());
+        assert_eq!(form.quote.text(), "line-\nbreak!");
     }
 }
