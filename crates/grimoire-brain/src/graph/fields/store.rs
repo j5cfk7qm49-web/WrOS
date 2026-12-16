@@ -477,7 +477,6 @@ impl FieldStore {
     /// [`FieldFactIndexes`], avoiding O(A + B + F) full scans per item during
     /// fact emission while preserving exact `field_reads` semantics.
     // Wired into FactEmitter in step 4 of the round-124 plan.
-    #[allow(dead_code)]
     pub(crate) fn field_reads_indexed(
         &self,
         taxonomy_state: &TaxonomyState,
@@ -695,7 +694,6 @@ impl<T: TaxonomyView> FieldValidation for FieldValidator<'_, T> {
 /// per-item field reads in O(direct types + relevant fields) instead of scanning
 /// all taxonomy assignments, bindings, and entries per item.
 // Wired into BoundedRebuilder / FactEmitter in step 4 of the round-124 plan.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FieldFactIndexes {
     pub(crate) direct_types_by_item: BTreeMap<NodeId, BTreeSet<TypeId>>,
@@ -704,7 +702,6 @@ pub(crate) struct FieldFactIndexes {
 }
 
 impl FieldFactIndexes {
-    #[allow(dead_code)]
     pub(crate) fn effective_types(
         &self,
         taxonomy: &TaxonomyState,
@@ -747,7 +744,6 @@ impl TaxonomyView for IndexedTaxonomyView<'_> {
 
 /// Complete output of [`FieldReplayStepper`].
 // Wired into BoundedRebuilder in step 4 of the round-124 plan.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FieldReplayOutput {
     pub(crate) store: FieldStore,
@@ -780,7 +776,6 @@ pub(crate) struct FieldReplayStepper {
 
 impl FieldReplayStepper {
     // Wired into BoundedRebuilder in step 4 of the round-124 plan.
-    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self {
             stage: FieldReplayStage::SeedItems { cursor: None },

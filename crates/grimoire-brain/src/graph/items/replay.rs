@@ -2123,7 +2123,7 @@ impl ItemReplayStepper {
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph { history: history };
+        let causal = CausalGraph { history };
         while *units < budget && !cancel.is_cancelled() {
             let next_legacy = match legacy_cursor {
                 None => self.applicable_legacy.iter().next_back().copied(),
@@ -2405,7 +2405,7 @@ impl ItemReplayStepper {
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph { history: history };
+        let causal = CausalGraph { history };
         let range = match cursor {
             None => self.mirrored_reorder_cmds.range(..),
             Some(last) => self
@@ -2442,7 +2442,7 @@ impl ItemReplayStepper {
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph { history: history };
+        let causal = CausalGraph { history };
         let range = match cursor {
             None => self.applicable_legacy.range(..),
             Some(last) => self
@@ -2491,7 +2491,7 @@ impl ItemReplayStepper {
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph { history: history };
+        let causal = CausalGraph { history };
         let range = match cursor {
             None => self.applicable_legacy.range(..),
             Some(last) => self
@@ -2728,7 +2728,7 @@ impl ItemReplayStepper {
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph { history: history };
+        let causal = CausalGraph { history };
         let state = self
             .translate_state
             .get_or_insert_with(TranslateGoBackState::default);
@@ -3085,7 +3085,7 @@ impl ItemReplayStepper {
         cancel: &CancelHandle,
         units: &mut usize,
     ) {
-        let causal = CausalGraph { history: history };
+        let causal = CausalGraph { history };
         let range = match cursor {
             None => self.placement_children.range(..),
             Some(last) => self
@@ -3441,7 +3441,7 @@ impl ItemReplayStepper {
         cancel: &CancelHandle,
         units: &mut usize,
     ) -> bool {
-        let causal = CausalGraph { history: history };
+        let causal = CausalGraph { history };
         let range = match cursor {
             None => self.active_item_deletions.range(..),
             Some(last) => self

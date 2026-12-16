@@ -16,7 +16,6 @@ pub use commands::{
     restore_placement_command, undo_command,
 };
 pub use order::{PositionPlan, plan_position};
-#[allow(unused_imports)]
 pub(crate) use replay::ItemReplayStepper;
 pub use replay::{
     ItemConflict, ItemGraph, ItemsError, PlacementConflict, PlacementConflictReason, RouteRefresh,

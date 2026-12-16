@@ -19,7 +19,6 @@ pub mod publication;
 pub mod query;
 // The rebuild steppers (round 124 plan) start using this; until every round
 // has landed, parts of it are unused outside its own tests.
-#[allow(dead_code)]
 pub(crate) mod step;
 pub mod study;
 pub mod taxonomy;

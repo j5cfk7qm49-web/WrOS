@@ -16,7 +16,6 @@ pub use read::{
 };
 pub use replay::{EdgeGraph, EdgeState};
 // Wired into BoundedRebuilder in step 4 of the round-124 plan.
-#[allow(unused_imports)]
 pub(crate) use replay::EdgeReplayStepper;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -543,7 +543,6 @@ impl TaxonomyState {
 
     /// Cursor-friendly read-only walk over raw assignments, used by
     /// `FieldReplayStepper` to index `direct_types_by_item` without cloning.
-    #[allow(dead_code)]
     pub(crate) fn next_assignment_after(
         &self,
         cursor: Option<RelationId>,
@@ -769,7 +768,6 @@ pub(crate) struct TaxonomyReplayStepper {
 
 impl TaxonomyReplayStepper {
     // Wired into BoundedRebuilder in step 4 of the round-124 plan.
-    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self {
             stage: TaxonomyReplayStage::SeedLegacyTags { cursor: None },
