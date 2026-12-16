@@ -741,7 +741,7 @@
       };
     },
     mark_place: async ({ scene, line }) => {
-      place_ = { scene, line, when: new Date().toLocaleString(undefined, { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }) };
+      place_ = { ...place_, scene, line, when: new Date().toLocaleString(undefined, { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }) };
     },
     drop_copy: async ({ path }) => {
       scenes = scenes.filter(s => s.path !== path);
