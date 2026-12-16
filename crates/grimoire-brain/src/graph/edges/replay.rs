@@ -1145,9 +1145,10 @@ impl<'a> EdgeReplayStepper<'a> {
 
             match self.stage {
                 EdgeReplayStage::CopyLegacyPending { ref mut cursor } => {
-                    let history = self
-                        .history
-                        .expect("CopyLegacyPending requires a History reference");
+                    let Some(history) = self.history else {
+                        self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -1161,9 +1162,10 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::CopyGraphPending { ref mut cursor } => {
-                    let history = self
-                        .history
-                        .expect("CopyGraphPending requires a History reference");
+                    let Some(history) = self.history else {
+                        self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -1177,9 +1179,10 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::ScanUndoneLegacy { ref mut cursor } => {
-                    let history = self
-                        .history
-                        .expect("ScanUndoneLegacy requires a History reference");
+                    let Some(history) = self.history else {
+                        self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Unbounded, Bound::Excluded(last)),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -1198,9 +1201,10 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::ScanLegacy { ref mut cursor } => {
-                    let history = self
-                        .history
-                        .expect("ScanLegacy requires a History reference");
+                    let Some(history) = self.history else {
+                        self.stage = EdgeReplayStage::CollectUndoOps { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -1262,9 +1266,10 @@ impl<'a> EdgeReplayStepper<'a> {
                     }
                 }
                 EdgeReplayStage::ScanCommands { ref mut cursor } => {
-                    let history = self
-                        .history
-                        .expect("ScanCommands requires a History reference");
+                    let Some(history) = self.history else {
+                        self.stage = EdgeReplayStage::ScanCancelledUndos { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),

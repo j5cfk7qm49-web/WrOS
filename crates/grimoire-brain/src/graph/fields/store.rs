@@ -84,8 +84,8 @@ impl FieldStore {
         run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
             stepper.step(b, c)
         })
-        .expect("legacy lift field replay is infallible")
-        .store
+        .map(|output| output.store)
+        .unwrap_or_default()
     }
 
     /// The definition a schema edit starts from: the newest one its writer
@@ -1018,7 +1018,10 @@ impl<'a> FieldReplayStepper<'a> {
                     }
                 }
                 FieldReplayStage::ApplyCommands { ref mut cursor } => {
-                    let history = self.history.expect("ApplyCommands requires a History");
+                    let Some(history) = self.history else {
+                        self.stage = FieldReplayStage::IndexDirectTypes { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -1068,9 +1071,10 @@ impl<'a> FieldReplayStepper<'a> {
                     }
                 }
                 FieldReplayStage::IndexDirectTypes { ref mut cursor } => {
-                    let taxonomy = self
-                        .taxonomy
-                        .expect("IndexDirectTypes requires a TaxonomyState");
+                    let Some(taxonomy) = self.taxonomy else {
+                        self.stage = FieldReplayStage::IndexBindings { cursor: None };
+                        continue;
+                    };
                     if let Some((id, relation, lifecycle)) = taxonomy.next_assignment_after(*cursor)
                     {
                         *cursor = Some(id);

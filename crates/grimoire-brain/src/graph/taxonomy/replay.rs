@@ -215,7 +215,7 @@ impl TaxonomyState {
         run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
             stepper.step(b, c)
         })
-        .expect("legacy lift taxonomy replay is infallible")
+        .unwrap_or_default()
     }
 
     /// Replay all ready [`Domain::Taxonomy`] subchanges from a [`History`].
@@ -791,7 +791,10 @@ impl<'a> TaxonomyReplayStepper<'a> {
 
             match self.stage {
                 TaxonomyReplayStage::SeedLegacyTags { ref mut cursor } => {
-                    let lift = self.lift.expect("SeedLegacyTags requires a LegacyLift");
+                    let Some(lift) = self.lift else {
+                        self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -809,9 +812,10 @@ impl<'a> TaxonomyReplayStepper<'a> {
                     }
                 }
                 TaxonomyReplayStage::SeedLegacyCompanionTypes { ref mut cursor } => {
-                    let lift = self
-                        .lift
-                        .expect("SeedLegacyCompanionTypes requires a LegacyLift");
+                    let Some(lift) = self.lift else {
+                        self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -829,9 +833,10 @@ impl<'a> TaxonomyReplayStepper<'a> {
                     }
                 }
                 TaxonomyReplayStage::SeedLegacyAssignments { ref mut cursor } => {
-                    let lift = self
-                        .lift
-                        .expect("SeedLegacyAssignments requires a LegacyLift");
+                    let Some(lift) = self.lift else {
+                        self.stage = TaxonomyReplayStage::ApplyCommands { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
@@ -849,7 +854,10 @@ impl<'a> TaxonomyReplayStepper<'a> {
                     }
                 }
                 TaxonomyReplayStage::ApplyCommands { ref mut cursor } => {
-                    let history = self.history.expect("ApplyCommands requires a History");
+                    let Some(history) = self.history else {
+                        self.stage = TaxonomyReplayStage::CollectGraphCandidates { cursor: None };
+                        continue;
+                    };
                     let bound = match *cursor {
                         Some(last) => (Bound::Excluded(last), Bound::Unbounded),
                         None => (Bound::Unbounded, Bound::Unbounded),
