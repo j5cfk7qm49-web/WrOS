@@ -183,18 +183,22 @@ fn suggest_chapter_number(
         }
     }
 
-    let mut chapter_heading_level = 2;
+    let mut chapter_heading_level: Option<u8> = None;
     for block in &chapter.blocks {
         if let BlockKind::Heading { level, runs } = &block.kind {
             let text: String = runs.iter().map(|r| r.text.as_str()).collect();
             let number = extract_chapter_number(&text);
             let path = element_order(&block.anchor.element_path);
-            if *level <= chapter_heading_level || number.is_some() || markers.contains_key(&path) {
+            let effective_level = chapter_heading_level.unwrap_or(2);
+            if *level <= effective_level || number.is_some() || markers.contains_key(&path) {
                 let marker = markers.entry(path).or_insert(None);
                 if marker.is_none() {
                     *marker = number;
                 }
-                chapter_heading_level = *level;
+                chapter_heading_level = Some(match chapter_heading_level {
+                    Some(prev) => prev.min(*level),
+                    None => *level,
+                });
             }
         }
     }
@@ -230,12 +234,15 @@ pub(crate) fn extract_chapter_number(label: &str) -> Option<String> {
     let token = take_number_token(trimmed);
     if !token.is_empty() && is_arabic_or_roman(token) {
         let after = &trimmed[token.len()..];
-        if after.is_empty()
-            || after.starts_with('.')
-            || after.starts_with(':')
-            || after.starts_with(" -")
-            || after.starts_with(" –")
-            || after.starts_with(" —")
+        let is_decimal_subsection =
+            after.starts_with('.') && after.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+        if !is_decimal_subsection
+            && (after.is_empty()
+                || after.starts_with('.')
+                || after.starts_with(':')
+                || after.starts_with(" -")
+                || after.starts_with(" –")
+                || after.starts_with(" —"))
         {
             return Some(token.to_owned());
         }
@@ -627,6 +634,26 @@ mod tests {
         assert_eq!(
             suggest_locator(&pkg, &ch, p1, p1),
             SuggestedLocator::Chapter("2".into())
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_059_decimal_subsection_does_not_clear_enclosing_chapter() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <h2 id="c3">Chapter 3: Tides</h2>
+  <h3 id="s31">3.1 Intro</h3>
+  <h3 id="bg">Background</h3>
+  <p id="p1">Still in chapter 3.</p>
+</body>
+</html>"#;
+        let ch = parse_ch("OEBPS/ch3.xhtml", xhtml);
+        let pkg = make_pkg(&["OEBPS/ch3.xhtml"], Vec::new(), Vec::new());
+        let p1 = ch.ids.get("p1").unwrap();
+        assert_eq!(
+            suggest_locator(&pkg, &ch, p1, p1),
+            SuggestedLocator::Chapter("3".into())
         );
     }
 }
