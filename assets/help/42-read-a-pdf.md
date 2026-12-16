@@ -118,6 +118,10 @@ link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
 
+If the backup link in `files/` is missing while the filed copy under
+`Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)
+recovers the missing link from that filed copy and opens the PDF.
+
 While you reattach, select text with v to link the note to that passage, or
 select nothing to link it to the page alone. Press Enter to confirm. If the
 selection can't be saved as a highlight, WrOS says so and keeps the old

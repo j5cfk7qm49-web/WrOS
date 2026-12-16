@@ -79,6 +79,10 @@ Earlier hash-only PDF and audio attachments still open as before and can be
 filed readably when you edit the edition or add the file again. Any damaged
 backup copy moved aside during repair is kept in `.wros-damaged-media/`.
 
+If a PDF's `files/` backup link goes missing while its filed copy in
+`Books/<Author>/<Title>.pdf` is still intact, opening the source recreates
+the backup link from that filed copy.
+
 Library drop inboxes live at `~/Documents/Library Drop` on this laptop and `WrOS/Library Drop` on Google Drive.
 WrOS leaves the originals there. Commonplace keeps a receipt for each
 confirmed drop so you can see which copies you already have.
