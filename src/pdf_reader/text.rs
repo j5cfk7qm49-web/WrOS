@@ -203,6 +203,7 @@ pub struct FittedText {
     pub text: String,
     pub units: Vec<FittedUnit>,
     pub order: LayoutOrder,
+    source_offsets: Vec<u32>,
 }
 
 impl FittedText {
@@ -213,6 +214,7 @@ impl FittedText {
                 text: String::new(),
                 units: Vec::new(),
                 order: LayoutOrder::Confident,
+                source_offsets: Vec::new(),
             };
         }
 
@@ -288,7 +290,19 @@ impl FittedText {
             }
         }
 
-        Self { text, units, order }
+        let mut source_offsets: Vec<u32> = units
+            .iter()
+            .filter(|unit| unit.kind != UnitKind::LineBreak)
+            .filter_map(|unit| unit.source_offset)
+            .collect();
+        source_offsets.sort_unstable();
+        source_offsets.dedup();
+        Self {
+            text,
+            units,
+            order,
+            source_offsets,
+        }
     }
 
     pub fn is_usable(&self) -> bool {
@@ -299,6 +313,7 @@ impl FittedText {
         std::mem::size_of::<Self>()
             + self.text.capacity()
             + self.units.len() * std::mem::size_of::<FittedUnit>()
+            + self.source_offsets.len() * std::mem::size_of::<u32>()
     }
 
     /// Conservative copy of a fitted character range `start..end`.
@@ -341,18 +356,12 @@ impl FittedText {
         let end = end.min(self.units.len());
         let start = start.min(end);
         let mut selected = Vec::new();
-        let mut unselected = Vec::new();
-        for (idx, unit) in self.units.iter().enumerate() {
+        for unit in &self.units[start..end] {
             if unit.kind == UnitKind::LineBreak {
                 continue;
             }
-            let Some(off) = unit.source_offset else {
-                continue;
-            };
-            if idx >= start && idx < end {
+            if let Some(off) = unit.source_offset {
                 selected.push(off);
-            } else {
-                unselected.push(off);
             }
         }
         if selected.is_empty() {
@@ -360,15 +369,17 @@ impl FittedText {
         }
         selected.sort_unstable();
         selected.dedup();
-        unselected.sort_unstable();
-        unselected.dedup();
 
         let mut spans = Vec::new();
         let mut run_start = selected[0];
         let mut run_end = selected[0];
+        let mut prev_pos = self.source_offsets.binary_search(&run_end).ok();
         for &off in &selected[1..] {
-            let pos = unselected.partition_point(|&u| u <= run_end);
-            let has_gap = unselected.get(pos).is_some_and(|&u| u < off);
+            let next_pos = self.source_offsets.binary_search(&off).ok();
+            let has_gap = match (prev_pos, next_pos) {
+                (Some(p), Some(n)) => n != p + 1,
+                _ => true,
+            };
             if has_gap {
                 spans.push((run_start, run_end));
                 run_start = off;
@@ -376,6 +387,7 @@ impl FittedText {
             } else {
                 run_end = off;
             }
+            prev_pos = next_pos;
         }
         spans.push((run_start, run_end));
         spans
@@ -1167,5 +1179,49 @@ mod tests {
         let spans = fitted.source_spans(0, fitted.units.len());
         assert_eq!(spans.len(), 1);
         assert_eq!(Some(spans[0]), fitted.source_span(0, fitted.units.len()));
+    }
+
+    #[test]
+    fn rc36_cr249_077() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::with_capacity(20_000);
+        for i in 0..20_000u32 {
+            let col = (i % 80) as f32;
+            let row = (i / 80) as f32;
+            glyphs.push(Glyph {
+                offset: i,
+                value: if i % 2 == 0 { 'a' } else { 'b' },
+                bounds: Some(Rect {
+                    left: 20.0 + col * 6.0,
+                    bottom: 780.0 - row * 3.0,
+                    right: 25.0 + col * 6.0,
+                    top: 782.0 - row * 3.0,
+                }),
+                generated: false,
+            });
+        }
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        let started = std::time::Instant::now();
+        let hits = fitted.search("a", MAX_SEARCH_HITS);
+        assert_eq!(hits.len(), MAX_SEARCH_HITS);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        let two_col = FittedText::project(&two_column_layer());
+        let l1_l2_len = "Left one.\nLeft two.".chars().count();
+        assert_eq!(two_col.source_spans(0, l1_l2_len), vec![(0, 8), (21, 29)]);
     }
 }
