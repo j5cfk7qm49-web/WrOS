@@ -496,16 +496,18 @@ impl CommonplaceDesk {
             card_draft.paste(text);
             return;
         }
-        let editor =
-            if let Some(editor) = outline.panel.as_mut().and_then(connections::Panel::editor) {
-                editor
-            } else if let Some(prompt) = &mut outline.prompt {
-                &mut prompt.editor
-            } else if let Some(draft) = &mut outline.draft {
-                &mut draft.editor
-            } else {
+        let editor = if let Some(panel) = &mut outline.panel {
+            let Some(editor) = panel.editor() else {
                 return;
             };
+            editor
+        } else if let Some(prompt) = &mut outline.prompt {
+            &mut prompt.editor
+        } else if let Some(draft) = &mut outline.draft {
+            &mut draft.editor
+        } else {
+            return;
+        };
         let text: String = text
             .replace("\r\n", "\n")
             .chars()
@@ -3247,4 +3249,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rc36_cr258_4954421285_paste_ignored_while_query_is_running() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        app.run_connection_action(ConnectionAction::EditQuery);
+        app.commonplace.paste("return (?i) where type(?i, @Book).");
+        {
+            let panel = app
+                .commonplace
+                .outline
+                .as_mut()
+                .unwrap()
+                .panel
+                .as_mut()
+                .expect("query panel");
+            if let connections::View::Query(query) = &mut panel.view {
+                query.set_running_for_test();
+            } else {
+                panic!("expected query view");
+            }
+        }
+        assert!(
+            !app.has_active_desk_editor(),
+            "a running query must not report an active editable desk editor"
+        );
+        app.commonplace.paste(" MUTATED");
+        let panel = app
+            .commonplace
+            .outline
+            .as_ref()
+            .unwrap()
+            .panel
+            .as_ref()
+            .expect("query panel");
+        let text = match &panel.view {
+            connections::View::Query(query) => query.text(),
+            _ => panic!("expected query view"),
+        };
+        assert_eq!(
+            text, "return (?i) where type(?i, @Book).",
+            "paste must not mutate the query text while a query is running"
+        );
+    }
 }

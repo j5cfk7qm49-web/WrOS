@@ -200,13 +200,14 @@ impl Panel {
             return Some(&mut ask.editor);
         }
         match &mut self.view {
-            View::Query(query) if query.editing => Some(&mut query.editor),
+            View::Query(query) if query.editing && !query.is_running() => Some(&mut query.editor),
             _ => None,
         }
     }
 
     pub(super) fn has_editor(&self) -> bool {
-        self.ask.is_some() || matches!(&self.view, View::Query(query) if query.editing)
+        self.ask.is_some()
+            || matches!(&self.view, View::Query(query) if query.editing && !query.is_running())
     }
 }
 
