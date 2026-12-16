@@ -314,7 +314,10 @@ fn fit_capture_to_record_budget(
             },
             anchor: anc.cloned(),
         };
-        compose_note_body("", &reference).is_ok()
+        !matches!(
+            compose_note_body("", &reference),
+            Err("PDF source record exceeds size limit")
+        )
     };
 
     if fits(quote_str, anchor.as_ref()) {
@@ -1265,5 +1268,67 @@ mod tests {
                 limit: MAX_CHAR_SPANS,
             })
         );
+    }
+
+    #[test]
+    fn rc36_cr256_4952765734_control_char_in_credits_does_not_wipe_selection() {
+        let mut bib = serde_json::Map::new();
+        bib.insert("title".into(), serde_json::json!("Sample Book"));
+        bib.insert(
+            "author".into(),
+            serde_json::json!([{"literal": "Ada\nLovelace"}]),
+        );
+        let edition = Edition::new(bib, 0);
+        let snap = SelectionSnapshot {
+            range: (0, 22),
+            raw_quote: "Keep this valid quote.".into(),
+            dehyphenated_quote: "Keep this valid quote.".into(),
+            has_discretionary_hyphen: false,
+            exact_quote: "Keep this valid quote.".into(),
+            prefix: "before ".into(),
+            suffix: " after".into(),
+            char_span: Some(CharSpan { start: 0, end: 22 }),
+            char_spans: Vec::new(),
+            rects: vec![PdfRect {
+                left: 10.0,
+                bottom: 10.0,
+                right: 90.0,
+                top: 22.0,
+            }],
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 200.0,
+                top: 200.0,
+            },
+            rotation: 0,
+        };
+        let form = CaptureForm::for_new_capture(
+            PdfSourceTarget {
+                edition: EditionKey {
+                    work: NodeId::Note(grimoire_brain::model::OpId {
+                        clock: 1,
+                        device: 1,
+                    }),
+                    edition: NodeId::Note(grimoire_brain::model::OpId {
+                        clock: 2,
+                        device: 1,
+                    }),
+                },
+                media_sha256: "a".repeat(64),
+                page_index: 0,
+            },
+            Some(&edition),
+            "Sample Book",
+            Some(1),
+            Some("1"),
+            Some(snap),
+            false,
+        );
+        assert_eq!(form.quote.text(), "Keep this valid quote.");
+        let anchor = form.anchor.as_ref().expect("anchor preserved");
+        assert_eq!(anchor.exact_quote, "Keep this valid quote.");
+        assert_eq!(anchor.prefix, "before ");
+        assert_eq!(anchor.suffix, " after");
     }
 }
