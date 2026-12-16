@@ -396,3 +396,48 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
         Some(second.published_dir)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_swapped_parent_folder_does_not_redirect_a_prepared_export() {
+    let (dir, mut brain) = open_test_library();
+    brain
+        .create_note_with_text(Place::default(), "Stay where I was sent")
+        .expect("create page");
+
+    let chosen_parent = dir.path().join("Copies");
+    fs::create_dir(&chosen_parent).expect("create Copies");
+    let dest = chosen_parent.join("out");
+    let prepared = brain
+        .prepare_markdown_export(&dest, &ExportOptions::default())
+        .expect("prepare export");
+
+    // After the folder was checked, another process moves the checked parent
+    // away and puts a link to somewhere else in its place.
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).expect("create elsewhere");
+    let moved = dir.path().join("Copies-moved");
+    fs::rename(&chosen_parent, &moved).expect("move checked parent");
+    std::os::unix::fs::symlink(&elsewhere, &chosen_parent).expect("link in its place");
+
+    let report = prepared.run(&CancelHandle::default()).expect("export runs");
+
+    assert!(
+        !elsewhere.join("out").exists(),
+        "the export must not follow the swapped-in link"
+    );
+    let written = latest_markdown_export(&moved.join("out"))
+        .expect("read LATEST.txt")
+        .expect("the export landed in the checked folder");
+    assert!(written.join(INDEX_FILENAME).is_file());
+    assert_eq!(
+        report.published_dir.file_name(),
+        written.file_name(),
+        "the report names the published export folder"
+    );
+    assert!(
+        !report.published_dir.starts_with("/proc"),
+        "the report shows a real path, got {}",
+        report.published_dir.display()
+    );
+}

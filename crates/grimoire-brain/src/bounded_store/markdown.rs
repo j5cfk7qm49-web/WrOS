@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::graph::edges::EdgeState;
@@ -31,19 +33,144 @@ use super::PagedBrain;
 /// on a background thread without holding `&mut PagedBrain` or mutating Loro.
 pub struct PreparedMarkdownExport {
     history: History,
+    #[cfg(not(target_os = "linux"))]
     output_dir: PathBuf,
     options: ExportOptions,
+    #[cfg(target_os = "linux")]
+    anchor: BoundFolder,
 }
 
 impl PreparedMarkdownExport {
     /// Render the pinned revision and publish it atomically to `output_dir`.
+    ///
+    /// On Linux the files are written through the folder that was checked
+    /// when the export was prepared, so moving or relinking a parent folder
+    /// in between cannot send them anywhere else.
     pub fn run(self, cancel: &CancelHandle) -> Result<ExportReport, ExportError> {
         check_cancel(cancel)?;
         let (projection, supplement) = build_projection_and_supplement(&self.history, cancel)?;
         check_cancel(cancel)?;
         let read = projection.open_read().map_err(ExportError::Projection)?;
+        #[cfg(target_os = "linux")]
+        {
+            let bound = self.anchor.destination();
+            let mut report =
+                export_markdown_with_options(&read, &bound, &self.options, &supplement, cancel)
+                    .map_err(|err| self.anchor.describe_error(err))?;
+            report.published_dir = self.anchor.real_path(&report.published_dir);
+            Ok(report)
+        }
+        #[cfg(not(target_os = "linux"))]
         export_markdown_with_options(&read, &self.output_dir, &self.options, &supplement, cancel)
     }
+}
+
+/// The deepest existing folder above an export destination, held open with
+/// every path component opened without following links, plus the rest of
+/// the destination below it.
+#[cfg(target_os = "linux")]
+struct BoundFolder {
+    folder: fs::File,
+    /// The checked path of `folder`, shown in place of its descriptor path.
+    folder_path: PathBuf,
+    /// The destination's remaining components below `folder`, never empty.
+    rest: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl BoundFolder {
+    /// Open the deepest existing folder above `normalized` (an absolute path
+    /// with links in its existing part already resolved), refusing any link
+    /// on the way, and check that what was opened is still allowed.
+    fn open(normalized: &Path, forbidden_roots: &[&Path]) -> Result<Self, ExportError> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let invalid = |reason: &str| {
+            ExportError::InvalidDestination(format!(
+                "Export destination '{}' {reason}",
+                normalized.display()
+            ))
+        };
+        let parent = normalized
+            .parent()
+            .ok_or_else(|| invalid("needs a parent folder"))?;
+        let leaf = normalized
+            .file_name()
+            .ok_or_else(|| invalid("needs a valid folder name"))?;
+        let open_dir = |path: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)
+        };
+        let mut folder = open_dir(Path::new("/"))?;
+        let mut folder_path = PathBuf::from("/");
+        let mut rest = PathBuf::new();
+        for component in parent.components() {
+            match component {
+                Component::RootDir => {}
+                Component::Normal(name) if rest.as_os_str().is_empty() => {
+                    let next = fd_path(&folder).join(name);
+                    match open_dir(&next) {
+                        Ok(opened) => {
+                            folder = opened;
+                            folder_path.push(name);
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => rest.push(name),
+                        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                            return Err(invalid("has a linked folder in its path"));
+                        }
+                        Err(err) => return Err(ExportError::Io(err)),
+                    }
+                }
+                Component::Normal(name) => rest.push(name),
+                _ => return Err(invalid("is not a plain folder path")),
+            }
+        }
+        rest.push(leaf);
+
+        // Check the folder actually held open, as the kernel names it now.
+        let held = fs::read_link(fd_path(&folder))?;
+        validate_export_destination(&held.join(&rest), forbidden_roots)?;
+        if held != folder_path {
+            return Err(invalid("changed while it was being checked"));
+        }
+        Ok(Self {
+            folder,
+            folder_path,
+            rest,
+        })
+    }
+
+    /// The destination as a path through the held folder.
+    fn destination(&self) -> PathBuf {
+        fd_path(&self.folder).join(&self.rest)
+    }
+
+    /// Turn a path through the held folder back into the checked path.
+    fn real_path(&self, path: &Path) -> PathBuf {
+        match path.strip_prefix(fd_path(&self.folder)) {
+            Ok(below) => self.folder_path.join(below),
+            Err(_) => path.to_path_buf(),
+        }
+    }
+
+    fn describe_error(&self, err: ExportError) -> ExportError {
+        match err {
+            ExportError::InvalidDestination(message) => {
+                let through = fd_path(&self.folder).display().to_string();
+                let real = self.folder_path.display().to_string();
+                ExportError::InvalidDestination(message.replace(&through, &real))
+            }
+            other => other,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn fd_path(folder: &fs::File) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    Path::new("/proc/self/fd").join(folder.as_raw_fd().to_string())
 }
 
 impl PagedBrain {
@@ -62,6 +189,8 @@ impl PagedBrain {
         }
         let forbidden_refs: Vec<&Path> = forbidden.iter().map(PathBuf::as_path).collect();
         validate_export_destination(output_dir, &forbidden_refs)?;
+        #[cfg(target_os = "linux")]
+        let anchor = BoundFolder::open(&normalize_path(output_dir)?, &forbidden_refs)?;
 
         self.journal
             .require_healthy()
@@ -73,8 +202,11 @@ impl PagedBrain {
 
         Ok(PreparedMarkdownExport {
             history,
+            #[cfg(not(target_os = "linux"))]
             output_dir: output_dir.to_path_buf(),
             options: options.clone(),
+            #[cfg(target_os = "linux")]
+            anchor,
         })
     }
 
