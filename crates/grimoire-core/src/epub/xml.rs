@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 
+use std::collections::HashMap;
+
 use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::name::{QName, ResolveResult};
 use quick_xml::{NsReader, Reader};
@@ -68,6 +70,7 @@ pub(crate) struct BoundedXml<'a> {
     root_seen: bool,
     doctype_seen: bool,
     allow_xhtml_entities: bool,
+    namespace_cache: HashMap<Box<[u8]>, Option<Box<[u8]>>>,
 }
 
 impl<'a> BoundedXml<'a> {
@@ -90,6 +93,7 @@ impl<'a> BoundedXml<'a> {
             root_seen: false,
             doctype_seen: false,
             allow_xhtml_entities,
+            namespace_cache: HashMap::new(),
         }
     }
 
@@ -97,14 +101,24 @@ impl<'a> BoundedXml<'a> {
         self.depth
     }
 
-    pub(crate) fn namespace_is(&self, name: QName<'_>, namespace: &[u8]) -> bool {
+    pub(crate) fn namespace_is(&mut self, name: QName<'_>, namespace: &[u8]) -> bool {
         let ResolveResult::Bound(raw) = self.reader.resolver().resolve_element(name).0 else {
             return false;
         };
-        std::str::from_utf8(raw.as_ref())
+        let raw_bytes = raw.as_ref();
+        if !raw_bytes.contains(&b'&') {
+            return raw_bytes == namespace;
+        }
+        if let Some(cached) = self.namespace_cache.get(raw_bytes) {
+            return cached.as_deref() == Some(namespace);
+        }
+        let decoded = std::str::from_utf8(raw_bytes)
             .ok()
             .and_then(|value| unescape_text(value).ok())
-            .is_some_and(|value| value.as_bytes() == namespace)
+            .map(|value| value.into_owned().into_bytes().into_boxed_slice());
+        let matched = decoded.as_deref() == Some(namespace);
+        self.namespace_cache.insert(raw_bytes.into(), decoded);
+        matched
     }
 
     pub(crate) fn next_event(&mut self) -> Result<Event<'a>, EpubError> {

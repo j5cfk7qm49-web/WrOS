@@ -615,15 +615,15 @@ fn check_rights_xml(xml: &str) -> Result<(), EpubError> {
     let mut parser = BoundedXml::new(xml);
     loop {
         match parser.next_event()? {
-            Event::Start(e) | Event::Empty(e) if parser.namespace_is(e.name(), ADOBE_RIGHTS) => {
+            Event::Start(e) | Event::Empty(e)
                 if matches!(
                     local_name(e.name().as_ref()),
                     b"rights" | b"licenseToken" | b"encryptedKey"
-                ) {
-                    return Err(EpubError::DrmProtected(
-                        "Adobe ADEPT rights metadata".into(),
-                    ));
-                }
+                ) && parser.namespace_is(e.name(), ADOBE_RIGHTS) =>
+            {
+                return Err(EpubError::DrmProtected(
+                    "Adobe ADEPT rights metadata".into(),
+                ));
             }
             Event::Eof => return Ok(()),
             _ => {}
@@ -1104,4 +1104,30 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
     }
 
     Ok((toc, page_list))
+}
+
+#[cfg(test)]
+mod rc36_package_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn rc36_cr214_026_rights_xml_large_inherited_xmlns_is_linear() {
+        let mut xml = String::from(r#"<root xmlns="https://example.com/"#);
+        for _ in 0..4_000 {
+            xml.push_str("a&amp;");
+        }
+        xml.push_str(r#"">"#);
+        for _ in 0..8_000 {
+            xml.push_str("<x/>");
+        }
+        xml.push_str("</root>");
+        let started = Instant::now();
+        check_rights_xml(&xml).expect("benign rights xml should pass");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "check_rights_xml took {:?} on repeated inherited xmlns",
+            started.elapsed()
+        );
+    }
 }
