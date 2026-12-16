@@ -785,8 +785,11 @@ impl App {
                 destination,
                 Some(Editor::from_text("")),
             )),
-            (Dialog::Duplicate(_, _, id, _), KeyCode::Enter) if selected == 0 => {
+            (Dialog::Duplicate(staged, _, id, _), KeyCode::Enter) if selected == 0 => {
                 read.select_epub_edition(store, id)?;
+                if let Some(entry) = read.epub.drop_entry.take() {
+                    entry.record_saved(store, &staged.media().sha256);
+                }
                 msg = "Opened the edition that already has this EPUB".into();
                 None
             }
@@ -1211,6 +1214,57 @@ mod tests {
                 .load_project(&mut app, "dock:1920x1080".into())
                 .unwrap(),
             "setup restore must wait while EPUB quote confirmation overlay is open"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_003_duplicate_open_existing_records_drop_inbox_receipt() {
+        use crate::app::overlays::import::inbox::{DropEntry, DropKind, DropSource, DropStatus};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let key = match store
+            .import_epub(
+                EpubDestination::New(suggest_edition(&staged)),
+                &staged,
+                false,
+            )
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            other => panic!("expected Saved, got {other:?}"),
+        };
+        let staged2 = stage_test_epub(dir.path(), store);
+        let epub_path = dir.path().join("test.epub");
+        let entry = DropEntry {
+            source: DropSource::Local,
+            name: "test.epub".into(),
+            path: epub_path,
+            kind: DropKind::Epub,
+            size: 100,
+            status: DropStatus::New,
+            local: None,
+            drive: None,
+        };
+        let lib_root = store.library_root().unwrap().to_path_buf();
+        app.commonplace.read.epub.drop_entry = Some(entry);
+        app.commonplace.read.epub.show(Dialog::Duplicate(
+            staged2,
+            EpubDestination::Existing(key),
+            key,
+            "Test Tide".into(),
+        ));
+        app.commonplace.read.epub.selected = 0;
+        let _ = app.epub_dialog_key(KeyCode::Enter).unwrap();
+        assert!(
+            app.commonplace.read.epub.drop_entry.is_none(),
+            "drop_entry should be consumed"
+        );
+        let receipt_file = lib_root.join(".inbox-receipts.json");
+        assert!(
+            receipt_file.exists(),
+            "opening existing edition from Duplicate dialog should record drop inbox receipt"
         );
     }
 }
