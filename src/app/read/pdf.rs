@@ -1992,7 +1992,7 @@ fn selection_snapshot(
     let (anchor, focus) = sel.range()?;
     let spans = page.fitted.source_spans(anchor, focus);
     let mapped = page.mapped()?;
-    mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
+    mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans).ok()
 }
 
 /// The highlight a reattach would save. `Ok(None)` means nothing is selected

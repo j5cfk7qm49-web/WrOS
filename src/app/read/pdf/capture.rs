@@ -55,6 +55,12 @@ impl TextSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SnapshotError {
+    Empty,
+    TooManySpans { count: usize, limit: usize },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SelectionSnapshot {
     pub range: (usize, usize),
@@ -130,10 +136,10 @@ impl MappedPage {
         &self,
         sel: TextSelection,
         source_spans: &[(u32, u32)],
-    ) -> Option<SelectionSnapshot> {
+    ) -> Result<SelectionSnapshot, SnapshotError> {
         let (start, end) = sel.range();
         if start >= end || end > self.chars.len() {
-            return None;
+            return Err(SnapshotError::Empty);
         }
         let slice = &self.chars[start..end];
         let mut raw_quote = String::new();
@@ -148,7 +154,7 @@ impl MappedPage {
             }
         }
         if raw_quote.trim().is_empty() {
-            return None;
+            return Err(SnapshotError::Empty);
         }
 
         let exact_quote = truncate_utf8(&raw_quote, MAX_EXACT_QUOTE_BYTES);
@@ -166,7 +172,10 @@ impl MappedPage {
             })
             .collect();
         if resolved_spans.len() > MAX_CHAR_SPANS {
-            return None;
+            return Err(SnapshotError::TooManySpans {
+                count: resolved_spans.len(),
+                limit: MAX_CHAR_SPANS,
+            });
         }
         let (char_span, char_spans) = match resolved_spans.as_slice() {
             [] => (None, Vec::new()),
@@ -176,7 +185,7 @@ impl MappedPage {
 
         let rects = build_crop_relative_rects(slice, self.crop);
 
-        Some(SelectionSnapshot {
+        Ok(SelectionSnapshot {
             range: (start, end),
             raw_quote,
             dehyphenated_quote,
@@ -1201,5 +1210,36 @@ mod tests {
             parse_note_body(&body),
             grimoire_brain::pdf_reference::ParsedNote::Valid { .. }
         ));
+    }
+
+    #[test]
+    fn rc36_cr249_074_selection_snapshot_distinguishes_span_limit_from_empty() {
+        let (facts, layer, fitted) = two_column_fixture();
+        let mapped = MappedPage::from_fitted(&facts, &layer, &fitted);
+        let l1_len = "Left one.".chars().count();
+
+        // Empty selection returns SnapshotError::Empty.
+        assert_eq!(
+            mapped.selection_snapshot(TextSelection { anchor: 0, focus: 0 }, &[]),
+            Err(SnapshotError::Empty)
+        );
+
+        // Nonempty selection with 65 spans returns SnapshotError::TooManySpans.
+        let too_many: Vec<(u32, u32)> = (0..=MAX_CHAR_SPANS as u32)
+            .map(|i| (i * 10, i * 10 + 4))
+            .collect();
+        assert_eq!(
+            mapped.selection_snapshot(
+                TextSelection {
+                    anchor: 0,
+                    focus: l1_len,
+                },
+                &too_many,
+            ),
+            Err(SnapshotError::TooManySpans {
+                count: MAX_CHAR_SPANS + 1,
+                limit: MAX_CHAR_SPANS,
+            })
+        );
     }
 }
