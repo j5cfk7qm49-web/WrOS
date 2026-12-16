@@ -19,7 +19,7 @@ const SEARCH_SCAN_LIMIT: Duration = Duration::from_secs(30);
 
 pub(super) enum Job {
     Page(u32),
-    Label(String, Arc<AtomicBool>),
+    Label(u64, String, Arc<AtomicBool>),
     Tile(u32, Tile, u64, Arc<AtomicBool>),
     Search {
         id: u64,
@@ -32,7 +32,7 @@ pub(super) enum Job {
 pub(super) enum Event {
     Opened(u32),
     Page(u32, Result<PageData, Error>),
-    Labels(Result<Vec<u32>, String>),
+    Labels(u64, Result<Vec<u32>, String>),
     Tile(u32, Tile, u64, Result<Vec<u8>, Error>),
     SearchHits {
         id: u64,
@@ -147,7 +147,7 @@ fn run_loop(
     let mut active_search: Option<ActiveSearch> = None;
     let mut pending_tile = None;
     let mut pending_page: Option<u32> = None;
-    let mut pending_label: Option<(String, Arc<AtomicBool>)> = None;
+    let mut pending_label: Option<(u64, String, Arc<AtomicBool>)> = None;
 
     loop {
         if cancelled() {
@@ -204,9 +204,9 @@ fn run_loop(
             }
             continue;
         }
-        if let Some((label, skip)) = pending_label.take() {
+        if let Some((id, label, skip)) = pending_label.take() {
             let reply = labels(session, &label, cancelled, || skip.load(Ordering::Relaxed));
-            if replies.send(Event::Labels(reply)).is_err() {
+            if replies.send(Event::Labels(id, reply)).is_err() {
                 return;
             }
             continue;
@@ -323,13 +323,13 @@ fn ingest_job(
     page_count: u32,
     pending_tile: &mut Option<Job>,
     pending_page: &mut Option<u32>,
-    pending_label: &mut Option<(String, Arc<AtomicBool>)>,
+    pending_label: &mut Option<(u64, String, Arc<AtomicBool>)>,
     active_search: &mut Option<ActiveSearch>,
 ) {
     match job {
         Job::Tile(..) => *pending_tile = Some(job),
         Job::Page(index) => *pending_page = Some(index),
-        Job::Label(label, skip) => *pending_label = Some((label, skip)),
+        Job::Label(id, label, skip) => *pending_label = Some((id, label, skip)),
         Job::Search {
             id,
             query,
@@ -439,5 +439,41 @@ pub(super) fn message(error: Error) -> &'static str {
         Error::Cancelled => "The PDF request was cancelled.",
         Error::TimedOut => "The PDF helper timed out. Close and reopen the PDF.",
         Error::Exited | Error::InvalidReply => "The PDF helper stopped. Close and reopen the PDF.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr249_039_ingest_job_preserves_label_lookup_id() {
+        let mut pending_tile = None;
+        let mut pending_page = None;
+        let mut pending_label = None;
+        let mut active_search = None;
+        let cancel_a = Arc::new(AtomicBool::new(true));
+        let cancel_b = Arc::new(AtomicBool::new(false));
+
+        ingest_job(
+            Job::Label(1, "iv".into(), Arc::clone(&cancel_a)),
+            10,
+            &mut pending_tile,
+            &mut pending_page,
+            &mut pending_label,
+            &mut active_search,
+        );
+        ingest_job(
+            Job::Label(2, "v".into(), Arc::clone(&cancel_b)),
+            10,
+            &mut pending_tile,
+            &mut pending_page,
+            &mut pending_label,
+            &mut active_search,
+        );
+        let (id, label, skip) = pending_label.expect("latest label job");
+        assert_eq!(id, 2);
+        assert_eq!(label, "v");
+        assert!(!skip.load(Ordering::Relaxed));
     }
 }

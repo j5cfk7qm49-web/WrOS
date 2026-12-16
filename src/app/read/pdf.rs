@@ -719,6 +719,7 @@ struct Reader {
     restored_notice: Option<String>,
     restored_quote: Option<String>,
     scan: Option<Arc<AtomicBool>>,
+    scan_id: u64,
     top: usize,
     max_top: usize,
     rows: usize,
@@ -772,6 +773,7 @@ impl Reader {
             restored_notice: None,
             restored_quote: None,
             scan: None,
+            scan_id: 0,
             top: 0,
             max_top: 0,
             rows: 1,
@@ -871,7 +873,7 @@ impl Reader {
             }
         }
         if let Some(job) = self.pending_label.take() {
-            let cancelled = matches!(&job, Job::Label(_, skip) if skip.load(Ordering::Relaxed));
+            let cancelled = matches!(&job, Job::Label(_, _, skip) if skip.load(Ordering::Relaxed));
             if !cancelled && (!self.send(job) || self.pending_label.is_some()) {
                 return;
             }
@@ -1103,7 +1105,10 @@ impl Reader {
                         }
                     }
                 }
-                Event::Labels(result) => {
+                Event::Labels(id, result) => {
+                    if id != self.scan_id {
+                        continue;
+                    }
                     self.busy = false;
                     self.scan = None;
                     if let Some(Panel::Finding(label)) = &self.panel {
@@ -1453,8 +1458,12 @@ impl Reader {
         };
         self.panel = match (panel, key) {
             (Panel::Finding(_), KeyCode::Esc) => {
-                if let Some(scan) = &self.scan {
+                if let Some(scan) = self.scan.take() {
                     scan.store(true, Ordering::Relaxed);
+                }
+                self.scan_id = self.scan_id.wrapping_add(1);
+                if self.cache.get(self.target).is_some() {
+                    self.busy = false;
                 }
                 None
             }
@@ -1521,8 +1530,10 @@ impl Reader {
                         Some(Panel::Jump(editor))
                     } else {
                         let stop = Arc::new(AtomicBool::new(false));
+                        self.scan_id = self.scan_id.wrapping_add(1);
+                        let id = self.scan_id;
                         self.busy = true;
-                        if self.send(Job::Label(label.into(), Arc::clone(&stop))) {
+                        if self.send(Job::Label(id, label.into(), Arc::clone(&stop))) {
                             self.scan = Some(stop);
                             Some(Panel::Finding(label.into()))
                         } else {
@@ -2074,6 +2085,7 @@ mod tests {
             restored_notice: None,
             restored_quote: None,
             scan: None,
+            scan_id: 0,
             top: 0,
             max_top: 0,
             rows: 20,
@@ -2090,6 +2102,60 @@ mod tests {
             pending_search: None,
         };
         (reader, jobs_rx, events_tx)
+    }
+
+
+    #[test]
+    fn rc36_cr249_039_cancelled_label_lookup_does_not_complete_next_lookup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(5)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+        while jobs_rx.try_recv().is_ok() {}
+
+        let mut notice = String::new();
+        // Start label lookup A.
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('g')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('i')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Enter), &mut notice);
+        let id_a = match jobs_rx.try_recv().expect("job A") {
+            Job::Label(id, _, _) => id,
+            _ => panic!("expected label job A"),
+        };
+
+        // Cancel A with Esc, then start label lookup B.
+        let _ = reader.key(KeyEvent::from(KeyCode::Esc), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('g')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('v')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Enter), &mut notice);
+        let id_b = match jobs_rx.try_recv().expect("job B") {
+            Job::Label(id, _, _) => id,
+            _ => panic!("expected label job B"),
+        };
+        assert_ne!(id_a, id_b);
+
+        // Stale reply from cancelled lookup A must not close lookup B.
+        events_tx.send(Event::Labels(id_a, Ok(Vec::new()))).expect("stale A");
+        let poll_notice = reader.poll(&mut store);
+        assert!(poll_notice.is_none());
+        assert!(matches!(reader.panel, Some(Panel::Finding(ref l)) if l == "v"));
+
+        // Reply from lookup B completes it.
+        events_tx.send(Event::Labels(id_b, Ok(vec![3]))).expect("reply B");
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.target, 3);
     }
 
     #[test]
