@@ -765,6 +765,7 @@ fn rc36_cr256_4952765919_page_has_text_ignores_glyphs_outside_crop_box() {
     if !has_pdfium() {
         return;
     }
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
     use std::fmt::Write as _;
 
     // Place a single glyph at (200, 300), outside /CropBox [0 0 100 100].
