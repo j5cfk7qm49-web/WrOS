@@ -1610,3 +1610,119 @@ fn rc36_cr253_029_refresh_hides_answer_when_same_card_key_text_changes() {
         "updated answer must start hidden after card text changes"
     );
 }
+
+#[test]
+fn rc36_cr253_038_refresh_updates_attached_review_count_on_open_conflict() {
+    let mut h = harness("rc36-cr253-038");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 11).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 22).unwrap();
+
+    let today_id = today();
+    let base = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 11,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base).unwrap();
+    store(&mut h.d).import(&base).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 11,
+    };
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 11,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Capital :: Paris".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&create).unwrap();
+    store(&mut h.d).import(&create).unwrap();
+
+    let v1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 11,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Capital :: Paris, France".into(),
+            },
+        })
+        .unwrap();
+    let v2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 22,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Capital :: City of Paris".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&v1).unwrap();
+    store(&mut h.d).import(&v2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(!h.d.shows("1 prior review kept"));
+
+    // Import a review event for this conflicted item without changing conflict versions.
+    let key = peer1
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap()
+        .next_due()
+        .unwrap()
+        .key;
+    let past = chrono::DateTime::from_timestamp(1_600_000_000, 0)
+        .unwrap()
+        .fixed_offset();
+    let review = grimoire_brain::review::Review::capture(key, 4, past, None).unwrap();
+    let u_rev = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 4,
+                device: 11,
+            },
+            dependencies: BTreeSet::from([OpId {
+                clock: 3,
+                device: 11,
+            }]),
+            change: Change::ReviewCard { review },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_rev).unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("1 prior review kept"),
+        "refresh must update attached_reviews on the open conflict"
+    );
+}

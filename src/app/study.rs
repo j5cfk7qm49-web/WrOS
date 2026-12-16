@@ -287,9 +287,12 @@ impl StudyDesk {
             .find(|c| !self.deferred_conflicts.contains_key(&c.item));
         match next_conflict {
             Some(first) => {
-                if self.conflict.as_ref().is_none_or(|existing| {
-                    existing.item != first.item || existing.versions != first.versions()
-                }) {
+                if let Some(existing) = &mut self.conflict
+                    && existing.item == first.item
+                    && existing.versions == first.versions()
+                {
+                    existing.attached_reviews = first.attached_events.len();
+                } else {
                     self.conflict = Some(ConflictReview::from_conflict(first));
                     self.scroll = 0;
                 }
