@@ -46,7 +46,12 @@ impl Place {
             });
         }
         let block = chapter.blocks.get(position.block_index)?;
-        let text = block_text(block);
+        let text = match &block.kind {
+            BlockKind::Figure(fig) if position.anchor == block.anchor => {
+                figure_description(fig).unwrap_or_else(|| block_text(block))
+            }
+            _ => block_text(block),
+        };
         let byte = position.byte_offset.min(text.len());
         let grapheme = text.get(..byte)?.graphemes(true).count();
         let (before, excerpt, after) = context(&text, byte)?;
@@ -93,6 +98,17 @@ impl Place {
             {
                 return Some(position(block, self.block, byte));
             }
+            if let BlockKind::Figure(fig) = &block.kind
+                && let Some(desc) = figure_description(fig)
+                && let Some((byte, _)) = desc.grapheme_indices(true).nth(self.grapheme)
+                && self.agrees(&desc, byte)
+            {
+                return Some(LogicalPosition {
+                    block_index: self.block,
+                    anchor: block.anchor.clone(),
+                    byte_offset: byte,
+                });
+            }
         }
         if self.excerpt.is_empty() {
             return None;
@@ -109,6 +125,23 @@ impl Place {
                     return None;
                 }
                 found = Some(position(block, index, byte));
+            }
+            if let BlockKind::Figure(fig) = &block.kind
+                && let Some(desc) = figure_description(fig)
+            {
+                for (byte, _) in desc.grapheme_indices(true) {
+                    if !desc[byte..].starts_with(&self.excerpt) || !self.agrees(&desc, byte) {
+                        continue;
+                    }
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(LogicalPosition {
+                        block_index: index,
+                        anchor: block.anchor.clone(),
+                        byte_offset: byte,
+                    });
+                }
             }
         }
         found
@@ -286,6 +319,23 @@ pub fn short_label(text: &str, limit: usize) -> String {
         }
     }
     label
+}
+
+fn figure_description(fig: &super::FigureBlock) -> Option<String> {
+    let has_caption = fig.caption.iter().any(|run| !run.text.is_empty());
+    if !has_caption
+        || fig.alt.as_deref().is_some_and(|alt| {
+            !alt.bytes()
+                .eq(fig.caption.iter().flat_map(|run| run.text.bytes()))
+        })
+    {
+        Some(match fig.alt.as_deref() {
+            Some(alt) => format!("[Image: {alt}]"),
+            None => "[Image]".into(),
+        })
+    } else {
+        None
+    }
 }
 
 pub fn valid_label(text: &str, limit: usize) -> bool {
@@ -756,5 +806,44 @@ mod tests {
         assert_eq!(long_hits[0].block, 1);
         let text1 = block_text(&chapter.blocks[1]);
         assert_eq!(&text1[long_hits[0].range.clone()], q128);
+    }
+
+    #[test]
+    fn rc36_cr214_009_place_capture_and_resolve_on_wrapped_figure_description() {
+        let long_alt = "Detailed bathymetric chart of the northern sound showing shoals and deep water passages";
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <figure>
+    <img src="map.png" alt="{long_alt}"/>
+    <figcaption>Map</figcaption>
+  </figure>
+</body>
+</html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let mut opts = crate::epub::LayoutOptions::for_width(24);
+        opts.default_figure_height = 0;
+        let layout = crate::epub::ChapterLayout::layout_chapter(&chapter, opts).unwrap();
+        let desc_line = layout
+            .lines
+            .iter()
+            .position(|l| l.cells.first().is_some_and(|c| c.byte_offset() > 20))
+            .expect("wrapped figure description line");
+        let pos = layout.first_visible_position(desc_line).unwrap();
+        let place = Place::capture(&chapter, &pos);
+        let resolved = place
+            .expect("captured place")
+            .resolve(&chapter)
+            .expect("resolved position");
+        assert_eq!(resolved.byte_offset, pos.byte_offset);
+        assert_eq!(resolved.anchor, pos.anchor);
     }
 }
