@@ -355,3 +355,50 @@ fn an_earlier_export_left_aside_by_an_interrupted_export_still_asks_before_repla
         "nothing is replaced without confirmation"
     );
 }
+
+/// 4941105817: agreeing to replace an earlier export replaces that export
+/// only. One that another WrOS published there after the question was asked
+/// is kept, and the writer is told why nothing was exported.
+#[test]
+fn an_export_published_after_the_replace_question_is_kept() {
+    let mut env = export_desk("replace-race", &["Race note"]);
+    let d = &mut env.d;
+    let dest = env.data.path().join("Copies").join("out");
+
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dest);
+    wait_for_export(d);
+
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dest);
+    assert!(
+        d.shows("Replace existing folder?"),
+        "expected replace confirmation:\n{}",
+        d.rows().join("\n")
+    );
+
+    // While the question is open, another WrOS publishes its own export.
+    let theirs = dest.join("export-0005");
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join(INDEX_FILENAME), b"theirs").unwrap();
+    fs::write(dest.join("LATEST.txt"), b"export-0005\n").unwrap();
+
+    d.key(KeyCode::Enter);
+    wait_for_export(d);
+    assert_eq!(
+        latest_markdown_export(&dest).expect("read LATEST.txt"),
+        Some(theirs.clone()),
+        "msg={}",
+        d.app.msg
+    );
+    assert_eq!(fs::read(theirs.join(INDEX_FILENAME)).unwrap(), b"theirs");
+    assert!(
+        d.app.msg.contains("Markdown export failed"),
+        "msg={}",
+        d.app.msg
+    );
+}

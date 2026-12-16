@@ -23,6 +23,7 @@ use crate::graph::query::CancelHandle;
 use crate::graph::taxonomy::{Relation, TagId, TaxonomyState, TypeId};
 use crate::graph::{LibraryId, Lifecycle, OperationId};
 use crate::library::{Edition, EditionKey};
+use crate::loro_store::GraphHistoryPin;
 use crate::model::{NodeId, OpId};
 use crate::pdf_reference::{ParsedNote, PdfSourceReference, parse_note_body};
 use crate::review::{CardKey, cards_for_text};
@@ -32,7 +33,9 @@ use super::PagedBrain;
 /// A pinned Brain revision ready to render and publish to Markdown, including
 /// on a background thread without holding `&mut PagedBrain` or mutating Loro.
 pub struct PreparedMarkdownExport {
-    history: History,
+    /// The revision pinned when the export was prepared, read only when the
+    /// export runs, so preparing never waits on the whole history.
+    history: GraphHistoryPin,
     #[cfg(not(target_os = "linux"))]
     output_dir: PathBuf,
     options: ExportOptions,
@@ -48,7 +51,13 @@ impl PreparedMarkdownExport {
     /// in between cannot send them anywhere else.
     pub fn run(self, cancel: &CancelHandle) -> Result<ExportReport, ExportError> {
         check_cancel(cancel)?;
-        let (projection, supplement) = build_projection_and_supplement(&self.history, cancel)?;
+        let history = self
+            .history
+            .read(&|| cancel.is_cancelled())
+            .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?
+            .ok_or(ExportError::Cancelled)?;
+        check_cancel(cancel)?;
+        let (projection, supplement) = build_projection_and_supplement(&history, cancel)?;
         check_cancel(cancel)?;
         let read = projection.open_read().map_err(ExportError::Projection)?;
         #[cfg(target_os = "linux")]
@@ -280,11 +289,15 @@ fn fd_path(folder: &fs::File) -> PathBuf {
 
 impl PagedBrain {
     /// Pin the current committed revision and validate `output_dir` so the
-    /// export can run synchronously or on a background thread.
+    /// export can run synchronously or on a background thread. The history is
+    /// read when the export runs, not here. `also_forbidden` names folders the
+    /// caller protects too, such as an open project, which the export refuses
+    /// to write in, above, or into, as it does the library itself.
     pub fn prepare_markdown_export(
         &mut self,
         output_dir: &Path,
         options: &ExportOptions,
+        also_forbidden: &[&Path],
     ) -> Result<PreparedMarkdownExport, ExportError> {
         let mut forbidden: Vec<PathBuf> = vec![self.store_root.clone()];
         if let Some(root) = &self.library_root {
@@ -292,17 +305,15 @@ impl PagedBrain {
             forbidden.push(root.join("store"));
             forbidden.push(root.join("files"));
         }
+        forbidden.extend(also_forbidden.iter().map(|root| root.to_path_buf()));
         let forbidden_refs: Vec<&Path> = forbidden.iter().map(PathBuf::as_path).collect();
         validate_export_destination(output_dir, &forbidden_refs)?;
         #[cfg(target_os = "linux")]
         let anchor = BoundFolder::open(&normalize_path(output_dir)?, &forbidden_refs)?;
 
-        self.journal
-            .require_healthy()
-            .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?;
         let history = self
             .journal
-            .graph_history()
+            .pin_graph_history()
             .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?;
 
         Ok(PreparedMarkdownExport {
@@ -324,7 +335,7 @@ impl PagedBrain {
         cancel: &CancelHandle,
     ) -> Result<ExportReport, ExportError> {
         check_cancel(cancel)?;
-        let prepared = self.prepare_markdown_export(output_dir, options)?;
+        let prepared = self.prepare_markdown_export(output_dir, options, &[])?;
         prepared.run(cancel)
     }
 }

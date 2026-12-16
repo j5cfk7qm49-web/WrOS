@@ -17,8 +17,9 @@
 //!    If the folder is missing and a sibling `.<name>.previous-*` backup from
 //!    an interrupted legacy swap exists, put the newest one back first.
 //! 2. Write [`EXPORT_MARKER`] if it is missing and sync it.
-//! 3. Stage files inside `<chosen>/.staging-<pid>-<seq>/`, syncing each file
-//!    and the staging directory. Cancellation or a write error removes the
+//! 3. Stage files inside `<chosen>/.staging-<pid>-<seq>/`, which starts with
+//!    the exporter's own folder marker, syncing each file and the staging
+//!    directory. Cancellation or a write error removes the
 //!    staging directory and leaves everything else unchanged.
 //! 4. Pick the next free `export-NNNN` name (four digits, wider if needed) and
 //!    rename the staging directory to it without replacing anything, then sync
@@ -26,12 +27,16 @@
 //! 5. Write `LATEST.txt.tmp-<pid>-<seq>` with the new folder name and a
 //!    newline, sync it, atomically rename it over [`LATEST_FILENAME`], and
 //!    sync the chosen folder.
-//! 6. Best-effort cleanup: remove every older `export-*` folder and stale
-//!    `.staging-*` and `LATEST.txt.tmp-*` leftovers, then sync the chosen
-//!    folder. When this export moves an old flat export to numbered folders,
-//!    its top-level `.md` pages go too. Anything else in the chosen folder,
-//!    such as a file the writer saved there, is left alone. Cleanup failures
-//!    never fail the export.
+//! 6. Best-effort cleanup: remove every older `export-NNNN` folder that
+//!    carries the exporter's own folder marker, and stale
+//!    `.staging-<pid>-<seq>` and `LATEST.txt.tmp-<pid>-<seq>` leftovers, then
+//!    sync the chosen folder. Anything else in the chosen folder, such as a
+//!    file the writer saved there or the pages of an old flat export, is left
+//!    alone. Cleanup failures never fail the export.
+//!
+//! An export can be told what `LATEST.txt` must still say when it publishes
+//! ([`StagingDir::expecting`]). If another export changed it meanwhile, the
+//! export fails before step 4 and leaves that export in place.
 //!
 //! Steps 4 to 6 hold an exclusive lock on [`EXPORT_MARKER`], so exports to
 //! the same folder publish one at a time.
@@ -77,7 +82,25 @@ const STAGING_PREFIX: &str = ".staging-";
 const LATEST_TMP_PREFIX: &str = "LATEST.txt.tmp-";
 
 const EXPORT_MARKER_TEXT: &[u8] = b"This folder is a WrOS Brain Markdown export.\n\
-Exporting to it again replaces everything in it.\n";
+Exporting to it again replaces the numbered export folders it made.\n";
+
+/// Hidden file inside each staging and `export-NNNN` folder this exporter
+/// made. Cleanup removes a numbered folder only when it carries this file, so
+/// a folder of the writer's own that happens to be named `export-0042` stays.
+const EXPORT_FOLDER_MARKER: &str = ".wros-markdown-export-folder";
+
+/// What `LATEST.txt` must say when an export publishes, so it replaces only
+/// the earlier export the writer agreed to replace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LatestBeforeExport {
+    /// Publish whatever `LATEST.txt` says.
+    #[default]
+    Unchecked,
+    /// `LATEST.txt` must still be missing.
+    Missing,
+    /// `LATEST.txt` must still name this `export-NNNN` folder.
+    Names(String),
+}
 
 /// Abstraction over writing files into the staging directory so tests can
 /// inject deterministic write failures without modifying filesystem permissions.
@@ -188,9 +211,8 @@ pub struct StagingDir {
     /// name is later replaced, and so promotion can check it is still there.
     held: HeldFolder,
     committed: bool,
-    /// The chosen folder held an old flat export (marker, no `LATEST.txt`,
-    /// no numbered folder) when this export began.
-    legacy_flat: bool,
+    /// What `LATEST.txt` must say when this export publishes.
+    expected_latest: LatestBeforeExport,
 }
 
 /// A folder held open, with its identity on disk.
@@ -268,7 +290,6 @@ impl StagingDir {
         fs::create_dir_all(&parent)?;
         recover_interrupted_swap(&parent, &name, destination)?;
         check_replaceable(destination)?;
-        let legacy_flat = holds_old_flat_export(destination);
 
         match destination.symlink_metadata() {
             Ok(_) => {}
@@ -287,10 +308,12 @@ impl StagingDir {
             let candidate = destination.join(format!("{STAGING_PREFIX}{pid}-{seq}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => {
-                    let held = match HeldFolder::open(&candidate) {
+                    let held = match HeldFolder::open(&candidate)
+                        .and_then(|held| mark_as_exporter_folder(&held, &candidate).map(|()| held))
+                    {
                         Ok(held) => held,
                         Err(err) => {
-                            let _ = fs::remove_dir(&candidate);
+                            let _ = fs::remove_dir_all(&candidate);
                             return Err(ExportError::Io(err));
                         }
                     };
@@ -299,7 +322,7 @@ impl StagingDir {
                         path: candidate,
                         held,
                         committed: false,
-                        legacy_flat,
+                        expected_latest: LatestBeforeExport::Unchecked,
                     });
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -310,6 +333,14 @@ impl StagingDir {
             io::ErrorKind::AlreadyExists,
             "Could not allocate a unique Markdown export staging directory",
         )))
+    }
+
+    /// Publish only if `LATEST.txt` still says `expected` when this export
+    /// publishes, so an export another WrOS published meanwhile is kept.
+    #[must_use]
+    pub fn expecting(mut self, expected: LatestBeforeExport) -> Self {
+        self.expected_latest = expected;
+        self
     }
 
     /// Where to write the staged files: the staging folder itself, reached
@@ -363,6 +394,10 @@ impl StagingDir {
             return Err(ExportError::Cancelled);
         }
 
+        // Under the lock, so no other export can change LATEST.txt between
+        // this check and step 5.
+        self.check_latest_unchanged()?;
+
         // Step 4: rename staging directory to the next free export-NNNN folder.
         let (version_name, version_path) = self.promote_to_versioned_dir()?;
         storage::sync_directory(&self.destination)?;
@@ -376,14 +411,6 @@ impl StagingDir {
             )));
         }
 
-        // Under the lock, so a concurrent export that moved the old flat
-        // export first has already written LATEST.txt.
-        let moving_flat_export = self.legacy_flat
-            && matches!(
-                self.destination.join(LATEST_FILENAME).symlink_metadata(),
-                Err(err) if err.kind() == io::ErrorKind::NotFound
-            );
-
         // Step 5: atomically replace LATEST.txt to point at the new folder.
         commit_latest_pointer(&self.destination, &version_name)?;
         storage::sync_directory(&self.destination)?;
@@ -394,8 +421,8 @@ impl StagingDir {
             )));
         }
 
-        // Step 6: best-effort cleanup of old exports, leftovers, and legacy flat files.
-        cleanup_old_exports(&self.destination, &version_name, moving_flat_export);
+        // Step 6: best-effort cleanup of old exports and leftovers.
+        cleanup_old_exports(&self.destination, &version_name);
 
         Ok(version_path)
     }
@@ -452,6 +479,25 @@ impl StagingDir {
 }
 
 impl StagingDir {
+    /// Fail when `LATEST.txt` no longer says what this export was told to
+    /// expect: another export was published since the writer chose the
+    /// folder, and they did not agree to replace that one.
+    fn check_latest_unchanged(&self) -> Result<(), ExportError> {
+        let expected = match &self.expected_latest {
+            LatestBeforeExport::Unchecked => return Ok(()),
+            LatestBeforeExport::Missing => None,
+            LatestBeforeExport::Names(name) => Some(name.as_str()),
+        };
+        if read_latest_name(&self.destination)?.as_deref() == expected {
+            return Ok(());
+        }
+        Err(ExportError::InvalidDestination(format!(
+            "another Markdown export was saved to '{}' after you chose it, so it was kept. \
+             Export again to replace it",
+            self.destination.display()
+        )))
+    }
+
     fn replaced(&self) -> ExportError {
         ExportError::Io(io::Error::other(format!(
             "The Markdown export's staging folder '{}' was replaced while it was in use",
@@ -681,10 +727,10 @@ fn commit_latest_pointer(destination: &Path, version_name: &str) -> Result<(), E
 
 /// Best-effort cleanup after `LATEST.txt` points to `keep_version`.
 ///
-/// Removes older `export-NNNN` folders and stale `.staging-*` and
-/// `LATEST.txt.tmp-*` leftovers. With `moving_flat_export`, also removes the
-/// top-level `.md` files an old flat export wrote. Leaves every other entry,
-/// because the marker says the exports are ours, not the rest of the folder.
+/// Removes older `export-NNNN` folders that carry [`EXPORT_FOLDER_MARKER`]
+/// and stale `.staging-<pid>-<seq>` and `LATEST.txt.tmp-<pid>-<seq>`
+/// leftovers. Leaves every other entry, because the marker says the exports
+/// are ours, not the rest of the folder.
 /// Never removes anything from a folder without [`EXPORT_MARKER`], and never
 /// fails the export.
 ///
@@ -696,7 +742,7 @@ fn commit_latest_pointer(destination: &Path, version_name: &str) -> Result<(), E
 /// `export-NNNN` and pointed `LATEST.txt` at it, so higher numbers are kept.
 /// Staging and pointer leftovers that belong to a process that is still
 /// running are kept too, so a concurrent export is never cut short.
-fn cleanup_old_exports(destination: &Path, keep_version: &str, moving_flat_export: bool) {
+fn cleanup_old_exports(destination: &Path, keep_version: &str) {
     let Some(keep_number) = parse_export_dir_number(keep_version) else {
         return;
     };
@@ -731,64 +777,73 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str, moving_flat_expor
         };
         let path = entry.path();
         if let Some(number) = parse_export_dir_number(name) {
-            if number < keep_number && readers.is_some() && file_type.is_dir() {
+            if number < keep_number
+                && readers.is_some()
+                && file_type.is_dir()
+                && is_exporter_folder(&path)
+            {
                 let _ = fs::remove_dir_all(&path);
             }
-        } else if name.starts_with(STAGING_PREFIX) {
-            if file_type.is_dir() && !leftover_may_be_in_use(name) {
+        } else if let Some(pid) = leftover_pid(name, STAGING_PREFIX) {
+            if file_type.is_dir() && !pid_may_be_in_use(pid) {
                 let _ = fs::remove_dir_all(&path);
             }
-        } else if name.starts_with(LATEST_TMP_PREFIX) {
-            if file_type.is_file() && !leftover_may_be_in_use(name) {
-                let _ = fs::remove_file(&path);
-            }
-        } else if moving_flat_export && file_type.is_file() && name.ends_with(".md") {
+        } else if let Some(pid) = leftover_pid(name, LATEST_TMP_PREFIX)
+            && file_type.is_file()
+            && !pid_may_be_in_use(pid)
+        {
             let _ = fs::remove_file(&path);
         }
     }
     let _ = storage::sync_directory(destination);
 }
 
-/// Whether `destination` holds an old flat export: the marker, Markdown
-/// pages at the top, no `LATEST.txt` and no numbered folder.
-fn holds_old_flat_export(destination: &Path) -> bool {
-    let marked = destination
-        .join(EXPORT_MARKER)
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file());
-    let has_latest = destination.join(LATEST_FILENAME).symlink_metadata().is_ok();
-    if !marked || has_latest {
-        return false;
-    }
-    let Ok(entries) = fs::read_dir(destination) else {
-        return false;
-    };
-    let mut entries = entries.flatten();
-    !entries.any(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_none_or(|name| parse_export_dir_number(name).is_some())
-    })
+/// Write [`EXPORT_FOLDER_MARKER`] into a staging folder just made, through
+/// its open handle, so the numbered folder it becomes is known to be ours.
+fn mark_as_exporter_folder(held: &HeldFolder, name: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(held.path_or(name).join(EXPORT_FOLDER_MARKER))?;
+    file.write_all(EXPORT_MARKER_TEXT)?;
+    file.sync_all()?;
+    held.folder.sync_all()
 }
 
-/// Whether a `.staging-<pid>-<seq>` or `LATEST.txt.tmp-<pid>-<seq>` leftover
-/// may still belong to an export that is running: one started by this
-/// process, or by another process that still exists.
-fn leftover_may_be_in_use(name: &str) -> bool {
-    let Some(rest) = name
-        .strip_prefix(STAGING_PREFIX)
-        .or_else(|| name.strip_prefix(LATEST_TMP_PREFIX))
-    else {
-        return false;
-    };
-    let Some(pid) = rest
-        .split_once('-')
-        .and_then(|(pid, _)| pid.parse::<u32>().ok())
-    else {
-        return false;
-    };
+/// Whether the numbered folder at `path` was made by this exporter.
+fn is_exporter_folder(path: &Path) -> bool {
+    path.join(EXPORT_FOLDER_MARKER)
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file())
+}
+
+/// The process id in a leftover named exactly `<prefix><pid>-<seq>`, both
+/// plain decimal numbers, as this exporter names its staging folders and
+/// pointer files. Any other name is not a leftover of ours.
+fn leftover_pid(name: &str, prefix: &str) -> Option<u32> {
+    let (pid, seq) = name.strip_prefix(prefix)?.split_once('-')?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(pid) || !digits(seq) {
+        return None;
+    }
+    seq.parse::<u64>().ok()?;
+    pid.parse::<u32>().ok()
+}
+
+/// Whether a leftover made by process `pid` may still belong to an export
+/// that is running: one started by this process, or by another process that
+/// still exists.
+fn pid_may_be_in_use(pid: u32) -> bool {
     pid == std::process::id() || process_is_running(pid)
+}
+
+/// The raw name `LATEST.txt` in `chosen` holds, or `None` when it is missing.
+fn read_latest_name(chosen: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(chosen.join(LATEST_FILENAME)) {
+        Ok(raw) => Ok(Some(strip_single_trailing_newline(&raw).to_owned())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -849,27 +904,76 @@ pub fn holds_interrupted_export_backup(destination: &Path) -> bool {
     ) else {
         return false;
     };
+    newest_marked_backup(parent, name).is_ok_and(|backup| backup.is_some())
+}
+
+/// The newest `.<name>.previous-*` folder in `parent` that carries
+/// [`EXPORT_MARKER`]: an earlier export an interrupted older WrOS moved
+/// aside. A folder with such a name but no marker is the writer's own.
+fn newest_marked_backup(parent: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     let prefix = format!(".{name}.previous-");
-    let Ok(entries) = fs::read_dir(parent) else {
-        return false;
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
-    entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(&prefix))
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && entry
-                .path()
-                .join(EXPORT_MARKER)
-                .symlink_metadata()
-                .is_ok_and(|meta| meta.is_file())
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries {
+        let entry = entry?;
+        let Some(file_name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !file_name.starts_with(&prefix) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let marked = path
+            .join(EXPORT_MARKER)
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file());
+        if !marked {
+            continue;
+        }
+        let modified = entry.metadata()?.modified()?;
+        if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
+            newest = Some((modified, path));
+        }
+    }
+    Ok(newest.map(|(_, path)| path))
+}
+
+/// What `LATEST.txt` says for the earlier export an export to `destination`
+/// would replace: the destination's own, or, when the destination is missing,
+/// that of the earlier export an interrupted older WrOS left beside it, which
+/// the export puts back first. Pass the result to
+/// [`StagingDir::expecting`] once the writer agrees to replace it.
+pub fn earlier_export_latest(destination: &Path) -> io::Result<LatestBeforeExport> {
+    let source = match destination.symlink_metadata() {
+        Ok(_) => Some(destination.to_path_buf()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match (
+                destination.parent(),
+                destination.file_name().and_then(|name| name.to_str()),
+            ) {
+                (Some(parent), Some(name)) => newest_marked_backup(parent, name)?,
+                _ => None,
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let latest = match source {
+        Some(folder) => read_latest_name(&folder)?,
+        None => None,
+    };
+    Ok(match latest {
+        Some(name) => LatestBeforeExport::Names(name),
+        None => LatestBeforeExport::Missing,
     })
 }
 
 /// Migration guard: if a legacy export was moved aside and the process stopped
-/// before the new one moved in, put the newest previous export back before
-/// publishing in the new layout.
+/// before the new one moved in, put the newest previous export that carries
+/// [`EXPORT_MARKER`] back before publishing in the new layout.
 pub(crate) fn recover_interrupted_swap(
     parent: &Path,
     name: &str,
@@ -880,28 +984,10 @@ pub(crate) fn recover_interrupted_swap(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(ExportError::Io(error)),
     }
-    let prefix = format!(".{name}.previous-");
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    let entries = match fs::read_dir(parent) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(ExportError::Io(error)),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let Some(file_name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !file_name.starts_with(&prefix) || !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let path = entry.path();
-        let modified = entry.metadata()?.modified()?;
-        if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
-            newest = Some((modified, path));
-        }
-    }
-    if let Some((_, previous)) = newest {
+    // Only a backup carrying the marker is an earlier export; a folder of
+    // the writer's own with a backup-like name stays where it is.
+    let newest = newest_marked_backup(parent, name)?;
+    if let Some(previous) = newest {
         fs::rename(&previous, destination)?;
         storage::sync_directory(parent)?;
     }
@@ -1022,9 +1108,10 @@ mod tests {
         Ok(())
     }
 
-    /// An old flat export wrote only Markdown pages at the top of its
-    /// folder, so moving it to numbered folders removes those pages and
-    /// nothing else.
+    /// 4941105835: a folder holding the marker and Markdown pages but no
+    /// `LATEST.txt` may be an old flat export or the writer's own pages saved
+    /// after a cancelled first export, so moving to numbered folders keeps
+    /// every page there.
     #[test]
     fn moving_an_old_flat_export_keeps_what_it_did_not_write() -> TestResult {
         let tmp = TempDir::new()?;
@@ -1042,8 +1129,8 @@ mod tests {
         stage_file(&staging, "INDEX.md", b"new index")?;
         staging.publish(&cancel)?;
 
-        assert!(!out.join("INDEX.md").exists());
-        assert!(!out.join("old-page.md").exists());
+        assert_eq!(fs::read(out.join("INDEX.md"))?, b"legacy index");
+        assert_eq!(fs::read(out.join("old-page.md"))?, b"legacy page");
         assert_eq!(fs::read(out.join("photo.jpg"))?, b"my photo");
         assert_eq!(
             fs::read(out.join("drafts").join("chapter.md"))?,
@@ -1078,6 +1165,160 @@ mod tests {
         s2.publish(&cancel)?;
 
         assert_eq!(fs::read(out.join("reading-list.md"))?, b"my list");
+        Ok(())
+    }
+
+    /// 4941105835: a first export cancelled before it published leaves only
+    /// the marker, so pages the writer saves there afterwards are theirs and
+    /// a retry keeps them.
+    #[test]
+    fn markdown_saved_after_a_cancelled_first_export_is_kept() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        drop(s1);
+        fs::write(out.join("notes.md"), b"my notes")?;
+
+        let s2 = StagingDir::create_for(&out)?;
+        stage_file(&s2, "INDEX.md", b"v2")?;
+        s2.publish(&cancel)?;
+
+        assert_eq!(fs::read(out.join("notes.md"))?, b"my notes");
+        Ok(())
+    }
+
+    /// 4941105826: cleanup removes only what this exporter made. A folder or
+    /// file of the writer's own whose name merely starts like a leftover, or a
+    /// folder of theirs named like a numbered export, stays.
+    #[test]
+    fn cleanup_leaves_folders_and_files_the_exporter_did_not_make() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        let dir1 = s1.publish(&cancel)?;
+
+        let notes = out.join(".staging-notes");
+        fs::create_dir(&notes)?;
+        fs::write(notes.join("idea.txt"), b"my idea")?;
+        let named_like_staging = out.join(format!("{STAGING_PREFIX}4294967294-1-mine"));
+        fs::create_dir(&named_like_staging)?;
+        let draft = out.join("LATEST.txt.tmp-draft");
+        fs::write(&draft, b"my draft")?;
+        let numbered = out.join("export-0000");
+        fs::create_dir(&numbered)?;
+        fs::write(numbered.join("chapter.md"), b"my chapter")?;
+
+        let s2 = StagingDir::create_for(&out)?;
+        stage_file(&s2, "INDEX.md", b"v2")?;
+        s2.publish(&cancel)?;
+
+        assert!(!dir1.exists(), "the exporter's own earlier export goes");
+        assert_eq!(fs::read(notes.join("idea.txt"))?, b"my idea");
+        assert!(named_like_staging.is_dir());
+        assert_eq!(fs::read(&draft)?, b"my draft");
+        assert_eq!(fs::read(numbered.join("chapter.md"))?, b"my chapter");
+        Ok(())
+    }
+
+    /// 4941105817: an export the writer agreed would replace export-0001 does
+    /// not replace an export another WrOS published there meanwhile.
+    #[test]
+    fn an_export_published_after_the_writer_agreed_is_not_replaced() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        s1.publish(&cancel)?;
+        let agreed = earlier_export_latest(&out)?;
+        assert_eq!(agreed, LatestBeforeExport::Names("export-0001".into()));
+
+        let mine = StagingDir::create_for(&out)?.expecting(agreed);
+        stage_file(&mine, "INDEX.md", b"mine")?;
+        let other = StagingDir::create_for(&out)?;
+        stage_file(&other, "INDEX.md", b"other")?;
+        let theirs = other.publish(&cancel)?;
+
+        let result = mine.publish(&cancel);
+        assert!(
+            matches!(result, Err(ExportError::InvalidDestination(_))),
+            "got {result:?}"
+        );
+        assert_eq!(latest_markdown_export(&out)?, Some(theirs.clone()));
+        assert_eq!(fs::read(theirs.join("INDEX.md"))?, b"other");
+        assert_eq!(
+            highest_export_number(&out)?,
+            2,
+            "nothing else was published"
+        );
+        Ok(())
+    }
+
+    /// 4941105817: an export to a folder with no earlier export does not
+    /// replace one that another WrOS published there meanwhile.
+    #[test]
+    fn an_export_to_a_new_folder_does_not_replace_one_published_meanwhile() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let agreed = earlier_export_latest(&out)?;
+        assert_eq!(agreed, LatestBeforeExport::Missing);
+        let mine = StagingDir::create_for(&out)?.expecting(agreed);
+        stage_file(&mine, "INDEX.md", b"mine")?;
+        let other = StagingDir::create_for(&out)?;
+        stage_file(&other, "INDEX.md", b"other")?;
+        let theirs = other.publish(&cancel)?;
+
+        assert!(mine.publish(&cancel).is_err());
+        assert_eq!(latest_markdown_export(&out)?, Some(theirs));
+        Ok(())
+    }
+
+    /// Outside-diff Major on recover_interrupted_swap: only a backup that
+    /// carries the export marker is put back, even when a folder of the
+    /// writer's own with a backup-like name is newer.
+    #[test]
+    fn only_a_marked_backup_is_put_back() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let marked = tmp.path().join(".export.previous-1");
+        fs::create_dir(&marked)?;
+        fs::write(marked.join(EXPORT_MARKER), EXPORT_MARKER_TEXT)?;
+        fs::write(marked.join("INDEX.md"), b"earlier export")?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let unmarked = tmp.path().join(".export.previous-2");
+        fs::create_dir(&unmarked)?;
+        fs::write(unmarked.join("notes.txt"), b"my notes")?;
+
+        assert!(holds_interrupted_export_backup(&out));
+        recover_interrupted_swap(tmp.path(), "export", &out)?;
+
+        assert_eq!(fs::read(out.join("INDEX.md"))?, b"earlier export");
+        assert_eq!(fs::read(unmarked.join("notes.txt"))?, b"my notes");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unmarked_backup_is_left_where_it_is() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let unmarked = tmp.path().join(".export.previous-1");
+        fs::create_dir(&unmarked)?;
+        fs::write(unmarked.join("notes.txt"), b"my notes")?;
+
+        assert!(!holds_interrupted_export_backup(&out));
+        recover_interrupted_swap(tmp.path(), "export", &out)?;
+
+        assert!(!out.exists());
+        assert_eq!(fs::read(unmarked.join("notes.txt"))?, b"my notes");
         Ok(())
     }
 
@@ -1290,8 +1531,8 @@ mod tests {
         assert_eq!(latest_markdown_export(&out)?, Some(dir.clone()));
         assert_eq!(fs::read(dir.join("INDEX.md"))?, b"new index");
         assert_eq!(fs::read(dir.join("new-page.md"))?, b"new page");
-        assert!(!out.join("INDEX.md").exists());
-        assert!(!out.join("old-page.md").exists());
+        assert_eq!(fs::read(out.join("INDEX.md"))?, b"legacy index");
+        assert_eq!(fs::read(out.join("old-page.md"))?, b"legacy page");
         assert!(out.join(EXPORT_MARKER).is_file());
         Ok(())
     }
@@ -1321,7 +1562,7 @@ mod tests {
         fs::create_dir(&dead_staging)?;
         fs::write(&dead_tmp, b"export-0001\n")?;
 
-        cleanup_old_exports(&out, "export-0002", false);
+        cleanup_old_exports(&out, "export-0002");
 
         assert!(!out.join("export-0001").exists());
         assert_eq!(fs::read(out.join("export-0003").join("INDEX.md"))?, b"v3");

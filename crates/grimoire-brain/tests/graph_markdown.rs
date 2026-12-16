@@ -1114,6 +1114,7 @@ fn pagination_reserved_names_unfiled_links_and_invalid_destination() -> TestResu
         page_size: 1,
         include_unfiled: true,
         include_index: true,
+        ..ExportOptions::default()
     };
 
     let read = proj.open_read()?;

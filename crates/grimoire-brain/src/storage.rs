@@ -329,6 +329,15 @@ impl Journal<PagedLoroStore> {
         Ok(self.store.graph_history()?)
     }
 
+    /// Pin the current graph revision for a later read on another thread.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn pin_graph_history(
+        &self,
+    ) -> Result<crate::loro_store::GraphHistoryPin, StorageError> {
+        self.require_healthy()?;
+        Ok(self.store.pin_graph_history())
+    }
+
     /// A whole graph command and any v1 counterparts share one checked
     /// journal file. The live replica sees the update only after publication.
     pub fn append_graph(

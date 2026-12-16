@@ -13,6 +13,9 @@ use loro::{
 
 mod graph;
 
+#[cfg(feature = "runtime")]
+pub(crate) use graph::GraphHistoryPin;
+
 const EDITS: &str = "brain-edits-v1";
 const EDIT_PAGES: &str = "brain-edit-pages-v1";
 const EDITS_PER_PAGE: u64 = 4096;

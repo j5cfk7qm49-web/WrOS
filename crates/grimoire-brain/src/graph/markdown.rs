@@ -32,8 +32,8 @@ use crate::model::NodeId;
 pub use filenames::{anchor_id, sanitize_link_label, slugify};
 pub use publish::{
     EXPORT_MARKER, EXPORT_READERS_LOCK, ExportSink, FsExportSink, LATEST_FILENAME,
-    LatestMarkdownExport, holds_interrupted_export_backup, latest_markdown_export,
-    open_latest_markdown_export,
+    LatestBeforeExport, LatestMarkdownExport, earlier_export_latest,
+    holds_interrupted_export_backup, latest_markdown_export, open_latest_markdown_export,
 };
 pub use render::{INDEX_FILENAME, UNFILED_FILENAME};
 
@@ -48,6 +48,10 @@ pub struct ExportOptions {
     pub include_unfiled: bool,
     /// Whether to emit an `INDEX.md` table of contents linking exported pages.
     pub include_index: bool,
+    /// What `LATEST.txt` must still say when the export publishes, so it
+    /// replaces only the earlier export the writer agreed to replace. If it
+    /// says anything else, the export fails and `LATEST.txt` is unchanged.
+    pub latest_before: LatestBeforeExport,
 }
 
 impl Default for ExportOptions {
@@ -56,6 +60,7 @@ impl Default for ExportOptions {
             page_size: 128,
             include_unfiled: true,
             include_index: true,
+            latest_before: LatestBeforeExport::Unchecked,
         }
     }
 }
@@ -203,7 +208,8 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
     let revision = read.stamp().revision.clone();
     let rendered = render::render_revision(read, options, supplement, cancel)?;
 
-    let staging = publish::StagingDir::create_for(output_dir)?;
+    let staging =
+        publish::StagingDir::create_for(output_dir)?.expecting(options.latest_before.clone());
     for file in &rendered.files {
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
