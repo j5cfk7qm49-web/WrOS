@@ -21,6 +21,8 @@ pub(super) struct Record {
     pub(super) hash: String,
     pub last: Option<Place>,
     pub bookmarks: Vec<Bookmark>,
+    #[serde(skip)]
+    write_inhibited: bool,
 }
 
 pub(super) fn path(data: &Path, hash: &str) -> Option<PathBuf> {
@@ -32,28 +34,43 @@ pub(super) fn path(data: &Path, hash: &str) -> Option<PathBuf> {
 }
 
 impl Record {
+    fn empty(hash: String, write_inhibited: bool) -> Self {
+        Self {
+            version: 1,
+            hash,
+            last: None,
+            bookmarks: Vec::new(),
+            write_inhibited,
+        }
+    }
+
     pub fn load(path: &Path, hash: String) -> Self {
-        let record = File::open(path).ok().and_then(|file| {
-            let mut bytes = Vec::new();
-            file.take(RECORD_BYTES + 1).read_to_end(&mut bytes).ok()?;
-            if bytes.len() as u64 > RECORD_BYTES {
-                return None;
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Self::empty(hash, false);
             }
-            serde_json::from_slice::<Self>(&bytes).ok()
-        });
-        record
+            Err(_) => return Self::empty(hash, true),
+        };
+        let mut bytes = Vec::new();
+        if file.take(RECORD_BYTES + 1).read_to_end(&mut bytes).is_err()
+            || bytes.len() as u64 > RECORD_BYTES
+        {
+            return Self::empty(hash, true);
+        }
+        serde_json::from_slice::<Self>(&bytes)
+            .ok()
             .filter(|record| {
                 record.version == 1 && record.hash == hash && record.bookmarks.len() <= BOOKMARKS
             })
-            .unwrap_or(Self {
-                version: 1,
-                hash,
-                last: None,
-                bookmarks: Vec::new(),
-            })
+            .unwrap_or_else(|| Self::empty(hash, true))
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.write_inhibited,
+            "Existing reader record could not be read"
+        );
         let folder = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("Missing reader directory"))?;
@@ -66,5 +83,39 @@ impl Record {
         file.persist(path)?;
         File::open(folder)?.sync_all()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn rc36_cr214_032() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record_path = path(tmp.path(), HASH).unwrap();
+        fs::create_dir_all(record_path.parent().unwrap()).unwrap();
+
+        let original = b"{not valid json";
+        fs::write(&record_path, original).unwrap();
+        let mut record = Record::load(&record_path, HASH.to_string());
+        record.bookmarks.push(Bookmark {
+            label: "Chapter 1".to_string(),
+            place: serde_json::from_str(
+                r#"{"href":"ch1.xhtml","version":1,"block":0,"grapheme":0,"element":[],"before":"","excerpt":"","after":""}"#,
+            )
+            .unwrap(),
+        });
+        assert!(record.save(&record_path).is_err());
+        assert_eq!(fs::read(&record_path).unwrap(), original);
+        assert_eq!(record.bookmarks.len(), 1);
+
+        fs::remove_file(&record_path).unwrap();
+        let fresh = Record::load(&record_path, HASH.to_string());
+        fresh.save(&record_path).unwrap();
+        let reloaded = Record::load(&record_path, HASH.to_string());
+        reloaded.save(&record_path).unwrap();
     }
 }
