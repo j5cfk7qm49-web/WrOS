@@ -147,7 +147,7 @@ impl Command {
 /// A full-history oracle for sessions 2–9. Keep raw v1 actions available
 /// for deterministic replay. Graph dependencies are explicit. A v1 action
 /// can never establish that its author observed a graph-only property.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct History {
     pub library: Option<LibraryId>,
     pub legacy: BTreeMap<OpId, Edit>,
@@ -284,6 +284,198 @@ impl History {
 
     fn next_clock(&self) -> Result<u64, GraphError> {
         self.clock.checked_add(1).ok_or(GraphError::ClockExhausted)
+    }
+
+    /// Check whether `command` (with its `legacy` members) would be ready, not
+    /// pending, if appended to this history.
+    pub(crate) fn check_command_ready(
+        &self,
+        command: &Command,
+        legacy: &[Edit],
+    ) -> Result<(), GraphError> {
+        if !self.legacy_pending.is_empty() || !self.graph_pending.is_empty() {
+            let mut candidate = self.clone();
+            candidate.advance_graph(command.clone(), legacy.to_vec())?;
+            if candidate.graph_pending.contains(&command.id) {
+                return Err(GraphError::Pending(command.id));
+            }
+            return Ok(());
+        }
+        let mut ready_new_legacy = BTreeSet::new();
+        for edit in legacy {
+            let deps_ready = edit
+                .dependencies
+                .iter()
+                .all(|dep| self.legacy.contains_key(dep) || ready_new_legacy.contains(dep));
+            if deps_ready {
+                ready_new_legacy.insert(edit.id);
+            }
+        }
+        let legacy_ready =
+            |id: &OpId| self.legacy.contains_key(id) || ready_new_legacy.contains(id);
+        if command
+            .legacy
+            .iter()
+            .any(|member| !legacy_ready(&member.id))
+            || command.dependencies.iter().any(|dep| match dep {
+                OperationId::Legacy(id) => !legacy_ready(id),
+                OperationId::Graph(id) => !self.commands.contains_key(id),
+            })
+        {
+            return Err(GraphError::Pending(command.id));
+        }
+        Ok(())
+    }
+
+    /// Advance this validated history by one accepted graph command and its
+    /// legacy members without re-reading the document.
+    pub fn advance_graph(&mut self, command: Command, legacy: Vec<Edit>) -> Result<(), GraphError> {
+        command.validate()?;
+        if !command
+            .legacy
+            .iter()
+            .map(|member| member.id)
+            .eq(legacy.iter().map(|edit| edit.id))
+        {
+            return Err(GraphError::InvalidCommand(command.id));
+        }
+        if self.library.is_some_and(|prior| prior != command.library) {
+            return Err(GraphError::WrongLibrary);
+        }
+        if let Some(previous) = self.commands.get(&command.id) {
+            if previous != &command
+                || legacy
+                    .iter()
+                    .any(|edit| self.legacy.get(&edit.id) != Some(edit))
+            {
+                return Err(GraphError::ReusedId(command.id));
+            }
+            return Ok(());
+        }
+        for edit in &legacy {
+            if self.legacy.contains_key(&edit.id) || self.members.contains_key(&edit.id) {
+                return Err(GraphError::ReusedMember(edit.id));
+            }
+        }
+
+        if !self.legacy_pending.is_empty() || !self.graph_pending.is_empty() {
+            let mut next_legacy = self.legacy.clone();
+            let mut next_commands = self.commands.clone();
+            for edit in legacy {
+                next_legacy.insert(edit.id, edit);
+            }
+            next_commands.insert(command.id, command);
+            *self = Self::new(next_legacy, next_commands)?;
+            return Ok(());
+        }
+
+        self.library = Some(command.library);
+        self.clock = self.clock.max(command.id.clock);
+
+        let mut ready_new_legacy = BTreeSet::new();
+        for edit in legacy {
+            let id = edit.id;
+            self.clock = self.clock.max(id.clock);
+            let deps_ready = edit
+                .dependencies
+                .iter()
+                .all(|dep| self.legacy.contains_key(dep) && !self.legacy_pending.contains(dep));
+            if deps_ready {
+                for dep in &edit.dependencies {
+                    self.legacy_tips.remove(dep);
+                    self.tips.remove(&OperationId::Legacy(*dep));
+                }
+                self.legacy_tips.insert(id);
+                self.tips.insert(OperationId::Legacy(id));
+                ready_new_legacy.insert(id);
+            } else {
+                self.legacy_pending.insert(id);
+            }
+            self.legacy.insert(id, edit);
+        }
+
+        for member in &command.legacy {
+            self.members.insert(member.id, (command.id, member.role));
+        }
+        let legacy_ready =
+            |id: &OpId| self.legacy.contains_key(id) && !self.legacy_pending.contains(id);
+        let command_ready = command
+            .legacy
+            .iter()
+            .all(|member| ready_new_legacy.contains(&member.id))
+            && command.dependencies.iter().all(|dep| match dep {
+                OperationId::Legacy(id) => legacy_ready(id),
+                OperationId::Graph(id) => {
+                    self.commands.contains_key(id) && !self.graph_pending.contains(id)
+                }
+            });
+        if command_ready {
+            for dependency in &command.dependencies {
+                self.tips.remove(dependency);
+            }
+            for member in &command.legacy {
+                self.tips.remove(&OperationId::Legacy(member.id));
+            }
+            self.tips.insert(OperationId::Graph(command.id));
+        } else {
+            self.graph_pending.insert(command.id);
+        }
+        self.commands.insert(command.id, command);
+
+        #[cfg(debug_assertions)]
+        {
+            let full = Self::new(self.legacy.clone(), self.commands.clone())?;
+            debug_assert_eq!(
+                self, &full,
+                "History::advance_graph diverged from History::new"
+            );
+        }
+        Ok(())
+    }
+
+    /// Advance this validated history by one accepted plain v1 edit without
+    /// re-reading the document.
+    pub fn advance_legacy(&mut self, edit: Edit) -> Result<(), GraphError> {
+        if self.legacy.contains_key(&edit.id) {
+            return Err(GraphError::ReusedMember(edit.id));
+        }
+        if !self.legacy_pending.is_empty()
+            || !self.graph_pending.is_empty()
+            || self.members.contains_key(&edit.id)
+        {
+            let mut next_legacy = self.legacy.clone();
+            next_legacy.insert(edit.id, edit);
+            *self = Self::new(next_legacy, self.commands.clone())?;
+            return Ok(());
+        }
+
+        let id = edit.id;
+        self.clock = self.clock.max(id.clock);
+        let deps_ready = edit
+            .dependencies
+            .iter()
+            .all(|dep| self.legacy.contains_key(dep));
+        if deps_ready {
+            for dep in &edit.dependencies {
+                self.legacy_tips.remove(dep);
+                self.tips.remove(&OperationId::Legacy(*dep));
+            }
+            self.legacy_tips.insert(id);
+            self.tips.insert(OperationId::Legacy(id));
+        } else {
+            self.legacy_pending.insert(id);
+        }
+        self.legacy.insert(id, edit);
+
+        #[cfg(debug_assertions)]
+        {
+            let full = Self::new(self.legacy.clone(), self.commands.clone())?;
+            debug_assert_eq!(
+                self, &full,
+                "History::advance_legacy diverged from History::new"
+            );
+        }
+        Ok(())
     }
 
     pub fn v1_snapshot(&self) -> Result<Snapshot, ModelError> {

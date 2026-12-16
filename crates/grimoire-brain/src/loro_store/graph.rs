@@ -11,7 +11,18 @@ use super::*;
 
 const COMMANDS: &str = "brain-graph-commands-v1";
 
+thread_local! {
+    static GRAPH_HISTORY_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl PagedLoroStore {
+    /// How many full `graph_history` reads this thread has run. Tests use it
+    /// to verify that placement edits reuse the cached history.
+    #[doc(hidden)]
+    pub fn graph_history_reads_on_this_thread() -> u64 {
+        GRAPH_HISTORY_READS.with(std::cell::Cell::get)
+    }
+
     /// Cheap check for readers that keep v1 behaviour until the first
     /// graph command is published.
     #[cfg(feature = "runtime")]
@@ -20,6 +31,13 @@ impl PagedLoroStore {
     }
 
     pub fn graph_history(&self) -> Result<History, StoreError> {
+        GRAPH_HISTORY_READS.with(|count| count.set(count.get() + 1));
+        self.read_graph_history_raw()
+    }
+
+    /// Read and validate the full graph history without incrementing the test
+    /// read counter (used by `graph_history` and debug-build cross-checks).
+    pub(crate) fn read_graph_history_raw(&self) -> Result<History, StoreError> {
         let mut legacy = BTreeMap::new();
         self.visit_edits(|edit| {
             edit.validate()?;
@@ -64,6 +82,24 @@ impl PagedLoroStore {
         command: &Command,
         legacy: &[Edit],
     ) -> Result<Vec<u8>, StoreError> {
+        let history = self.graph_history()?;
+        self.prepare_graph_with(&history, command, legacy)
+    }
+
+    pub(crate) fn prepare_graph_with(
+        &self,
+        history: &History,
+        command: &Command,
+        legacy: &[Edit],
+    ) -> Result<Vec<u8>, StoreError> {
+        #[cfg(debug_assertions)]
+        {
+            let actual = self.read_graph_history_raw()?;
+            debug_assert_eq!(
+                history, &actual,
+                "prepare_graph_with called with stale History"
+            );
+        }
         command.validate()?;
         let device = self.doc.peer_id();
         if command.id.device != device {
@@ -77,7 +113,6 @@ impl PagedLoroStore {
         {
             return Err(GraphError::InvalidCommand(command.id).into());
         }
-        let history = self.graph_history()?;
         if history
             .library
             .is_some_and(|library| library != command.library)
@@ -120,10 +155,8 @@ impl PagedLoroStore {
             .get_map(COMMANDS)
             .insert(&record_key(&record), record)?;
         staged.doc.commit();
-        let prepared = staged.graph_history()?;
-        if prepared.graph_pending.contains(&command.id) {
-            return Err(GraphError::Pending(command.id).into());
-        }
+
+        history.check_command_ready(command, legacy)?;
         // An edge command that edge replay rejects would stop every later
         // rebuild, so it never reaches the journal: a retarget of a v1 link,
         // for one. Only payloads this build writes are checked, and only a
@@ -137,10 +170,14 @@ impl PagedLoroStore {
             && edges
                 .clone()
                 .all(|change| change.version == EDGE_PAYLOAD_VERSION)
-            && EdgeState::replay_history(&prepared).is_err()
-            && EdgeState::replay_history(&history).is_ok()
         {
-            return Err(GraphError::InvalidCommand(command.id).into());
+            let mut prepared = history.clone();
+            prepared.advance_graph(command.clone(), legacy.to_vec())?;
+            if EdgeState::replay_history(&prepared).is_err()
+                && EdgeState::replay_history(history).is_ok()
+            {
+                return Err(GraphError::InvalidCommand(command.id).into());
+            }
         }
         Ok(staged.doc.export(ExportMode::updates(&before))?)
     }

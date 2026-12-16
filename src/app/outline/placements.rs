@@ -310,9 +310,22 @@ fn find_row(
     }
 }
 
-/// The most routes **Item locations** lists. A note shared through many
-/// layers can have millions; past this they are counted, not listed.
-const LOCATION_ROUTES: usize = 24;
+/// Routes shown per page in **Item locations**, matching keys `1` to `9`
+/// so every route on any page opens the same way.
+const LOCATION_ROUTES: usize = 9;
+
+/// Cap on individual off-page location lines, so a note in thousands of
+/// places still draws quickly; the rest are summed up in one line.
+const OFF_PAGE_LOCATION_LINES: usize = 24;
+
+/// One page of **Item locations**: the lines to draw, the routes `1` to `9`
+/// open, which page it is after clamping, and whether a later page exists.
+pub(super) struct LocationPage {
+    pub(super) lines: Vec<String>,
+    pub(super) routes: Vec<Vec<RouteStep>>,
+    pub(super) page: u64,
+    pub(super) has_more: bool,
+}
 
 fn route_text(route: &[RouteStep]) -> String {
     let parents = &route[..route.len().saturating_sub(1)];
@@ -333,51 +346,132 @@ fn route_text(route: &[RouteStep]) -> String {
     text
 }
 
-/// The details `i` shows, with the note's locations and a route to each.
+/// The first page of the details `i` shows, with the note's locations.
 pub(super) fn describe_with_locations(
     store: &mut PagedBrain,
     node: NodeId,
 ) -> anyhow::Result<(Vec<String>, Vec<Vec<RouteStep>>)> {
+    let mut page = describe_with_locations_page(store, node, 0)?;
+    if page.has_more {
+        // Panels show the first page only; the details page through the rest.
+        page.lines
+            .push("   More routes: press I on the note, then Page Down.".into());
+    }
+    Ok((page.lines, page.routes))
+}
+
+/// One page of the details `i` shows. Only that page's routes are built;
+/// the rest are counted.
+pub(super) fn describe_with_locations_page(
+    store: &mut PagedBrain,
+    node: NodeId,
+    mut page: u64,
+) -> anyhow::Result<LocationPage> {
     let mut lines = commands::describe(store, node)?;
-    // Only the routes the details can show are built; the rest are counted.
-    let locations = brain(store.locations_page(node, LOCATION_ROUTES))?;
+    let page_size = u64::try_from(LOCATION_ROUTES).unwrap_or(9);
+    let mut offset = page.saturating_mul(page_size);
+    let mut locations = brain(store.locations_page_from(node, offset, LOCATION_ROUTES))?;
+    let total_routes = locations.iter().fold(0u64, |total, location| {
+        total.saturating_add(location.route_count)
+    });
+    if total_routes > 0 && total_routes < u64::MAX {
+        let total_pages = total_routes.div_ceil(page_size);
+        if page >= total_pages {
+            page = total_pages - 1;
+            offset = page.saturating_mul(page_size);
+            locations = brain(store.locations_page_from(node, offset, LOCATION_ROUTES))?;
+        }
+    }
     let mut routes = Vec::new();
     lines.push(String::new());
-    if locations.is_empty() {
+    let has_more = if locations.is_empty() {
         lines.push("Unfiled · no place in the outline yet.".into());
         lines.push("Place existing item… gives it one.".into());
+        false
     } else {
-        lines.push(match locations.len() {
-            1 => "Locations · 1 place".to_owned(),
-            count => format!("Locations · {count} places"),
-        });
+        let places = match locations.len() {
+            1 => "1 place".to_owned(),
+            count => format!("{count} places"),
+        };
+        if total_routes == u64::MAX {
+            lines.push(format!(
+                "Locations · {places} · Page {} (more routes)",
+                page.saturating_add(1)
+            ));
+        } else {
+            let route_label = match total_routes {
+                1 => "1 route".to_owned(),
+                count => format!("{count} routes"),
+            };
+            let total_pages = total_routes.div_ceil(page_size).max(1);
+            if total_pages > 1 {
+                lines.push(format!(
+                    "Locations · {places} · {route_label} · Page {} of {total_pages}",
+                    page + 1
+                ));
+            } else {
+                lines.push(format!("Locations · {places} · {route_label}"));
+            }
+        }
+        let mut off_page_shown = 0usize;
+        let mut off_page_hidden = 0usize;
         for location in &locations {
-            if location.routes.is_empty() {
+            if location.route_count == 0 {
                 lines.push(format!("   Under {}, in Unfiled", location.parent_title));
+                continue;
+            }
+            if location.routes.is_empty() {
+                if off_page_shown < OFF_PAGE_LOCATION_LINES {
+                    off_page_shown += 1;
+                    lines.push(match location.route_count {
+                        1 => format!("   Under {}, route on another page", location.parent_title),
+                        u64::MAX => {
+                            format!("   Under {}, routes on other pages", location.parent_title)
+                        }
+                        count => format!(
+                            "   Under {}, {count} routes on other pages",
+                            location.parent_title
+                        ),
+                    });
+                } else {
+                    off_page_hidden += 1;
+                }
+                continue;
             }
             for route in &location.routes {
-                if routes.len() < 9 {
-                    routes.push(route.clone());
-                    lines.push(format!("{}  {}", routes.len(), route_text(route)));
-                } else {
-                    lines.push(format!("   {}", route_text(route)));
-                }
+                routes.push(route.clone());
+                lines.push(format!("{}  {}", routes.len(), route_text(route)));
             }
             let shown = u64::try_from(location.routes.len()).unwrap_or(u64::MAX);
             match location.route_count.saturating_sub(shown) {
                 0 => {}
                 1 => lines.push(format!(
-                    "   …and 1 more way in under {}",
+                    "   …and 1 more way in under {} (another page)",
                     location.parent_title
                 )),
                 more => lines.push(format!(
-                    "   …and {more} more ways in under {}",
+                    "   …and {more} more ways in under {} (other pages)",
                     location.parent_title
                 )),
             }
         }
-    }
-    Ok((lines, routes))
+        match off_page_hidden {
+            0 => {}
+            1 => lines.push("   …and 1 more place on another page".into()),
+            more => lines.push(format!("   …and {more} more places on other pages")),
+        }
+        if total_routes == u64::MAX {
+            routes.len() == LOCATION_ROUTES
+        } else {
+            offset.saturating_add(page_size) < total_routes
+        }
+    };
+    Ok(LocationPage {
+        lines,
+        routes,
+        page,
+        has_more,
+    })
 }
 
 fn friendly(error: Box<dyn std::error::Error + Send + Sync>) -> anyhow::Error {
@@ -439,10 +533,39 @@ impl Outline {
             }
         }
         let details = self.details.take();
+        let (details_node, details_page, details_has_more) =
+            (self.details_node, self.details_page, self.details_has_more);
         let location = self.location.clone();
         self.load(store, location)?;
         self.details = details;
+        self.details_node = details_node;
+        self.details_page = details_page;
+        self.details_has_more = details_has_more;
         Ok(None)
+    }
+
+    /// Show one page of a note's details and locations. A page past the end
+    /// shows the last page.
+    pub(super) fn show_details_page(
+        &mut self,
+        store: &mut PagedBrain,
+        node: NodeId,
+        page: u64,
+    ) -> anyhow::Result<()> {
+        let page = describe_with_locations_page(store, node, page)?;
+        self.details = Some(page.lines);
+        self.routes = page.routes;
+        self.details_node = Some(node);
+        self.details_page = page.page;
+        self.details_has_more = page.has_more;
+        Ok(())
+    }
+
+    /// Forget which note and page the details showed.
+    pub(super) fn clear_details_page(&mut self) {
+        self.details_node = None;
+        self.details_page = 0;
+        self.details_has_more = false;
     }
 
     pub(super) fn open_selected(&mut self, store: &mut PagedBrain) -> anyhow::Result<()> {

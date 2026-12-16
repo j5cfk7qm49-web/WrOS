@@ -761,6 +761,33 @@ fn shipped_rc35_round_trips_journal_only_and_checkpoint_stores() {
             old(&[Path::new("show"), &library, Path::new(&placed_id)]).trim(),
             "Placed by RC36"
         );
+        // RC35's own `outline list` reads the same order under Today. A
+        // shared placement has no v1 member, so RC35 lists the RC36 note
+        // only there, never at the top level.
+        let listed = old(&[Path::new("list"), &library]);
+        let lines: Vec<&str> = listed.lines().collect();
+        let today_id = today.external_id();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with(&format!("{today_id}  ")))
+            .unwrap_or_else(|| panic!("no Today in RC35's list:\n{listed}"));
+        let under_today: Vec<&str> = lines[at + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("  "))
+            .filter(|line| !line.starts_with("    "))
+            .map(|line| line.trim_start().split("  ").next().unwrap())
+            .collect();
+        assert_eq!(
+            &under_today[..2],
+            &[placed_id.as_str(), original_id.as_str()],
+            "RC35's order:\n{listed}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.starts_with(&format!("{placed_id}  "))),
+            "RC35's top level:\n{listed}"
+        );
         let recovered = old(&[Path::new("recover"), &seed, Path::new(&seed_id)]);
         assert!(recovered.contains("Recovered the note"));
         old(&[Path::new("checkpoint"), &library]);

@@ -17,7 +17,7 @@ use std::str::FromStr;
 use std::time::Instant;
 
 use crate::graph::edges::{EdgeId, EdgeKind, UnavailableEndpoint};
-use crate::graph::fields::{DiagnosticKind, Value};
+use crate::graph::fields::{ChoiceId, DiagnosticKind, Value};
 use crate::graph::items::{ItemStatus, Parent, PlacementId};
 use crate::graph::query::check::{
     CheckedAdvancedQuery, CheckedQuery, ColumnKind, ExecutionKind, value_kind,
@@ -1951,10 +1951,86 @@ fn slice_reference_rows(
     }
 }
 
-/// Rough size of one intermediate binding: map overhead plus a fixed charge
-/// per bound variable (cheaper to compute than the row estimate).
+/// Variable-size heap payload carried by one [`Cell`], computed directly
+/// without building a sort key.
+fn estimate_cell_payload_bytes(cell: &Cell) -> usize {
+    match cell {
+        Cell::Value(value) => estimate_value_payload_bytes(value),
+        Cell::Item(_)
+        | Cell::Parent(_)
+        | Cell::Placement(_)
+        | Cell::Edge(_)
+        | Cell::EdgeKind(_)
+        | Cell::Type(_)
+        | Cell::Field(_)
+        | Cell::Operation(_)
+        | Cell::Edition(_)
+        | Cell::Diagnostic(_)
+        | Cell::Unavailable(_) => 0,
+    }
+}
+
+/// Variable-size payload of one value, worked out without copying it.
+fn estimate_value_payload_bytes(value: &Value) -> usize {
+    match value {
+        Value::Text(text) | Value::Url(text) => text.len(),
+        Value::Choice(ChoiceId::Legacy { label, .. }) => label.len(),
+        Value::FileHash(bytes) => bytes.len(),
+        Value::Choice(ChoiceId::Created(_))
+        | Value::Number(_)
+        | Value::Date(_)
+        | Value::Link(_) => 0,
+    }
+}
+
+/// Rough size of one intermediate binding: map overhead, plus per entry a
+/// fixed charge, the variable name and the cell's variable-size payload.
 fn estimate_binding_bytes(env: &BTreeMap<String, Cell>) -> usize {
-    64usize.saturating_add(env.len().saturating_mul(48))
+    env.iter().fold(64usize, |total, (name, cell)| {
+        total
+            .saturating_add(48)
+            .saturating_add(name.len())
+            .saturating_add(estimate_cell_payload_bytes(cell))
+    })
+}
+
+/// Estimated B-tree entry size for one `(NodeId, NodeId)` pair in `tag_under`.
+const TAG_CLOSURE_PAIR_BYTES: usize = std::mem::size_of::<(NodeId, NodeId)>() + 16;
+
+/// Estimated B-tree entry size for one `(NodeId, TypeId)` pair in
+/// `effective_types`.
+const TYPE_CLOSURE_PAIR_BYTES: usize = std::mem::size_of::<(NodeId, TypeId)>() + 16;
+
+/// How many closure steps run between cancel and deadline checks.
+const CLOSURE_CHECK_EVERY: usize = 512;
+
+/// Count one closure step, checking cancel and the deadline every
+/// [`CLOSURE_CHECK_EVERY`] steps.
+fn closure_step(
+    steps: &mut usize,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<(), ReferenceAbort> {
+    let check = steps.is_multiple_of(CLOSURE_CHECK_EVERY);
+    *steps += 1;
+    match check.then(|| check_budget(cancel, deadline)).flatten() {
+        Some(abort) => Err(abort),
+        None => Ok(()),
+    }
+}
+
+/// Charge one closure pair against the run's scratch budget.
+fn charge_closure_pair(
+    scratch_bytes: &mut usize,
+    pair_bytes: usize,
+    scratch_budget_bytes: usize,
+) -> Result<(), ReferenceAbort> {
+    *scratch_bytes = scratch_bytes.saturating_add(pair_bytes);
+    if *scratch_bytes > scratch_budget_bytes {
+        Err(ReferenceAbort::LimitReached(Limit::ScratchSpace))
+    } else {
+        Ok(())
+    }
 }
 
 fn estimate_row_bytes(row: &[Cell]) -> usize {
@@ -1975,8 +2051,38 @@ fn eval_recursive_reference(
     cancel: &CancelHandle,
     deadline: Instant,
 ) -> Result<ReferenceEvalOutcome, SqlCompileError> {
-    let tag_under = compute_tag_under(store);
-    let effective_types = compute_effective_types(store);
+    let mut total_rounds = 0usize;
+    let mut staged_candidates = 0usize;
+    // The closures count against the same budget as every later stage.
+    let mut scratch_bytes = 0usize;
+    let closures = compute_tag_under(
+        store,
+        &mut scratch_bytes,
+        scratch_budget_bytes,
+        cancel,
+        deadline,
+    )
+    .and_then(|tag_under| {
+        compute_effective_types(
+            store,
+            &mut scratch_bytes,
+            scratch_budget_bytes,
+            cancel,
+            deadline,
+        )
+        .map(|effective_types| (tag_under, effective_types))
+    });
+    let (tag_under, effective_types) = match closures {
+        Ok(closures) => closures,
+        Err(reason) => {
+            return Ok(ReferenceEvalOutcome::Incomplete {
+                reason,
+                rounds: total_rounds,
+                staged_candidates,
+                scratch_bytes,
+            });
+        }
+    };
 
     let mut grouped: BTreeMap<&str, Vec<&Rule>> = BTreeMap::new();
     for rule in &adv.query.rules {
@@ -1984,9 +2090,6 @@ fn eval_recursive_reference(
     }
 
     let mut derived_rules: BTreeMap<String, BTreeSet<Vec<Cell>>> = BTreeMap::new();
-    let mut total_rounds = 0usize;
-    let mut staged_candidates = 0usize;
-    let mut scratch_bytes = 0usize;
 
     for stratum in &adv.strata {
         if let Some(abort) = check_budget(cancel, deadline) {
@@ -2181,28 +2284,23 @@ fn eval_recursive_reference(
         }
     };
 
-    let mut results: BTreeSet<Vec<Cell>> = BTreeSet::new();
-    for env in bindings {
-        let mut row = Vec::with_capacity(adv.query.columns.len());
-        for (col, &expected_kind) in adv.query.columns.iter().zip(adv.column_kinds.iter()) {
-            if let Term::Variable(v) = col
-                && let Some(cell) = env.get(v)
-                && let Some(coerced) = coerce_cell(cell, expected_kind)
-            {
-                row.push(coerced);
-            }
+    let sorted = match project_and_sort(
+        &adv.query.columns,
+        &adv.column_kinds,
+        bindings,
+        cancel,
+        deadline,
+    ) {
+        Ok(sorted) => sorted,
+        Err(reason) => {
+            return Ok(ReferenceEvalOutcome::Incomplete {
+                reason,
+                rounds: total_rounds,
+                staged_candidates,
+                scratch_bytes,
+            });
         }
-        if row.len() == adv.query.columns.len() {
-            results.insert(row);
-        }
-    }
-
-    let mut sorted: Vec<Vec<Cell>> = results.into_iter().collect();
-    sorted.sort_by(|a, b| {
-        let ka: Vec<String> = a.iter().map(canonical_cell_sort_key).collect();
-        let kb: Vec<String> = b.iter().map(canonical_cell_sort_key).collect();
-        ka.cmp(&kb)
-    });
+    };
 
     // Projection and sorting can also outlive the deadline; check once more
     // before reporting Complete.
@@ -2223,6 +2321,128 @@ fn eval_recursive_reference(
         staged_candidates,
         scratch_bytes,
     ))
+}
+
+/// Projects the final bindings onto the query's columns and sorts the rows.
+fn project_and_sort(
+    columns: &[Term],
+    kinds: &[ColumnKind],
+    bindings: Vec<BTreeMap<String, Cell>>,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<Vec<Vec<Cell>>, ReferenceAbort> {
+    const CHECK_EVERY: usize = 512;
+    let mut results: BTreeSet<Vec<Cell>> = BTreeSet::new();
+    for (index, env) in bindings.into_iter().enumerate() {
+        if index % CHECK_EVERY == 0
+            && let Some(reason) = check_budget(cancel, deadline)
+        {
+            return Err(reason);
+        }
+        let mut row = Vec::with_capacity(columns.len());
+        for (col, &expected_kind) in columns.iter().zip(kinds.iter()) {
+            if let Term::Variable(v) = col
+                && let Some(cell) = env.get(v)
+                && let Some(coerced) = coerce_cell(cell, expected_kind)
+            {
+                row.push(coerced);
+            }
+        }
+        if row.len() == columns.len() {
+            results.insert(row);
+        }
+    }
+
+    // Work out each row's sort key once, checking the budget as we go, so the
+    // sort itself only compares keys that are already built.
+    let mut keyed: Vec<(Vec<String>, Vec<Cell>)> = Vec::with_capacity(results.len());
+    for (index, row) in results.into_iter().enumerate() {
+        if index % CHECK_EVERY == 0
+            && let Some(reason) = check_budget(cancel, deadline)
+        {
+            return Err(reason);
+        }
+        let key: Vec<String> = row.iter().map(canonical_cell_sort_key).collect();
+        keyed.push((key, row));
+    }
+    let keyed = sort_keyed_rows(keyed, &mut || check_budget(cancel, deadline))?;
+    let sorted: Vec<Vec<Cell>> = keyed.into_iter().map(|(_, row)| row).collect();
+    Ok(sorted)
+}
+
+type KeyedRow = (Vec<String>, Vec<Cell>);
+
+/// Rows sorted in one piece before the sort checks the budget again.
+const SORT_CHUNK_ROWS: usize = 1024;
+
+/// Rows moved during a merge between budget checks.
+const SORT_CHECK_EVERY: usize = 512;
+
+/// Sorts rows by key with a stable merge sort that calls `check` between
+/// chunks and while merging, so a cancel or a passed deadline stops a long
+/// sort instead of waiting for it to finish.
+fn sort_keyed_rows(
+    keyed: Vec<KeyedRow>,
+    check: &mut dyn FnMut() -> Option<ReferenceAbort>,
+) -> Result<Vec<KeyedRow>, ReferenceAbort> {
+    if let Some(reason) = check() {
+        return Err(reason);
+    }
+    let mut runs: Vec<Vec<KeyedRow>> = Vec::new();
+    let mut rows = keyed.into_iter();
+    loop {
+        let mut run: Vec<KeyedRow> = rows.by_ref().take(SORT_CHUNK_ROWS).collect();
+        if run.is_empty() {
+            break;
+        }
+        run.sort_by(|a, b| a.0.cmp(&b.0));
+        runs.push(run);
+        if let Some(reason) = check() {
+            return Err(reason);
+        }
+    }
+    while runs.len() > 1 {
+        let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
+        let mut pairs = runs.into_iter();
+        while let Some(left) = pairs.next() {
+            match pairs.next() {
+                Some(right) => merged.push(merge_keyed_runs(left, right, check)?),
+                None => merged.push(left),
+            }
+        }
+        runs = merged;
+    }
+    if let Some(reason) = check() {
+        return Err(reason);
+    }
+    Ok(runs.pop().unwrap_or_default())
+}
+
+/// Merges two sorted runs, taking from `left` on equal keys so the sort stays
+/// stable.
+fn merge_keyed_runs(
+    left: Vec<KeyedRow>,
+    right: Vec<KeyedRow>,
+    check: &mut dyn FnMut() -> Option<ReferenceAbort>,
+) -> Result<Vec<KeyedRow>, ReferenceAbort> {
+    let mut out = Vec::with_capacity(left.len() + right.len());
+    let mut left = left.into_iter().peekable();
+    let mut right = right.into_iter().peekable();
+    loop {
+        let take_left = match (left.peek(), right.peek()) {
+            (Some(l), Some(r)) => l.0 <= r.0,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        out.extend(if take_left { left.next() } else { right.next() });
+        if out.len().is_multiple_of(SORT_CHECK_EVERY)
+            && let Some(reason) = check()
+        {
+            return Err(reason);
+        }
+    }
+    Ok(out)
 }
 
 fn check_budget(cancel: &CancelHandle, deadline: Instant) -> Option<ReferenceAbort> {
@@ -2264,13 +2484,22 @@ fn is_live(store: &ReferenceStore, id: NodeId) -> bool {
         .any(|i| i.id == id && matches!(i.status, ItemStatus::Live | ItemStatus::Unfiled))
 }
 
-fn compute_tag_under(store: &ReferenceStore) -> BTreeSet<(NodeId, NodeId)> {
+fn compute_tag_under(
+    store: &ReferenceStore,
+    scratch_bytes: &mut usize,
+    scratch_budget_bytes: usize,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<BTreeSet<(NodeId, NodeId)>, ReferenceAbort> {
+    let mut steps = 0usize;
     let mut all_tags = BTreeSet::new();
     for &(_, t) in &store.tags {
+        closure_step(&mut steps, cancel, deadline)?;
         all_tags.insert(t);
     }
     let mut adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
     for &(child, parent) in &store.tag_parents {
+        closure_step(&mut steps, cancel, deadline)?;
         all_tags.insert(child);
         all_tags.insert(parent);
         adj.entry(child).or_default().push(parent);
@@ -2283,9 +2512,13 @@ fn compute_tag_under(store: &ReferenceStore) -> BTreeSet<(NodeId, NodeId)> {
         visited.insert(start);
         queue.push_back(start);
         while let Some(curr) = queue.pop_front() {
-            pairs.insert((start, curr));
+            closure_step(&mut steps, cancel, deadline)?;
+            if pairs.insert((start, curr)) {
+                charge_closure_pair(scratch_bytes, TAG_CLOSURE_PAIR_BYTES, scratch_budget_bytes)?;
+            }
             if let Some(parents) = adj.get(&curr) {
                 for &p in parents {
+                    closure_step(&mut steps, cancel, deadline)?;
                     if visited.insert(p) {
                         queue.push_back(p);
                     }
@@ -2293,17 +2526,26 @@ fn compute_tag_under(store: &ReferenceStore) -> BTreeSet<(NodeId, NodeId)> {
             }
         }
     }
-    pairs
+    Ok(pairs)
 }
 
-fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)> {
+fn compute_effective_types(
+    store: &ReferenceStore,
+    scratch_bytes: &mut usize,
+    scratch_budget_bytes: usize,
+    cancel: &CancelHandle,
+    deadline: Instant,
+) -> Result<BTreeSet<(NodeId, TypeId)>, ReferenceAbort> {
+    let mut steps = 0usize;
     let mut adj: BTreeMap<TypeId, Vec<TypeId>> = BTreeMap::new();
     for &(child, parent) in &store.type_extends {
+        closure_step(&mut steps, cancel, deadline)?;
         adj.entry(child).or_default().push(parent);
     }
 
     let mut pairs = BTreeSet::new();
     for &(item, ty) in &store.direct_types {
+        closure_step(&mut steps, cancel, deadline)?;
         if !is_live(store, item) {
             continue;
         }
@@ -2312,9 +2554,13 @@ fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)>
         visited.insert(ty);
         queue.push_back(ty);
         while let Some(curr) = queue.pop_front() {
-            pairs.insert((item, curr));
+            closure_step(&mut steps, cancel, deadline)?;
+            if pairs.insert((item, curr)) {
+                charge_closure_pair(scratch_bytes, TYPE_CLOSURE_PAIR_BYTES, scratch_budget_bytes)?;
+            }
             if let Some(parents) = adj.get(&curr) {
                 for &p in parents {
+                    closure_step(&mut steps, cancel, deadline)?;
                     if visited.insert(p) {
                         queue.push_back(p);
                     }
@@ -2322,7 +2568,7 @@ fn compute_effective_types(store: &ReferenceStore) -> BTreeSet<(NodeId, TypeId)>
             }
         }
     }
-    pairs
+    Ok(pairs)
 }
 
 struct EvalBudget<'a> {
@@ -2349,12 +2595,27 @@ fn eval_body_bounded(
 
     for clause in body {
         if let Clause::Positive(atom) = clause {
-            let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
+            // The source tuples are charged before the join keeps them, and
+            // every binding the join retains is charged on top, so neither a
+            // large relation nor a cross join can grow without bound before
+            // the projected rows are charged.
+            let (tuples, tuple_bytes) = match bounded_relation_tuples(
+                store,
+                tag_under,
+                effective_types,
+                derived_rules,
+                atom,
+                EvalBudget {
+                    scratch_bytes: scratch_budget_bytes,
+                    cancel,
+                    deadline,
+                },
+            )? {
+                Ok(found) => found,
+                Err(abort) => return Ok(Err(abort)),
+            };
             let mut next = Vec::new();
-            // Charge every binding the join retains against the scratch
-            // budget, so a cross join cannot grow without bound before the
-            // projected rows are charged.
-            let mut held_bytes = 0usize;
+            let mut held_bytes = tuple_bytes;
             for env in envs {
                 for tuple in &tuples {
                     ops += 1;
@@ -2381,7 +2642,21 @@ fn eval_body_bounded(
             if let Some(abort) = check_budget(cancel, deadline) {
                 return Ok(Err(abort));
             }
-            let tuples = relation_tuples(store, tag_under, effective_types, derived_rules, atom)?;
+            let (tuples, _) = match bounded_relation_tuples(
+                store,
+                tag_under,
+                effective_types,
+                derived_rules,
+                atom,
+                EvalBudget {
+                    scratch_bytes: scratch_budget_bytes,
+                    cancel,
+                    deadline,
+                },
+            )? {
+                Ok(found) => found,
+                Err(abort) => return Ok(Err(abort)),
+            };
             // Check the budget inside the scan too: one anti-join can run
             // well past the deadline on its own.
             let mut kept = Vec::with_capacity(envs.len());
@@ -2582,48 +2857,166 @@ fn count_phrase_matches(haystack: &[String], needle: &[String]) -> usize {
         .count()
 }
 
+/// Why building a source relation stopped.
+enum TupleError {
+    Compile(SqlCompileError),
+    Abort(ReferenceAbort),
+}
+
+impl From<SqlCompileError> for TupleError {
+    fn from(error: SqlCompileError) -> Self {
+        TupleError::Compile(error)
+    }
+}
+
+/// Rough size of one source tuple: the vector, a fixed charge per cell and
+/// each cell's variable-size payload.
+fn estimate_tuple_bytes(tuple: &[Cell]) -> usize {
+    let payload = tuple.iter().fold(0usize, |total, cell| {
+        total.saturating_add(estimate_cell_payload_bytes(cell))
+    });
+    tuple_bytes(tuple.len(), payload)
+}
+
+/// The charge [`estimate_tuple_bytes`] gives a tuple of `cells` cells whose
+/// variable-size payloads add up to `payload` bytes.
+fn tuple_bytes(cells: usize, payload: usize) -> usize {
+    24usize
+        .saturating_add(cells.saturating_mul(48))
+        .saturating_add(payload)
+}
+
+/// Collects a source relation for one atom, charging each tuple against the
+/// scratch budget before keeping it and checking cancel and the deadline as
+/// it scans.
+struct TupleSink<'a> {
+    rows: Vec<Vec<Cell>>,
+    bytes: usize,
+    budget: usize,
+    steps: usize,
+    cancel: &'a CancelHandle,
+    deadline: Instant,
+}
+
+impl<'a> TupleSink<'a> {
+    fn new(budget: usize, cancel: &'a CancelHandle, deadline: Instant) -> Self {
+        TupleSink {
+            rows: Vec::new(),
+            bytes: 0,
+            budget,
+            steps: 0,
+            cancel,
+            deadline,
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), TupleError> {
+        self.steps += 1;
+        if self.steps.is_multiple_of(CLOSURE_CHECK_EVERY)
+            && let Some(abort) = check_budget(self.cancel, self.deadline)
+        {
+            return Err(TupleError::Abort(abort));
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, tuple: Vec<Cell>) -> Result<(), TupleError> {
+        let bytes = estimate_tuple_bytes(&tuple);
+        self.push_sized(bytes, || tuple)
+    }
+
+    /// Charges `bytes` for a tuple and builds it only once the charge fits
+    /// the budget, so a cell larger than the budget is never copied.
+    fn push_sized(
+        &mut self,
+        bytes: usize,
+        build: impl FnOnce() -> Vec<Cell>,
+    ) -> Result<(), TupleError> {
+        self.tick()?;
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > self.budget {
+            return Err(TupleError::Abort(ReferenceAbort::LimitReached(
+                Limit::ScratchSpace,
+            )));
+        }
+        self.rows.push(build());
+        Ok(())
+    }
+}
+
+/// Builds the source relation for `atom` within `budget` scratch bytes.
+/// Returns the tuples and the bytes charged for them.
+#[allow(clippy::type_complexity)]
+fn bounded_relation_tuples(
+    store: &ReferenceStore,
+    tag_under: &BTreeSet<(NodeId, NodeId)>,
+    effective_types: &BTreeSet<(NodeId, TypeId)>,
+    derived_rules: &BTreeMap<String, BTreeSet<Vec<Cell>>>,
+    atom: &Atom,
+    budget: EvalBudget<'_>,
+) -> Result<Result<(Vec<Vec<Cell>>, usize), ReferenceAbort>, SqlCompileError> {
+    let mut sink = TupleSink::new(budget.scratch_bytes, budget.cancel, budget.deadline);
+    match relation_tuples(
+        store,
+        tag_under,
+        effective_types,
+        derived_rules,
+        atom,
+        &mut sink,
+    ) {
+        Ok(()) => Ok(Ok((sink.rows, sink.bytes))),
+        Err(TupleError::Abort(abort)) => Ok(Err(abort)),
+        Err(TupleError::Compile(error)) => Err(error),
+    }
+}
+
 fn relation_tuples(
     store: &ReferenceStore,
     tag_under: &BTreeSet<(NodeId, NodeId)>,
     effective_types: &BTreeSet<(NodeId, TypeId)>,
     derived_rules: &BTreeMap<String, BTreeSet<Vec<Cell>>>,
     atom: &Atom,
-) -> Result<Vec<Vec<Cell>>, SqlCompileError> {
-    let mut rows = Vec::new();
+    rows: &mut TupleSink<'_>,
+) -> Result<(), TupleError> {
     match &atom.relation {
         Relation::Item => {
             for item in &store.items {
                 if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled) {
-                    rows.push(vec![Cell::Item(item.id)]);
+                    rows.push(vec![Cell::Item(item.id)])?;
                 }
             }
         }
         Relation::Text => {
             if let Some(Term::Literal(Cell::Value(Value::Text(phrase)))) = atom.terms.get(1) {
                 if literal_phrase(phrase)?.is_none() {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 let needle = tokenize_fts(phrase);
                 if needle.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 for item in &store.items {
+                    rows.tick()?;
                     if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled)
                         && count_phrase_matches(&tokenize_fts(&item.body), &needle) > 0
                     {
-                        rows.push(vec![
-                            Cell::Item(item.id),
-                            Cell::Value(Value::Text(phrase.clone())),
-                        ]);
+                        rows.push_sized(tuple_bytes(2, phrase.len()), || {
+                            vec![
+                                Cell::Item(item.id),
+                                Cell::Value(Value::Text(phrase.clone())),
+                            ]
+                        })?;
                     }
                 }
             } else {
                 for item in &store.items {
                     if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled) {
-                        rows.push(vec![
-                            Cell::Item(item.id),
-                            Cell::Value(Value::Text(item.body.clone())),
-                        ]);
+                        rows.push_sized(tuple_bytes(2, item.body.len()), || {
+                            vec![
+                                Cell::Item(item.id),
+                                Cell::Value(Value::Text(item.body.clone())),
+                            ]
+                        })?;
                     }
                 }
             }
@@ -2631,40 +3024,42 @@ fn relation_tuples(
         Relation::Tag => {
             for &(item, tag) in &store.tags {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item), Cell::Item(tag)]);
+                    rows.push(vec![Cell::Item(item), Cell::Item(tag)])?;
                 }
             }
         }
         Relation::TagUnder => {
             for &(tag, anc) in tag_under {
-                rows.push(vec![Cell::Item(tag), Cell::Item(anc)]);
+                rows.push(vec![Cell::Item(tag), Cell::Item(anc)])?;
             }
         }
         Relation::DirectType => {
             for &(item, ty) in &store.direct_types {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item), Cell::Type(ty)]);
+                    rows.push(vec![Cell::Item(item), Cell::Type(ty)])?;
                 }
             }
         }
         Relation::Type => {
             for &(item, ty) in effective_types {
-                rows.push(vec![Cell::Item(item), Cell::Type(ty)]);
+                rows.push(vec![Cell::Item(item), Cell::Type(ty)])?;
             }
         }
         Relation::Extends => {
             for &(child, parent) in &store.type_extends {
-                rows.push(vec![Cell::Type(child), Cell::Type(parent)]);
+                rows.push(vec![Cell::Type(child), Cell::Type(parent)])?;
             }
         }
         Relation::Value => {
             for (item, field, val) in &store.values {
                 if is_live(store, *item) {
-                    rows.push(vec![
-                        Cell::Item(*item),
-                        Cell::Field(*field),
-                        Cell::Value(val.clone()),
-                    ]);
+                    rows.push_sized(tuple_bytes(3, estimate_value_payload_bytes(val)), || {
+                        vec![
+                            Cell::Item(*item),
+                            Cell::Field(*field),
+                            Cell::Value(val.clone()),
+                        ]
+                    })?;
                 }
             }
         }
@@ -2676,7 +3071,7 @@ fn relation_tuples(
                         Cell::Item(e.from),
                         Cell::EdgeKind(e.kind),
                         Cell::Item(e.to),
-                    ]);
+                    ])?;
                 }
             }
         }
@@ -2687,21 +3082,21 @@ fn relation_tuples(
                         Cell::Placement(pl.id),
                         Cell::Parent(pl.parent),
                         Cell::Item(pl.child),
-                    ]);
+                    ])?;
                 }
             }
         }
         Relation::Source => {
             for &(item, edition) in &store.sources {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item), Cell::Edition(edition)]);
+                    rows.push(vec![Cell::Item(item), Cell::Edition(edition)])?;
                 }
             }
         }
         Relation::Incomplete => {
             for &item in &store.incomplete {
                 if is_live(store, item) {
-                    rows.push(vec![Cell::Item(item)]);
+                    rows.push(vec![Cell::Item(item)])?;
                 }
             }
         }
@@ -2711,17 +3106,22 @@ fn relation_tuples(
                     Cell::Item(item),
                     Cell::Field(field),
                     Cell::Diagnostic(kind),
-                ]);
+                ])?;
             }
         }
         Relation::Alternative => {
             for alt in &store.alternatives {
-                rows.push(vec![
-                    Cell::Item(alt.item),
-                    Cell::Field(alt.field),
-                    Cell::Value(alt.value.clone()),
-                    Cell::Operation(alt.operation),
-                ]);
+                rows.push_sized(
+                    tuple_bytes(4, estimate_value_payload_bytes(&alt.value)),
+                    || {
+                        vec![
+                            Cell::Item(alt.item),
+                            Cell::Field(alt.field),
+                            Cell::Value(alt.value.clone()),
+                            Cell::Operation(alt.operation),
+                        ]
+                    },
+                )?;
             }
         }
         Relation::Unresolved => {
@@ -2730,14 +3130,134 @@ fn relation_tuples(
                     Cell::Edge(edge),
                     Cell::Item(target),
                     Cell::Unavailable(reason),
-                ]);
+                ])?;
             }
         }
         Relation::Rule(name) => {
             if let Some(tuples) = derived_rules.get(name) {
-                rows.extend(tuples.iter().cloned());
+                for tuple in tuples {
+                    rows.push_sized(estimate_tuple_bytes(tuple), || tuple.clone())?;
+                }
             }
         }
     }
-    Ok(rows)
+    Ok(())
+}
+
+#[cfg(test)]
+mod projection_budget_tests {
+    use super::*;
+
+    fn bindings(count: u64) -> Vec<BTreeMap<String, Cell>> {
+        (0..count)
+            .map(|clock| {
+                BTreeMap::from([(
+                    "x".to_string(),
+                    Cell::Item(NodeId::Note(OpId { clock, device: 1 })),
+                )])
+            })
+            .collect()
+    }
+
+    /// 4906663267: projection and sorting of the final bindings ran with no
+    /// deadline or cancel check, so a large result held a cancelled or
+    /// timed-out run until both had finished. They now stop on their own.
+    #[test]
+    fn projection_and_sorting_stop_when_the_run_is_cancelled() {
+        let cancel = CancelHandle::default();
+        cancel.cancel();
+        let far = Instant::now() + std::time::Duration::from_secs(3600);
+        let outcome = project_and_sort(
+            &[Term::Variable("x".into())],
+            &[ColumnKind::Item],
+            bindings(5_000),
+            &cancel,
+            far,
+        );
+        assert_eq!(outcome, Err(ReferenceAbort::Cancelled));
+    }
+
+    #[test]
+    fn projection_and_sorting_stop_when_the_deadline_has_passed() {
+        let outcome = project_and_sort(
+            &[Term::Variable("x".into())],
+            &[ColumnKind::Item],
+            bindings(5_000),
+            &CancelHandle::default(),
+            Instant::now(),
+        );
+        assert_eq!(outcome, Err(ReferenceAbort::LimitReached(Limit::WallTime)));
+    }
+
+    fn keyed_rows(count: usize) -> Vec<KeyedRow> {
+        // Keys in reverse order, so the sort has real work to do.
+        (0..count)
+            .rev()
+            .map(|n| {
+                (
+                    vec![format!("{n:08}")],
+                    vec![Cell::Item(NodeId::Note(OpId {
+                        clock: n as u64,
+                        device: 1,
+                    }))],
+                )
+            })
+            .collect()
+    }
+
+    /// 4906663267: the final sort checked cancel and the deadline only before
+    /// and after sorting, so a cancel during a long sort waited for it to end.
+    /// A cancel that arrives after the sort has started must stop it.
+    #[test]
+    fn a_cancel_during_the_final_sort_stops_it() {
+        let mut calls = 0usize;
+        let outcome = sort_keyed_rows(keyed_rows(50_000), &mut || {
+            calls += 1;
+            // The first check runs before sorting starts. A sort that only
+            // checks again once it has finished never makes a third check.
+            (calls >= 3).then_some(ReferenceAbort::Cancelled)
+        });
+        assert_eq!(
+            outcome.err(),
+            Some(ReferenceAbort::Cancelled),
+            "the sort never checked for a cancel while it ran"
+        );
+    }
+
+    /// The sort checks the budget many times while it runs, not only at the
+    /// ends, and still returns every row in key order.
+    #[test]
+    fn the_final_sort_checks_the_budget_while_it_runs() {
+        let mut calls = 0usize;
+        let sorted = sort_keyed_rows(keyed_rows(50_000), &mut || {
+            calls += 1;
+            None
+        })
+        .expect("not cancelled");
+        assert!(
+            calls > 4,
+            "only {calls} budget checks during a 50,000-row sort"
+        );
+        assert_eq!(sorted.len(), 50_000);
+        assert!(sorted.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    }
+
+    #[test]
+    fn projection_and_sorting_keep_rows_in_sort_key_order() {
+        let far = Instant::now() + std::time::Duration::from_secs(3600);
+        let rows = project_and_sort(
+            &[Term::Variable("x".into())],
+            &[ColumnKind::Item],
+            bindings(2_000),
+            &CancelHandle::default(),
+            far,
+        )
+        .expect("not cancelled");
+        assert_eq!(rows.len(), 2_000);
+        let keys: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| row.iter().map(canonical_cell_sort_key).collect())
+            .collect();
+        assert!(keys.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
 }

@@ -105,8 +105,12 @@ struct Outline {
     card_draft: Option<cards::CardDraftBox>,
     prompt: Option<Prompt>,
     details: Option<Vec<String>>,
+    /// The note the details show, and which page of its routes.
+    details_node: Option<NodeId>,
+    details_page: u64,
+    details_has_more: bool,
     details_scroll: usize,
-    /// The routes `i` listed, which `1` to `9` open.
+    /// The routes `i` listed on the current page, which `1` to `9` open.
     routes: Vec<Vec<grimoire_brain::bounded_store::RouteStep>>,
     confirm: Option<Confirm>,
     placing: Option<Placing>,
@@ -646,6 +650,23 @@ impl CommonplaceDesk {
             }
             return Ok(());
         }
+        if outline.details.is_some() && matches!(code, KeyCode::PageUp | KeyCode::PageDown) {
+            if let Some(node) = outline.details_node {
+                let next_page = if code == KeyCode::PageDown {
+                    if !outline.details_has_more {
+                        return Ok(());
+                    }
+                    outline.details_page.saturating_add(1)
+                } else if outline.details_page > 0 {
+                    outline.details_page - 1
+                } else {
+                    return Ok(());
+                };
+                outline.show_details_page(store, node, next_page)?;
+                outline.details_scroll = 0;
+            }
+            return Ok(());
+        }
         if outline.details.is_some()
             && let KeyCode::Char(digit @ '1'..='9') = code
         {
@@ -660,10 +681,10 @@ impl CommonplaceDesk {
                 if outline.details.take().is_none()
                     && let Some(node) = selected
                 {
-                    let (lines, routes) = placements::describe_with_locations(store, node)?;
-                    outline.details = Some(lines);
-                    outline.routes = routes;
+                    outline.show_details_page(store, node, 0)?;
                     outline.details_scroll = 0;
+                } else {
+                    outline.clear_details_page();
                 }
             }
             KeyCode::Delete if shift => outline.confirm_delete(store)?,
@@ -768,11 +789,10 @@ impl CommonplaceDesk {
                 if let Some(query) = command.apply(store, &input, selected)? {
                     outline.show_query(store, "Search results", query)?;
                 } else if outline.details.is_some()
-                    && let Some(node) = selected
+                    && let Some(node) = outline.details_node.or(selected)
                 {
-                    let (lines, routes) = placements::describe_with_locations(store, node)?;
-                    outline.details = Some(lines);
-                    outline.routes = routes;
+                    let page = outline.details_page;
+                    outline.show_details_page(store, node, page)?;
                 }
                 outline.refresh_backlinks(store);
                 outline.prompt = None;
@@ -847,6 +867,9 @@ impl Outline {
             card_draft: None,
             prompt: None,
             details: None,
+            details_node: None,
+            details_page: 0,
+            details_has_more: false,
             details_scroll: 0,
             routes: Vec::new(),
             confirm: None,
@@ -895,6 +918,7 @@ impl Outline {
         self.has_more = has_more;
         self.refresh_backlinks(store);
         self.details = None;
+        self.clear_details_page();
         Ok(())
     }
 
@@ -1430,7 +1454,14 @@ impl App {
     }
 
     pub fn on_desk_key(&mut self, key: KeyEvent) {
-        if key.modifiers == KeyModifiers::CONTROL {
+        // An open Delete item everywhere… question keeps the keyboard, so
+        // Undo, Redo and Paste cannot change what it is about to delete.
+        let confirming = self
+            .commonplace
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.confirm.is_some());
+        if key.modifiers == KeyModifiers::CONTROL && !confirming {
             match key.code {
                 KeyCode::Char('v') => {
                     self.paste_desk(&self.clipboard_text());
@@ -2028,6 +2059,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
         );
         let hint = if outline.routes.is_empty() {
             " ↑↓ Scroll   # Tag   F Field   G Schema   O Links   B Backlinks   Esc Back"
+        } else if outline.details_page > 0 || outline.details_has_more {
+            " ↑↓ Scroll   PgUp PgDn Pages   1-9 Open   # Tag   F Field   Esc Back"
         } else {
             " ↑↓ Scroll   1-9 Open a location   # Tag   F Field   O Links   Esc Back"
         };
