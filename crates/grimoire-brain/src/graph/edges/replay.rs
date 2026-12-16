@@ -2,13 +2,16 @@
 //! independent deletion/restoration, causal alternatives, and targeted Undo.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use crate::graph::edges::{
     DirectedEdge, Direction, Edge, EdgeAlternatives, EdgeCommand, EdgeError, EdgeId, EdgeKind,
     EdgeRecord, EdgeReplay, EndpointDirectory, NamedKind,
 };
 use crate::graph::publication::{Domain, History, LegacyRole};
-use crate::graph::{Creation, Lifecycle, OperationId, Version};
+use crate::graph::query::CancelHandle;
+use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
+use crate::graph::{Creation, GraphOpId, Lifecycle, OperationId, Version};
 use crate::model::{Change, NodeId, OpId};
 
 /// Standalone causal operation log for edge replay tests and callers that
@@ -205,112 +208,10 @@ impl EdgeState {
     /// Deterministically replay all ready legacy link edits and `Domain::Edges`
     /// graph commands from a `publication::History`.
     pub fn replay_history(history: &History) -> Result<Self, EdgeError> {
-        let mut pending = BTreeSet::new();
-        pending.extend(
-            history
-                .legacy_pending
-                .iter()
-                .copied()
-                .map(OperationId::Legacy),
-        );
-        pending.extend(
-            history
-                .graph_pending
-                .iter()
-                .copied()
-                .map(OperationId::Graph),
-        );
-
-        // Walk ready v1 edits backwards to resolve v1 Undo (and Undo-of-Undo),
-        // matching `model::Model::snapshot`.
-        let mut undone_legacy = BTreeSet::<OpId>::new();
-        for (&id, edit) in history.legacy.iter().rev() {
-            if history.legacy_pending.contains(&id) || undone_legacy.contains(&id) {
-                continue;
-            }
-            if let Change::Undo { target } = edit.change {
-                undone_legacy.insert(target);
-            }
-        }
-
-        let mut causal = CausalGraph::default();
-        let mut legacy_actions = BTreeMap::new();
-        for (&id, edit) in &history.legacy {
-            if history.legacy_pending.contains(&id) {
-                continue;
-            }
-            let op_id = OperationId::Legacy(id);
-            let deps = edit
-                .dependencies
-                .iter()
-                .copied()
-                .map(OperationId::Legacy)
-                .collect();
-            causal.insert(op_id, deps);
-
-            if undone_legacy.contains(&id) {
-                continue;
-            }
-            if let Some(&(_, role)) = history.members.get(&id)
-                && matches!(role, LegacyRole::Mirror | LegacyRole::CompatibilityOnly)
-            {
-                // Canonical meaning lives in the graph command; skip mirrors.
-                continue;
-            }
-            match &edit.change {
-                Change::SetLink {
-                    node,
-                    target,
-                    present,
-                } => {
-                    legacy_actions.insert(
-                        op_id,
-                        LegacyEdgeAction::SetLink {
-                            from: *node,
-                            to: *target,
-                            present: *present,
-                        },
-                    );
-                }
-                Change::NoteCards {
-                    node, added_links, ..
-                } if !added_links.is_empty() => {
-                    legacy_actions.insert(
-                        op_id,
-                        LegacyEdgeAction::AddLinks {
-                            from: *node,
-                            targets: added_links.clone(),
-                        },
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        let mut graph_actions = BTreeMap::new();
-        for (&id, command) in &history.commands {
-            if history.graph_pending.contains(&id) {
-                continue;
-            }
-            let op_id = OperationId::Graph(id);
-            let mut deps = command.dependencies.clone();
-            for member in &command.legacy {
-                deps.insert(OperationId::Legacy(member.id));
-            }
-            causal.insert(op_id, deps);
-
-            let mut edge_commands = Vec::new();
-            for subchange in &command.changes {
-                if subchange.domain == Domain::Edges {
-                    edge_commands.push(EdgeCommand::from_subchange(subchange)?);
-                }
-            }
-            if !edge_commands.is_empty() {
-                graph_actions.insert(op_id, edge_commands);
-            }
-        }
-
-        replay_ready_operations(causal, legacy_actions, graph_actions, pending)
+        let mut stepper = EdgeReplayStepper::new(history);
+        run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
+            stepper.step(b, c)
+        })
     }
 
     pub fn edge(&self, id: EdgeId) -> Option<&EdgeRecord> {
@@ -1148,73 +1049,374 @@ impl EdgeReplay for EdgeState {
     }
 }
 
+#[derive(Clone, Debug)]
+enum EdgeReplayStage {
+    CopyLegacyPending { cursor: Option<OpId> },
+    CopyGraphPending { cursor: Option<GraphOpId> },
+    ScanUndoneLegacy { cursor: Option<OpId> },
+    ScanLegacy { cursor: Option<OpId> },
+    ScanCommands { cursor: Option<GraphOpId> },
+    CollectUndoOps { cursor: Option<OperationId> },
+    ScanCancelledUndos { cursor: Option<OperationId> },
+    ApplyOps { cursor: Option<OperationId> },
+    Done,
+}
+
+/// Bounded, resumable stepper for deterministic edge replay.
+pub(crate) struct EdgeReplayStepper<'a> {
+    history: Option<&'a History>,
+    stage: EdgeReplayStage,
+    pending: BTreeSet<OperationId>,
+    undone_legacy: BTreeSet<OpId>,
+    causal: CausalGraph,
+    legacy_actions: BTreeMap<OperationId, LegacyEdgeAction>,
+    graph_actions: BTreeMap<OperationId, Vec<EdgeCommand>>,
+    undo_ops: BTreeSet<OperationId>,
+    cancelled_undos: BTreeSet<OperationId>,
+    state: EdgeState,
+}
+
+impl<'a> EdgeReplayStepper<'a> {
+    pub(crate) fn new(history: &'a History) -> Self {
+        Self {
+            history: Some(history),
+            stage: EdgeReplayStage::CopyLegacyPending { cursor: None },
+            pending: BTreeSet::new(),
+            undone_legacy: BTreeSet::new(),
+            causal: CausalGraph::default(),
+            legacy_actions: BTreeMap::new(),
+            graph_actions: BTreeMap::new(),
+            undo_ops: BTreeSet::new(),
+            cancelled_undos: BTreeSet::new(),
+            state: EdgeState::default(),
+        }
+    }
+
+    fn from_ready(
+        causal: CausalGraph,
+        legacy_actions: BTreeMap<OperationId, LegacyEdgeAction>,
+        graph_actions: BTreeMap<OperationId, Vec<EdgeCommand>>,
+        pending: BTreeSet<OperationId>,
+    ) -> Self {
+        Self {
+            history: None,
+            stage: EdgeReplayStage::CollectUndoOps { cursor: None },
+            pending,
+            undone_legacy: BTreeSet::new(),
+            causal,
+            legacy_actions,
+            graph_actions,
+            undo_ops: BTreeSet::new(),
+            cancelled_undos: BTreeSet::new(),
+            state: EdgeState::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_name(&self) -> &'static str {
+        match self.stage {
+            EdgeReplayStage::CopyLegacyPending { .. } => "CopyLegacyPending",
+            EdgeReplayStage::CopyGraphPending { .. } => "CopyGraphPending",
+            EdgeReplayStage::ScanUndoneLegacy { .. } => "ScanUndoneLegacy",
+            EdgeReplayStage::ScanLegacy { .. } => "ScanLegacy",
+            EdgeReplayStage::ScanCommands { .. } => "ScanCommands",
+            EdgeReplayStage::CollectUndoOps { .. } => "CollectUndoOps",
+            EdgeReplayStage::ScanCancelledUndos { .. } => "ScanCancelledUndos",
+            EdgeReplayStage::ApplyOps { .. } => "ApplyOps",
+            EdgeReplayStage::Done => "Done",
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<EdgeState>, EdgeError> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        if cancel.is_cancelled() {
+            return Ok(StepStatus::More { units: 0 });
+        }
+
+        let mut units = 0;
+        while units < budget {
+            if cancel.is_cancelled() {
+                return Ok(StepStatus::More { units });
+            }
+
+            match self.stage {
+                EdgeReplayStage::CopyLegacyPending { ref mut cursor } => {
+                    let history = self
+                        .history
+                        .expect("CopyLegacyPending requires a History reference");
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some(&id) = history.legacy_pending.range(bound).next() {
+                        self.pending.insert(OperationId::Legacy(id));
+                        *cursor = Some(id);
+                        units += 1;
+                    } else {
+                        self.stage = EdgeReplayStage::CopyGraphPending { cursor: None };
+                    }
+                }
+                EdgeReplayStage::CopyGraphPending { ref mut cursor } => {
+                    let history = self
+                        .history
+                        .expect("CopyGraphPending requires a History reference");
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some(&id) = history.graph_pending.range(bound).next() {
+                        self.pending.insert(OperationId::Graph(id));
+                        *cursor = Some(id);
+                        units += 1;
+                    } else {
+                        self.stage = EdgeReplayStage::ScanUndoneLegacy { cursor: None };
+                    }
+                }
+                EdgeReplayStage::ScanUndoneLegacy { ref mut cursor } => {
+                    let history = self
+                        .history
+                        .expect("ScanUndoneLegacy requires a History reference");
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Unbounded, Bound::Excluded(last)),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, edit)) = history.legacy.range(bound).next_back() {
+                        *cursor = Some(id);
+                        units += 1;
+                        if !history.legacy_pending.contains(&id)
+                            && !self.undone_legacy.contains(&id)
+                            && let Change::Undo { target } = edit.change
+                        {
+                            self.undone_legacy.insert(target);
+                        }
+                    } else {
+                        self.stage = EdgeReplayStage::ScanLegacy { cursor: None };
+                    }
+                }
+                EdgeReplayStage::ScanLegacy { ref mut cursor } => {
+                    let history = self
+                        .history
+                        .expect("ScanLegacy requires a History reference");
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, edit)) = history.legacy.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        if history.legacy_pending.contains(&id) {
+                            continue;
+                        }
+                        let op_id = OperationId::Legacy(id);
+                        let deps = edit
+                            .dependencies
+                            .iter()
+                            .copied()
+                            .map(OperationId::Legacy)
+                            .collect();
+                        self.causal.insert(op_id, deps);
+
+                        if self.undone_legacy.contains(&id) {
+                            continue;
+                        }
+                        if let Some(&(_, role)) = history.members.get(&id)
+                            && matches!(role, LegacyRole::Mirror | LegacyRole::CompatibilityOnly)
+                        {
+                            // Canonical meaning lives in the graph command; skip mirrors.
+                            continue;
+                        }
+                        match &edit.change {
+                            Change::SetLink {
+                                node,
+                                target,
+                                present,
+                            } => {
+                                self.legacy_actions.insert(
+                                    op_id,
+                                    LegacyEdgeAction::SetLink {
+                                        from: *node,
+                                        to: *target,
+                                        present: *present,
+                                    },
+                                );
+                            }
+                            Change::NoteCards {
+                                node, added_links, ..
+                            } if !added_links.is_empty() => {
+                                self.legacy_actions.insert(
+                                    op_id,
+                                    LegacyEdgeAction::AddLinks {
+                                        from: *node,
+                                        targets: added_links.clone(),
+                                    },
+                                );
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        self.stage = EdgeReplayStage::ScanCommands { cursor: None };
+                    }
+                }
+                EdgeReplayStage::ScanCommands { ref mut cursor } => {
+                    let history = self
+                        .history
+                        .expect("ScanCommands requires a History reference");
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&id, command)) = history.commands.range(bound).next() {
+                        *cursor = Some(id);
+                        units += 1;
+                        if history.graph_pending.contains(&id) {
+                            continue;
+                        }
+                        let op_id = OperationId::Graph(id);
+                        let mut deps = command.dependencies.clone();
+                        for member in &command.legacy {
+                            deps.insert(OperationId::Legacy(member.id));
+                        }
+                        self.causal.insert(op_id, deps);
+
+                        let mut edge_commands = Vec::new();
+                        for subchange in &command.changes {
+                            if subchange.domain == Domain::Edges {
+                                edge_commands.push(EdgeCommand::from_subchange(subchange)?);
+                            }
+                        }
+                        if !edge_commands.is_empty() {
+                            if edge_commands
+                                .iter()
+                                .any(|cmd| matches!(cmd, EdgeCommand::Undo { .. }))
+                            {
+                                self.undo_ops.insert(op_id);
+                            }
+                            self.graph_actions.insert(op_id, edge_commands);
+                        }
+                    } else {
+                        self.stage = EdgeReplayStage::ScanCancelledUndos { cursor: None };
+                    }
+                }
+                EdgeReplayStage::CollectUndoOps { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&op, cmds)) = self.graph_actions.range(bound).next() {
+                        *cursor = Some(op);
+                        units += 1;
+                        if cmds
+                            .iter()
+                            .any(|cmd| matches!(cmd, EdgeCommand::Undo { .. }))
+                        {
+                            self.undo_ops.insert(op);
+                        }
+                    } else {
+                        self.stage = EdgeReplayStage::ScanCancelledUndos { cursor: None };
+                    }
+                }
+                EdgeReplayStage::ScanCancelledUndos { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Unbounded, Bound::Excluded(last)),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&op, cmds)) = self.graph_actions.range(bound).next_back() {
+                        *cursor = Some(op);
+                        units += 1;
+                        if !self.cancelled_undos.contains(&op) {
+                            for cmd in cmds {
+                                // Only an unfiltered Redo cancels the whole earlier Undo. A Redo
+                                // filtered to one edge inverts just that edge's effects when it
+                                // is applied, so the earlier Undo must still run in full.
+                                if let EdgeCommand::Undo { target, edge: None } = cmd
+                                    && self.undo_ops.contains(target)
+                                    && self.causal.depends_on(op, *target)
+                                {
+                                    self.cancelled_undos.insert(*target);
+                                }
+                            }
+                        }
+                    } else {
+                        self.state = EdgeState {
+                            causal: std::mem::take(&mut self.causal),
+                            pending: std::mem::take(&mut self.pending),
+                            ..EdgeState::default()
+                        };
+                        self.stage = EdgeReplayStage::ApplyOps { cursor: None };
+                    }
+                }
+                EdgeReplayStage::ApplyOps { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    let next_legacy = self.legacy_actions.range(bound).next().map(|(&op, _)| op);
+                    let next_graph = self.graph_actions.range(bound).next().map(|(&op, _)| op);
+                    let next_op = match (next_legacy, next_graph) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    };
+
+                    if let Some(op) = next_op {
+                        *cursor = Some(op);
+                        units += 1;
+                        if let Some(action) = self.legacy_actions.get(&op) {
+                            match action {
+                                LegacyEdgeAction::SetLink { from, to, present } => {
+                                    self.state.apply_legacy_link(op, *from, *to, *present);
+                                }
+                                LegacyEdgeAction::AddLinks { from, targets } => {
+                                    for &target in targets {
+                                        self.state.apply_legacy_link(op, *from, target, true);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(commands) = self.graph_actions.get(&op) {
+                            let is_cancelled_undo = self.cancelled_undos.contains(&op);
+                            for command in commands {
+                                let skip_undo = is_cancelled_undo
+                                    && matches!(command, EdgeCommand::Undo { .. });
+                                self.state.apply_command_internal(op, command, skip_undo)?;
+                            }
+                        }
+                    } else {
+                        self.stage = EdgeReplayStage::Done;
+                        return Ok(StepStatus::Done {
+                            value: std::mem::take(&mut self.state),
+                            units,
+                        });
+                    }
+                }
+                EdgeReplayStage::Done => {
+                    return Ok(StepStatus::Done {
+                        value: std::mem::take(&mut self.state),
+                        units,
+                    });
+                }
+            }
+        }
+
+        Ok(StepStatus::More { units })
+    }
+}
+
 fn replay_ready_operations(
     causal: CausalGraph,
     legacy_actions: BTreeMap<OperationId, LegacyEdgeAction>,
     graph_actions: BTreeMap<OperationId, Vec<EdgeCommand>>,
     pending: BTreeSet<OperationId>,
 ) -> Result<EdgeState, EdgeError> {
-    // Identify Undo operations that target another Undo (Redo) by walking in
-    // reverse OperationId order, so Undo-of-Undo cleanly restores the original.
-    let undo_ops: BTreeSet<OperationId> = graph_actions
-        .iter()
-        .filter_map(|(&op, cmds)| {
-            cmds.iter()
-                .any(|cmd| matches!(cmd, EdgeCommand::Undo { .. }))
-                .then_some(op)
-        })
-        .collect();
-    let mut cancelled_undos = BTreeSet::new();
-    for (&op, cmds) in graph_actions.iter().rev() {
-        if cancelled_undos.contains(&op) {
-            continue;
-        }
-        for cmd in cmds {
-            // Only an unfiltered Redo cancels the whole earlier Undo. A Redo
-            // filtered to one edge inverts just that edge's effects when it
-            // is applied, so the earlier Undo must still run in full.
-            if let EdgeCommand::Undo { target, edge: None } = cmd
-                && undo_ops.contains(target)
-                && causal.depends_on(op, *target)
-            {
-                cancelled_undos.insert(*target);
-            }
-        }
-    }
-
-    let mut all_ops = BTreeSet::new();
-    all_ops.extend(legacy_actions.keys().copied());
-    all_ops.extend(graph_actions.keys().copied());
-
-    let mut state = EdgeState {
-        causal,
-        pending,
-        ..EdgeState::default()
-    };
-
-    for op in all_ops {
-        if let Some(action) = legacy_actions.get(&op) {
-            match action {
-                LegacyEdgeAction::SetLink { from, to, present } => {
-                    state.apply_legacy_link(op, *from, *to, *present);
-                }
-                LegacyEdgeAction::AddLinks { from, targets } => {
-                    for &target in targets {
-                        state.apply_legacy_link(op, *from, target, true);
-                    }
-                }
-            }
-        }
-        if let Some(commands) = graph_actions.get(&op) {
-            let is_cancelled_undo = cancelled_undos.contains(&op);
-            for command in commands {
-                let skip_undo = is_cancelled_undo && matches!(command, EdgeCommand::Undo { .. });
-                state.apply_command_internal(op, command, skip_undo)?;
-            }
-        }
-    }
-
-    Ok(state)
+    let mut stepper = EdgeReplayStepper::from_ready(causal, legacy_actions, graph_actions, pending);
+    run_to_completion(UNBOUNDED, &CancelHandle::default(), |b, c| {
+        stepper.step(b, c)
+    })
 }
 
 fn assign_register<T: Clone>(
@@ -1330,3 +1532,6 @@ fn lifecycle(live: bool) -> Lifecycle {
         Lifecycle::Removed
     }
 }
+
+#[cfg(test)]
+mod r124_tests;
