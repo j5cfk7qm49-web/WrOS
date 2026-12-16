@@ -1132,7 +1132,7 @@ impl Reader {
                     skipped_no_text,
                     failed_pages,
                 } => {
-                    if id != self.search.id {
+                    if id != self.search.id || !self.search.is_running() {
                         continue;
                     }
                     let room = MAX_SEARCH_HITS.saturating_sub(self.search.hits.len());
@@ -2156,6 +2156,56 @@ mod tests {
         events_tx.send(Event::Labels(id_b, Ok(vec![3]))).expect("reply B");
         let _ = reader.poll(&mut store);
         assert_eq!(reader.target, 3);
+    }
+
+
+    #[test]
+    fn rc36_cr249_041_cancelled_search_ignores_in_flight_hits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(5)).expect("open");
+        let _ = reader.poll(&mut store);
+
+        reader.start_search("needle".into());
+        let search_id = reader.search.id;
+        assert!(reader.search.is_running());
+
+        // Writer presses Esc to cancel the running search.
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::Esc), &mut notice);
+        assert!(!reader.search.is_running());
+
+        // In-flight hits with the same search ID must be ignored after cancel.
+        events_tx
+            .send(Event::SearchHits {
+                id: search_id,
+                hits: vec![super::text::SearchHit {
+                    page: 0,
+                    label: None,
+                    fitted_start: 0,
+                    fitted_end: 6,
+                    source_start: 0,
+                    source_end: 5,
+                    snippet: "needle".into(),
+                }],
+                skipped_no_text: 0,
+                failed_pages: 0,
+            })
+            .expect("send hits");
+        let _ = reader.poll(&mut store);
+        assert!(
+            reader.search.hits.is_empty(),
+            "hits from a cancelled search must not be added"
+        );
     }
 
     #[test]
