@@ -1108,21 +1108,6 @@ fn op_device(op: OperationId) -> u64 {
     }
 }
 
-fn maximal_candidates(
-    causal: &CausalGraph<'_>,
-    candidates: &[(OperationId, Position)],
-) -> Vec<(OperationId, Position)> {
-    candidates
-        .iter()
-        .filter(|(op_i, _)| {
-            !candidates
-                .iter()
-                .any(|(op_j, _)| op_j != op_i && causal.depends_on(*op_j, *op_i))
-        })
-        .cloned()
-        .collect()
-}
-
 fn dag_reaches(dag: &BTreeMap<NodeId, BTreeSet<NodeId>>, start: NodeId, goal: NodeId) -> bool {
     if start == goal {
         return true;
@@ -1777,6 +1762,15 @@ enum ItemReplayStage {
     Done,
 }
 
+struct MaximalSearchState {
+    placement_id: PlacementId,
+    child: NodeId,
+    i: usize,
+    j: usize,
+    charged_any: bool,
+    survivors: Vec<(OperationId, Position)>,
+}
+
 /// Bounded, resumable stepper for replaying `publication::History` into an
 /// `ItemGraph`, including round-123 Go-back position translation.
 pub(crate) struct ItemReplayStepper {
@@ -1808,6 +1802,7 @@ pub(crate) struct ItemReplayStepper {
     undone_creations: BTreeMap<PlacementId, OperationId>,
     items: BTreeMap<NodeId, Item>,
     explicitly_removed: BTreeSet<PlacementId>,
+    maximal_search: Option<MaximalSearchState>,
     eligible_candidates: VecDeque<CandidateEntry>,
     latest_known_position: BTreeMap<PlacementId, Position>,
     placement_conflicts: Vec<PlacementConflict>,
@@ -1853,6 +1848,7 @@ impl ItemReplayStepper {
             undone_creations: BTreeMap::new(),
             items: BTreeMap::new(),
             explicitly_removed: BTreeSet::new(),
+            maximal_search: None,
             eligible_candidates: VecDeque::new(),
             latest_known_position: BTreeMap::new(),
             placement_conflicts: Vec::new(),
@@ -3086,93 +3082,96 @@ impl ItemReplayStepper {
         units: &mut usize,
     ) {
         let causal = CausalGraph { history };
-        let range = match cursor {
-            None => self.placement_children.range(..),
-            Some(last) => self
-                .placement_children
-                .range((Bound::Excluded(last), Bound::Unbounded)),
-        };
-        for (&placement_id, &child) in range {
+        loop {
+            if let Some(mut search) = self.maximal_search.take() {
+                let candidates = self
+                    .position_candidates
+                    .get(&search.placement_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let n = candidates.len();
+                let mut paused = false;
+                while search.i < n {
+                    let op_i = candidates[search.i].0;
+                    let mut dominated = false;
+                    while search.j < n {
+                        let op_j = candidates[search.j].0;
+                        if op_j == op_i {
+                            search.j += 1;
+                            continue;
+                        }
+                        if *units >= budget || cancel.is_cancelled() {
+                            paused = true;
+                            break;
+                        }
+                        *units += 1;
+                        search.charged_any = true;
+                        if causal.depends_on(op_j, op_i) {
+                            dominated = true;
+                            break;
+                        }
+                        search.j += 1;
+                    }
+                    if paused {
+                        break;
+                    }
+                    if !dominated {
+                        search.survivors.push(candidates[search.i].clone());
+                    }
+                    search.i += 1;
+                    search.j = 0;
+                }
+                if paused {
+                    self.maximal_search = Some(search);
+                    self.stage = ItemReplayStage::PartitionPlacements { cursor };
+                    return;
+                }
+                if !search.charged_any {
+                    *units += 1;
+                }
+                let placement_id = search.placement_id;
+                let child = search.child;
+                let maximal = search.survivors;
+                cursor = Some(placement_id);
+                self.finish_partition_placement(&causal, placement_id, child, maximal);
+                continue;
+            }
+
             if *units >= budget || cancel.is_cancelled() {
                 self.stage = ItemReplayStage::PartitionPlacements { cursor };
                 return;
             }
-            cursor = Some(placement_id);
-            *units += 1;
+
+            let next = match cursor {
+                None => self.placement_children.iter().next(),
+                Some(last) => self
+                    .placement_children
+                    .range((Bound::Excluded(last), Bound::Unbounded))
+                    .next(),
+            };
+            let Some((&placement_id, &child)) = next else {
+                break;
+            };
 
             let candidates = self
                 .position_candidates
                 .get(&placement_id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let maximal = maximal_candidates(&causal, candidates);
-            if let Some((_, last_pos)) = maximal.last().or_else(|| candidates.last()) {
-                self.latest_known_position
-                    .insert(placement_id, last_pos.clone());
-            }
-
-            let active_removals = self.active_placement_removals.get(&placement_id);
-            let undone_creation = self.undone_creations.get(&placement_id).copied();
-
-            if active_removals.is_some_and(|rems| !rems.is_empty()) || undone_creation.is_some() {
-                self.explicitly_removed.insert(placement_id);
-                let created_by = self.placement_created_by.get(&placement_id).copied();
-                for (cand_op, cand_pos) in maximal {
-                    if let Some(rems) = active_removals {
-                        for &rem_op in rems {
-                            if !causal.depends_on(rem_op, cand_op) && Some(cand_op) != created_by {
-                                self.placement_conflicts.push(PlacementConflict {
-                                    placement: placement_id,
-                                    child,
-                                    origin: cand_op,
-                                    destination: cand_pos.clone(),
-                                    reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
-                                        removal: rem_op,
-                                    },
-                                });
-                            }
-                        }
-                    } else if let Some(undo_op) = undone_creation
-                        && !causal.depends_on(undo_op, cand_op)
-                    {
-                        self.placement_conflicts.push(PlacementConflict {
-                            placement: placement_id,
-                            child,
-                            origin: cand_op,
-                            destination: cand_pos,
-                            reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
-                                removal: undo_op,
-                            },
-                        });
-                    }
-                }
-                continue;
-            }
-
-            if let Some(dels) = self.active_item_deletions.get(&child) {
-                for (cand_op, cand_pos) in maximal {
-                    for &del_op in dels {
-                        if !causal.depends_on(del_op, cand_op) {
-                            self.placement_conflicts.push(PlacementConflict {
-                                placement: placement_id,
-                                child,
-                                origin: cand_op,
-                                destination: cand_pos.clone(),
-                                reason: PlacementConflictReason::DeletedItem { deletion: del_op },
-                            });
-                        }
-                    }
-                }
-                continue;
-            }
-
-            if !self.is_live_item(child) {
-                continue;
-            }
-
-            for (cand_op, cand_pos) in maximal {
-                self.eligible_candidates
-                    .push_back((cand_op, placement_id, child, cand_pos));
+            if candidates.len() <= 1 {
+                *units += 1;
+                let maximal = candidates.to_vec();
+                cursor = Some(placement_id);
+                self.finish_partition_placement(&causal, placement_id, child, maximal);
+            } else {
+                self.maximal_search = Some(MaximalSearchState {
+                    placement_id,
+                    child,
+                    i: 0,
+                    j: 0,
+                    charged_any: false,
+                    survivors: Vec::new(),
+                });
             }
         }
 
@@ -3180,6 +3179,88 @@ impl ItemReplayStepper {
         sorted.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
         self.eligible_candidates = sorted.into();
         self.stage = ItemReplayStage::AdmitPlacements;
+    }
+
+    fn finish_partition_placement(
+        &mut self,
+        causal: &CausalGraph<'_>,
+        placement_id: PlacementId,
+        child: NodeId,
+        maximal: Vec<(OperationId, Position)>,
+    ) {
+        let candidates = self
+            .position_candidates
+            .get(&placement_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if let Some((_, last_pos)) = maximal.last().or_else(|| candidates.last()) {
+            self.latest_known_position
+                .insert(placement_id, last_pos.clone());
+        }
+
+        let active_removals = self.active_placement_removals.get(&placement_id);
+        let undone_creation = self.undone_creations.get(&placement_id).copied();
+
+        if active_removals.is_some_and(|rems| !rems.is_empty()) || undone_creation.is_some() {
+            self.explicitly_removed.insert(placement_id);
+            let created_by = self.placement_created_by.get(&placement_id).copied();
+            for (cand_op, cand_pos) in maximal {
+                if let Some(rems) = active_removals {
+                    for &rem_op in rems {
+                        if !causal.depends_on(rem_op, cand_op) && Some(cand_op) != created_by {
+                            self.placement_conflicts.push(PlacementConflict {
+                                placement: placement_id,
+                                child,
+                                origin: cand_op,
+                                destination: cand_pos.clone(),
+                                reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
+                                    removal: rem_op,
+                                },
+                            });
+                        }
+                    }
+                } else if let Some(undo_op) = undone_creation
+                    && !causal.depends_on(undo_op, cand_op)
+                {
+                    self.placement_conflicts.push(PlacementConflict {
+                        placement: placement_id,
+                        child,
+                        origin: cand_op,
+                        destination: cand_pos,
+                        reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
+                            removal: undo_op,
+                        },
+                    });
+                }
+            }
+            return;
+        }
+
+        if let Some(dels) = self.active_item_deletions.get(&child) {
+            for (cand_op, cand_pos) in maximal {
+                for &del_op in dels {
+                    if !causal.depends_on(del_op, cand_op) {
+                        self.placement_conflicts.push(PlacementConflict {
+                            placement: placement_id,
+                            child,
+                            origin: cand_op,
+                            destination: cand_pos.clone(),
+                            reason: PlacementConflictReason::DeletedItem { deletion: del_op },
+                        });
+                    }
+                }
+            }
+            return;
+        }
+
+        if !self.is_live_item(child) {
+            return;
+        }
+
+        for (cand_op, cand_pos) in maximal {
+            self.eligible_candidates
+                .push_back((cand_op, placement_id, child, cand_pos));
+        }
     }
 
     fn step_admit_placements(&mut self, budget: usize, cancel: &CancelHandle, units: &mut usize) {

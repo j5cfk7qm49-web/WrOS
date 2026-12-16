@@ -16,7 +16,7 @@ use crate::model::{Change, Edit, NodeId, OpId, Place};
 
 use super::{
     CausalGraph, ItemReplayStepper, V1Replay, collect_pending_items, dag_reaches,
-    go_back_undo_and_restore, maximal_candidates, op_device,
+    go_back_undo_and_restore, op_device,
     translate_v1_positions_against_go_back,
 };
 
@@ -26,6 +26,23 @@ const DEV_B: u64 = 22;
 const DEV_C: u64 = 33;
 
 const CHUNK_SIZES: [usize; 7] = [1, 2, 3, 7, 32, 128, UNBOUNDED];
+
+/// Reference `maximal_candidates` moved from `items::replay` once
+/// `ItemReplayStepper` made maximal search resumable.
+fn maximal_candidates(
+    causal: &CausalGraph<'_>,
+    candidates: &[(OperationId, Position)],
+) -> Vec<(OperationId, Position)> {
+    candidates
+        .iter()
+        .filter(|(op_i, _)| {
+            !candidates
+                .iter()
+                .any(|(op_j, _)| op_j != op_i && causal.depends_on(*op_j, *op_i))
+        })
+        .cloned()
+        .collect()
+}
 
 /// Verbatim copy of the pre-stepper monolithic `ItemGraph::replay` body,
 /// kept as the equivalence oracle for round 132.
@@ -1793,4 +1810,159 @@ fn item_stepper_respects_budget_and_cancels_inside_every_substage() {
         steps_1 > steps_7 && steps_7 > steps_unbounded && steps_unbounded == 1,
         "expected step counts to shrink with budget: steps_1={steps_1}, steps_7={steps_7}, steps_unbounded={steps_unbounded}"
     );
+}
+
+fn build_many_moves_one_placement_history(total_moves: usize) -> History {
+    let create_op = OpId {
+        clock: 1,
+        device: DEV_A,
+    };
+    let item = NodeId::Note(create_op);
+    let placement = PlacementId::Legacy(item);
+
+    let mut legacy = BTreeMap::new();
+    legacy.insert(
+        create_op,
+        Edit {
+            id: create_op,
+            dependencies: BTreeSet::new(),
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: "One placement with many moves".into(),
+                tag: None,
+            },
+        },
+    );
+
+    let devices = [DEV_A, DEV_B, DEV_C];
+    let mut branch_tips = [OperationId::Legacy(create_op); 3];
+    let mut commands = BTreeMap::new();
+    let mut clock = 2u64;
+
+    for idx in 0..total_moves {
+        let branch = idx % 3;
+        let device = devices[branch];
+        let mut deps = BTreeSet::new();
+        // Periodically merge all branches so the history mixes long chains,
+        // merges, and concurrent branches, while leaving concurrent final tips.
+        if idx > 0 && idx % 30 == 0 && idx + 6 < total_moves {
+            for tip in branch_tips {
+                deps.insert(tip);
+            }
+        } else {
+            deps.insert(branch_tips[branch]);
+        }
+
+        let cmd_id = GraphOpId { clock, device };
+        clock += 1;
+        let move_cmd = PlacementCommand::Move {
+            id: placement,
+            position: Position {
+                parent: Parent::Root,
+                order: OrderKey(vec![idx as u64 + 1]),
+                after: None,
+            },
+        };
+        let subchange = Subchange::encode(Domain::Items, PAYLOAD_VERSION, &move_cmd).unwrap();
+        let command = Command {
+            version: ENVELOPE_VERSION,
+            library: LIB,
+            id: cmd_id,
+            dependencies: deps,
+            changes: vec![subchange],
+            legacy: Vec::new(),
+        };
+        commands.insert(cmd_id, command);
+        branch_tips[branch] = OperationId::Graph(cmd_id);
+    }
+
+    History::new(legacy, commands).unwrap()
+}
+
+#[test]
+fn item_stepper_bounds_move_comparison_for_one_placement() {
+    let history = build_many_moves_one_placement_history(240);
+    let expected = replay_reference(&history).unwrap();
+    let uncancelled = CancelHandle::default();
+
+    for budget in [1usize, 2, 7] {
+        let mut stepper = ItemReplayStepper::new();
+        let mut partition_steps = 0usize;
+        let actual = loop {
+            let in_partition = stepper.stage_name() == "PartitionPlacements";
+            match stepper.step(&history, budget, &uncancelled).unwrap() {
+                StepStatus::More { units } => {
+                    assert!(
+                        units <= budget,
+                        "step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition {
+                        partition_steps += 1;
+                    }
+                }
+                StepStatus::Done { value, units } => {
+                    assert!(
+                        units <= budget,
+                        "final step exceeded budget={budget}: units={units}"
+                    );
+                    if in_partition {
+                        partition_steps += 1;
+                    }
+                    break value;
+                }
+            }
+        };
+        assert!(
+            partition_steps > 10,
+            "single placement move comparison should span many steps at budget={budget}, got {partition_steps}"
+        );
+        assert_eq!(
+            actual, expected,
+            "final ItemGraph diverged from replay_reference at budget={budget}"
+        );
+    }
+}
+
+#[test]
+fn item_stepper_cancels_inside_move_comparison_and_resumes() {
+    let history = build_many_moves_one_placement_history(120);
+    let expected = replay_reference(&history).unwrap();
+    let uncancelled = CancelHandle::default();
+
+    let mut stepper = ItemReplayStepper::new();
+    while stepper.stage_name() != "PartitionPlacements" {
+        match stepper.step(&history, 1, &uncancelled).unwrap() {
+            StepStatus::More { units } => assert!(units <= 1),
+            StepStatus::Done { .. } => panic!("finished before PartitionPlacements"),
+        }
+    }
+
+    // Charge one unit inside the move comparison; must still be in PartitionPlacements.
+    match stepper.step(&history, 1, &uncancelled).unwrap() {
+        StepStatus::More { units } => assert_eq!(units, 1),
+        StepStatus::Done { .. } => panic!("finished after 1 unit in PartitionPlacements"),
+    }
+    assert_eq!(
+        stepper.stage_name(),
+        "PartitionPlacements",
+        "single placement move comparison should still be in progress after 1 unit"
+    );
+
+    // Cancel and verify the next call returns before charging another unit.
+    let cancelled = CancelHandle::default();
+    cancelled.cancel();
+    match stepper.step(&history, 128, &cancelled).unwrap() {
+        StepStatus::More { units } => {
+            assert_eq!(
+                units, 0,
+                "cancelled step inside move comparison should return before next unit"
+            );
+        }
+        StepStatus::Done { .. } => panic!("cancelled step returned Done"),
+    }
+    assert_eq!(stepper.stage_name(), "PartitionPlacements");
+
+    // Resume to completion and verify equivalence.
+    let resumed = run_to_completion(7, &uncancelled, |b, c| stepper.step(&history, b, c)).unwrap();
+    assert_eq!(resumed, expected);
 }
