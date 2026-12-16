@@ -109,6 +109,11 @@ impl<const PAGED: bool> Replica for LoroReplica<PAGED> {
 }
 
 impl<const PAGED: bool> LoroReplica<PAGED> {
+    #[cfg(all(test, feature = "runtime"))]
+    pub(crate) fn doc_for_test(&self) -> &LoroDoc {
+        &self.doc
+    }
+
     fn visit_edits(
         &self,
         mut visit: impl FnMut(Edit) -> Result<(), StoreError>,

@@ -93,6 +93,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "A sync left two copies of a scene that disagree. Pick which words to keep.",
             "sync",
         ),
+        Action::ExportBrainMarkdown => (
+            "Export your Commonplace outline as readable Markdown files.",
+            "outline-notes",
+        ),
         Action::Export => (
             "Turn the project into a Word file, a PDF, an EPUB or a paperback, ready for readers.",
             "compile",

@@ -16,6 +16,7 @@ use grimoire_brain::pdf_reference::{
     ANCHOR_VERSION, CharSpan, PdfHighlightAnchor, PdfRect, PdfSourceDisplay, PdfSourceReference,
     PdfSourceTarget, RECORD_VERSION, TEXT_LAYER_VERSION,
 };
+use grimoire_brain::review::{Card, CardId};
 
 struct StudyHarness {
     d: Desk,
@@ -249,6 +250,204 @@ fn conflicted_card_blocked_from_grading_until_resolved_keeps_reviews() {
     assert_eq!(due.reviews, 1, "prior review count must be preserved");
 }
 
+/// Two devices save different card sets for one note at the same time, and a
+/// plain text edit then settles the text but not the card sets. Returns the
+/// note and each version's cards, in the order the conflict list shows them.
+fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) {
+    card_set_conflict_between(tag, REVERSE, false, CLOZE)
+}
+
+/// Like [`card_set_conflict`], with each version's text chosen by the test.
+/// `first_empty` saves the first version with no cards, as a reader capture
+/// does, whatever its text says. The text settles on the first version's.
+fn card_set_conflict_between(
+    tag: &str,
+    first: &str,
+    first_empty: bool,
+    second: &str,
+) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) {
+    let mut h = harness(tag);
+    let peer1_dir = tempfile::tempdir().unwrap();
+    let peer2_dir = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(peer1_dir.path(), 1).unwrap();
+    let mut peer2 = PagedBrain::open(peer2_dir.path(), 2).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 1,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 1,
+    };
+    let note = NodeId::Note(token);
+
+    let u1 = peer1
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&u1).unwrap();
+    let u2 = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+                text: "mistletoe :: gui".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&u2).unwrap();
+
+    // Two devices save different card text at the same time, each with its
+    // own card set.
+    let card_edit = |id: OpId, text: &str, cards: Vec<Card>| Edit {
+        id,
+        dependencies: BTreeSet::from([token]),
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards,
+            added_links: BTreeSet::new(),
+        },
+    };
+    let a = OpId {
+        clock: 10,
+        device: 1,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 2,
+    };
+    let first_cards = if first_empty {
+        Vec::new()
+    } else {
+        grimoire_brain::review::cards_for_text(first, &[], a)
+    };
+    let second_cards = grimoire_brain::review::cards_for_text(second, &[], b);
+    let u_a = peer1
+        .append(card_edit(a, first, first_cards.clone()))
+        .unwrap();
+    let u_b = peer2
+        .append(card_edit(b, second, second_cards.clone()))
+        .unwrap();
+    // A plain text edit then settles the text, but not the card sets.
+    let settle = OpId {
+        clock: 20,
+        device: 1,
+    };
+    peer1.import(&u_b).unwrap();
+    let u_settle = peer1
+        .append(Edit {
+            id: settle,
+            dependencies: BTreeSet::from([a, b]),
+            change: Change::EditText {
+                token,
+                text: first.into(),
+            },
+        })
+        .unwrap();
+
+    {
+        let s = store(&mut h.d);
+        for update in [&u1, &u2, &u_a, &u_b, &u_settle] {
+            s.import(update).unwrap();
+        }
+        let conflicts = s.study_conflicts().unwrap();
+        assert_eq!(conflicts.len(), 1, "two card sets compete");
+        assert!(
+            conflicts[0].text_alternatives.is_empty(),
+            "only the card sets compete"
+        );
+    }
+    (h, note, first_cards, second_cards)
+}
+
+const REVERSE: &str = "mistletoe ::: gui";
+const CLOZE: &str = "{{mistletoe}} grows on oak";
+
+fn due_card_ids(h: &mut StudyHarness, note: NodeId) -> BTreeSet<CardId> {
+    store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap()
+        .due_cards()
+        .iter()
+        .filter(|card| card.key.node == note)
+        .map(|card| card.key.id)
+        .collect()
+}
+
+#[test]
+fn picking_a_card_set_version_keeps_the_card_kinds() {
+    let (mut h, note, reverse_cards, _) = card_set_conflict("card-set-conflict");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert_eq!(
+        due_card_ids(&mut h, note),
+        reverse_cards.iter().map(|card| card.id).collect(),
+        "the reverse pair is kept, with its card identities"
+    );
+}
+
+#[test]
+fn picking_the_other_card_set_version_saves_that_card_set() {
+    let (mut h, note, _, cloze_cards) = card_set_conflict("card-set-conflict-other");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char('2'));
+    h.d.key(KeyCode::Enter);
+
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert_eq!(
+        due_card_ids(&mut h, note),
+        cloze_cards.iter().map(|card| card.id).collect(),
+        "the picked cloze card is saved, with its card identity"
+    );
+    assert_eq!(
+        store(&mut h.d).note(note).unwrap().unwrap(),
+        CLOZE,
+        "the note text matches the picked card set"
+    );
+}
+
+#[test]
+fn picking_a_capture_version_saved_without_cards_keeps_it_without_cards() {
+    // A reader capture keeps its quote as text but saves no cards, even when
+    // the quote happens to contain card syntax.
+    let quote = "Estuary :: tidal {{mouth}}";
+    let (mut h, note, _, _) =
+        card_set_conflict_between("card-set-conflict-capture", quote, true, CLOZE);
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert!(
+        due_card_ids(&mut h, note).is_empty(),
+        "the capture version had no cards, so picking it makes none"
+    );
+    assert_eq!(store(&mut h.d).note(note).unwrap().unwrap(), quote);
+}
+
 #[test]
 fn make_card_from_capture_links_without_mutating_and_shows_due_in_study() {
     let mut h = harness("make-card");
@@ -420,4 +619,904 @@ fn f1_in_study_opens_outline_notes_help_with_study_cards() {
     assert_eq!(h.d.app.help_context(), "outline-notes");
     h.d.key(KeyCode::F(1));
     assert!(h.d.shows("Outline notes"));
+}
+
+#[test]
+fn conflict_picker_reloads_and_refuses_save_when_newer_version_arrives() {
+    let mut h = harness("conflict-stale-save");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let dir4 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+    let mut peer4 = PagedBrain::open(dir4.path(), 404).unwrap();
+
+    let today_id = today();
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3, &mut peer4] {
+        p.import(&base_today).unwrap();
+    }
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let u_create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "River :: Thames".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3, &mut peer4] {
+        p.import(&u_create).unwrap();
+    }
+    store(&mut h.d).import(&u_create).unwrap();
+
+    let u_v1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 101,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: The Thames".into(),
+            },
+        })
+        .unwrap();
+    let u_v2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 202,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: River Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_v1).unwrap();
+    store(&mut h.d).import(&u_v2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("The Thames"));
+    assert!(h.d.shows("River Thames"));
+    assert!(!h.d.shows("Tidal Thames"));
+
+    h.d.key(KeyCode::Char('1'));
+
+    let u_v3 = peer3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 303,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: Tidal Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_v3).unwrap();
+
+    h.d.key(KeyCode::Enter);
+    assert_eq!(
+        store(&mut h.d).study_conflicts().unwrap().len(),
+        1,
+        "stale pick must not resolve over an unseen newer version"
+    );
+    assert!(
+        h.d.shows("Tidal Thames"),
+        "picker must reload to show the new version; msg: {}",
+        h.d.app.msg
+    );
+
+    let u_v4 = peer4
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 404,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: Estuary Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_v4).unwrap();
+
+    h.d.key(KeyCode::Char('r'));
+    assert!(
+        h.d.shows("Estuary Thames"),
+        "refresh must rebuild the picker when versions change on the same item; msg: {}",
+        h.d.app.msg
+    );
+}
+
+#[test]
+fn conflict_picker_offers_unmatched_saved_card_set_including_empty_set() {
+    let mut h = harness("conflict-unmatched-empty-set");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+
+    let today_id = today();
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base_today).unwrap();
+    peer3.import(&base_today).unwrap();
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+    let u_create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::NoteCards {
+                node: note,
+                content: Box::new(Change::CreateWithText {
+                    place: Place {
+                        parent: Some(today_id),
+                        after: None,
+                    },
+                    text: "Quote :: Original".into(),
+                    tag: None,
+                }),
+                cards: Vec::new(),
+                added_links: BTreeSet::new(),
+            },
+        })
+        .unwrap();
+    peer2.import(&u_create).unwrap();
+    peer3.import(&u_create).unwrap();
+    store(&mut h.d).import(&u_create).unwrap();
+
+    let u_v2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 202,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Quote :: Variant A".into(),
+            },
+        })
+        .unwrap();
+    let u_v3 = peer3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 303,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Quote :: Variant B".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_v2).unwrap();
+    store(&mut h.d).import(&u_v3).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Variant A"));
+    assert!(h.d.shows("Variant B"));
+    assert!(
+        h.d.shows("(no cards)"),
+        "unmatched empty card set must be offered in the picker"
+    );
+
+    h.d.key(KeyCode::Char('3'));
+    assert!(
+        h.d.app.msg.contains("Picked version 3"),
+        "expected option 3 to be pickable, got: {}",
+        h.d.app.msg
+    );
+    h.d.key(KeyCode::Enter);
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(
+        session.due_count(),
+        0,
+        "picked empty card set must stay empty"
+    );
+}
+
+#[test]
+fn conflict_picker_distinguishes_two_empty_saved_card_sets() {
+    let mut h = harness("conflict-two-empty-sets");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let dir4 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+    let mut peer4 = PagedBrain::open(dir4.path(), 404).unwrap();
+
+    let today_id = today();
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3, &mut peer4] {
+        p.import(&base_today).unwrap();
+    }
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+    let u_create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Quote :: Initial".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3, &mut peer4] {
+        p.import(&u_create).unwrap();
+    }
+    store(&mut h.d).import(&u_create).unwrap();
+
+    let op2 = OpId {
+        clock: 3,
+        device: 202,
+    };
+    let u_empty2 = peer2
+        .append(Edit {
+            id: op2,
+            dependencies: BTreeSet::from([token]),
+            change: Change::NoteCards {
+                node: note,
+                content: Box::new(Change::EditText {
+                    token,
+                    text: "Quote :: Draft A".into(),
+                }),
+                cards: Vec::new(),
+                added_links: BTreeSet::new(),
+            },
+        })
+        .unwrap();
+    let op3 = OpId {
+        clock: 3,
+        device: 303,
+    };
+    let u_empty3 = peer3
+        .append(Edit {
+            id: op3,
+            dependencies: BTreeSet::from([token]),
+            change: Change::NoteCards {
+                node: note,
+                content: Box::new(Change::EditText {
+                    token,
+                    text: "Quote :: Draft B".into(),
+                }),
+                cards: Vec::new(),
+                added_links: BTreeSet::new(),
+            },
+        })
+        .unwrap();
+    peer4.import(&u_empty2).unwrap();
+    peer4.import(&u_empty3).unwrap();
+    // Peer 4 settles the text without NoteCards, leaving two competing empty saved card sets.
+    let u_settle = peer4
+        .append(Edit {
+            id: OpId {
+                clock: 4,
+                device: 404,
+            },
+            dependencies: BTreeSet::from([op2, op3]),
+            change: Change::EditText {
+                token,
+                text: "Quote :: Settled text".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_empty2).unwrap();
+    store(&mut h.d).import(&u_empty3).unwrap();
+    store(&mut h.d).import(&u_settle).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("device 202"));
+    assert!(h.d.shows("device 303"));
+    assert!(h.d.shows("Draft A (no cards)"));
+    assert!(h.d.shows("Draft B (no cards)"));
+
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 0);
+}
+
+#[test]
+fn multi_token_conflict_can_be_set_aside_to_study_ready_cards() {
+    let mut h = harness("multi-token-set-aside");
+    let today_id = today();
+
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 11).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 22).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 33).unwrap();
+
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 11,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base_today).unwrap();
+    }
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token1 = OpId {
+        clock: 2,
+        device: 11,
+    };
+    let multi_node = NodeId::Note(token1);
+    let init = peer1
+        .append(Edit {
+            id: token1,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 11,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Multi :: Origin".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&init).unwrap();
+    }
+    store(&mut h.d).import(&init).unwrap();
+
+    // Add a second text token to the same note, making it multi-token.
+    let extra_token = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 11,
+            },
+            dependencies: BTreeSet::from([token1]),
+            change: Change::InsertText {
+                node: multi_node,
+                after: Some(token1),
+                text: " extra settled part".into(),
+            },
+        })
+        .unwrap();
+    let edit_a = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 22,
+            },
+            dependencies: BTreeSet::from([token1]),
+            change: Change::EditText {
+                token: token1,
+                text: "Multi :: Peer A".into(),
+            },
+        })
+        .unwrap();
+    let edit_b = peer3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 33,
+            },
+            dependencies: BTreeSet::from([token1]),
+            change: Change::EditText {
+                token: token1,
+                text: "Multi :: Peer B".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&extra_token).unwrap();
+    store(&mut h.d).import(&edit_a).unwrap();
+    store(&mut h.d).import(&edit_b).unwrap();
+
+    // Also add an unrelated ready card.
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Ready prompt :: Ready answer",
+        )
+        .unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(
+        h.d.shows("more than one text part"),
+        "multi-token conflict should explain why Study cannot save it"
+    );
+
+    // Attempting to save still fails in the store (does not silently overwrite).
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+    assert!(
+        !store(&mut h.d).study_conflicts().unwrap().is_empty(),
+        "store must still refuse saving a multi-token conflict"
+    );
+    h.d.key(KeyCode::Esc);
+
+    // Press S to set the conflict aside for this session and study the ready card.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Ready prompt"),
+        "setting aside the conflict must let the writer study ready cards; msg: {}",
+        h.d.app.msg
+    );
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(h.d.shows("Ready answer"));
+    h.d.key(KeyCode::Char('4'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    // Multi-token conflict remains unresolved in the store.
+    assert_eq!(store(&mut h.d).study_conflicts().unwrap().len(), 1);
+}
+
+#[test]
+fn setting_aside_all_conflicts_with_no_ready_cards_and_restoring() {
+    let mut h = harness("set-aside-all-conflicts");
+    let today_id = today();
+
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 41).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 42).unwrap();
+
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 41,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base_today).unwrap();
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 41,
+    };
+    let init = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 41,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Only card :: Origin".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&init).unwrap();
+    store(&mut h.d).import(&init).unwrap();
+
+    let u1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 41,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Only card :: One".into(),
+            },
+        })
+        .unwrap();
+    let u2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 42,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Only card :: Two".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u1).unwrap();
+    store(&mut h.d).import(&u2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("No ready cards due. 1 conflict set aside"));
+    assert!(h.d.shows("S Review conflicts"));
+
+    // Pressing S again brings the set-aside conflict back.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(h.d.shows("Only card :: One"));
+}
+
+#[test]
+fn deferred_conflict_resolving_or_changing_externally_updates_session() {
+    let mut h = harness("deferred-conflict-sync-update");
+    let today_id = today();
+
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 51).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 52).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 53).unwrap();
+
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 51,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base_today).unwrap();
+    }
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 51,
+    };
+    let init = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 51,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Sync card :: Origin".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&init).unwrap();
+    }
+    store(&mut h.d).import(&init).unwrap();
+
+    let op1 = OpId {
+        clock: 3,
+        device: 51,
+    };
+    let u1 = peer1
+        .append(Edit {
+            id: op1,
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Peer 1".into(),
+            },
+        })
+        .unwrap();
+    let op2 = OpId {
+        clock: 3,
+        device: 52,
+    };
+    let u2 = peer2
+        .append(Edit {
+            id: op2,
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Peer 2".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u1).unwrap();
+    store(&mut h.d).import(&u2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    // Set the conflict aside.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("No ready cards due. 1 conflict set aside"));
+
+    // A third competing version arrives while the conflict is set aside -> it resurfaces.
+    let op3 = OpId {
+        clock: 3,
+        device: 53,
+    };
+    let u3 = peer3
+        .append(Edit {
+            id: op3,
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Peer 3".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u3).unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Sync card :: Peer 3"),
+        "newer competing version must resurface a set-aside conflict"
+    );
+
+    // Set it aside again, then resolve it externally via a synced edit.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("No ready cards due. 1 conflict set aside"));
+
+    peer1.import(&u2).unwrap();
+    peer1.import(&u3).unwrap();
+    let u_resolve = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 4,
+                device: 51,
+            },
+            dependencies: BTreeSet::from([op1, op2, op3]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Settled externally".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_resolve).unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Sync card"),
+        "resolved conflict must surface as a ready card"
+    );
+    assert!(!h.d.shows("set aside"));
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(h.d.shows("Settled externally"));
+}
+
+#[test]
+fn card_draft_saved_on_ctrl_q_quit() {
+    let mut h = harness("card-draft-ctrl-q");
+    let today_id = today();
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Source note for quit test",
+        )
+        .unwrap();
+
+    h.d.key(KeyCode::Char('t'));
+    h.d.draw();
+    assert!(h.d.shows("Source note for quit test"));
+
+    // Open Make card… (Shift-C) and type a card.
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.draw();
+    assert!(h.d.shows("Make card"));
+    h.d.typed("Quit front :: Quit back");
+    h.d.draw();
+    assert!(h.d.shows("1 card ready"));
+
+    // Quit via try_quit (the Ctrl-Q quit path); the card draft must be saved before exiting.
+    assert!(h.d.app.has_active_outline_draft());
+    assert!(
+        h.d.app.try_quit(),
+        "try_quit should succeed after saving card draft; msg: {}",
+        h.d.app.msg
+    );
+    assert!(!h.d.app.has_active_outline_draft());
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 1, "card draft must be saved on quit");
+    assert_eq!(session.due_cards()[0].prompt, "Quit front");
+    assert_eq!(session.due_cards()[0].answer, "Quit back");
+}
+
+#[test]
+fn empty_card_draft_discarded_cleanly_on_quit() {
+    let mut h = harness("empty-card-draft-quit");
+    let today_id = today();
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Source note for blank card draft",
+        )
+        .unwrap();
+
+    h.d.key(KeyCode::Char('t'));
+    h.d.draw();
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.draw();
+    assert!(h.d.shows("Make card"));
+
+    // Leave the card draft blank and quit; it must be discarded cleanly without saving an empty card.
+    assert!(
+        h.d.app.try_quit(),
+        "try_quit with a blank card draft should exit cleanly; msg: {}",
+        h.d.app.msg
+    );
+    assert!(!h.d.app.has_active_outline_draft());
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 0);
+}
+
+#[test]
+fn card_draft_stays_open_across_day_change_and_paired_view() {
+    let mut h = harness("card-draft-day-and-paired");
+    let today_id = today();
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Source note for day change",
+        )
+        .unwrap();
+
+    h.d.key(KeyCode::Char('t'));
+    h.d.draw();
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.typed("Keep me :: Across day and pair");
+    h.d.draw();
+    assert!(h.d.shows("Make card"));
+    assert!(h.d.shows("Keep me :: Across day and pair"));
+
+    // Simulate a day change while the card draft is open.
+    let tomorrow = chrono::Local::now().date_naive() + chrono::Duration::days(1);
+    h.d.app.open_outline_for_date_for_test(tomorrow).unwrap();
+    h.d.draw();
+    assert!(
+        h.d.shows("Make card") && h.d.shows("Keep me :: Across day and pair"),
+        "card draft must stay open across a day change"
+    );
+
+    // Prepare Outline in paired view while the card draft is open.
+    h.d.app.prepare_paired_view(DeskView::Outline).unwrap();
+    h.d.draw();
+    assert!(
+        h.d.shows("Make card") && h.d.shows("Keep me :: Across day and pair"),
+        "card draft must stay open when preparing paired view"
+    );
 }

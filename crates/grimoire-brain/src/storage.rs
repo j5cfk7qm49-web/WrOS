@@ -7,6 +7,10 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "runtime")]
+use std::sync::Arc;
+#[cfg(feature = "runtime")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,6 +78,8 @@ pub struct Journal<S: Replica> {
     journal_tail: u64,
     recovery: RecoveryReport,
     failed: bool,
+    #[cfg(feature = "runtime")]
+    active_pins: Arc<AtomicUsize>,
 }
 
 struct PublishGuard<'a>(&'a File);
@@ -182,6 +188,8 @@ impl<S: Replica> Journal<S> {
             journal_tail,
             recovery,
             failed: false,
+            #[cfg(feature = "runtime")]
+            active_pins: shared_active_pins(root)?,
         })
     }
 
@@ -280,7 +288,13 @@ impl<S: Replica> Journal<S> {
         }
         self.generation = generation;
         self.selected = Some(active);
-        prune_before(&self.root, previous)?;
+        #[cfg(feature = "runtime")]
+        let skip_prune = self.active_pins.load(Ordering::Acquire) > 0;
+        #[cfg(not(feature = "runtime"))]
+        let skip_prune = false;
+        if !skip_prune {
+            prune_before(&self.root, previous)?;
+        }
         Ok(())
     }
 
@@ -327,6 +341,31 @@ impl Journal<PagedLoroStore> {
     pub fn graph_history(&self) -> Result<History, StorageError> {
         self.require_healthy()?;
         Ok(self.store.graph_history()?)
+    }
+
+    /// Pin the current committed graph revision on disk for a later read on
+    /// another thread, without touching or locking the live LoroDoc.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn pin_graph_history(&self) -> Result<GraphHistoryPin, StorageError> {
+        self.require_healthy()?;
+        let covered = self.selected.map_or(0, |slot| slot.covered_through);
+        let required_updates = if self.journal_tail > covered {
+            let journal = self.root.join(JOURNAL);
+            numbered_files(&journal, "", ".update")?
+                .into_iter()
+                .map(|(number, _)| number)
+                .filter(|&number| number > covered && number <= self.journal_tail)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.active_pins.fetch_add(1, Ordering::AcqRel);
+        Ok(GraphHistoryPin {
+            root: self.root.clone(),
+            selected: self.selected,
+            required_updates,
+            active_pins: Arc::clone(&self.active_pins),
+        })
     }
 
     /// A whole graph command and any v1 counterparts share one checked
@@ -603,4 +642,324 @@ pub(crate) fn sync_directory(_path: &Path) -> io::Result<()> {
     // The Stage 0 durability gate runs on WrOS. Rust does not provide a
     // portable directory synchronization operation on the other targets.
     Ok(())
+}
+
+/// Process-wide active-pin counter per canonical Brain store root, so dropping
+/// and reopening a `Journal` while a `GraphHistoryPin` is still alive keeps
+/// `checkpoint()` from pruning the files that pin needs.
+#[cfg(feature = "runtime")]
+fn shared_active_pins(root: &Path) -> io::Result<Arc<AtomicUsize>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, Weak};
+
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<AtomicUsize>>>> = OnceLock::new();
+    let canonical = fs::canonicalize(root)?;
+    let registry = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.retain(|_, counter| counter.strong_count() > 0);
+    if let Some(existing) = map.get(&canonical).and_then(Weak::upgrade) {
+        return Ok(existing);
+    }
+    let counter = Arc::new(AtomicUsize::new(0));
+    map.insert(canonical, Arc::downgrade(&counter));
+    Ok(counter)
+}
+
+/// A pinned committed revision of a Brain journal on disk. Reading it builds a
+/// fresh `PagedLoroStore` from the pinned checkpoint slot (if any) and the
+/// exact list of journal updates present at pin time, so it never acquires the
+/// live `LoroDoc` transaction lock and fails instead of publishing a partial
+/// read if any required file is missing.
+#[cfg(feature = "runtime")]
+pub(crate) struct GraphHistoryPin {
+    root: PathBuf,
+    selected: Option<Slot>,
+    required_updates: Vec<u64>,
+    active_pins: Arc<AtomicUsize>,
+}
+
+#[cfg(feature = "runtime")]
+impl Drop for GraphHistoryPin {
+    fn drop(&mut self) {
+        self.active_pins.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(feature = "runtime")]
+impl GraphHistoryPin {
+    /// Read and validate the pinned revision's graph history from disk, on
+    /// whatever thread calls this. Returns `Ok(None)` once `stopped` says so.
+    pub(crate) fn read(&self, stopped: &dyn Fn() -> bool) -> Result<Option<History>, StorageError> {
+        if stopped() {
+            return Ok(None);
+        }
+        let mut store = match self.selected {
+            Some(slot) => open_slot::<PagedLoroStore>(&self.root, slot, 0)?,
+            None => PagedLoroStore::new(0)?,
+        };
+        if stopped() {
+            return Ok(None);
+        }
+        if !self.required_updates.is_empty() {
+            let journal = self.root.join(JOURNAL);
+            for &number in &self.required_updates {
+                if stopped() {
+                    return Ok(None);
+                }
+                let path = journal.join(format!("{number:020}.update"));
+                let bytes = read_checked(&path).map_err(|err| {
+                    if err.kind() == io::ErrorKind::NotFound {
+                        io::Error::new(
+                            io::ErrorKind::NotFound,
+                            format!(
+                                "Pinned Brain journal update {number:020} is missing at {}",
+                                path.display()
+                            ),
+                        )
+                    } else {
+                        err
+                    }
+                })?;
+                store.import(&bytes)?;
+            }
+        }
+        if stopped() {
+            return Ok(None);
+        }
+        Ok(store.read_graph_history_unless(stopped)?)
+    }
+}
+
+#[cfg(all(test, feature = "runtime"))]
+mod r129_f8_tests {
+    use super::*;
+    use crate::model::{Change, Edit, OpId, Place};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn r129_f8_pinned_graph_history_read_does_not_block_on_live_loro_txn_lock() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        journal
+            .append(Edit {
+                id: OpId {
+                    clock: 1,
+                    device: 1,
+                },
+                dependencies: Default::default(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: "Pinned note".into(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+        let pin = journal.pin_graph_history().unwrap();
+
+        // Hold the live LoroDoc's transaction barrier via a root subscriber during import.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        let _sub = journal
+            .replica()
+            .doc_for_test()
+            .subscribe_root(Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }));
+
+        let other = loro::LoroDoc::new();
+        other.set_peer_id(2).unwrap();
+        other.get_map("barrier-trigger").insert("k", "v").unwrap();
+        other.commit();
+        let update = other.export(loro::ExportMode::all_updates()).unwrap();
+
+        let live_doc = journal.replica().doc_for_test().clone();
+        let writer = std::thread::spawn(move || {
+            live_doc.import(&update).unwrap();
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("subscriber entered Loro with_barrier");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let res = pin.read(&|| false);
+            let _ = done_tx.send(res.is_ok());
+        });
+
+        let finished_without_blocking = done_rx.recv_timeout(Duration::from_millis(500));
+        let _ = release_tx.send(());
+        let _ = writer.join();
+        let _ = reader.join();
+
+        assert_eq!(
+            finished_without_blocking.ok(),
+            Some(true),
+            "pin.read() blocked on the live LoroDoc transaction lock"
+        );
+    }
+
+    #[test]
+    fn r129_f8_pin_survives_multiple_checkpoints_and_exports_exact_pinned_revision() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        journal
+            .append(Edit {
+                id: OpId {
+                    clock: 1,
+                    device: 1,
+                },
+                dependencies: Default::default(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: "Pinned note".into(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+        let pin = journal.pin_graph_history().unwrap();
+
+        // Advance the live journal through multiple edits and checkpoints while pin is held.
+        for clock in 2..=4 {
+            journal
+                .append(Edit {
+                    id: OpId { clock, device: 1 },
+                    dependencies: Default::default(),
+                    change: Change::CreateWithText {
+                        place: Place::default(),
+                        text: format!("Later note {clock}"),
+                        tag: None,
+                    },
+                })
+                .unwrap();
+            journal.checkpoint().unwrap();
+        }
+
+        let history = pin.read(&|| false).unwrap().expect("not stopped");
+        assert_eq!(history.legacy.len(), 1, "only the pinned edit is visible");
+        drop(pin);
+        // Subsequent checkpoint prunes normally once the pin is dropped.
+        journal.checkpoint().unwrap();
+    }
+
+    /// Round 136 C (thread 4943793409): a pin taken before the Brain drops and
+    /// reopens keeps the shared active-pin count alive across `Journal`
+    /// lifetimes, so two checkpoints after reopen do not prune the files it
+    /// needs (tested for both a pre-checkpoint pin and a checkpointed pin).
+    #[test]
+    fn r136_c_pin_survives_reopen_and_two_checkpoints() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        journal
+            .append(Edit {
+                id: OpId {
+                    clock: 1,
+                    device: 1,
+                },
+                dependencies: Default::default(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: "Pinned note".into(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+        let pin = journal.pin_graph_history().unwrap();
+        drop(journal);
+
+        // Reopen the Brain and checkpoint twice while the pre-checkpoint pin is alive.
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        for clock in 2..=3 {
+            journal
+                .append(Edit {
+                    id: OpId { clock, device: 1 },
+                    dependencies: Default::default(),
+                    change: Change::CreateWithText {
+                        place: Place::default(),
+                        text: format!("Later note {clock}"),
+                        tag: None,
+                    },
+                })
+                .unwrap();
+            journal.checkpoint().unwrap();
+        }
+
+        let history = pin.read(&|| false).unwrap().expect("not stopped");
+        assert_eq!(
+            history.legacy.len(),
+            1,
+            "pinned revision must still have its note after reopen and two checkpoints"
+        );
+        drop(pin);
+
+        // Also verify a pin anchored to a checkpoint slot survives reopen + two checkpoints.
+        let checkpoint_pin = journal.pin_graph_history().unwrap();
+        drop(journal);
+
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        for clock in 4..=5 {
+            journal
+                .append(Edit {
+                    id: OpId { clock, device: 1 },
+                    dependencies: Default::default(),
+                    change: Change::CreateWithText {
+                        place: Place::default(),
+                        text: format!("Later note {clock}"),
+                        tag: None,
+                    },
+                })
+                .unwrap();
+            journal.checkpoint().unwrap();
+        }
+
+        let checkpoint_history = checkpoint_pin
+            .read(&|| false)
+            .unwrap()
+            .expect("not stopped");
+        assert_eq!(
+            checkpoint_history.legacy.len(),
+            3,
+            "checkpoint-anchored pin must still match its pinned revision after reopen and two checkpoints"
+        );
+    }
+
+    /// Round 136 C (thread 4943793409): if a journal update file required by a
+    /// pin is missing at read time, `GraphHistoryPin::read` returns an error
+    /// instead of silently publishing a partial export.
+    #[test]
+    fn r136_c_pin_with_missing_journal_file_fails_instead_of_publishing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        for clock in 1..=2 {
+            journal
+                .append(Edit {
+                    id: OpId { clock, device: 1 },
+                    dependencies: Default::default(),
+                    change: Change::CreateWithText {
+                        place: Place::default(),
+                        text: format!("Pinned note {clock}"),
+                        tag: None,
+                    },
+                })
+                .unwrap();
+        }
+        let pin = journal.pin_graph_history().unwrap();
+
+        fs::remove_file(dir.path().join("journal/00000000000000000001.update")).unwrap();
+
+        let err = pin
+            .read(&|| false)
+            .expect_err("pin.read must fail when a required journal update is missing");
+        assert!(
+            matches!(err, StorageError::Io(ref io_err) if io_err.kind() == io::ErrorKind::NotFound),
+            "expected NotFound error, got {err}"
+        );
+    }
 }

@@ -4,12 +4,15 @@
     clippy::cast_possible_wrap
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::geometry::to_u16;
 use chrono::Local;
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::graph::OperationId;
 use grimoire_brain::graph::study::{
-    CardConflict, DueCard, QueryFilterResult, StudyFilter, StudySession,
+    CardConflict, ConflictVersions, DueCard, QueryFilterResult, StudyError, StudyFilter,
+    StudySession,
 };
 use grimoire_brain::model::NodeId;
 use grimoire_brain::review::Card;
@@ -48,38 +51,75 @@ impl StudyFilterSource {
 #[derive(Clone, Debug)]
 struct ConflictOption {
     label: String,
+    /// What the conflict list shows for this version.
+    display: String,
+    /// The note text saved when this version is picked.
     text: String,
     preferred_cards: Option<Vec<Card>>,
 }
 
 struct ConflictReview {
     item: NodeId,
+    versions: ConflictVersions,
     options: Vec<ConflictOption>,
     attached_reviews: usize,
     editor: Editor,
     preferred_cards: Option<Vec<Card>>,
+    /// The text of the version picked with a number key, when that version
+    /// carries a card set. Saving that text unchanged keeps its cards as
+    /// they are.
+    picked_text: Option<String>,
     editing: bool,
+    multi_token: bool,
 }
 
 impl ConflictReview {
     fn from_conflict(conflict: &CardConflict) -> Self {
         let mut options = Vec::new();
+        let mut matched_card_origins = BTreeSet::new();
         if let Some(token_alts) = conflict.text_alternatives.first() {
             for version in token_alts {
                 let preferred_cards = conflict
                     .card_set_alternatives
                     .iter()
                     .find(|cards| cards.origin == version.origin)
-                    .map(|cards| cards.value.clone());
+                    .map(|cards| {
+                        matched_card_origins.insert(cards.origin);
+                        cards.value.clone()
+                    });
+                let display = if preferred_cards.as_ref().is_some_and(Vec::is_empty) {
+                    format!("{} (no cards)", version.value)
+                } else {
+                    version.value.clone()
+                };
                 options.push(ConflictOption {
                     label: origin_label(version.origin),
+                    display,
                     text: version.value.clone(),
                     preferred_cards,
                 });
             }
-        } else {
-            for version in &conflict.card_set_alternatives {
-                let text = version
+        }
+        // Offer every saved card set whose origin did not pair with a competing
+        // text option (for example, an explicitly empty set saved for a quote
+        // containing `::`, or competing card sets when the note text is settled).
+        for version in &conflict.card_set_alternatives {
+            if matched_card_origins.contains(&version.origin) {
+                continue;
+            }
+            let text = conflict
+                .card_set_texts
+                .get(&version.origin)
+                .cloned()
+                .unwrap_or_else(|| conflict.body.clone());
+            let display = if version.value.is_empty() {
+                if text.is_empty() {
+                    "(no cards)".to_owned()
+                } else {
+                    format!("{text} (no cards)")
+                }
+            } else {
+                version
                     .value
                     .iter()
                     .map(|card| {
@@ -90,13 +130,14 @@ impl ConflictReview {
                         }
                     })
                     .collect::<Vec<_>>()
-                    .join("\n");
-                options.push(ConflictOption {
-                    label: origin_label(version.origin),
-                    text,
-                    preferred_cards: Some(version.value.clone()),
-                });
-            }
+                    .join("\n")
+            };
+            options.push(ConflictOption {
+                label: origin_label(version.origin),
+                display,
+                text,
+                preferred_cards: Some(version.value.clone()),
+            });
         }
         let editor = Editor::from_text(
             options
@@ -107,11 +148,14 @@ impl ConflictReview {
         let preferred_cards = options.first().and_then(|opt| opt.preferred_cards.clone());
         Self {
             item: conflict.item,
+            versions: conflict.versions(),
             options,
             attached_reviews: conflict.attached_events.len(),
             editor,
             preferred_cards,
+            picked_text: None,
             editing: false,
+            multi_token: conflict.multi_token,
         }
     }
 
@@ -128,8 +172,13 @@ impl ConflictReview {
                 "\n{}. [{}] {}",
                 idx + 1,
                 option.label,
-                option.text
+                option.display
             ));
+        }
+        if self.multi_token {
+            out.push_str(
+                "\n\nThis note has more than one text part, so Study cannot save a resolution here. Press S to set it aside for this session and study your other due cards.",
+            );
         }
         out
     }
@@ -149,6 +198,7 @@ pub(super) struct StudyDesk {
     due: Vec<DueCard>,
     conflicted: Vec<CardConflict>,
     conflict: Option<ConflictReview>,
+    deferred_conflicts: BTreeMap<NodeId, ConflictVersions>,
     pub(super) all_due: u64,
     reviewed: u64,
     revealed: bool,
@@ -159,6 +209,13 @@ pub(super) struct StudyDesk {
 impl StudyDesk {
     pub(super) fn has_input(&self) -> bool {
         self.input.is_some() || self.conflict.as_ref().is_some_and(|c| c.editing)
+    }
+
+    fn deferred_count(&self) -> usize {
+        self.conflicted
+            .iter()
+            .filter(|c| self.deferred_conflicts.contains_key(&c.item))
+            .count()
     }
 
     fn open_session(
@@ -205,16 +262,25 @@ impl StudyDesk {
             self.revealed = false;
             self.scroll = 0;
         }
+        let active_conflicts: BTreeMap<NodeId, ConflictVersions> = all
+            .conflicted()
+            .iter()
+            .map(|c| (c.item, c.versions()))
+            .collect();
+        self.deferred_conflicts
+            .retain(|item, versions| active_conflicts.get(item) == Some(versions));
         self.all_due = all.due_count() as u64;
         self.due = current.due_cards().to_vec();
         self.conflicted = current.conflicted().to_vec();
-        match self.conflicted.first() {
+        let next_conflict = self
+            .conflicted
+            .iter()
+            .find(|c| !self.deferred_conflicts.contains_key(&c.item));
+        match next_conflict {
             Some(first) => {
-                if self
-                    .conflict
-                    .as_ref()
-                    .is_none_or(|existing| existing.item != first.item)
-                {
+                if self.conflict.as_ref().is_none_or(|existing| {
+                    existing.item != first.item || existing.versions != first.versions()
+                }) {
                     self.conflict = Some(ConflictReview::from_conflict(first));
                     self.scroll = 0;
                 }
@@ -317,9 +383,34 @@ impl StudyDesk {
         if text.trim().is_empty() {
             anyhow::bail!("Card text cannot be blank");
         }
-        store
-            .resolve_card_conflict(conflict.item, &text, conflict.preferred_cards.as_deref())
-            .map_err(anyhow::Error::msg)?;
+        let outcome = match (&conflict.picked_text, &conflict.preferred_cards) {
+            (Some(picked), Some(cards)) if *picked == text => store
+                .pick_card_set_version_for_versions(
+                    conflict.item,
+                    &text,
+                    cards,
+                    &conflict.versions,
+                ),
+            _ => store.resolve_card_conflict_for_versions(
+                conflict.item,
+                &text,
+                conflict.preferred_cards.as_deref(),
+                &conflict.versions,
+            ),
+        };
+        if let Err(error) = outcome {
+            if matches!(
+                error.downcast_ref::<StudyError>(),
+                Some(StudyError::ConflictVersionsChanged(_))
+            ) {
+                self.conflict = None;
+                self.revealed = false;
+                self.scroll = 0;
+                self.refresh(store)?;
+                anyhow::bail!("Newer versions arrived; review the updated conflict before saving");
+            }
+            return Err(anyhow::Error::msg(error));
+        }
         self.conflict = None;
         self.revealed = false;
         self.scroll = 0;
@@ -378,6 +469,10 @@ impl StudyDesk {
                     let idx = (u32::from(c) - u32::from('1')) as usize;
                     if let Some(option) = conflict.options.get(idx).cloned() {
                         conflict.editor = Editor::from_text(&option.text);
+                        conflict.picked_text = option
+                            .preferred_cards
+                            .is_some()
+                            .then(|| option.text.clone());
                         conflict.preferred_cards = option.preferred_cards;
                         conflict.editing = true;
                         return Ok(Some(format!(
@@ -393,6 +488,22 @@ impl StudyDesk {
                 KeyCode::Char('e') => {
                     conflict.editing = true;
                     return Ok(None);
+                }
+                KeyCode::Char('s') => {
+                    let item = conflict.item;
+                    let versions = conflict.versions.clone();
+                    self.deferred_conflicts.insert(item, versions);
+                    self.conflict = None;
+                    self.scroll = 0;
+                    self.refresh(store)?;
+                    let msg = if self.conflict.is_some() {
+                        "Conflict set aside for this session · next conflict ready"
+                    } else if !self.due.is_empty() {
+                        "Conflict set aside for this session"
+                    } else {
+                        "Conflict set aside · no ready cards due"
+                    };
+                    return Ok(Some(msg.into()));
                 }
                 KeyCode::Char('r') => {
                     self.refresh(store)?;
@@ -410,6 +521,15 @@ impl StudyDesk {
             return Ok(None);
         }
         match key.code {
+            KeyCode::Char('s') if !self.deferred_conflicts.is_empty() => {
+                self.deferred_conflicts.clear();
+                self.revealed = false;
+                self.scroll = 0;
+                self.refresh(store)?;
+                if self.conflict.is_some() {
+                    return Ok(Some("Showing set-aside conflicts".into()));
+                }
+            }
             KeyCode::Char('r') => {
                 self.refresh(store)?;
                 return Ok(Some(format!("Refreshed · {} due", self.due.len())));
@@ -496,14 +616,18 @@ pub(crate) fn info(app: &App) -> String {
         .map_or("All cards", StudyFilterSource::label);
     let remaining = desk.due.len() as u64;
     let mut info = format!("Study{dot}{filter}{dot}{remaining} due");
+    let deferred = desk.deferred_count();
     if desk.conflict.is_some() {
-        let count = desk.conflicted.len();
+        let count = desk.conflicted.len().saturating_sub(deferred);
         let word = if count == 1 { "conflict" } else { "conflicts" };
         info.push_str(&format!("{dot}{count} {word}"));
     } else if !desk.due.is_empty() {
         let current = desk.reviewed.saturating_add(1);
         let total = desk.reviewed.saturating_add(remaining);
         info.push_str(&format!("{dot}Card {current} of {total}"));
+    }
+    if deferred > 0 {
+        info.push_str(&format!("{dot}{deferred} set aside"));
     }
     if remaining != desk.all_due {
         info.push_str(&format!("{dot}{} left today", desk.all_due));
@@ -528,18 +652,29 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
         Constraint::Length(1),
     ])
     .areas(inner);
+    let deferred = desk.deferred_count();
     let message = if desk.input.is_some() {
         "Enter a #tag or saved search title · empty for all"
     } else if let Some(conflict) = &desk.conflict {
         if conflict.editing {
             "Enter/Ctrl-S Save resolution · Esc Back"
         } else {
-            "1–9 Pick version · E Edit · ↑↓ Scroll · F Filter"
+            "1–9 Pick version · E Edit · S Set aside · ↑↓ Scroll · F Filter"
         }
     } else if desk.revealed {
-        "0–5 Grade · ↑↓ Scroll · F Filter"
+        if deferred > 0 {
+            "0–5 Grade · S Review conflicts · ↑↓ Scroll · F Filter"
+        } else {
+            "0–5 Grade · ↑↓ Scroll · F Filter"
+        }
     } else if !desk.due.is_empty() {
-        "Enter Reveal · ↑↓ Scroll · F Filter"
+        if deferred > 0 {
+            "Enter Reveal · S Review conflicts · ↑↓ Scroll · F Filter"
+        } else {
+            "Enter Reveal · ↑↓ Scroll · F Filter"
+        }
+    } else if deferred > 0 {
+        "S Review conflicts · F Filter · R Refresh"
     } else {
         "F Filter · R Refresh"
     };
@@ -566,6 +701,16 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
         match desk.due.first() {
             Some(card) if desk.revealed => format!("{}\n\n{}", card.prompt, card.answer),
             Some(card) => card.prompt.clone(),
+            None if deferred > 0 => {
+                let word = if deferred == 1 {
+                    "conflict"
+                } else {
+                    "conflicts"
+                };
+                format!(
+                    "No ready cards due. {deferred} {word} set aside for this session; press S to review."
+                )
+            }
             None => "No cards due.".into(),
         }
     };

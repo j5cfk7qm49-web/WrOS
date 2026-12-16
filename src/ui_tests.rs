@@ -5339,6 +5339,8 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Read aloud", "-", &[]),
     ("Read aloud", "+", &[]),
     ("Export results", "o", &[]),
+    ("Export Markdown", "Enter", &[]),
+    ("Export Markdown", "Esc", &[]),
     ("Taught words", "d", &[]),
     ("The Pomodoro pane", "Enter", &[]),
     ("The Pomodoro pane", "Space", &[]),
@@ -5467,6 +5469,20 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
             d.typed("Ada opened the door.");
             d.app.start_reading();
             assert!(matches!(d.app.overlay, Overlay::Reading));
+        }
+        "Export Markdown" => {
+            d.press(key_named("Super+3"));
+            d.key(KeyCode::Char('n'));
+            d.typed("A note to export");
+            d.key(KeyCode::Enter);
+            d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            d.typed("Export Markdown");
+            d.key(KeyCode::Enter);
+            // Point the box at a folder inside this test's own space.
+            d.press(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+            d.key(KeyCode::Backspace);
+            d.typed(&d.root.join("markdown-out").display().to_string());
+            assert!(d.shows("Export Markdown"), "{}", d.rows().join("\n"));
         }
         "Export results" => {
             d.app.open_export();
@@ -13344,6 +13360,9 @@ mod outline_connection_ui_tests;
 
 #[path = "outline_placement_r112_ui_tests.rs"]
 mod outline_placement_r112_ui_tests;
+
+#[path = "outline_markdown_export_ui_tests.rs"]
+mod outline_markdown_export_ui_tests;
 
 #[path = "outline_locations_r126_ui_tests.rs"]
 mod outline_locations_r126_ui_tests;

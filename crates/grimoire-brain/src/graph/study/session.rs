@@ -1,7 +1,7 @@
 //! Pinned-revision Study sessions, query filter validation, and ReadRevision
 //! adaptation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::items::Parent;
 use crate::graph::projection::{ProjectionError, ReadRevision, Revision};
@@ -199,11 +199,23 @@ impl StudySession {
                         .as_ref()
                         .map(competing_text_alternatives)
                         .unwrap_or_default();
+                    let body = item_read
+                        .item
+                        .as_ref()
+                        .map(|item| item.body.clone())
+                        .unwrap_or_default();
+                    let multi_token = item_read
+                        .item
+                        .as_ref()
+                        .is_some_and(|item| item.tokens.iter().filter(|t| t.present).count() > 1);
                     conflicted.push(CardConflict {
                         item: key.node,
                         text_alternatives,
                         card_set_alternatives: Vec::new(),
+                        card_set_texts: BTreeMap::new(),
+                        body,
                         attached_events: study.item_review_events(key.node),
+                        multi_token,
                     });
                 }
                 continue;
