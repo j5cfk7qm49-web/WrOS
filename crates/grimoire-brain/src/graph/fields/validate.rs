@@ -340,27 +340,25 @@ pub fn resolve_effective_field(
         let Some(versions) = binding_versions_by_owner.get(&owner) else {
             continue;
         };
-        if versions.len() > 1 {
-            let mut origins: Vec<OperationId> = versions.iter().map(|v| v.origin).collect();
-            origins.sort();
-            schema_conflicts.push(SchemaConflictDetail::ConflictingBindingVersions {
-                owner,
-                field,
-                origins,
-            });
-            // Still surface any live binding from the provisional version for
-            // source inspection, while keeping the schema conflict open.
-            if let Some(binding) = versions
-                .iter()
-                .max_by_key(|v| v.origin)
-                .and_then(|v| v.value.clone())
-            {
-                sources.push(owner);
-                bindings.push(binding);
+        let live: Vec<(OperationId, &FieldBinding)> = versions
+            .iter()
+            .filter_map(|v| v.value.as_ref().map(|binding| (v.origin, binding)))
+            .collect();
+        if let Some((_, first)) = live.first() {
+            if live.iter().any(|(_, binding)| binding != first) {
+                let mut origins: Vec<OperationId> =
+                    live.iter().map(|(origin, _)| *origin).collect();
+                origins.sort();
+                schema_conflicts.push(SchemaConflictDetail::ConflictingBindingVersions {
+                    owner,
+                    field,
+                    origins,
+                });
             }
-        } else if let Some(Some(binding)) = versions.first().map(|v| &v.value) {
-            sources.push(owner);
-            bindings.push(binding.clone());
+            if let Some((_, binding)) = live.iter().max_by_key(|(origin, _)| *origin) {
+                sources.push(owner);
+                bindings.push((*binding).clone());
+            }
         }
     }
 

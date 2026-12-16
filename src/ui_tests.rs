@@ -13345,6 +13345,9 @@ mod outline_placement_r112_ui_tests;
 #[path = "outline_markdown_export_ui_tests.rs"]
 mod outline_markdown_export_ui_tests;
 
+#[path = "outline_locations_r126_ui_tests.rs"]
+mod outline_locations_r126_ui_tests;
+
 #[path = "shell_ui_tests.rs"]
 mod shell_ui_tests;
 

@@ -248,9 +248,41 @@ pub(crate) fn scan_updates_after_held(
     journal_root: &Path,
     after_sequence: u64,
 ) -> Result<(SharedLockGuard, JournalTail), JournalReadError> {
-    let guard = lock_publish_shared(journal_root)?;
+    let guard = lock_publish_shared_for_activation(journal_root)?;
     let tail = scan_updates_unlocked(journal_root, after_sequence)?;
     Ok((guard, tail))
+}
+
+/// The shared publish lock for a scan whose result is about to be published.
+///
+/// A store restored from a backup has no publish.lock until a writer opens it.
+/// Without the file, a first writer could create it and save between the scan
+/// and the publication, and `Current` would hide that save. So create the
+/// file here and hold it. If the store directory cannot take the file, a
+/// writer running as the same user cannot create it either, and so cannot
+/// save; fall back to the ordinary shared lock.
+fn lock_publish_shared_for_activation(journal_root: &Path) -> io::Result<SharedLockGuard> {
+    let lock_path = journal_root.join("publish.lock");
+    let file = match File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            return lock_publish_shared(journal_root);
+        }
+        Err(error) => return Err(error),
+    };
+    file.lock_shared()?;
+    Ok(SharedLockGuard(Some(file)))
 }
 
 fn scan_updates_unlocked(
@@ -585,4 +617,36 @@ fn edit_key(id: OpId) -> String {
 
 fn record_key(record: &str) -> String {
     format!("{:x}", Sha256::digest(record.as_bytes()))
+}
+
+#[cfg(test)]
+mod publish_lock_tests {
+    use super::*;
+    use std::fs::TryLockError;
+
+    /// Finding 4906675955: with no publish.lock (a store restored from a
+    /// backup), a first writer must still be kept from saving between the
+    /// final scan and the activation that publishes `Current`.
+    #[test]
+    fn the_final_scan_holds_off_a_first_writer_when_publish_lock_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let journal_root = root.path();
+        fs::create_dir_all(journal_root.join(JOURNAL_DIR)).unwrap();
+        assert!(!journal_root.join("publish.lock").exists());
+
+        let (guard, _tail) = scan_updates_after_held(journal_root, 0).unwrap();
+
+        // A first writer opens (and if needed creates) publish.lock and takes
+        // it exclusively before it saves; that must wait while the guard lives.
+        let writer = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(journal_root.join("publish.lock"))
+            .unwrap();
+        assert!(matches!(writer.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(guard);
+        writer.try_lock().unwrap();
+    }
 }

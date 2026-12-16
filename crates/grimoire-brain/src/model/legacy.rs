@@ -36,6 +36,7 @@ pub struct LegacyField {
     pub definition: FieldDefinition,
     pub binding: FieldBinding,
     pub versions: Vec<Version<FieldSpec>>,
+    pub history: Vec<Version<FieldSpec>>,
 }
 
 impl Snapshot {
@@ -136,6 +137,7 @@ impl Snapshot {
                     lifecycle: state,
                 },
             );
+            let defaults = default_fields(tag);
             let specs = self.fields_for_tag(tag);
             if !specs.is_empty() {
                 let owner = TypeId::LegacyCompanion(tag);
@@ -152,6 +154,26 @@ impl Snapshot {
                         .get(&tag)
                         .and_then(|note| note.schema.get(&field))
                         .map_or_else(Vec::new, |specs| versions(specs, FieldSpec::clone));
+                    let mut history = Vec::new();
+                    if let Some(default_spec) = defaults.get(&field) {
+                        history.push(Version {
+                            origin: OperationId::Legacy(OpId {
+                                clock: 0,
+                                device: 0,
+                            }),
+                            value: default_spec.clone(),
+                        });
+                    }
+                    if let Some(specs) = self
+                        .nodes
+                        .get(&tag)
+                        .and_then(|note| note.schema_history.get(&field))
+                    {
+                        history.extend(specs.iter().map(|(&id, spec)| Version {
+                            origin: OperationId::Legacy(id),
+                            value: spec.clone(),
+                        }));
+                    }
                     lift.fields.insert(
                         (owner, field),
                         LegacyField {
@@ -165,6 +187,7 @@ impl Snapshot {
                                 restrictions: Restrictions::default(),
                             },
                             versions,
+                            history,
                         },
                     );
                 }

@@ -15,7 +15,7 @@ use grimoire_brain::graph::items::{
 use grimoire_brain::graph::markdown::{
     ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME,
     SourceCitation, UNFILED_FILENAME, anchor_id, export_markdown, export_markdown_with_options,
-    export_markdown_with_sink,
+    export_markdown_with_sink, latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReadRevision,
@@ -159,6 +159,11 @@ fn apply(projection: &mut ReferenceProjection, next_clock: u64, changes: Vec<Fac
     }
 }
 
+fn latest_dir(chosen: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    latest_markdown_export(chosen)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing LATEST.txt").into())
+}
+
 fn snapshot_dir(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, io::Error> {
     let mut files = BTreeMap::new();
     for entry in fs::read_dir(dir)? {
@@ -170,13 +175,15 @@ fn snapshot_dir(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, io::Error> {
     Ok(files)
 }
 
-fn assert_no_staging_leftovers(parent: &Path) -> TestResult {
-    for entry in fs::read_dir(parent)? {
+fn assert_no_staging_leftovers(dir: &Path) -> TestResult {
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         assert!(
-            !name.contains(".staging-") && !name.contains(".previous-"),
-            "unexpected temporary directory left behind: {name}"
+            !name.contains(".staging-")
+                && !name.contains(".previous-")
+                && !name.starts_with("LATEST.txt.tmp-"),
+            "unexpected temporary entry left behind: {name}"
         );
     }
     Ok(())
@@ -213,15 +220,17 @@ fn stable_anchors_survive_rename_and_handle_filename_collisions() -> TestResult 
     let report1 = export_markdown(&read1, &out, &cancel)?;
     assert_eq!(report1.canonical_items, 4);
     assert_eq!(report1.shared_references, 0);
+    let published1 = latest_dir(&out)?;
+    assert_eq!(report1.published_dir, published1);
 
     // Readable filenames with collision disambiguation.
-    let page_a_file = out.join("field-notes.md");
-    let page_b_file = out.join(format!("field-notes-{}.md", page_b.external_id()));
-    let today_file = out.join("2026-12-11.md");
+    let page_a_file = published1.join("field-notes.md");
+    let page_b_file = published1.join(format!("field-notes-{}.md", page_b.external_id()));
+    let today_file = published1.join("2026-12-11.md");
     assert!(page_a_file.is_file());
     assert!(page_b_file.is_file());
     assert!(today_file.is_file());
-    assert!(out.join(INDEX_FILENAME).is_file());
+    assert!(published1.join(INDEX_FILENAME).is_file());
 
     let anchor_a = format!("<a id=\"{}\"></a>", anchor_id(page_a));
     let anchor_child = format!("<a id=\"{}\"></a>", anchor_id(child));
@@ -243,21 +252,25 @@ fn stable_anchors_survive_rename_and_handle_filename_collisions() -> TestResult 
     let read2 = proj.open_read()?;
     let report2 = export_markdown(&read2, &out, &cancel)?;
     assert_eq!(report2.canonical_items, 4);
+    let published2 = latest_dir(&out)?;
+    assert_eq!(report2.published_dir, published2);
 
-    let renamed_file = out.join("estuary-observations.md");
+    let renamed_file = published2.join("estuary-observations.md");
     assert!(renamed_file.is_file());
     assert!(
-        !out.join(format!("field-notes-{}.md", page_b.external_id()))
+        !published2
+            .join(format!("field-notes-{}.md", page_b.external_id()))
             .exists(),
         "page_b should now claim uncollided field-notes.md"
     );
-    assert!(out.join("field-notes.md").is_file());
+    assert!(published2.join("field-notes.md").is_file());
 
     let content_a2 = fs::read_to_string(&renamed_file)?;
     assert!(content_a2.contains(&anchor_a));
     assert!(content_a2.contains(&anchor_child));
     assert!(content_a2.contains("Updated salinity reading"));
     assert_no_staging_leftovers(tmp.path())?;
+    assert_no_staging_leftovers(&out)?;
     Ok(())
 }
 
@@ -309,8 +322,10 @@ fn shared_blocks_render_once_and_diamond_dag_does_not_expand_routes() -> TestRes
     assert_eq!(report.canonical_items, 4);
     assert_eq!(report.shared_references, 1);
 
-    let page_a_md = fs::read_to_string(out.join("interviews.md"))?;
-    let page_b_md = fs::read_to_string(out.join("chapter-one.md"))?;
+    let published = latest_dir(&out)?;
+    assert_eq!(report.published_dir, published);
+    let page_a_md = fs::read_to_string(published.join("interviews.md"))?;
+    let page_b_md = fs::read_to_string(published.join("chapter-one.md"))?;
 
     let shared_anchor = format!("<a id=\"{}\"></a>", anchor_id(shared));
     let child_anchor = format!("<a id=\"{}\"></a>", anchor_id(shared_child));
@@ -377,7 +392,9 @@ fn shared_blocks_render_once_and_diamond_dag_does_not_expand_routes() -> TestRes
     // Every layer after layer 0 has 2 parents * 2 children = 4 placements, 2 canonical + 2 shared.
     assert_eq!(dag_report.shared_references, 46);
 
-    let dag_md = fs::read_to_string(dag_out.join("diamond-root.md"))?;
+    let dag_published = latest_dir(&dag_out)?;
+    assert_eq!(dag_report.published_dir, dag_published);
+    let dag_md = fs::read_to_string(dag_published.join("diamond-root.md"))?;
     assert_eq!(dag_md.matches("<a id=\"").count(), 49);
     Ok(())
 }
@@ -468,7 +485,9 @@ fn cyclic_links_and_cyclic_placements_export_without_expanding_every_route() -> 
     assert_eq!(report.edges_rendered, 5);
     assert_eq!(report.cycles_broken, 1);
 
-    let md = fs::read_to_string(out.join("claim-a.md"))?;
+    let published = latest_dir(&out)?;
+    assert_eq!(report.published_dir, published);
+    let md = fs::read_to_string(published.join("claim-a.md"))?;
     assert_eq!(md.matches("<a id=\"").count(), 3);
     assert!(md.contains(&format!(
         "supports: [Claim B](#{}) (field data)",
@@ -706,7 +725,9 @@ fn exports_fields_sources_unfiled_and_unresolved_targets() -> TestResult {
     assert_eq!(report.unfiled_items, 2);
     assert_eq!(report.unresolved_targets, 2);
 
-    let page_md = fs::read_to_string(out.join("research-log.md"))?;
+    let published = latest_dir(&out)?;
+    assert_eq!(report.published_dir, published);
+    let page_md = fs::read_to_string(published.join("research-log.md"))?;
     assert!(page_md.contains("Tag: Estuary"));
     assert!(page_md.contains("Types: Interview"));
     assert!(page_md.contains("Interview Date: 2026-05-14"));
@@ -724,7 +745,7 @@ fn exports_fields_sources_unfiled_and_unresolved_targets() -> TestResult {
     )));
     assert!(page_md.contains("Saved query:"));
 
-    let unfiled_md = fs::read_to_string(out.join(UNFILED_FILENAME))?;
+    let unfiled_md = fs::read_to_string(published.join(UNFILED_FILENAME))?;
     assert!(unfiled_md.contains("# Unfiled"));
     assert!(unfiled_md.contains(&format!(
         "<a id=\"{}\"></a>Stray thought",
@@ -796,8 +817,10 @@ fn cancellation_and_injected_write_failure_preserve_prior_complete_output() -> T
 
     // 1. Produce initial complete export (revision 1).
     let read_v1 = proj.open_read()?;
-    export_markdown(&read_v1, &out, &ok_cancel)?;
-    let v1_snapshot = snapshot_dir(&out)?;
+    let report_v1 = export_markdown(&read_v1, &out, &ok_cancel)?;
+    let v1_dir = latest_dir(&out)?;
+    assert_eq!(report_v1.published_dir, v1_dir);
+    let v1_snapshot = snapshot_dir(&v1_dir)?;
     assert!(v1_snapshot.contains_key("first-page.md"));
     assert!(v1_snapshot.contains_key("second-page.md"));
     assert!(v1_snapshot.contains_key(INDEX_FILENAME));
@@ -820,8 +843,10 @@ fn cancellation_and_injected_write_failure_preserve_prior_complete_output() -> T
     pre_cancel.cancel();
     let res_pre = export_markdown(&read_v2, &out, &pre_cancel);
     assert!(matches!(res_pre, Err(ExportError::Cancelled)));
-    assert_eq!(snapshot_dir(&out)?, v1_snapshot);
+    assert_eq!(latest_dir(&out)?, v1_dir);
+    assert_eq!(snapshot_dir(&v1_dir)?, v1_snapshot);
     assert_no_staging_leftovers(tmp.path())?;
+    assert_no_staging_leftovers(&out)?;
 
     // 2b. Mid-write cancellation leaves v1 intact and cleans up staging folder.
     let mid_cancel = CancelHandle::default();
@@ -840,8 +865,10 @@ fn cancellation_and_injected_write_failure_preserve_prior_complete_output() -> T
     );
     assert!(matches!(res_mid, Err(ExportError::Cancelled)));
     assert_eq!(cancel_sink.writes, 1);
-    assert_eq!(snapshot_dir(&out)?, v1_snapshot);
+    assert_eq!(latest_dir(&out)?, v1_dir);
+    assert_eq!(snapshot_dir(&v1_dir)?, v1_snapshot);
     assert_no_staging_leftovers(tmp.path())?;
+    assert_no_staging_leftovers(&out)?;
 
     // 3. Injected write failure on the second file leaves v1 intact and cleans up staging folder.
     let mut fail_sink = FailOnNthWriteSink {
@@ -859,17 +886,22 @@ fn cancellation_and_injected_write_failure_preserve_prior_complete_output() -> T
     );
     assert!(matches!(res_fail, Err(ExportError::Io(_))));
     assert_eq!(fail_sink.writes, 2);
-    assert_eq!(snapshot_dir(&out)?, v1_snapshot);
+    assert_eq!(latest_dir(&out)?, v1_dir);
+    assert_eq!(snapshot_dir(&v1_dir)?, v1_snapshot);
     assert_no_staging_leftovers(tmp.path())?;
+    assert_no_staging_leftovers(&out)?;
 
     // 4. A subsequent complete export succeeds and replaces v1 cleanly.
     let report_v2 = export_markdown(&read_v2, &out, &ok_cancel)?;
     assert_eq!(report_v2.canonical_items, 3);
-    let v2_snapshot = snapshot_dir(&out)?;
+    let v2_dir = latest_dir(&out)?;
+    assert_eq!(report_v2.published_dir, v2_dir);
+    let v2_snapshot = snapshot_dir(&v2_dir)?;
     assert!(v2_snapshot.contains_key("third-page.md"));
-    let first_v2 = fs::read_to_string(out.join("first-page.md"))?;
+    let first_v2 = fs::read_to_string(v2_dir.join("first-page.md"))?;
     assert!(first_v2.contains("Version two."));
     assert_no_staging_leftovers(tmp.path())?;
+    assert_no_staging_leftovers(&out)?;
     Ok(())
 }
 
@@ -920,8 +952,20 @@ fn sqlite_and_reference_projections_produce_identical_markdown() -> TestResult {
     let ref_report = export_markdown(&ref_read, &ref_dir, &cancel)?;
     let sql_report = export_markdown(&sql_read, &sql_dir, &cancel)?;
 
-    assert_eq!(ref_report, sql_report);
-    assert_eq!(snapshot_dir(&ref_dir)?, snapshot_dir(&sql_dir)?);
+    let ref_published = latest_dir(&ref_dir)?;
+    let sql_published = latest_dir(&sql_dir)?;
+    assert_eq!(ref_report.published_dir, ref_published);
+    assert_eq!(sql_report.published_dir, sql_published);
+    assert_eq!(ref_published.file_name(), sql_published.file_name());
+    assert_eq!(ref_report.revision, sql_report.revision);
+    assert_eq!(ref_report.files, sql_report.files);
+    assert_eq!(ref_report.canonical_items, sql_report.canonical_items);
+    assert_eq!(ref_report.shared_references, sql_report.shared_references);
+    assert_eq!(ref_report.unfiled_items, sql_report.unfiled_items);
+    assert_eq!(ref_report.edges_rendered, sql_report.edges_rendered);
+    assert_eq!(ref_report.unresolved_targets, sql_report.unresolved_targets);
+    assert_eq!(ref_report.cycles_broken, sql_report.cycles_broken);
+    assert_eq!(snapshot_dir(&ref_published)?, snapshot_dir(&sql_published)?);
     Ok(())
 }
 
@@ -1078,14 +1122,16 @@ fn pagination_reserved_names_unfiled_links_and_invalid_destination() -> TestResu
     assert_eq!(report.unfiled_items, 1);
 
     // Reserved names ("Index", "CON", "!!!") fall back to external IDs instead of clobbering INDEX.md.
-    let idx_item_file = out.join(format!("{}.md", idx_page.external_id()));
-    let con_item_file = out.join(format!("{}.md", con_page.external_id()));
-    let punct_item_file = out.join(format!("{}.md", punct_page.external_id()));
+    let published = latest_dir(&out)?;
+    assert_eq!(report.published_dir, published);
+    let idx_item_file = published.join(format!("{}.md", idx_page.external_id()));
+    let con_item_file = published.join(format!("{}.md", con_page.external_id()));
+    let punct_item_file = published.join(format!("{}.md", punct_page.external_id()));
     assert!(idx_item_file.is_file());
     assert!(con_item_file.is_file());
     assert!(punct_item_file.is_file());
-    assert!(out.join(INDEX_FILENAME).is_file());
-    assert!(out.join(UNFILED_FILENAME).is_file());
+    assert!(published.join(INDEX_FILENAME).is_file());
+    assert!(published.join(UNFILED_FILENAME).is_file());
 
     let idx_md = fs::read_to_string(&idx_item_file)?;
     assert!(idx_md.contains("Website: https://example.org/marsh"));

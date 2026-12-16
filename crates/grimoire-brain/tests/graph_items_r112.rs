@@ -205,10 +205,9 @@ fn retargeting_a_v1_link_is_refused_before_the_journal_r112() {
     EdgeState::replay_history(&reopened.graph_history().unwrap()).unwrap();
 }
 
-/// 4906653571 (plan only, not fixed in round 112): a note an older build
-/// files after a note this build created and reordered keeps its place.
+/// 4906653571: a note an older build files after a note this build created
+/// and reordered keeps its place.
 #[test]
-#[ignore = "4906653571: replay redesign, plan only in round 112"]
 fn old_build_insert_after_mirrored_reorder_keeps_its_place_r112() {
     let mut old = Writer::new(DEV_A);
     let mut new = Writer::new(DEV_B);

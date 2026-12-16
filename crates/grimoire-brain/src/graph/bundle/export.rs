@@ -128,7 +128,16 @@ fn export_pinned(
             });
         }
         (Some(existing), _) => Some(existing),
-        (None, explicit) => explicit,
+        // An empty library has no identity yet and its first graph command
+        // will generate one, so a restored copy could not keep an ID chosen
+        // here. Refuse it rather than record a promise restore cannot keep.
+        (None, Some(explicit)) => {
+            return Err(BundleError::LibraryIdMismatch {
+                expected: Some(explicit),
+                found: None,
+            });
+        }
+        (None, None) => None,
     };
 
     let staging = staging_dir_for(destination, "export-staging")?;
