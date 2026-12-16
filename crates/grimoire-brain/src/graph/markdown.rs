@@ -256,14 +256,14 @@ fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
     let revision = read.stamp().revision.clone();
     let rendered = render::render_revision(read, options, supplement, cancel)?;
 
-    let staging =
+    let mut staging =
         publish::StagingDir::create_for_with_consent(output_dir, options.consent.clone())?
             .expecting(options.latest_before.clone());
     for file in &rendered.files {
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
-        sink.write_file(&staging.path(), &file.filename, file.contents.as_bytes())?;
+        staging.write_file(sink, &file.filename, file.contents.as_bytes())?;
     }
 
     let published_dir = staging.publish_tracking_commit(cancel, committing)?;

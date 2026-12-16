@@ -24,15 +24,18 @@
 //! 4. Pick the next free `export-NNNN` name (four digits, wider if needed) and
 //!    rename the staging directory to it without replacing anything, then sync
 //!    the chosen folder.
-//! 5. Write `LATEST.txt.tmp-<pid>-<seq>` with the new folder name and a
-//!    newline, sync it, atomically rename it over [`LATEST_FILENAME`], and
-//!    sync the chosen folder.
+//! 5. Write `.wros-latest.tmp-<pid>-<seq>` inside the newly promoted
+//!    `export-NNNN` folder with the new folder name and a newline, sync it and
+//!    the folder, atomically rename it over [`LATEST_FILENAME`] in the chosen
+//!    folder, and sync the chosen folder.
 //! 6. Best-effort cleanup: remove every older `export-NNNN` folder that
 //!    carries the exporter's own folder marker, and stale
-//!    `.staging-<pid>-<seq>` and `LATEST.txt.tmp-<pid>-<seq>` leftovers, then
-//!    sync the chosen folder. Anything else in the chosen folder, such as a
-//!    file the writer saved there or the pages of an old flat export, is left
-//!    alone. Cleanup failures never fail the export.
+//!    `.staging-<pid>-<seq>` folders that carry it, then sync the chosen
+//!    folder. Any temporary pointer left after a crash sits inside its owned
+//!    folder and goes with it. Anything else in the chosen folder, such as a
+//!    file the writer saved there, old loose `LATEST.txt.tmp-*` files, or the
+//!    pages of an old flat export, is left alone. Cleanup failures never fail
+//!    the export.
 //!
 //! An export can be told what `LATEST.txt` must still say when it publishes
 //! ([`StagingDir::expecting`]). If another export changed it meanwhile, the
@@ -79,7 +82,7 @@ pub const EXPORT_READERS_LOCK: &str = ".wros-markdown-export.readers";
 
 const EXPORT_DIR_PREFIX: &str = "export-";
 const STAGING_PREFIX: &str = ".staging-";
-const LATEST_TMP_PREFIX: &str = "LATEST.txt.tmp-";
+const LATEST_TMP_PREFIX: &str = ".wros-latest.tmp-";
 
 const EXPORT_MARKER_TEXT: &[u8] = b"This folder is a WrOS Brain Markdown export.\n\
 Exporting to it again replaces the numbered export folders it made.\n";
@@ -89,7 +92,7 @@ Exporting to it again replaces the numbered export folders it made.\n";
 /// a folder of the writer's own that happens to be named `export-0042` stays.
 const EXPORT_FOLDER_MARKER: &str = ".wros-markdown-export-folder";
 
-/// Maximum byte length of a valid `LATEST.txt` or `LATEST.txt.tmp-*` pointer
+/// Maximum byte length of a valid `LATEST.txt` pointer
 /// file (`export-` + up to 20 digits + CRLF is 29 bytes; 64 leaves ample room
 /// while bounding reads of unknown files).
 const MAX_LATEST_POINTER_BYTES: u64 = 64;
@@ -334,6 +337,14 @@ pub fn latest_markdown_export(chosen: &Path) -> io::Result<Option<PathBuf>> {
 
 /// A fresh staging directory inside the chosen export folder that removes
 /// itself automatically if dropped before step 4 promotes it.
+/// One regular file created inside a [`StagingDir`], bound to its on-disk
+/// identity so uncommitted cleanup removes only what this export made.
+struct CreatedEntry {
+    name: String,
+    #[cfg(unix)]
+    id: (u64, u64),
+}
+
 pub struct StagingDir {
     destination: PathBuf,
     /// The staging folder's name inside `destination`.
@@ -341,6 +352,9 @@ pub struct StagingDir {
     /// The staging folder itself, held open so writes go into it even if its
     /// name is later replaced, and so promotion can check it is still there.
     held: HeldFolder,
+    /// Every file this `StagingDir` created, each checked by identity before
+    /// uncommitted cleanup unlinks it.
+    created_entries: Vec<CreatedEntry>,
     committed: bool,
     /// What `LATEST.txt` must say when this export publishes.
     expected_latest: LatestBeforeExport,
@@ -517,16 +531,29 @@ impl StagingDir {
                         Ok(held) => held,
                         Err(err) => return Err(ExportError::Io(err)),
                     };
-                    if let Err(err) = mark_as_exporter_folder(&held, &candidate) {
-                        if held.is_at(&candidate).unwrap_or(false) {
-                            let _ = fs::remove_dir(&candidate);
-                        }
-                        return Err(ExportError::Io(err));
+                    // A folder we just created must be empty. If anything is
+                    // already inside, another process replaced it between
+                    // `create_dir` and `open`; abandon it untouched.
+                    if fs::read_dir(held.path_or(&candidate))?.next().is_some() {
+                        return Err(ExportError::Io(io::Error::other(format!(
+                            "The Markdown export's staging folder '{}' was replaced before it was initialized",
+                            candidate.display()
+                        ))));
                     }
+                    let marker_entry = match mark_as_exporter_folder(&held, &candidate) {
+                        Ok(entry) => entry,
+                        Err(err) => {
+                            if held.is_at(&candidate).unwrap_or(false) {
+                                let _ = fs::remove_dir(&candidate);
+                            }
+                            return Err(ExportError::Io(err));
+                        }
+                    };
                     return Ok(Self {
                         destination: destination.to_path_buf(),
                         path: candidate,
                         held,
+                        created_entries: vec![marker_entry],
                         committed: false,
                         expected_latest: LatestBeforeExport::Unchecked,
                         consent,
@@ -554,6 +581,31 @@ impl StagingDir {
     /// through its open handle where the system allows.
     pub fn path(&self) -> Cow<'_, Path> {
         self.held.path_or(&self.path)
+    }
+
+    /// Write a single staged file via `sink` and record its identity so
+    /// uncommitted cleanup removes only entries this export created.
+    pub fn write_file<S: ExportSink>(
+        &mut self,
+        sink: &mut S,
+        filename: &str,
+        contents: &[u8],
+    ) -> io::Result<()> {
+        let dir = self.path().into_owned();
+        let entry_path = dir.join(filename);
+        let existed_before = entry_path.symlink_metadata().is_ok();
+        let res = sink.write_file(&dir, filename, contents);
+        if !existed_before
+            && let Ok(meta) = entry_path.symlink_metadata()
+            && meta.is_file()
+        {
+            self.created_entries.push(CreatedEntry {
+                name: filename.to_owned(),
+                #[cfg(unix)]
+                id: identity(&meta),
+            });
+        }
+        res
     }
 
     /// Sync the staging directory, promote it to the next `export-NNNN` folder,
@@ -634,7 +686,7 @@ impl StagingDir {
         // before step 5. If cancelled, remove the just-promoted unreferenced
         // folder while holding the publication lock and leave LATEST.txt intact.
         if cancel.is_cancelled() {
-            self.held.remove_from(&version_path);
+            self.remove_created_entries_from(&version_path);
             let _ = storage::sync_directory(&self.destination);
             return Err(ExportError::Cancelled);
         }
@@ -650,16 +702,21 @@ impl StagingDir {
             .and_then(|_| self.check_consent_unchanged())
             .and_then(|()| self.check_latest_unchanged())
         {
-            self.held.remove_from(&version_path);
+            self.remove_created_entries_from(&version_path);
             let _ = storage::sync_directory(&self.destination);
             return Err(err);
         }
         // Step 5: atomically replace LATEST.txt to point at the new folder.
-        if let Err(err) =
-            commit_latest_pointer(&self.destination, &version_name, cancel, committing)
-        {
+        if let Err(err) = commit_latest_pointer(
+            &self.destination,
+            &self.held,
+            &version_path,
+            &version_name,
+            cancel,
+            committing,
+        ) {
             if matches!(err, ExportError::Cancelled) {
-                self.held.remove_from(&version_path);
+                self.remove_created_entries_from(&version_path);
                 let _ = storage::sync_directory(&self.destination);
             }
             return Err(err);
@@ -791,12 +848,51 @@ impl StagingDir {
             self.path.display()
         )))
     }
+
+    /// Best-effort cleanup of only the entries this [`StagingDir`] created,
+    /// each checked against its recorded identity, followed by a non-recursive
+    /// `fs::remove_dir`. If anything else is inside, the folder stays.
+    fn remove_created_entries_from(&self, dir_name: &Path) {
+        let Cow::Owned(inside) = self.held.path_or(dir_name) else {
+            if self.held.is_at(dir_name).unwrap_or(false) {
+                for entry in &self.created_entries {
+                    let path = dir_name.join(&entry.name);
+                    #[cfg(unix)]
+                    let ours = path
+                        .symlink_metadata()
+                        .is_ok_and(|meta| meta.is_file() && identity(&meta) == entry.id);
+                    #[cfg(not(unix))]
+                    let ours = path.symlink_metadata().is_ok_and(|meta| meta.is_file());
+                    if ours {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+                let _ = fs::remove_dir(dir_name);
+            }
+            return;
+        };
+        for entry in &self.created_entries {
+            let path = inside.join(&entry.name);
+            #[cfg(unix)]
+            let ours = path
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_file() && identity(&meta) == entry.id);
+            #[cfg(not(unix))]
+            let ours = path.symlink_metadata().is_ok_and(|meta| meta.is_file());
+            if ours {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        if self.held.is_at(dir_name).unwrap_or(false) {
+            let _ = fs::remove_dir(dir_name);
+        }
+    }
 }
 
 impl Drop for StagingDir {
     fn drop(&mut self) {
         if !self.committed {
-            self.held.remove_from(&self.path);
+            self.remove_created_entries_from(&self.path);
         }
     }
 }
@@ -1003,23 +1099,29 @@ fn ensure_marker(dir: &Path) -> io::Result<()> {
 
 fn commit_latest_pointer(
     destination: &Path,
+    version_held: &HeldFolder,
+    version_path: &Path,
     version_name: &str,
     cancel: &CancelHandle,
     committing: Option<&AtomicBool>,
 ) -> Result<(), ExportError> {
+    let held_dir = version_held.path_or(version_path);
     let pid = std::process::id();
-    let mut tmp_path = None;
+    let mut tmp_name = None;
+    let mut tmp_in_held = None;
     let mut file = None;
     for _ in 0..1024 {
         let seq = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = destination.join(format!("{LATEST_TMP_PREFIX}{pid}-{seq}"));
+        let name = format!("{LATEST_TMP_PREFIX}{pid}-{seq}");
+        let candidate = held_dir.join(&name);
         match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&candidate)
         {
             Ok(opened) => {
-                tmp_path = Some(candidate);
+                tmp_name = Some(name);
+                tmp_in_held = Some(candidate);
                 file = Some(opened);
                 break;
             }
@@ -1027,7 +1129,7 @@ fn commit_latest_pointer(
             Err(err) => return Err(ExportError::Io(err)),
         }
     }
-    let (Some(tmp_path), Some(mut file)) = (tmp_path, file) else {
+    let (Some(tmp_name), Some(tmp_in_held), Some(mut file)) = (tmp_name, tmp_in_held, file) else {
         return Err(ExportError::Io(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "Could not allocate a unique temporary pointer file for LATEST.txt",
@@ -1050,42 +1152,52 @@ fn commit_latest_pointer(
     if let Err(err) = file
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all())
+        .and_then(|()| version_held.folder.sync_all())
     {
         drop(file);
-        remove_if_ours(&tmp_path);
+        remove_if_ours(&tmp_in_held);
         return Err(ExportError::Io(err));
     }
     drop(file);
+    if !version_held.is_at(version_path)? {
+        remove_if_ours(&tmp_in_held);
+        return Err(ExportError::Io(io::Error::other(format!(
+            "Export folder '{}' was replaced before commit",
+            version_path.display()
+        ))));
+    }
+    let rename_src = version_path.join(&tmp_name);
     #[cfg(unix)]
-    if !tmp_path
+    if !rename_src
         .symlink_metadata()
         .is_ok_and(|meta| meta.is_file() && identity(&meta) == tmp_id)
     {
+        remove_if_ours(&tmp_in_held);
         return Err(ExportError::Io(io::Error::other(format!(
             "Temporary pointer file '{}' was replaced before commit",
-            tmp_path.display()
+            rename_src.display()
         ))));
     }
     // Invariant 3: check cancellation immediately before the commit rename.
     // Once `committing` is published as true (and cancel is still false), the
     // rename starts and Esc can no longer stop the export.
     if cancel.is_cancelled() {
-        remove_if_ours(&tmp_path);
+        remove_if_ours(&tmp_in_held);
         return Err(ExportError::Cancelled);
     }
     if let Some(flag) = committing {
         flag.store(true, Ordering::SeqCst);
         if cancel.is_cancelled() {
             flag.store(false, Ordering::SeqCst);
-            remove_if_ours(&tmp_path);
+            remove_if_ours(&tmp_in_held);
             return Err(ExportError::Cancelled);
         }
     }
-    if let Err(err) = fs::rename(&tmp_path, destination.join(LATEST_FILENAME)) {
+    if let Err(err) = fs::rename(&rename_src, destination.join(LATEST_FILENAME)) {
         if let Some(flag) = committing {
             flag.store(false, Ordering::SeqCst);
         }
-        remove_if_ours(&tmp_path);
+        remove_if_ours(&tmp_in_held);
         return Err(ExportError::Io(err));
     }
     Ok(())
@@ -1094,9 +1206,9 @@ fn commit_latest_pointer(
 /// Best-effort cleanup after `LATEST.txt` points to `keep_version`.
 ///
 /// Removes older `export-NNNN` folders that carry [`EXPORT_FOLDER_MARKER`]
-/// and stale `.staging-<pid>-<seq>` and `LATEST.txt.tmp-<pid>-<seq>`
-/// leftovers. Leaves every other entry, because the marker says the exports
-/// are ours, not the rest of the folder.
+/// and stale `.staging-<pid>-<seq>` folders that carry it. Leaves every other
+/// entry (including any loose `LATEST.txt.tmp-*` files), because the marker
+/// says the owned folders are ours, not the rest of the folder.
 /// Never removes anything from a folder without [`EXPORT_MARKER`], and never
 /// fails the export.
 ///
@@ -1146,15 +1258,11 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str) {
             if number < keep_number && readers.is_some() && file_type.is_dir() {
                 remove_owned_folder(&path);
             }
-        } else if let Some(pid) = leftover_pid(name, STAGING_PREFIX) {
-            if file_type.is_dir() && !pid_may_be_in_use(pid) {
-                remove_owned_folder(&path);
-            }
-        } else if let Some(pid) = leftover_pid(name, LATEST_TMP_PREFIX)
-            && file_type.is_file()
+        } else if let Some(pid) = leftover_pid(name, STAGING_PREFIX)
+            && file_type.is_dir()
             && !pid_may_be_in_use(pid)
         {
-            remove_owned_latest_tmp(&path);
+            remove_owned_folder(&path);
         }
     }
     let _ = storage::sync_directory(destination);
@@ -1162,22 +1270,38 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str) {
 
 /// Write [`EXPORT_FOLDER_MARKER`] into a staging folder just made, through
 /// its open handle, so the numbered folder it becomes is known to be ours.
-fn mark_as_exporter_folder(held: &HeldFolder, name: &Path) -> io::Result<()> {
+fn mark_as_exporter_folder(held: &HeldFolder, name: &Path) -> io::Result<CreatedEntry> {
     let marker_path = held.path_or(name).join(EXPORT_FOLDER_MARKER);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&marker_path)?;
+    #[cfg(unix)]
+    let marker_id = identity(&file.metadata()?);
     if let Err(err) = file
         .write_all(EXPORT_MARKER_TEXT)
         .and_then(|()| file.sync_all())
         .and_then(|()| held.folder.sync_all())
     {
         drop(file);
-        let _ = fs::remove_file(&marker_path);
+        #[cfg(unix)]
+        let ours = marker_path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && identity(&meta) == marker_id);
+        #[cfg(not(unix))]
+        let ours = marker_path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file());
+        if ours {
+            let _ = fs::remove_file(&marker_path);
+        }
         return Err(err);
     }
-    Ok(())
+    Ok(CreatedEntry {
+        name: EXPORT_FOLDER_MARKER.to_owned(),
+        #[cfg(unix)]
+        id: marker_id,
+    })
 }
 
 /// Best-effort removal of an `export-NNNN` or `.staging-<pid>-<seq>` folder
@@ -1190,49 +1314,6 @@ fn remove_owned_folder(path: &Path) {
     if is_exporter_folder(&held.path_or(path)) {
         held.remove_from(path);
     }
-}
-
-/// Best-effort removal of a stale `LATEST.txt.tmp-<pid>-<seq>` file only when
-/// it is a regular file whose entire content is an exact pointer written by
-/// `commit_latest_pointer` (`export-NNNN\n`).
-fn remove_owned_latest_tmp(path: &Path) {
-    let Ok(file) = open_regular_no_follow(path) else {
-        return;
-    };
-    #[cfg(unix)]
-    let Ok(meta) = file.metadata() else {
-        return;
-    };
-    #[cfg(unix)]
-    let file_id = identity(&meta);
-    let mut bytes = Vec::new();
-    if file
-        .take(MAX_LATEST_POINTER_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return;
-    }
-    if bytes.len() as u64 > MAX_LATEST_POINTER_BYTES {
-        return;
-    }
-    let Ok(raw) = std::str::from_utf8(&bytes) else {
-        return;
-    };
-    let Some(name) = raw.strip_suffix('\n') else {
-        return;
-    };
-    if !is_valid_export_dir_name(name) {
-        return;
-    }
-    #[cfg(unix)]
-    if !path
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file() && identity(&m) == file_id)
-    {
-        return;
-    }
-    let _ = fs::remove_file(path);
 }
 
 /// Whether the numbered folder at `path` was made by this exporter.
@@ -1586,9 +1667,9 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn stage_file(staging: &StagingDir, name: &str, body: &[u8]) -> io::Result<()> {
+    fn stage_file(staging: &mut StagingDir, name: &str, body: &[u8]) -> io::Result<()> {
         let mut sink = FsExportSink;
-        sink.write_file(&staging.path(), name, body)
+        staging.write_file(&mut sink, name, body)
     }
 
     #[cfg(unix)]
@@ -1603,11 +1684,11 @@ mod tests {
 
         // After the staging folder is made, another process moves it away
         // and puts a link to a folder of its own in its place.
-        let staging = StagingDir::create_for(&out)?;
+        let mut staging = StagingDir::create_for(&out)?;
         fs::rename(&staging.path, tmp.path().join("staging-moved"))?;
         std::os::unix::fs::symlink(&elsewhere, &staging.path)?;
 
-        let _ = stage_file(&staging, "INDEX.md", b"new");
+        let _ = stage_file(&mut staging, "INDEX.md", b"new");
         let published = staging.publish(&cancel);
 
         assert_eq!(fs::read(elsewhere.join("INDEX.md"))?, b"keep");
@@ -1632,8 +1713,8 @@ mod tests {
     fn a_failed_promotion_leaves_a_swapped_in_folder_alone() -> TestResult {
         let tmp = TempDir::new()?;
         let out = tmp.path().join("export");
-        let staging = StagingDir::create_for(&out)?;
-        stage_file(&staging, "INDEX.md", b"new")?;
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"new")?;
         let name = staging.path.clone();
         swap_in_a_full_folder(&staging, &tmp.path().join("staging-moved"))?;
 
@@ -1648,8 +1729,8 @@ mod tests {
         let tmp = TempDir::new()?;
         let out = tmp.path().join("export");
         let moved = tmp.path().join("staging-moved");
-        let staging = StagingDir::create_for(&out)?;
-        stage_file(&staging, "INDEX.md", b"new")?;
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"new")?;
         let name = staging.path.clone();
         swap_in_a_full_folder(&staging, &moved)?;
 
@@ -1666,8 +1747,8 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         s1.publish(&cancel)?;
 
         fs::write(out.join("notes.txt"), b"my notes")?;
@@ -1675,8 +1756,8 @@ mod tests {
         fs::create_dir(out.join("drafts"))?;
         fs::write(out.join("drafts").join("chapter.md"), b"my chapter")?;
 
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         let dir2 = s2.publish(&cancel)?;
 
         assert_eq!(dir2, out.join("export-0002"));
@@ -1707,8 +1788,8 @@ mod tests {
         fs::write(out.join("drafts").join("chapter.md"), b"my chapter")?;
 
         let cancel = CancelHandle::default();
-        let staging = StagingDir::create_for(&out)?;
-        stage_file(&staging, "INDEX.md", b"new index")?;
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"new index")?;
         staging.publish(&cancel)?;
 
         assert_eq!(fs::read(out.join("INDEX.md"))?, b"legacy index");
@@ -1730,8 +1811,8 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         let stopped = s1.publish_with_hooks(
             &cancel,
             None,
@@ -1743,8 +1824,8 @@ mod tests {
         assert!(stopped.is_err());
         fs::write(out.join("reading-list.md"), b"my list")?;
 
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         s2.publish(&cancel)?;
 
         assert_eq!(fs::read(out.join("reading-list.md"))?, b"my list");
@@ -1760,13 +1841,13 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         drop(s1);
         fs::write(out.join("notes.md"), b"my notes")?;
 
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         s2.publish(&cancel)?;
 
         assert_eq!(fs::read(out.join("notes.md"))?, b"my notes");
@@ -1782,8 +1863,8 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         let dir1 = s1.publish(&cancel)?;
 
         let notes = out.join(".staging-notes");
@@ -1797,8 +1878,8 @@ mod tests {
         fs::create_dir(&numbered)?;
         fs::write(numbered.join("chapter.md"), b"my chapter")?;
 
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         s2.publish(&cancel)?;
 
         assert!(!dir1.exists(), "the exporter's own earlier export goes");
@@ -1817,16 +1898,16 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         s1.publish(&cancel)?;
         let agreed = earlier_export_latest(&out)?;
         assert_eq!(agreed, LatestBeforeExport::Names("export-0001".into()));
 
-        let mine = StagingDir::create_for(&out)?.expecting(agreed);
-        stage_file(&mine, "INDEX.md", b"mine")?;
-        let other = StagingDir::create_for(&out)?;
-        stage_file(&other, "INDEX.md", b"other")?;
+        let mut mine = StagingDir::create_for(&out)?.expecting(agreed);
+        stage_file(&mut mine, "INDEX.md", b"mine")?;
+        let mut other = StagingDir::create_for(&out)?;
+        stage_file(&mut other, "INDEX.md", b"other")?;
         let theirs = other.publish(&cancel)?;
 
         let result = mine.publish(&cancel);
@@ -1854,10 +1935,10 @@ mod tests {
 
         let agreed = earlier_export_latest(&out)?;
         assert_eq!(agreed, LatestBeforeExport::Missing);
-        let mine = StagingDir::create_for(&out)?.expecting(agreed);
-        stage_file(&mine, "INDEX.md", b"mine")?;
-        let other = StagingDir::create_for(&out)?;
-        stage_file(&other, "INDEX.md", b"other")?;
+        let mut mine = StagingDir::create_for(&out)?.expecting(agreed);
+        stage_file(&mut mine, "INDEX.md", b"mine")?;
+        let mut other = StagingDir::create_for(&out)?;
+        stage_file(&mut other, "INDEX.md", b"other")?;
         let theirs = other.publish(&cancel)?;
 
         assert!(mine.publish(&cancel).is_err());
@@ -1912,15 +1993,15 @@ mod tests {
         let cancel = CancelHandle::default();
 
         // First complete export -> export-0001.
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         let dir1 = s1.publish(&cancel)?;
         assert_eq!(dir1, out.join("export-0001"));
         assert_eq!(latest_markdown_export(&out)?, Some(dir1.clone()));
 
         // Second export stops right after step 4 (export-0002 exists, LATEST.txt untouched).
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         let err = s2.publish_with_hooks(
             &cancel,
             None,
@@ -1935,8 +2016,8 @@ mod tests {
         assert!(out.join("export-0002").is_dir());
 
         // Third export advances past the orphan to export-0003 and removes both old folders.
-        let s3 = StagingDir::create_for(&out)?;
-        stage_file(&s3, "INDEX.md", b"v3")?;
+        let mut s3 = StagingDir::create_for(&out)?;
+        stage_file(&mut s3, "INDEX.md", b"v3")?;
         let dir3 = s3.publish(&cancel)?;
         assert_eq!(dir3, out.join("export-0003"));
         assert_eq!(latest_markdown_export(&out)?, Some(dir3.clone()));
@@ -1955,8 +2036,8 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         s1.publish(&cancel)?;
 
         let reader = open_latest_markdown_export(&out)?.ok_or("LATEST.txt is missing")?;
@@ -1964,8 +2045,8 @@ mod tests {
 
         // A second export publishes and cleans up before the reader opens
         // the folder it was given.
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         let dir2 = s2.publish(&cancel)?;
         assert_eq!(latest_markdown_export(&out)?, Some(dir2.clone()));
         assert_eq!(
@@ -1975,8 +2056,8 @@ mod tests {
         );
 
         drop(reader);
-        let s3 = StagingDir::create_for(&out)?;
-        stage_file(&s3, "INDEX.md", b"v3")?;
+        let mut s3 = StagingDir::create_for(&out)?;
+        stage_file(&mut s3, "INDEX.md", b"v3")?;
         let dir3 = s3.publish(&cancel)?;
         assert_eq!(latest_markdown_export(&out)?, Some(dir3));
         assert!(!out.join("export-0001").exists());
@@ -1990,16 +2071,16 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         s1.publish(&cancel)?;
 
         // Export B publishes while export A sits between promoting its folder
         // (step 4) and pointing LATEST.txt at it (step 5).
-        let b = StagingDir::create_for(&out)?;
-        stage_file(&b, "INDEX.md", b"b")?;
-        let a = StagingDir::create_for(&out)?;
-        stage_file(&a, "INDEX.md", b"a")?;
+        let mut b = StagingDir::create_for(&out)?;
+        stage_file(&mut b, "INDEX.md", b"b")?;
+        let mut a = StagingDir::create_for(&out)?;
+        stage_file(&mut a, "INDEX.md", b"a")?;
 
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let b_thread = std::cell::RefCell::new(None);
@@ -2046,14 +2127,14 @@ mod tests {
         let cancel = CancelHandle::default();
 
         // First complete export -> export-0001.
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         let dir1 = s1.publish(&cancel)?;
         assert_eq!(dir1, out.join("export-0001"));
 
         // Second export stops after step 5 (LATEST.txt points to export-0002, export-0001 still present).
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         let err = s2.publish_with_hooks(
             &cancel,
             None,
@@ -2068,8 +2149,8 @@ mod tests {
         assert!(out.join("export-0001").is_dir());
 
         // Third export moves to export-0003 and cleans up both older folders.
-        let s3 = StagingDir::create_for(&out)?;
-        stage_file(&s3, "INDEX.md", b"v3")?;
+        let mut s3 = StagingDir::create_for(&out)?;
+        stage_file(&mut s3, "INDEX.md", b"v3")?;
         let dir3 = s3.publish(&cancel)?;
         assert_eq!(dir3, out.join("export-0003"));
         assert_eq!(latest_markdown_export(&out)?, Some(dir3));
@@ -2088,9 +2169,9 @@ mod tests {
         fs::write(out.join("old-page.md"), b"legacy page")?;
 
         let cancel = CancelHandle::default();
-        let staging = StagingDir::create_for(&out)?;
-        stage_file(&staging, "INDEX.md", b"new index")?;
-        stage_file(&staging, "new-page.md", b"new page")?;
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"new index")?;
+        stage_file(&mut staging, "new-page.md", b"new page")?;
 
         let checked_before_commit = Cell::new(false);
         let dir = staging.publish_with_hooks(
@@ -2130,8 +2211,8 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         let dir1 = s1.publish(&cancel)?;
         assert_eq!(dir1, out.join("export-0001"));
 
@@ -2141,13 +2222,17 @@ mod tests {
         fs::write(out.join("export-0003").join("INDEX.md"), b"v3")?;
         let own = std::process::id();
         let own_staging = out.join(format!("{STAGING_PREFIX}{own}-999999"));
-        let own_tmp = out.join(format!("{LATEST_TMP_PREFIX}{own}-999998"));
+        let own_tmp = out.join(format!("LATEST.txt.tmp-{own}-999998"));
         fs::create_dir(&own_staging)?;
         fs::write(&own_tmp, b"export-0003\n")?;
         let dead_staging = out.join(format!("{STAGING_PREFIX}4294967294-1"));
-        let dead_tmp = out.join(format!("{LATEST_TMP_PREFIX}4294967294-2"));
+        let dead_tmp = out.join("LATEST.txt.tmp-4294967294-2");
         fs::create_dir(&dead_staging)?;
         fs::write(dead_staging.join(EXPORT_FOLDER_MARKER), EXPORT_MARKER_TEXT)?;
+        fs::write(
+            dead_staging.join(format!("{LATEST_TMP_PREFIX}4294967294-2")),
+            b"export-0001\n",
+        )?;
         fs::write(&dead_tmp, b"export-0001\n")?;
 
         cleanup_old_exports(&out, "export-0002");
@@ -2157,7 +2242,10 @@ mod tests {
         assert!(own_staging.is_dir());
         assert!(own_tmp.is_file());
         assert!(!dead_staging.exists());
-        assert!(!dead_tmp.exists());
+        assert!(
+            dead_tmp.is_file(),
+            "loose LATEST.txt.tmp-* is never deleted"
+        );
         assert!(out.join(EXPORT_MARKER).is_file());
         assert!(out.join(LATEST_FILENAME).is_file());
         Ok(())
@@ -2231,8 +2319,8 @@ mod tests {
 
         // Case 4: foreign LATEST.txt planted after create_for before publish.
         let out4 = tmp.path().join("export-race-latest");
-        let s = StagingDir::create_for(&out4)?;
-        stage_file(&s, "INDEX.md", b"v1")?;
+        let mut s = StagingDir::create_for(&out4)?;
+        stage_file(&mut s, "INDEX.md", b"v1")?;
         fs::write(out4.join(LATEST_FILENAME), b"my notes\n")?;
         let res = s.publish(&cancel);
         assert!(matches!(res, Err(ExportError::InvalidDestination(_))));
@@ -2251,8 +2339,8 @@ mod tests {
         let out = tmp.path().join("export-link-latest");
         let target_file = tmp.path().join("outside.txt");
         fs::write(&target_file, b"export-0001\n")?;
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         s1.publish(&cancel)?;
         fs::remove_file(out.join(LATEST_FILENAME))?;
         symlink(&target_file, out.join(LATEST_FILENAME))?;
@@ -2262,15 +2350,15 @@ mod tests {
 
         // Symlinked .wros-markdown-export.readers is not followed by cleanup.
         let out2 = tmp.path().join("export-link-readers");
-        let s2 = StagingDir::create_for(&out2)?;
-        stage_file(&s2, "INDEX.md", b"v1")?;
+        let mut s2 = StagingDir::create_for(&out2)?;
+        stage_file(&mut s2, "INDEX.md", b"v1")?;
         let dir1 = s2.publish(&cancel)?;
         let outside_lock = tmp.path().join("outside-lock");
         fs::write(&outside_lock, b"keep")?;
         let _ = fs::remove_file(out2.join(EXPORT_READERS_LOCK));
         symlink(&outside_lock, out2.join(EXPORT_READERS_LOCK))?;
-        let s3 = StagingDir::create_for(&out2)?;
-        stage_file(&s3, "INDEX.md", b"v2")?;
+        let mut s3 = StagingDir::create_for(&out2)?;
+        stage_file(&mut s3, "INDEX.md", b"v2")?;
         s3.publish(&cancel)?;
         assert!(
             dir1.is_dir(),
@@ -2289,35 +2377,44 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         s1.publish(&cancel)?;
 
         // Writer's own entries with exact leftover names and dead PID: must stay.
         let user_staging = out.join(format!("{STAGING_PREFIX}4294967294-1"));
         fs::create_dir(&user_staging)?;
         fs::write(user_staging.join("keep.txt"), b"my staging")?;
-        let user_tmp = out.join(format!("{LATEST_TMP_PREFIX}4294967294-2"));
+        let user_tmp = out.join("LATEST.txt.tmp-4294967294-2");
         fs::write(&user_tmp, b"my notes, not a pointer\n")?;
-        let user_tmp_no_nl = out.join(format!("{LATEST_TMP_PREFIX}4294967294-3"));
+        let user_tmp_no_nl = out.join("LATEST.txt.tmp-4294967294-3");
         fs::write(&user_tmp_no_nl, b"export-0001")?;
+        let loose_pointer_tmp = out.join("LATEST.txt.tmp-4294967294-5");
+        fs::write(&loose_pointer_tmp, b"export-0001\n")?;
 
-        // Genuine exporter leftovers with dead PID: must be cleaned.
+        // Genuine exporter leftovers with dead PID: marked staging dir (and any
+        // temp pointer inside it) is cleaned.
         let ours_staging = out.join(format!("{STAGING_PREFIX}4294967294-4"));
         fs::create_dir(&ours_staging)?;
         fs::write(ours_staging.join(EXPORT_FOLDER_MARKER), EXPORT_MARKER_TEXT)?;
-        let ours_tmp = out.join(format!("{LATEST_TMP_PREFIX}4294967294-5"));
-        fs::write(&ours_tmp, b"export-0001\n")?;
+        fs::write(
+            ours_staging.join(format!("{LATEST_TMP_PREFIX}4294967294-5")),
+            b"export-0001\n",
+        )?;
 
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         s2.publish(&cancel)?;
 
         assert_eq!(fs::read(user_staging.join("keep.txt"))?, b"my staging");
         assert_eq!(fs::read(&user_tmp)?, b"my notes, not a pointer\n");
         assert_eq!(fs::read(&user_tmp_no_nl)?, b"export-0001");
+        assert_eq!(
+            fs::read(&loose_pointer_tmp)?,
+            b"export-0001\n",
+            "loose LATEST.txt.tmp-* file is kept"
+        );
         assert!(!ours_staging.exists(), "marked dead staging dir is cleaned");
-        assert!(!ours_tmp.exists(), "exact pointer dead tmp file is cleaned");
         Ok(())
     }
 
@@ -2330,12 +2427,12 @@ mod tests {
         let out = tmp.path().join("export");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         let dir1 = s1.publish(&cancel)?;
 
-        let s2 = StagingDir::create_for(&out)?;
-        stage_file(&s2, "INDEX.md", b"v2")?;
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
         let cancel_clone = cancel.clone();
         let committing = AtomicBool::new(false);
         let res = s2.publish_with_hooks(
@@ -2370,8 +2467,8 @@ mod tests {
         let cancel = CancelHandle::default();
         let committing = AtomicBool::new(false);
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
         let dir1 = s1.publish_tracking_commit(&cancel, Some(&committing))?;
         assert!(committing.load(Ordering::SeqCst));
         assert_eq!(latest_markdown_export(&out)?, Some(dir1));
@@ -2386,12 +2483,12 @@ mod tests {
         let cancel = CancelHandle::default();
 
         // Publish export-0001 into `out` and export-0001 into `other`.
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"out v1")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"out v1")?;
         s1.publish(&cancel)?;
 
-        let s2 = StagingDir::create_for(&other)?;
-        stage_file(&s2, "INDEX.md", b"other v1")?;
+        let mut s2 = StagingDir::create_for(&other)?;
+        stage_file(&mut s2, "INDEX.md", b"other v1")?;
         s2.publish(&cancel)?;
 
         // Writer inspects `out` and agrees to replace it.
@@ -2420,8 +2517,8 @@ mod tests {
         let out = tmp.path().join("out");
         let cancel = CancelHandle::default();
 
-        let s1 = StagingDir::create_for(&out)?;
-        stage_file(&s1, "INDEX.md", b"original")?;
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"original")?;
         s1.publish(&cancel)?;
 
         let DestinationCheck::NeedsConfirm(consent) = inspect_export_destination(&out)? else {
@@ -2437,8 +2534,8 @@ mod tests {
         fs::remove_dir_all(out.join("export-0001"))?;
         fs::rename(&replacement, out.join("export-0001"))?;
 
-        let s2 = StagingDir::create_for_with_consent(&out, Some(consent))?;
-        stage_file(&s2, "INDEX.md", b"should not publish")?;
+        let mut s2 = StagingDir::create_for_with_consent(&out, Some(consent))?;
+        stage_file(&mut s2, "INDEX.md", b"should not publish")?;
         let err = s2
             .publish(&cancel)
             .expect_err("export-0001 inode swap must be refused");
@@ -2465,8 +2562,8 @@ mod tests {
         assert_eq!(consent.latest, ExpectedLatest::Missing);
 
         // Another WrOS publishes to `out` before this export starts.
-        let other = StagingDir::create_for(&out)?;
-        stage_file(&other, "INDEX.md", b"newcomer")?;
+        let mut other = StagingDir::create_for(&out)?;
+        stage_file(&mut other, "INDEX.md", b"newcomer")?;
         let newcomer = other.publish(&cancel)?;
 
         let err = StagingDir::create_for_with_consent(&out, Some(consent))
@@ -2492,18 +2589,118 @@ mod tests {
         assert_eq!(consent.latest, ExpectedLatest::Missing);
 
         // Another WrOS publishes to `out` before this export publishes.
-        let other = StagingDir::create_for(&out)?;
-        stage_file(&other, "INDEX.md", b"newcomer")?;
+        let mut other = StagingDir::create_for(&out)?;
+        stage_file(&mut other, "INDEX.md", b"newcomer")?;
         let newcomer = other.publish(&cancel)?;
 
-        let s2 = StagingDir::create_for_with_consent(&out, Some(consent))?;
-        stage_file(&s2, "INDEX.md", b"mine")?;
+        let mut s2 = StagingDir::create_for_with_consent(&out, Some(consent))?;
+        stage_file(&mut s2, "INDEX.md", b"mine")?;
         let err = s2
             .publish(&cancel)
             .expect_err("newcomer published to empty folder must be refused");
         assert!(err.is_replaced_after_choice(), "got {err}");
         assert_eq!(latest_markdown_export(&out)?, Some(newcomer.clone()));
         assert_eq!(fs::read(newcomer.join("INDEX.md"))?, b"newcomer");
+        Ok(())
+    }
+
+    /// Round 135 A (thread 4941105826): a writer's own file named like a dead-PID
+    /// temporary pointer (`LATEST.txt.tmp-4294967294-5`) holding exact pointer
+    /// content (`export-0001\n`) must be kept because WrOS cannot prove it made it.
+    #[test]
+    fn r135_a_writer_file_named_like_a_tmp_pointer_is_kept() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
+        s1.publish(&cancel)?;
+
+        let writer_file = out.join("LATEST.txt.tmp-4294967294-5");
+        fs::write(&writer_file, b"export-0001\n")?;
+
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
+        s2.publish(&cancel)?;
+
+        assert_eq!(
+            fs::read(&writer_file)?,
+            b"export-0001\n",
+            "loose file named like a dead-PID tmp pointer must not be deleted"
+        );
+        Ok(())
+    }
+
+    /// Round 135 B (thread 4941728245): if another process replaces the staging
+    /// folder between `create_dir` and `HeldFolder::open` with an unmarked folder
+    /// holding a file, neither the file nor the folder is touched or deleted.
+    #[test]
+    fn r135_b_unmarked_replacement_between_create_and_open_is_left_alone() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let moved = tmp.path().join("moved-staging");
+        let captured_path = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let cap = captured_path.clone();
+        test_hooks::set_after_staging_mkdir(move |candidate: &Path| {
+            *cap.borrow_mut() = Some(candidate.to_path_buf());
+            fs::rename(candidate, &moved).unwrap();
+            fs::create_dir(candidate).unwrap();
+            fs::write(candidate.join("keep.txt"), b"writer file").unwrap();
+        });
+
+        let res = StagingDir::create_for(&out);
+        // Whether setup errors or returns a fresh staging dir, dropping it must
+        // leave the unmarked replacement folder and its file intact.
+        drop(res);
+
+        let candidate = captured_path.borrow().clone().unwrap();
+        assert!(candidate.is_dir(), "replaced folder must survive");
+        assert_eq!(
+            fs::read(candidate.join("keep.txt"))?,
+            b"writer file",
+            "file inside unmarked replacement folder must survive"
+        );
+        assert!(
+            !candidate.join(EXPORT_FOLDER_MARKER).exists(),
+            "exporter must not write its marker into a non-empty replacement folder"
+        );
+        Ok(())
+    }
+
+    /// Round 135 B (thread 4941728245): a foreign file dropped into our staging
+    /// folder by someone else must survive a cancelled or failed export.
+    #[test]
+    fn r135_b_foreign_file_added_to_staging_survives_cleanup() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"staged")?;
+        let staging_path = staging.path.clone();
+
+        let foreign = staging_path.join("foreign.txt");
+        fs::write(&foreign, b"dropped by someone else")?;
+
+        // Cancel / drop without committing.
+        drop(staging);
+
+        assert!(
+            staging_path.is_dir(),
+            "staging folder must remain when a foreign file is inside"
+        );
+        assert_eq!(
+            fs::read(&foreign)?,
+            b"dropped by someone else",
+            "foreign file added to staging must survive cleanup"
+        );
+        assert!(
+            !staging_path.join("INDEX.md").exists(),
+            "exporter's own staged file is removed"
+        );
+        assert!(
+            !staging_path.join(EXPORT_FOLDER_MARKER).exists(),
+            "exporter's own folder marker is removed"
+        );
         Ok(())
     }
 }

@@ -373,8 +373,10 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
     )
     .expect("simulate exporter staging folder marker");
     fs::write(staging.join(INDEX_FILENAME), "half-written").expect("simulate staged file");
-    let latest_tmp = dest.join("LATEST.txt.tmp-999-1");
-    fs::write(&latest_tmp, "export-9999\n").expect("simulate temporary LATEST");
+    let owned_latest_tmp = staging.join(".wros-latest.tmp-999-1");
+    fs::write(&owned_latest_tmp, "export-9999\n").expect("simulate owned temporary LATEST");
+    let loose_latest_tmp = dest.join("LATEST.txt.tmp-999-1");
+    fs::write(&loose_latest_tmp, "export-9999\n").expect("simulate loose LATEST.txt.tmp");
 
     let named = latest_markdown_export(&dest)
         .expect("read LATEST.txt")
@@ -391,11 +393,11 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
     assert_ne!(second.published_dir, first.published_dir);
     assert!(
         !staging.exists(),
-        "the next export removes the stale staging folder"
+        "the next export removes the stale staging folder and its owned temp pointer"
     );
     assert!(
-        !latest_tmp.exists(),
-        "the next export removes the stale LATEST temp file"
+        loose_latest_tmp.is_file(),
+        "loose top-level LATEST.txt.tmp-* files are left alone"
     );
     assert_eq!(
         latest_markdown_export(&dest).expect("read LATEST.txt"),
