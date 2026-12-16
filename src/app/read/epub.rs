@@ -106,7 +106,7 @@ impl ReadEpub {
         if let Some(book) = &mut self.book {
             book.sync_marks(store);
         }
-        if !std::mem::take(&mut self.refresh) {
+        if !self.refresh {
             return Ok(());
         }
         if let Some(Dialog::Destination(_, editor, editions)) = &mut self.dialog {
@@ -115,6 +115,7 @@ impl ReadEpub {
                 .map_err(anyhow::Error::msg)?;
             self.selected = 0;
         }
+        self.refresh = false;
         Ok(())
     }
 
@@ -756,16 +757,32 @@ impl App {
                     }
                 }
             }
-            (Dialog::Destination(staged, _, editions), KeyCode::Enter) => {
-                let destination = if selected == 0 {
-                    EpubDestination::New(suggest_edition(&staged))
+            (Dialog::Destination(staged, editor, editions), KeyCode::Enter) => {
+                if selected > 0 && read.epub.refresh {
+                    match store.find_editions(&editor.text(), 120) {
+                        Ok(fresh) => {
+                            read.epub.refresh = false;
+                            read.epub.selected = 0;
+                            msg = "Edition list updated. Choose an edition again.".into();
+                            Some(Dialog::Destination(staged, editor, fresh))
+                        }
+                        Err(error) => {
+                            msg = error.to_string();
+                            Some(Dialog::Destination(staged, editor, editions))
+                        }
+                    }
                 } else {
-                    EpubDestination::Existing(
-                        editions.get(selected - 1).context("Choose an edition")?.0,
-                    )
-                };
-                read.epub.selected = 0;
-                Some(Dialog::Review(staged, destination, None))
+                    let destination = if selected == 0 {
+                        EpubDestination::New(suggest_edition(&staged))
+                    } else {
+                        EpubDestination::Existing(
+                            editions.get(selected - 1).context("Choose an edition")?.0,
+                        )
+                    };
+                    read.epub.refresh = false;
+                    read.epub.selected = 0;
+                    Some(Dialog::Review(staged, destination, None))
+                }
             }
             (Dialog::Review(staged, mut destination, Some(editor)), KeyCode::Enter) => {
                 if let EpubDestination::New(edition) = &mut destination
@@ -1295,6 +1312,47 @@ mod tests {
                 Some(Dialog::Destination(..))
             ),
             "staged EPUB destination dialog must stay open when find_editions fails"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_028_failed_destination_refresh_blocks_stale_edition_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
+        let key = match store
+            .import_epub(EpubDestination::New(ed.clone()), &staged, false)
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            other => panic!("expected Saved, got {other:?}"),
+        };
+        let staged2 = stage_test_epub(dir.path(), store);
+        let lib_root = store.library_root().unwrap().to_path_buf();
+        app.commonplace.read.epub.show(Dialog::Destination(
+            staged2,
+            Editor::from_text(""),
+            vec![(key, ed)],
+        ));
+        app.commonplace.read.epub.paste("nonexistent");
+        std::fs::write(lib_root.join("log.jsonl"), "{corrupt json\n").unwrap();
+        assert!(
+            app.commonplace
+                .read
+                .epub
+                .refresh_destination(app.commonplace.store.as_mut().unwrap())
+                .is_err()
+        );
+        app.commonplace.read.epub.selected = 1;
+        let _ = app.epub_dialog_key(KeyCode::Enter);
+        assert!(
+            matches!(
+                app.commonplace.read.epub.dialog,
+                Some(Dialog::Destination(..))
+            ),
+            "stale destination row must not be accepted after failed refresh"
         );
     }
 }
