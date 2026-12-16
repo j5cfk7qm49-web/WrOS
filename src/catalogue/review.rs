@@ -233,6 +233,40 @@ fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> 
 }
 
 #[cfg(target_os = "linux")]
+fn status_for_open_error(
+    err: crate::pdf_reader::Error,
+) -> Result<(FileStatus, Option<ExtractedMetadata>), String> {
+    use crate::pdf_reader::{Error, Failure};
+
+    match err {
+        Error::Pdf(Failure::Password) => Ok((FileStatus::PasswordProtected, None)),
+        Error::Pdf(Failure::InvalidFile) => Ok((
+            FileStatus::Damaged("This PDF is damaged or unsupported.".into()),
+            None,
+        )),
+        Error::Pdf(Failure::Limit) => Err("This PDF exceeds a reader limit.".into()),
+        Error::Cancelled => Err("Import cancelled".into()),
+        Error::Unavailable | Error::Pdf(Failure::Unavailable) => Ok((
+            FileStatus::MetadataUnavailable("PDF helper is unavailable".into()),
+            None,
+        )),
+        Error::TimedOut => Ok((
+            FileStatus::MetadataUnavailable("PDF helper timed out".into()),
+            None,
+        )),
+        Error::Busy => Ok((
+            FileStatus::MetadataUnavailable("PDF helper is busy".into()),
+            None,
+        )),
+        Error::Exited | Error::InvalidReply => Ok((
+            FileStatus::MetadataUnavailable("PDF helper stopped while reading".into()),
+            None,
+        )),
+        Error::Pdf(_) => Ok((FileStatus::Damaged("Could not inspect PDF.".into()), None)),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn inspect_staged_pdf(
     file: &File,
     cancel: &AtomicBool,
@@ -255,31 +289,18 @@ fn inspect_staged_pdf(
                 }
                 Err(Error::Cancelled) => Err("Import cancelled".into()),
                 Err(Error::Pdf(Failure::Limit)) => Err("This PDF exceeds a reader limit.".into()),
-                Err(_) => Ok((FileStatus::Readable { pages }, None)),
-                Ok(_) => Ok((FileStatus::Readable { pages }, None)),
+                Err(Error::TimedOut) => Ok((
+                    FileStatus::MetadataUnavailable("PDF helper timed out".into()),
+                    None,
+                )),
+                Err(Error::Exited | Error::InvalidReply) => Ok((
+                    FileStatus::MetadataUnavailable("PDF helper stopped while reading".into()),
+                    None,
+                )),
+                Err(_) | Ok(_) => Ok((FileStatus::Readable { pages }, None)),
             }
         }
-        Err(Error::Pdf(Failure::Password)) => Ok((FileStatus::PasswordProtected, None)),
-        Err(Error::Pdf(Failure::InvalidFile)) => Ok((
-            FileStatus::Damaged("This PDF is damaged or unsupported.".into()),
-            None,
-        )),
-        Err(Error::Pdf(Failure::Limit)) => Err("This PDF exceeds a reader limit.".into()),
-        Err(Error::Cancelled) => Err("Import cancelled".into()),
-        Err(Error::Unavailable | Error::Pdf(Failure::Unavailable)) => Ok((
-            FileStatus::MetadataUnavailable("PDF helper is unavailable".into()),
-            None,
-        )),
-        Err(Error::TimedOut) => Ok((FileStatus::Damaged("PDF helper timed out.".into()), None)),
-        Err(Error::Busy) => Ok((
-            FileStatus::MetadataUnavailable("PDF helper is busy".into()),
-            None,
-        )),
-        Err(Error::Exited | Error::InvalidReply) => Ok((
-            FileStatus::Damaged("PDF helper stopped while reading.".into()),
-            None,
-        )),
-        Err(Error::Pdf(_)) => Ok((FileStatus::Damaged("Could not inspect PDF.".into()), None)),
+        Err(err) => status_for_open_error(err),
     }
 }
 
@@ -2051,5 +2072,23 @@ mod tests {
         fs::write(&valid_wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
         let staged = stage_local_media(&lib, &valid_wav, &cancel).unwrap();
         assert_eq!(staged.status, FileStatus::Audio);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_042_helper_timeout_and_exit_are_metadata_unavailable_not_damaged() {
+        use crate::pdf_reader::{Error, Failure};
+
+        let (timed_out, _) = status_for_open_error(Error::TimedOut).unwrap();
+        assert!(matches!(timed_out, FileStatus::MetadataUnavailable(_)));
+        assert!(!timed_out.requires_keep_confirmation());
+
+        let (exited, _) = status_for_open_error(Error::Exited).unwrap();
+        assert!(matches!(exited, FileStatus::MetadataUnavailable(_)));
+        assert!(!exited.requires_keep_confirmation());
+
+        let (invalid, _) = status_for_open_error(Error::Pdf(Failure::InvalidFile)).unwrap();
+        assert!(matches!(invalid, FileStatus::Damaged(_)));
+        assert!(invalid.requires_keep_confirmation());
     }
 }
