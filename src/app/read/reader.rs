@@ -60,6 +60,8 @@ pub(super) struct Reader {
     /// A Brain capture being opened, kept until its passage is shown or the
     /// writer leaves the recovery flow. The saved record is never changed here.
     source: Option<capture::SourceRecovery>,
+    /// A `begin_source` arrived while a chapter load was already in flight.
+    pending_source: bool,
     /// Choosing a new target for `source`: Enter asks the app to save it.
     retarget: bool,
     confirm_retarget: bool,
@@ -198,6 +200,7 @@ impl Reader {
             open_reference: None,
             pictures: pictures::Pictures::default(),
             source: None,
+            pending_source: false,
             retarget: false,
             confirm_retarget: false,
             marks: Vec::new(),
@@ -472,6 +475,12 @@ impl Reader {
                                 self.gestures.clear();
                                 self.error = Some(error.to_string());
                             }
+                        }
+                        if std::mem::take(&mut self.pending_source)
+                            && self.source.is_some()
+                            && !self.open_source()
+                        {
+                            self.panel = Some(Panel::Recover);
                         }
                     }
                 }
@@ -847,6 +856,7 @@ impl Reader {
                 KeyCode::Esc => {
                     self.retarget = false;
                     self.source = None;
+                    self.pending_source = false;
                     *msg = "Kept the saved source as it was.".into();
                     return false;
                 }
@@ -2261,5 +2271,25 @@ mod tests {
             reader.pin_end,
             "pressing End during width reflow must set pin_end"
         );
+    }
+
+    #[test]
+    fn rc36_cr251_009_begin_source_during_load_defers_instead_of_opening_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let source = super::capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            reason: super::capture::Recovery::Open,
+        };
+        reader.loading = Some(Pending::Window(60));
+        reader.begin_source(source);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "begin_source during an in-flight load must not falsely open Panel::Recover"
+        );
+        assert!(reader.pending_source);
     }
 }

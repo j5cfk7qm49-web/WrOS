@@ -638,6 +638,11 @@ impl super::Reader {
         self.source = Some(source);
         self.retarget = false;
         self.confirm_retarget = false;
+        self.pending_source = false;
+        if self.loading.is_some() {
+            self.pending_source = true;
+            return;
+        }
         if self.info.is_some() && !self.open_source() {
             self.panel = Some(super::Panel::Recover);
         }
