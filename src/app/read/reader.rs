@@ -2229,7 +2229,7 @@ mod tests {
         let source = super::capture::SourceRecovery {
             node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
             reference,
-            note_title: "Note".into(),
+            reason: super::capture::Recovery::Open,
         };
         reader.begin_retarget(source);
         // Cancel retarget with Esc before the worker reply arrives.
