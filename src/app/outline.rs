@@ -1238,7 +1238,7 @@ impl App {
         self.pair.switch(self.desk_view, view);
         #[cfg(target_os = "linux")]
         let reader_notice = if self.desk_view == DeskView::Read {
-            self.commonplace.read.suspend_epub()
+            self.suspend_read_epub()
         } else {
             None
         };
@@ -1350,11 +1350,24 @@ impl App {
         self.apply_pair_command(command);
     }
 
+    #[cfg(target_os = "linux")]
+    fn desk_view_visible(&self, view: DeskView) -> bool {
+        if self.pair.mode != super::pair::Mode::Solo
+            && let Some(layout) = &self.pair.saved
+        {
+            layout.contains(view)
+        } else {
+            self.desk_view == view
+        }
+    }
+
     fn apply_pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
         if self.pair_modal() && command != Command::Focus {
             return;
         }
+        #[cfg(target_os = "linux")]
+        let read_was_visible = self.desk_view_visible(DeskView::Read);
         match command {
             Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
                 if !self.pair.available
@@ -1413,6 +1426,20 @@ impl App {
         {
             self.activate_paired_view(layout.focus);
         }
+        #[cfg(target_os = "linux")]
+        if read_was_visible
+            && !self.desk_view_visible(DeskView::Read)
+            && let Some(notice) = self.suspend_read_epub()
+        {
+            self.msg = notice;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn suspend_read_epub(&mut self) -> Option<String> {
+        #[cfg(test)]
+        tests::record_suspend_read_epub();
+        self.commonplace.read.suspend_epub()
     }
 
     pub(crate) fn pair_modal(&self) -> bool {
@@ -2824,6 +2851,38 @@ mod tests {
             app.desk_view,
             DeskView::Write,
             "apply_pair_command must not execute while pair_modal() is true"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    std::thread_local! {
+        static SUSPEND_READ_EPUB_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn record_suspend_read_epub() {
+        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(c.get() + 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr214_040_apply_pair_command_suspends_epub_when_read_becomes_hidden() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Pair;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Read,
+            DeskView::Write,
+        ));
+        app.desk_view = DeskView::Read;
+        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(0));
+
+        app.apply_pair_command(super::super::pair::Command::ReplaceWith(DeskView::Outline));
+        assert_eq!(
+            SUSPEND_READ_EPUB_CALLS.with(|c| c.get()),
+            1,
+            "replacing Read in a pair must suspend any active EPUB reader"
         );
     }
 }
