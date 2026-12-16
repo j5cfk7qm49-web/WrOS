@@ -767,6 +767,8 @@
   let book_ = null;      // the book the open scene belongs to
   let seen_ = null;  // what the file looked like when it was opened
   let timer = null;
+  let saving = null;     // the save() call currently in flight, if any
+  let leaving = false;   // true while leaveEditor() is draining saves
 
   function show(name, { title, place, count } = {}) {
     for (const [key, node] of Object.entries(views)) node.hidden = key !== name;
@@ -871,14 +873,24 @@
   }
 
   async function leaveEditor() {
-    clearTimeout(timer);
-    timer = null;
-    if (open && el("scene-text").value !== open.text) {
-      await save();
-      if (!el("conflict").hidden) return false;
+    if (leaving) return false;
+    leaving = true;
+    try {
+      clearTimeout(timer);
+      timer = null;
+      if (saving) {
+        const ok = await saving;
+        if (!ok || !el("conflict").hidden) return false;
+      }
+      if (open && el("scene-text").value !== open.text) {
+        const ok = await save();
+        if (!ok || !el("conflict").hidden) return false;
+      }
+      open = null;
+      return true;
+    } finally {
+      leaving = false;
     }
-    open = null;
-    return true;
   }
 
   async function showEditor(row) {
@@ -944,21 +956,37 @@
 
   async function save() {
     timer = null;
-    if (!open) return;
-    const text = el("scene-text").value;
-    const out = await call("save_scene", { path: open.path, text, front: open.front ?? null, seen: seen_ });
-    if (out.result === "conflict") {
-      kept_ = out.kept;
-      el("mine-text").textContent = text.trim() || "(empty)";
-      el("theirs-text").textContent = out.theirs.trim() || "(empty)";
-      el("conflict").hidden = false;
-      state("conflict", "Not saved — changed elsewhere");
-      return;
+    if (saving) return saving;
+    if (!open) return true;
+    const run = (async () => {
+      const target = open;
+      const text = el("scene-text").value;
+      try {
+        const out = await call("save_scene", { path: target.path, text, front: target.front ?? null, seen: seen_ });
+        if (out.result === "conflict") {
+          kept_ = out.kept;
+          el("mine-text").textContent = text.trim() || "(empty)";
+          el("theirs-text").textContent = out.theirs.trim() || "(empty)";
+          el("conflict").hidden = false;
+          state("conflict", "Not saved — changed elsewhere");
+          return false;
+        }
+        seen_ = out.seen;
+        target.text = text;
+        markPlace(text);
+        state("saved", `Saved · ${out.words.toLocaleString()} words`);
+        return true;
+      } catch (e) {
+        state("conflict", "Could not save — staying on this scene");
+        return false;
+      }
+    })();
+    saving = run;
+    try {
+      return await run;
+    } finally {
+      if (saving === run) saving = null;
     }
-    seen_ = out.seen;
-    open.text = text;
-    markPlace(text);
-    state("saved", `Saved · ${out.words.toLocaleString()} words`);
   }
 
   /* The three ways out of a conflict. Each one re-reads the scene first, so
