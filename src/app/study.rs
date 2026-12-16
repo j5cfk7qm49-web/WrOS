@@ -562,7 +562,20 @@ impl StudyDesk {
             KeyCode::Char('s')
                 if key.kind == KeyEventKind::Press && !self.deferred_conflicts.is_empty() =>
             {
-                self.deferred_conflicts.clear();
+                let in_view: BTreeSet<NodeId> = self.conflicted.iter().map(|c| c.item).collect();
+                let restored = in_view
+                    .iter()
+                    .filter(|id| self.deferred_conflicts.remove(id).is_some())
+                    .count();
+                if restored == 0 {
+                    let outside = self.deferred_conflicts.len();
+                    let msg = if outside == 1 {
+                        "1 set-aside conflict is outside the current filter".to_owned()
+                    } else {
+                        format!("{outside} set-aside conflicts are outside the current filter")
+                    };
+                    return Ok(Some(msg));
+                }
                 self.revealed = false;
                 self.scroll = 0;
                 self.refresh(store)?;

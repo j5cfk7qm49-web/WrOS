@@ -1939,3 +1939,156 @@ fn rc36_cr253_040_repeat_s_key_does_not_defer_or_restore_conflict() {
         "key-repeat 's' must not restore deferred conflicts"
     );
 }
+
+#[test]
+fn rc36_cr253_041_restore_s_only_restores_conflicts_in_current_filter() {
+    let mut h = harness("rc36-cr253-041");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+
+    let today_id = today();
+    let base = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base).unwrap();
+    store(&mut h.d).import(&base).unwrap();
+
+    // Create a tag note #alpha.
+    let tag_op = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let tag_node = NodeId::Note(tag_op);
+    let u_tag = peer1
+        .append(Edit {
+            id: tag_op,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "alpha".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&u_tag).unwrap();
+    store(&mut h.d).import(&u_tag).unwrap();
+
+    // Conflict A (tagged #alpha) and Conflict B (untagged).
+    let tok_a = OpId {
+        clock: 3,
+        device: 101,
+    };
+    let u_a = peer1
+        .append(Edit {
+            id: tok_a,
+            dependencies: BTreeSet::from([tag_op]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "AlphaQ :: A".into(),
+                tag: Some(tag_node),
+            },
+        })
+        .unwrap();
+    let tok_b = OpId {
+        clock: 4,
+        device: 101,
+    };
+    let u_b = peer1
+        .append(Edit {
+            id: tok_b,
+            dependencies: BTreeSet::from([tok_a]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "BetaQ :: B".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for u in [&u_a, &u_b] {
+        peer2.import(u).unwrap();
+        store(&mut h.d).import(u).unwrap();
+    }
+
+    for (clock, tok, t1, t2) in [
+        (5, tok_a, "AlphaQ :: A1", "AlphaQ :: A2"),
+        (6, tok_b, "BetaQ :: B1", "BetaQ :: B2"),
+    ] {
+        let e1 = peer1
+            .append(Edit {
+                id: OpId { clock, device: 101 },
+                dependencies: BTreeSet::from([tok]),
+                change: Change::EditText {
+                    token: tok,
+                    text: t1.into(),
+                },
+            })
+            .unwrap();
+        let e2 = peer2
+            .append(Edit {
+                id: OpId { clock, device: 202 },
+                dependencies: BTreeSet::from([tok]),
+                change: Change::EditText {
+                    token: tok,
+                    text: t2.into(),
+                },
+            })
+            .unwrap();
+        store(&mut h.d).import(&e1).unwrap();
+        store(&mut h.d).import(&e2).unwrap();
+    }
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    // Defer both conflicts.
+    h.d.key(KeyCode::Char('s'));
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(!h.d.shows("Card conflict"));
+
+    // Filter to #alpha and press 's' to restore only the #alpha conflict.
+    h.d.key(KeyCode::Char('f'));
+    h.d.typed("#alpha");
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("AlphaQ"), "alpha conflict should be restored");
+
+    // Defer #alpha again, then clear filter: Beta must STILL be deferred.
+    h.d.key(KeyCode::Char('s'));
+    h.d.key(KeyCode::Char('f'));
+    h.d.key(KeyCode::End);
+    for _ in 0..10 {
+        h.d.key(KeyCode::Backspace);
+    }
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        !h.d.shows("BetaQ"),
+        "restoring inside #alpha filter must not clear deferred conflicts outside that filter"
+    );
+}
