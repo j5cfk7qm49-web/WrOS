@@ -355,15 +355,11 @@ impl Reader {
     }
 
     fn find_href(&self, href: &str) -> Option<usize> {
-        let mut matches = self
-            .info
+        self.info
             .as_ref()?
             .paths
             .iter()
-            .enumerate()
-            .filter(|(_, path)| *path == href);
-        let (index, _) = matches.next()?;
-        matches.next().is_none().then_some(index)
+            .position(|path| path == href)
     }
 
     fn load(&mut self, target: Target, landing: Landing) -> bool {
@@ -2182,5 +2178,20 @@ mod tests {
         ));
         assert_eq!(reader.search_rows("tide").len(), 1);
         assert!(reader.search_rows("ocean").is_empty());
+    }
+
+    #[test]
+    fn rc36_cr214_011_repeated_spine_path_resolves_consistently_to_first_occurrence() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let info = reader.info.as_mut().unwrap();
+        let first_path = info.paths[0].clone();
+        info.paths.push(first_path.clone());
+        assert_eq!(
+            reader.find_href(&first_path),
+            Some(0),
+            "repeated spine path should resolve to its first occurrence"
+        );
     }
 }

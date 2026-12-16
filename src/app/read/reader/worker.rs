@@ -43,11 +43,10 @@ impl Info {
                     .to_owned()
             })
             .collect();
-        let indices: HashMap<_, _> = paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| (path.as_str(), index))
-            .collect();
+        let mut indices = HashMap::new();
+        for (index, path) in paths.iter().enumerate() {
+            indices.entry(path.as_str()).or_insert(index);
+        }
         let contents = package
             .toc
             .iter()
