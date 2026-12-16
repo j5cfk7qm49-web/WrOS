@@ -446,12 +446,15 @@ impl CommonplaceDesk {
 
     fn open_today(&mut self, date: NaiveDate) -> anyhow::Result<()> {
         if let Some(outline) = &mut self.outline
-            && (outline.date == date || outline.draft.is_some())
+            && (outline.date == date || outline.draft.is_some() || outline.card_draft.is_some())
         {
             if let Some(store) = &mut self.store {
                 // Another pane may have changed the graph. A draft or a box
                 // keeps its place; the list and a stale route catch up.
-                if outline.draft.is_none() && outline.prompt.is_none() && outline.confirm.is_none()
+                if outline.draft.is_none()
+                    && outline.card_draft.is_none()
+                    && outline.prompt.is_none()
+                    && outline.confirm.is_none()
                 {
                     self.notice = outline.revalidate(store)?;
                 }
@@ -563,7 +566,7 @@ impl CommonplaceDesk {
             && self
                 .outline
                 .as_ref()
-                .is_some_and(|outline| outline.draft.is_some())
+                .is_some_and(|outline| outline.draft.is_some() || outline.card_draft.is_some())
         {
             // A failed save let the store go; open it again from disk.
             self.open_store()?;
@@ -571,6 +574,30 @@ impl CommonplaceDesk {
         let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
             return Ok(false);
         };
+        if let Some(card_draft) = &mut outline.card_draft {
+            if card_draft.is_blank() {
+                outline.card_draft = None;
+                return Ok(false);
+            }
+            let date = outline.date;
+            let (node, _) = match card_draft.save(store, date) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    // The draft stays open. A store that failed to write wants
+                    // reopening, so the next try starts again from what's on disk.
+                    self.store = None;
+                    return Err(error);
+                }
+            };
+            outline.card_draft = None;
+            let location = outline.location.clone();
+            outline.load(store, location)?;
+            if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
+                outline.location.selected = index;
+            }
+            let _ = self.study.refresh(store);
+            return Ok(true);
+        }
         let Some(draft) = &mut outline.draft else {
             return Ok(false);
         };
@@ -840,6 +867,7 @@ impl CommonplaceDesk {
             return;
         };
         if outline.draft.is_none()
+            && outline.card_draft.is_none()
             && outline.details.is_none()
             && outline.prompt.is_none()
             && outline.confirm.is_none()
@@ -854,7 +882,10 @@ impl CommonplaceDesk {
 
     pub(super) fn scroll(&mut self, down: bool) -> anyhow::Result<()> {
         if self.outline.as_ref().is_some_and(|outline| {
-            outline.draft.is_none() && outline.prompt.is_none() && outline.confirm.is_none()
+            outline.draft.is_none()
+                && outline.card_draft.is_none()
+                && outline.prompt.is_none()
+                && outline.confirm.is_none()
         }) {
             self.browse(if down { KeyCode::Down } else { KeyCode::Up }, false)?;
         }
@@ -1042,13 +1073,18 @@ impl App {
         }
     }
 
-    pub(super) fn has_active_outline_draft(&self) -> bool {
+    pub(crate) fn has_active_outline_draft(&self) -> bool {
         matches!(self.desk_view, DeskView::Outline | DeskView::Write)
             && self
                 .commonplace
                 .outline
                 .as_ref()
-                .is_some_and(|outline| outline.draft.is_some())
+                .is_some_and(|outline| outline.draft.is_some() || outline.card_draft.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_outline_for_date_for_test(&mut self, date: NaiveDate) -> anyhow::Result<()> {
+        self.commonplace.open_today(date)
     }
 
     pub fn toggle_outline_beside(&mut self) {
@@ -1180,7 +1216,7 @@ impl App {
                     .commonplace
                     .outline
                     .as_ref()
-                    .is_none_or(|outline| outline.draft.is_none())
+                    .is_none_or(|outline| outline.draft.is_none() && outline.card_draft.is_none())
                 {
                     self.prepare_project_outline()?;
                     self.commonplace.outline = self.commonplace.other_outline.take();

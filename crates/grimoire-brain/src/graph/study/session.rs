@@ -204,6 +204,10 @@ impl StudySession {
                         .as_ref()
                         .map(|item| item.body.clone())
                         .unwrap_or_default();
+                    let multi_token = item_read
+                        .item
+                        .as_ref()
+                        .is_some_and(|item| item.tokens.iter().filter(|t| t.present).count() > 1);
                     conflicted.push(CardConflict {
                         item: key.node,
                         text_alternatives,
@@ -211,6 +215,7 @@ impl StudySession {
                         card_set_texts: BTreeMap::new(),
                         body,
                         attached_events: study.item_review_events(key.node),
+                        multi_token,
                     });
                 }
                 continue;

@@ -249,6 +249,7 @@ impl StudyState {
                     .collect()
             })
             .unwrap_or_default();
+        let multi_token = record.tokens.iter().filter(|t| t.present).count() > 1;
         Some(CardConflict {
             item,
             text_alternatives,
@@ -256,6 +257,7 @@ impl StudyState {
             card_set_texts,
             body: record.body.clone(),
             attached_events,
+            multi_token,
         })
     }
 

@@ -10,15 +10,19 @@
 
 mod filenames;
 mod publish;
-#[cfg(feature = "runtime")]
-pub(crate) use publish::recover_interrupted_swap;
 #[cfg(all(test, feature = "runtime"))]
 pub(crate) use publish::test_hooks as publish_test_hooks;
+#[cfg(feature = "runtime")]
+pub(crate) use publish::{
+    has_marked_backup, recover_interrupted_swap, recover_interrupted_swap_matching,
+    replaced_after_choice_error,
+};
 mod render;
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use thiserror::Error;
 
@@ -31,8 +35,11 @@ use crate::model::NodeId;
 
 pub use filenames::{anchor_id, sanitize_link_label, slugify};
 pub use publish::{
-    EXPORT_MARKER, EXPORT_READERS_LOCK, ExportSink, FsExportSink, LATEST_FILENAME,
-    LatestMarkdownExport, latest_markdown_export, open_latest_markdown_export,
+    CreatedFileIdentity, DestinationCheck, EXPORT_MARKER, EXPORT_READERS_LOCK, ExpectedFolder,
+    ExpectedLatest, ExportConsent, ExportSink, FolderIdentity, FsExportSink, LATEST_FILENAME,
+    LatestBeforeExport, LatestMarkdownExport, earlier_export_latest,
+    holds_interrupted_export_backup, inspect_export_destination, latest_markdown_export,
+    open_latest_markdown_export,
 };
 pub use render::{INDEX_FILENAME, UNFILED_FILENAME};
 
@@ -47,6 +54,13 @@ pub struct ExportOptions {
     pub include_unfiled: bool,
     /// Whether to emit an `INDEX.md` table of contents linking exported pages.
     pub include_index: bool,
+    /// What `LATEST.txt` must still say when the export publishes, so it
+    /// replaces only the earlier export the writer agreed to replace. If it
+    /// says anything else, the export fails and `LATEST.txt` is unchanged.
+    pub latest_before: LatestBeforeExport,
+    /// The exact destination folder identity, `LATEST.txt` value, and named
+    /// `export-NNNN` folder identity recorded when the writer chose the folder.
+    pub consent: Option<ExportConsent>,
 }
 
 impl Default for ExportOptions {
@@ -55,6 +69,8 @@ impl Default for ExportOptions {
             page_size: 128,
             include_unfiled: true,
             include_index: true,
+            latest_before: LatestBeforeExport::Unchecked,
+            consent: None,
         }
     }
 }
@@ -149,6 +165,14 @@ pub enum ExportError {
     InvalidDestination(String),
 }
 
+impl ExportError {
+    /// Whether this error indicates that another export arrived or replaced
+    /// the destination after the writer chose it.
+    pub fn is_replaced_after_choice(&self) -> bool {
+        matches!(self, Self::InvalidDestination(msg) if msg.contains(publish::REPLACED_AFTER_CHOICE_HINT))
+    }
+}
+
 /// Export a pinned [`ReadRevision`] to `output_dir` using default options and
 /// no supplemental metadata.
 pub fn export_markdown<R: ReadRevision>(
@@ -174,8 +198,25 @@ pub fn export_markdown_with_options<R: ReadRevision>(
     supplement: &ExportSupplement,
     cancel: &CancelHandle,
 ) -> Result<ExportReport, ExportError> {
+    export_markdown_with_options_tracking_commit(
+        read, output_dir, options, supplement, cancel, None,
+    )
+}
+
+/// Like [`export_markdown_with_options`], setting `committing` to `true` right
+/// before the atomic `LATEST.txt` rename (the commit point).
+pub fn export_markdown_with_options_tracking_commit<R: ReadRevision>(
+    read: &R,
+    output_dir: &Path,
+    options: &ExportOptions,
+    supplement: &ExportSupplement,
+    cancel: &CancelHandle,
+    committing: Option<&AtomicBool>,
+) -> Result<ExportReport, ExportError> {
     let mut sink = FsExportSink;
-    export_markdown_with_sink(read, output_dir, options, supplement, cancel, &mut sink)
+    export_markdown_with_sink_tracking_commit(
+        read, output_dir, options, supplement, cancel, committing, &mut sink,
+    )
 }
 
 /// Export a pinned [`ReadRevision`] to `output_dir` using a caller-supplied
@@ -195,6 +236,20 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
     cancel: &CancelHandle,
     sink: &mut S,
 ) -> Result<ExportReport, ExportError> {
+    export_markdown_with_sink_tracking_commit(
+        read, output_dir, options, supplement, cancel, None, sink,
+    )
+}
+
+fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
+    read: &R,
+    output_dir: &Path,
+    options: &ExportOptions,
+    supplement: &ExportSupplement,
+    cancel: &CancelHandle,
+    committing: Option<&AtomicBool>,
+    sink: &mut S,
+) -> Result<ExportReport, ExportError> {
     if cancel.is_cancelled() {
         return Err(ExportError::Cancelled);
     }
@@ -202,15 +257,17 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
     let revision = read.stamp().revision.clone();
     let rendered = render::render_revision(read, options, supplement, cancel)?;
 
-    let staging = publish::StagingDir::create_for(output_dir)?;
+    let mut staging =
+        publish::StagingDir::create_for_with_consent(output_dir, options.consent.clone())?
+            .expecting(options.latest_before.clone());
     for file in &rendered.files {
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
-        sink.write_file(&staging.path(), &file.filename, file.contents.as_bytes())?;
+        staging.write_file(sink, &file.filename, file.contents.as_bytes())?;
     }
 
-    let published_dir = staging.publish(cancel)?;
+    let published_dir = staging.publish_tracking_commit(cancel, committing)?;
 
     let files = rendered
         .files

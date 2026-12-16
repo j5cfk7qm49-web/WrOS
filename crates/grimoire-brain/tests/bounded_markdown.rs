@@ -12,6 +12,7 @@ use grimoire_brain::graph::markdown::{
 };
 use grimoire_brain::graph::query::CancelHandle;
 use grimoire_brain::library::Edition;
+use grimoire_brain::loro_store::PagedLoroStore;
 use grimoire_brain::model::{NodeId, Place};
 use grimoire_brain::pdf_reference::{
     PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
@@ -366,9 +367,16 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
     // temporary LATEST file, but before it renamed either into place.
     let staging = dest.join(".staging-999-1");
     fs::create_dir(&staging).expect("simulate staging folder");
+    fs::write(
+        staging.join(".wros-markdown-export-folder"),
+        b"exporter folder",
+    )
+    .expect("simulate exporter staging folder marker");
     fs::write(staging.join(INDEX_FILENAME), "half-written").expect("simulate staged file");
-    let latest_tmp = dest.join("LATEST.txt.tmp-999-1");
-    fs::write(&latest_tmp, "export-9999\n").expect("simulate temporary LATEST");
+    let owned_latest_tmp = staging.join(".wros-latest.tmp-999-1");
+    fs::write(&owned_latest_tmp, "export-9999\n").expect("simulate owned temporary LATEST");
+    let loose_latest_tmp = dest.join("LATEST.txt.tmp-999-1");
+    fs::write(&loose_latest_tmp, "export-9999\n").expect("simulate loose LATEST.txt.tmp");
 
     let named = latest_markdown_export(&dest)
         .expect("read LATEST.txt")
@@ -385,11 +393,11 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
     assert_ne!(second.published_dir, first.published_dir);
     assert!(
         !staging.exists(),
-        "the next export removes the stale staging folder"
+        "the next export removes the stale staging folder and its owned temp pointer"
     );
     assert!(
-        !latest_tmp.exists(),
-        "the next export removes the stale LATEST temp file"
+        loose_latest_tmp.is_file(),
+        "loose top-level LATEST.txt.tmp-* files are left alone"
     );
     assert_eq!(
         latest_markdown_export(&dest).expect("read LATEST.txt"),
@@ -409,7 +417,7 @@ fn a_swapped_parent_folder_does_not_redirect_a_prepared_export() {
     fs::create_dir(&chosen_parent).expect("create Copies");
     let dest = chosen_parent.join("out");
     let prepared = brain
-        .prepare_markdown_export(&dest, &ExportOptions::default())
+        .prepare_markdown_export(&dest, &ExportOptions::default(), &[])
         .expect("prepare export");
 
     // After the folder was checked, another process moves the checked parent
@@ -431,14 +439,9 @@ fn a_swapped_parent_folder_does_not_redirect_a_prepared_export() {
         .expect("the export landed in the checked folder");
     assert!(written.join(INDEX_FILENAME).is_file());
     assert_eq!(
-        report.published_dir.file_name(),
-        written.file_name(),
-        "the report names the published export folder"
-    );
-    assert!(
-        !report.published_dir.starts_with("/proc"),
-        "the report shows a real path, got {}",
-        report.published_dir.display()
+        report.published_dir,
+        fs::canonicalize(&written).expect("resolve the written export"),
+        "the report names where the export landed, not the old name"
     );
 }
 
@@ -455,7 +458,7 @@ fn a_link_made_in_place_of_a_missing_parent_does_not_redirect_a_prepared_export(
     let missing = copies.join("missing");
     let dest = missing.join("out");
     let prepared = brain
-        .prepare_markdown_export(&dest, &ExportOptions::default())
+        .prepare_markdown_export(&dest, &ExportOptions::default(), &[])
         .expect("prepare export");
 
     // After the check, another process makes the missing parent a link.
@@ -490,4 +493,77 @@ fn a_prepared_export_creates_missing_parent_folders() {
         .expect("export written");
     assert_eq!(report.published_dir, written);
     assert!(written.join(INDEX_FILENAME).is_file());
+}
+
+/// 4941105787: preparing an export only pins the revision. The history is
+/// read on the thread that runs the export, so the screen never waits on it,
+/// and what is exported is still the revision pinned when the writer chose
+/// the folder.
+#[test]
+fn preparing_an_export_leaves_reading_the_history_to_the_export_thread() {
+    let (dir, mut brain) = open_test_library();
+    brain
+        .create_note_with_text(Place::default(), "Pinned page")
+        .expect("create page");
+    let dest = dir.path().join("out");
+
+    let before = PagedLoroStore::graph_history_reads_on_this_thread();
+    let prepared = brain
+        .prepare_markdown_export(&dest, &ExportOptions::default(), &[])
+        .expect("prepare export");
+    assert_eq!(
+        PagedLoroStore::graph_history_reads_on_this_thread(),
+        before,
+        "preparing the export read the whole history on the calling thread"
+    );
+
+    brain
+        .create_note_with_text(Place::default(), "Written later")
+        .expect("create later page");
+    let report = std::thread::spawn(move || prepared.run(&CancelHandle::default()))
+        .join()
+        .expect("export thread")
+        .expect("export runs");
+    let text = read_all_markdown(&report.published_dir);
+    assert!(text.contains("Pinned page"), "{text}");
+    assert!(!text.contains("Written later"), "{text}");
+}
+
+/// 4941105787: an export cancelled before it starts reads nothing.
+#[test]
+fn an_export_cancelled_before_it_runs_publishes_nothing() {
+    let (dir, mut brain) = open_test_library();
+    brain
+        .create_note_with_text(Place::default(), "Never exported")
+        .expect("create page");
+    let dest = dir.path().join("out");
+    let prepared = brain
+        .prepare_markdown_export(&dest, &ExportOptions::default(), &[])
+        .expect("prepare export");
+    let cancel = CancelHandle::default();
+    cancel.cancel();
+    assert!(matches!(prepared.run(&cancel), Err(ExportError::Cancelled)));
+    assert_eq!(latest_markdown_export(&dest).ok().flatten(), None);
+}
+
+/// Architecture Major: a folder the caller protects, such as the open
+/// project, is refused by the export itself, not only by the screen that
+/// asked for the folder.
+#[test]
+fn a_destination_inside_a_folder_the_caller_protects_is_refused() {
+    let (dir, mut brain) = open_test_library();
+    brain
+        .create_note_with_text(Place::default(), "Keep out of the project")
+        .expect("create page");
+    let project = dir.path().join("Novel");
+    fs::create_dir(&project).expect("create project");
+    let dest = project.join("markdown");
+
+    let result =
+        brain.prepare_markdown_export(&dest, &ExportOptions::default(), &[project.as_path()]);
+    assert!(
+        matches!(result, Err(ExportError::InvalidDestination(_))),
+        "an export inside the protected folder was allowed"
+    );
+    assert!(!dest.exists());
 }

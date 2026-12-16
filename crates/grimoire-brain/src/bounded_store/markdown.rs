@@ -6,13 +6,14 @@ use std::fs;
 #[cfg(target_os = "linux")]
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use crate::graph::edges::EdgeState;
 use crate::graph::fields::{EntryId, FieldCommand, FieldStore, TaxonomyView};
 use crate::graph::items::{ItemGraph, ItemStatus};
 use crate::graph::markdown::{
-    ExportError, ExportOptions, ExportReport, ExportSupplement, SourceCitation,
-    export_markdown_with_options,
+    ExpectedFolder, ExportConsent, ExportError, ExportOptions, ExportReport, ExportSupplement,
+    FolderIdentity, SourceCitation, export_markdown_with_options_tracking_commit,
 };
 use crate::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ProjectionError,
@@ -26,13 +27,16 @@ use crate::library::{Edition, EditionKey};
 use crate::model::{NodeId, OpId};
 use crate::pdf_reference::{ParsedNote, PdfSourceReference, parse_note_body};
 use crate::review::{CardKey, cards_for_text};
+use crate::storage::GraphHistoryPin;
 
 use super::PagedBrain;
 
 /// A pinned Brain revision ready to render and publish to Markdown, including
 /// on a background thread without holding `&mut PagedBrain` or mutating Loro.
 pub struct PreparedMarkdownExport {
-    history: History,
+    /// The revision pinned when the export was prepared, read only when the
+    /// export runs, so preparing never waits on the whole history.
+    history: GraphHistoryPin,
     #[cfg(not(target_os = "linux"))]
     output_dir: PathBuf,
     options: ExportOptions,
@@ -47,26 +51,54 @@ impl PreparedMarkdownExport {
     /// when the export was prepared, so moving or relinking a parent folder
     /// in between cannot send them anywhere else.
     pub fn run(self, cancel: &CancelHandle) -> Result<ExportReport, ExportError> {
+        self.run_tracking_commit(cancel, None)
+    }
+
+    /// Like [`Self::run`], setting `committing` to `true` immediately before
+    /// the atomic `LATEST.txt` rename (the commit point).
+    pub fn run_tracking_commit(
+        self,
+        cancel: &CancelHandle,
+        committing: Option<&AtomicBool>,
+    ) -> Result<ExportReport, ExportError> {
         check_cancel(cancel)?;
-        let (projection, supplement) = build_projection_and_supplement(&self.history, cancel)?;
+        let history = self
+            .history
+            .read(&|| cancel.is_cancelled())
+            .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?
+            .ok_or(ExportError::Cancelled)?;
+        check_cancel(cancel)?;
+        let (projection, supplement) = build_projection_and_supplement(&history, cancel)?;
         check_cancel(cancel)?;
         let read = projection.open_read().map_err(ExportError::Projection)?;
         #[cfg(target_os = "linux")]
         {
-            let bound = self.anchor.descend()?;
-            let mut report = export_markdown_with_options(
+            let (bound, resolved_consent) = self
+                .anchor
+                .descend_with_consent(self.options.consent.as_ref())?;
+            let mut options = self.options;
+            options.consent = resolved_consent;
+            let mut report = export_markdown_with_options_tracking_commit(
                 &read,
                 &bound.destination(),
-                &self.options,
+                &options,
                 &supplement,
                 cancel,
+                committing,
             )
             .map_err(|err| bound.describe_error(err))?;
             report.published_dir = bound.real_path(&report.published_dir);
             Ok(report)
         }
         #[cfg(not(target_os = "linux"))]
-        export_markdown_with_options(&read, &self.output_dir, &self.options, &supplement, cancel)
+        export_markdown_with_options_tracking_commit(
+            &read,
+            &self.output_dir,
+            &self.options,
+            &supplement,
+            cancel,
+            committing,
+        )
     }
 }
 
@@ -144,7 +176,13 @@ impl BoundFolder {
     /// Create and open each missing folder below the held one, again
     /// without following links, and hold the destination folder itself, so
     /// replacing any folder on the path afterwards cannot redirect the export.
-    fn descend(&self) -> Result<Self, ExportError> {
+    ///
+    /// When `consent` is present, verifies the destination folder matches the
+    /// exact folder identity (or absence) recorded when the writer chose it.
+    fn descend_with_consent(
+        &self,
+        consent: Option<&ExportConsent>,
+    ) -> Result<(Self, Option<ExportConsent>), ExportError> {
         let mut folder = self.folder.try_clone()?;
         let mut folder_path = self.folder_path.clone();
         let mut components: Vec<_> = self.rest.components().collect();
@@ -176,27 +214,99 @@ impl BoundFolder {
         let name = leaf
             .to_str()
             .ok_or_else(|| self.invalid("needs a valid folder name"))?;
-        // An export interrupted in the older layout may have moved the
-        // destination aside; put it back before creating an empty one.
-        crate::graph::markdown::recover_interrupted_swap(&parent, name, &next)?;
-        match fs::create_dir(&next) {
-            Ok(()) => folder.sync_all()?,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(ExportError::Io(err)),
-        }
-        let destination = match open_dir_no_follow(&next) {
-            Ok(opened) => opened,
-            Err(err) if is_link_or_file(&err) => {
-                return Err(self.invalid("is a link or a file, not a folder"));
+        let display_dest = self.real_path(&self.destination());
+
+        let (destination, resolved_consent) = match consent {
+            Some(c) if c.folder == ExpectedFolder::Missing => {
+                if next.symlink_metadata().is_ok()
+                    || crate::graph::markdown::has_marked_backup(&parent, name)?
+                {
+                    return Err(crate::graph::markdown::replaced_after_choice_error(
+                        &display_dest,
+                    ));
+                }
+                match fs::create_dir(&next) {
+                    Ok(()) => folder.sync_all()?,
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(crate::graph::markdown::replaced_after_choice_error(
+                            &display_dest,
+                        ));
+                    }
+                    Err(err) => return Err(ExportError::Io(err)),
+                }
+                let opened = match open_dir_no_follow(&next) {
+                    Ok(opened) => opened,
+                    Err(err) if is_link_or_file(&err) => {
+                        return Err(self.invalid("is a link or a file, not a folder"));
+                    }
+                    Err(err) => return Err(ExportError::Io(err)),
+                };
+                let new_id = FolderIdentity::from_metadata(&opened.metadata()?);
+                (
+                    opened,
+                    Some(ExportConsent {
+                        folder: ExpectedFolder::Identity(new_id),
+                        latest: c.latest.clone(),
+                    }),
+                )
             }
-            Err(err) => return Err(ExportError::Io(err)),
+            Some(c) => {
+                let ExpectedFolder::Identity(expected_id) = c.folder else {
+                    unreachable!("Missing handled above");
+                };
+                crate::graph::markdown::recover_interrupted_swap_matching(
+                    &parent,
+                    name,
+                    &next,
+                    Some(expected_id),
+                )?;
+                let opened = match open_dir_no_follow(&next) {
+                    Ok(opened) => opened,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        return Err(crate::graph::markdown::replaced_after_choice_error(
+                            &display_dest,
+                        ));
+                    }
+                    Err(err) if is_link_or_file(&err) => {
+                        return Err(self.invalid("is a link or a file, not a folder"));
+                    }
+                    Err(err) => return Err(ExportError::Io(err)),
+                };
+                if FolderIdentity::from_metadata(&opened.metadata()?) != expected_id {
+                    return Err(crate::graph::markdown::replaced_after_choice_error(
+                        &display_dest,
+                    ));
+                }
+                (opened, Some(c.clone()))
+            }
+            None => {
+                // An export interrupted in the older layout may have moved the
+                // destination aside; put it back before creating an empty one.
+                crate::graph::markdown::recover_interrupted_swap(&parent, name, &next)?;
+                match fs::create_dir(&next) {
+                    Ok(()) => folder.sync_all()?,
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(err) => return Err(ExportError::Io(err)),
+                }
+                let opened = match open_dir_no_follow(&next) {
+                    Ok(opened) => opened,
+                    Err(err) if is_link_or_file(&err) => {
+                        return Err(self.invalid("is a link or a file, not a folder"));
+                    }
+                    Err(err) => return Err(ExportError::Io(err)),
+                };
+                (opened, None)
+            }
         };
         folder_path.push(leaf);
-        Ok(Self {
-            folder: destination,
-            folder_path,
-            rest: PathBuf::from("."),
-        })
+        Ok((
+            Self {
+                folder: destination,
+                folder_path,
+                rest: PathBuf::from("."),
+            },
+            resolved_consent,
+        ))
     }
 
     fn invalid(&self, reason: &str) -> ExportError {
@@ -211,12 +321,33 @@ impl BoundFolder {
         fd_path(&self.folder).join(&self.rest)
     }
 
-    /// Turn a path through the held folder back into the checked path.
+    /// Turn a path through the held folder back into a real path, naming
+    /// where the held folder is now: if it was moved, that is its new name,
+    /// not the one it had when it was checked.
     fn real_path(&self, path: &Path) -> PathBuf {
+        let folder = self.current_folder_path();
         match path.strip_prefix(fd_path(&self.folder)) {
-            Ok(below) if below.as_os_str().is_empty() => self.folder_path.clone(),
-            Ok(below) => self.folder_path.join(below),
+            Ok(below) if below.as_os_str().is_empty() => folder,
+            Ok(below) => folder.join(below),
             Err(_) => path.to_path_buf(),
+        }
+    }
+
+    /// The held folder's current path as the kernel reports it, or the
+    /// checked path when it can no longer be named (for example after the
+    /// folder was deleted).
+    fn current_folder_path(&self) -> PathBuf {
+        match fs::read_link(fd_path(&self.folder)) {
+            Ok(current)
+                if current.is_absolute()
+                    && !current
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .ends_with(b" (deleted)") =>
+            {
+                current
+            }
+            _ => self.folder_path.clone(),
         }
     }
 
@@ -259,11 +390,15 @@ fn fd_path(folder: &fs::File) -> PathBuf {
 
 impl PagedBrain {
     /// Pin the current committed revision and validate `output_dir` so the
-    /// export can run synchronously or on a background thread.
+    /// export can run synchronously or on a background thread. The history is
+    /// read when the export runs, not here. `also_forbidden` names folders the
+    /// caller protects too, such as an open project, which the export refuses
+    /// to write in, above, or into, as it does the library itself.
     pub fn prepare_markdown_export(
         &mut self,
         output_dir: &Path,
         options: &ExportOptions,
+        also_forbidden: &[&Path],
     ) -> Result<PreparedMarkdownExport, ExportError> {
         let mut forbidden: Vec<PathBuf> = vec![self.store_root.clone()];
         if let Some(root) = &self.library_root {
@@ -271,17 +406,15 @@ impl PagedBrain {
             forbidden.push(root.join("store"));
             forbidden.push(root.join("files"));
         }
+        forbidden.extend(also_forbidden.iter().map(|root| root.to_path_buf()));
         let forbidden_refs: Vec<&Path> = forbidden.iter().map(PathBuf::as_path).collect();
         validate_export_destination(output_dir, &forbidden_refs)?;
         #[cfg(target_os = "linux")]
         let anchor = BoundFolder::open(&normalize_path(output_dir)?, &forbidden_refs)?;
 
-        self.journal
-            .require_healthy()
-            .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?;
         let history = self
             .journal
-            .graph_history()
+            .pin_graph_history()
             .map_err(|err| ExportError::Projection(ProjectionError::Index(err.to_string())))?;
 
         Ok(PreparedMarkdownExport {
@@ -303,7 +436,7 @@ impl PagedBrain {
         cancel: &CancelHandle,
     ) -> Result<ExportReport, ExportError> {
         check_cancel(cancel)?;
-        let prepared = self.prepare_markdown_export(output_dir, options)?;
+        let prepared = self.prepare_markdown_export(output_dir, options, &[])?;
         prepared.run(cancel)
     }
 }
@@ -848,8 +981,59 @@ mod tests {
             "the export must not write into or clean up the linked folder"
         );
         let latest = latest_markdown_export(&moved).unwrap().unwrap();
-        assert_eq!(latest.file_name(), report.published_dir.file_name());
+        assert_eq!(report.published_dir, fs::canonicalize(&latest).unwrap());
         assert!(moved.join(LATEST_FILENAME).is_file());
-        assert!(!report.published_dir.starts_with("/proc"));
+    }
+
+    #[test]
+    fn r129_f4_prepared_export_refuses_swapped_destination_folder_same_latest() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut brain =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .unwrap();
+        brain
+            .create_note_with_text(Place::default(), "Note A")
+            .unwrap();
+        let cancel = CancelHandle::default();
+        let dest = dir.path().join("out");
+        let other = dir.path().join("other");
+
+        // Publish export-0001 into both `dest` and `other`.
+        brain
+            .export_markdown(&dest, &ExportOptions::default(), &cancel)
+            .unwrap();
+        brain
+            .export_markdown(&other, &ExportOptions::default(), &cancel)
+            .unwrap();
+        let other_before = snapshot(&other).unwrap();
+
+        // Inspect `dest` once and record consent.
+        let crate::graph::markdown::DestinationCheck::NeedsConfirm(consent) =
+            crate::graph::markdown::inspect_export_destination(&dest).unwrap()
+        else {
+            panic!("expected NeedsConfirm");
+        };
+        let options = ExportOptions {
+            consent: Some(consent),
+            ..ExportOptions::default()
+        };
+        let prepared = brain.prepare_markdown_export(&dest, &options, &[]).unwrap();
+
+        // Between prepare and run, swap `other` into `dest`'s path.
+        // Both folders have `LATEST.txt = export-0001\n`, but `other` has a
+        // different (dev, ino) than the folder the writer consented to.
+        let aside = dir.path().join("dest-aside");
+        fs::rename(&dest, &aside).unwrap();
+        fs::rename(&other, &dest).unwrap();
+
+        let err = prepared
+            .run(&cancel)
+            .expect_err("swapped folder with same LATEST.txt must be refused");
+        assert!(err.is_replaced_after_choice(), "got {err}");
+        assert_eq!(
+            snapshot(&dest).unwrap(),
+            other_before,
+            "the swapped-in folder must remain completely untouched"
+        );
     }
 }
