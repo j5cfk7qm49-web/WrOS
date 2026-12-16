@@ -1473,7 +1473,16 @@ mod tests {
         )
         .unwrap();
         let project = Project::load(root).unwrap();
-        App::new(project).unwrap()
+        App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap()
     }
 
     #[test]
