@@ -2325,4 +2325,29 @@ mod tests {
             "selection enclosing a mark must match mark_at_caret"
         );
     }
+
+    #[test]
+    fn rc36_cr251_010_marks_for_repeated_spine_href_only_place_on_resolved_spine_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let first_path = reader.info.as_ref().unwrap().paths[0].clone();
+        // Simulate a repeated spine entry pointing to the same href at index 1.
+        reader.info.as_mut().unwrap().paths.push(first_path);
+        let node = grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book);
+        reader.marks = vec![capture::SavedMark {
+            node,
+            user_note: "Note".into(),
+            reference,
+        }];
+        // Viewing the second occurrence (index 1) must not duplicate the mark that resolves to index 0.
+        reader.index = 1;
+        reader.placed = None;
+        reader.place_marks();
+        assert!(
+            reader.shown_marks().is_empty(),
+            "mark for repeated href must not be placed on a non-matching spine index"
+        );
+    }
 }

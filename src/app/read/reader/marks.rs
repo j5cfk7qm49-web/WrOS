@@ -61,7 +61,9 @@ impl Reader {
             .marks
             .iter()
             .map(|mark| {
-                if chapter.note {
+                if chapter.note
+                    || self.find_href(&mark.reference.locator.start.href) != Some(self.index)
+                {
                     MarkPlace::Elsewhere
                 } else {
                     place_mark(&chapter.model, &mark.reference.locator)
