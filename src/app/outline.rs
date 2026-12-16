@@ -2065,11 +2065,9 @@ impl App {
                                     .into(),
                             ));
                         }
-                        self.commonplace.read.pdf.clear();
-                        self.commonplace
-                            .read
-                            .pdf
-                            .open_at_source(store, &reference)?;
+                        let mut next = super::read::pdf::ReadPdf::default();
+                        next.open_at_source(store, &reference)?;
+                        self.commonplace.read.pdf = next;
                         return Ok(Ok(()));
                     }
                     let alternate = edition
@@ -2084,11 +2082,9 @@ impl App {
                                 user_note,
                                 old_reference: *reference,
                             };
-                            self.commonplace.read.pdf.clear();
-                            self.commonplace
-                                .read
-                                .pdf
-                                .open_for_reattach(store, pending, &file)?;
+                            let mut next = super::read::pdf::ReadPdf::default();
+                            next.open_for_reattach(store, pending, &file)?;
+                            self.commonplace.read.pdf = next;
                             Ok(Ok(()))
                         }
                         (false, Some(_)) => Ok(Err(
@@ -3117,6 +3113,137 @@ mod tests {
             app.msg.is_empty(),
             "Undo while EPUB source editor is open must not report a placement undo, got: {}",
             app.msg
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr258_4954421311_failed_pdf_open_or_reattach_preserves_existing_pdf_reader() {
+        use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+        use grimoire_brain::library::filing::stage_local_media;
+        use grimoire_brain::library::{Edition, bibliography_for_work};
+        use grimoire_brain::pdf_reference::compose_note_body;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+
+        let valid_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        let pdf1 = dir.path().join("good.pdf");
+        let pdf2 = dir.path().join("alt.pdf");
+        std::fs::write(&pdf1, valid_pdf).unwrap();
+        let mut valid_pdf2 = valid_pdf.to_vec();
+        valid_pdf2.extend_from_slice(b"% alt\n");
+        std::fs::write(&pdf2, &valid_pdf2).unwrap();
+
+        let library = dir.path().join("Commonplace");
+        let staged1 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf1,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let ref1 = {
+            let store = app.commonplace.open_store().unwrap();
+            let ed1 = Edition::new(
+                bibliography_for_work(grimoire_brain::model::Builtin::Book, "Good Book", &[]),
+                0,
+            );
+            let MediaImport::Saved {
+                key: k1, media: m1, ..
+            } = store
+                .import_media_staged(MediaDestination::New(ed1), &staged1, false)
+                .unwrap()
+            else {
+                panic!("expected saved PDF 1");
+            };
+            drop(staged1);
+            sample_pdf_reference(k1, &m1.sha256)
+        };
+
+        // Open good PDF in Read so Read has an active PDF book.
+        {
+            let store = app.commonplace.store.as_mut().unwrap();
+            app.commonplace
+                .read
+                .pdf
+                .open_at_source(store, &ref1)
+                .unwrap();
+        }
+        assert!(
+            app.pdf_book_open(),
+            "precondition: good PDF is open in Read"
+        );
+
+        // Create a second edition with a PDF whose bytes we then remove so reattach fails.
+        let staged2 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf2,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        {
+            let store = app.commonplace.store.as_mut().unwrap();
+            let ed2 = Edition::new(
+                bibliography_for_work(grimoire_brain::model::Builtin::Book, "Broken Book", &[]),
+                0,
+            );
+            let MediaImport::Saved {
+                key: k2, media: m2, ..
+            } = store
+                .import_media_staged(MediaDestination::New(ed2), &staged2, false)
+                .unwrap()
+            else {
+                panic!("expected saved PDF 2");
+            };
+            drop(staged2);
+            // Replace m2's hash path with a directory so ensure_media_available fails
+            // inside open_for_reattach when restoring from the intact filed copy.
+            let lib_root = store.library_root().unwrap().to_path_buf();
+            let hash_path = lib_root.join("files").join(&m2.sha256);
+            if hash_path.exists() {
+                std::fs::remove_file(&hash_path).unwrap();
+            }
+            std::fs::create_dir(&hash_path).unwrap();
+
+            // Create an Outline note pointing to k2 with a stale hash so Shift-R tries to open m2.
+            let today = store.ensure_today(date).unwrap();
+            let stale_ref = sample_pdf_reference(k2, &"0".repeat(64));
+            let body = compose_note_body("Stale capture", &stale_ref).unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    &body,
+                )
+                .unwrap();
+        }
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+        }
+
+        app.open_selected_pdf_source(true);
+        assert!(
+            !app.msg.is_empty(),
+            "precondition: reattach against missing PDF must report an error"
+        );
+        assert!(
+            app.pdf_book_open(),
+            "a failed PDF reattach must preserve the previously open PDF reader/capture"
         );
     }
 
