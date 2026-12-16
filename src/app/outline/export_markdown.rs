@@ -68,16 +68,18 @@ impl MarkdownExportState {
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
-        if let Self::Prompt { editor, error } = self {
-            let clean = text.replace(['\r', '\n'], "");
-            if !clean.is_empty() {
-                editor.delete_selection();
-                editor.insert_str(&clean);
-                *error = None;
+        match self {
+            Self::Prompt { editor, error } => {
+                let clean = text.replace(['\r', '\n'], "");
+                if !clean.is_empty() {
+                    editor.delete_selection();
+                    editor.insert_str(&clean);
+                    *error = None;
+                }
+                true
             }
-            true
-        } else {
-            false
+            Self::ConfirmReplace { .. } => true,
+            Self::Running { .. } => false,
         }
     }
 }
@@ -707,6 +709,22 @@ mod r129_tests {
         assert!(
             app.commonplace.markdown_export.is_none(),
             "Export Markdown prompt must not open when switch_desk_view(Outline) was blocked"
+        );
+    }
+
+    #[test]
+    fn rc36_cr253_019_paste_consumed_during_confirm_replace() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let consent = match inspect_export_destination(dir.path()).unwrap() {
+            DestinationCheck::Ready(c) | DestinationCheck::NeedsConfirm(c) => c,
+        };
+        let mut state = MarkdownExportState::ConfirmReplace {
+            destination: dir.path().to_path_buf(),
+            consent,
+        };
+        assert!(
+            state.paste("should-not-leak"),
+            "ConfirmReplace must consume paste events so they do not fall through"
         );
     }
 }
