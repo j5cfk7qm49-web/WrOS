@@ -107,7 +107,9 @@ impl Pictures {
     }
 
     fn remember(&mut self, probe: Probe) {
-        self.reflow |= self.source(&probe.path) != probe.source || self.probes.len() == RECENT;
+        self.reflow |= self.source(&probe.path) != probe.source
+            || self.failed_at(&probe.path) != probe.failed_at
+            || self.probes.len() == RECENT;
         self.probes.retain(|old| old.path != probe.path);
         if self.probes.len() == RECENT {
             self.probes.pop_front();
@@ -117,6 +119,10 @@ impl Pictures {
 
     fn source(&self, path: &str) -> Option<Size> {
         self.probes.iter().find(|p| p.path == path)?.source
+    }
+
+    fn failed_at(&self, path: &str) -> Option<Size> {
+        self.probes.iter().find(|p| p.path == path)?.failed_at
     }
 
     pub fn frame(
@@ -175,10 +181,13 @@ impl Pictures {
 
         if std::mem::take(&mut self.reflow) {
             for index in 0..chapter.layout.figures.len() {
-                let size = chapter.layout.figures[index]
-                    .image_path
-                    .as_deref()
-                    .and_then(|path| self.source(path));
+                let path = chapter.layout.figures[index].image_path.as_deref();
+                let failed = path.is_some_and(|path| self.failed_at(path) == Some(bounds));
+                let size = if failed {
+                    None
+                } else {
+                    path.and_then(|path| self.source(path))
+                };
                 let height = size.map_or(0, |size| {
                     (fit(size, bounds).1 as usize).div_ceil(CELL_HEIGHT)
                 });
@@ -327,9 +336,37 @@ mod tests {
                 source: Some((440, 200)),
                 bitmap: Bitmap::allocate(440, 200),
                 cache_full: false,
+                transient: false,
             },
         );
         assert!(pictures.probes.is_empty());
         assert!(pictures.cache.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr214_047_failed_decode_after_probe_triggers_reflow() {
+        let mut pictures = Pictures::default();
+        let job = Request {
+            path: "broken.png".into(),
+            bounds: (600, 400),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        pictures.pending = Some(job.clone());
+        pictures.probe(&job, (440, 200));
+        pictures.reflow = false;
+        pictures.complete(
+            job,
+            Decoded {
+                source: Some((440, 200)),
+                bitmap: None,
+                cache_full: false,
+                transient: false,
+            },
+        );
+        assert!(
+            pictures.reflow,
+            "failed decode after a size probe must trigger reflow to collapse blank rows"
+        );
+        assert_eq!(pictures.failed_at("broken.png"), Some((600, 400)));
     }
 }
