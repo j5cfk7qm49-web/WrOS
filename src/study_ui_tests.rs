@@ -1011,3 +1011,397 @@ fn conflict_picker_distinguishes_two_empty_saved_card_sets() {
         .unwrap();
     assert_eq!(session.due_count(), 0);
 }
+
+#[test]
+fn multi_token_conflict_can_be_set_aside_to_study_ready_cards() {
+    let mut h = harness("multi-token-set-aside");
+    let today_id = today();
+
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 11).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 22).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 33).unwrap();
+
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 11,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base_today).unwrap();
+    }
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token1 = OpId {
+        clock: 2,
+        device: 11,
+    };
+    let multi_node = NodeId::Note(token1);
+    let init = peer1
+        .append(Edit {
+            id: token1,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 11,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Multi :: Origin".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&init).unwrap();
+    }
+    store(&mut h.d).import(&init).unwrap();
+
+    // Add a second text token to the same note, making it multi-token.
+    let extra_token = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 11,
+            },
+            dependencies: BTreeSet::from([token1]),
+            change: Change::InsertText {
+                node: multi_node,
+                after: Some(token1),
+                text: " extra settled part".into(),
+            },
+        })
+        .unwrap();
+    let edit_a = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 22,
+            },
+            dependencies: BTreeSet::from([token1]),
+            change: Change::EditText {
+                token: token1,
+                text: "Multi :: Peer A".into(),
+            },
+        })
+        .unwrap();
+    let edit_b = peer3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 33,
+            },
+            dependencies: BTreeSet::from([token1]),
+            change: Change::EditText {
+                token: token1,
+                text: "Multi :: Peer B".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&extra_token).unwrap();
+    store(&mut h.d).import(&edit_a).unwrap();
+    store(&mut h.d).import(&edit_b).unwrap();
+
+    // Also add an unrelated ready card.
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Ready prompt :: Ready answer",
+        )
+        .unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(
+        h.d.shows("more than one text part"),
+        "multi-token conflict should explain why Study cannot save it"
+    );
+
+    // Attempting to save still fails in the store (does not silently overwrite).
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+    assert!(
+        !store(&mut h.d).study_conflicts().unwrap().is_empty(),
+        "store must still refuse saving a multi-token conflict"
+    );
+    h.d.key(KeyCode::Esc);
+
+    // Press S to set the conflict aside for this session and study the ready card.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Ready prompt"),
+        "setting aside the conflict must let the writer study ready cards; msg: {}",
+        h.d.app.msg
+    );
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(h.d.shows("Ready answer"));
+    h.d.key(KeyCode::Char('4'));
+    assert!(h.d.app.msg.contains("Grade 4 saved"));
+    // Multi-token conflict remains unresolved in the store.
+    assert_eq!(store(&mut h.d).study_conflicts().unwrap().len(), 1);
+}
+
+#[test]
+fn setting_aside_all_conflicts_with_no_ready_cards_and_restoring() {
+    let mut h = harness("set-aside-all-conflicts");
+    let today_id = today();
+
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 41).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 42).unwrap();
+
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 41,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base_today).unwrap();
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 41,
+    };
+    let init = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 41,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Only card :: Origin".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&init).unwrap();
+    store(&mut h.d).import(&init).unwrap();
+
+    let u1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 41,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Only card :: One".into(),
+            },
+        })
+        .unwrap();
+    let u2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 42,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Only card :: Two".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u1).unwrap();
+    store(&mut h.d).import(&u2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("No ready cards due. 1 conflict set aside"));
+    assert!(h.d.shows("S Review conflicts"));
+
+    // Pressing S again brings the set-aside conflict back.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(h.d.shows("Only card :: One"));
+}
+
+#[test]
+fn deferred_conflict_resolving_or_changing_externally_updates_session() {
+    let mut h = harness("deferred-conflict-sync-update");
+    let today_id = today();
+
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 51).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 52).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 53).unwrap();
+
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 51,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base_today).unwrap();
+    }
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 51,
+    };
+    let init = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 51,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Sync card :: Origin".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&init).unwrap();
+    }
+    store(&mut h.d).import(&init).unwrap();
+
+    let op1 = OpId {
+        clock: 3,
+        device: 51,
+    };
+    let u1 = peer1
+        .append(Edit {
+            id: op1,
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Peer 1".into(),
+            },
+        })
+        .unwrap();
+    let op2 = OpId {
+        clock: 3,
+        device: 52,
+    };
+    let u2 = peer2
+        .append(Edit {
+            id: op2,
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Peer 2".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u1).unwrap();
+    store(&mut h.d).import(&u2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    // Set the conflict aside.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("No ready cards due. 1 conflict set aside"));
+
+    // A third competing version arrives while the conflict is set aside -> it resurfaces.
+    let op3 = OpId {
+        clock: 3,
+        device: 53,
+    };
+    let u3 = peer3
+        .append(Edit {
+            id: op3,
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Peer 3".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u3).unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Sync card :: Peer 3"),
+        "newer competing version must resurface a set-aside conflict"
+    );
+
+    // Set it aside again, then resolve it externally via a synced edit.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("No ready cards due. 1 conflict set aside"));
+
+    peer1.import(&u2).unwrap();
+    peer1.import(&u3).unwrap();
+    let u_resolve = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 4,
+                device: 51,
+            },
+            dependencies: BTreeSet::from([op1, op2, op3]),
+            change: Change::EditText {
+                token,
+                text: "Sync card :: Settled externally".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_resolve).unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Sync card"),
+        "resolved conflict must surface as a ready card"
+    );
+    assert!(!h.d.shows("set aside"));
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(h.d.shows("Settled externally"));
+}

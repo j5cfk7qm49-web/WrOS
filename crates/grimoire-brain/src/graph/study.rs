@@ -124,6 +124,9 @@ pub struct CardConflict {
     pub body: String,
     /// All historical review events retained for cards belonging to `item`.
     pub attached_events: Vec<(OpId, Review)>,
+    /// True when the item has more than one live text token, so single-text
+    /// conflict resolution in Study cannot save a resolution for it.
+    pub multi_token: bool,
 }
 
 /// Snapshot of the competing versions shown to the writer for a card conflict.

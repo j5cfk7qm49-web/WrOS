@@ -4,7 +4,7 @@
     clippy::cast_possible_wrap
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geometry::to_u16;
 use chrono::Local;
@@ -70,6 +70,7 @@ struct ConflictReview {
     /// they are.
     picked_text: Option<String>,
     editing: bool,
+    multi_token: bool,
 }
 
 impl ConflictReview {
@@ -154,6 +155,7 @@ impl ConflictReview {
             preferred_cards,
             picked_text: None,
             editing: false,
+            multi_token: conflict.multi_token,
         }
     }
 
@@ -173,6 +175,11 @@ impl ConflictReview {
                 option.display
             ));
         }
+        if self.multi_token {
+            out.push_str(
+                "\n\nThis note has more than one text part, so Study cannot save a resolution here. Press S to set it aside for this session and study your other due cards.",
+            );
+        }
         out
     }
 }
@@ -191,6 +198,7 @@ pub(super) struct StudyDesk {
     due: Vec<DueCard>,
     conflicted: Vec<CardConflict>,
     conflict: Option<ConflictReview>,
+    deferred_conflicts: BTreeMap<NodeId, ConflictVersions>,
     pub(super) all_due: u64,
     reviewed: u64,
     revealed: bool,
@@ -201,6 +209,13 @@ pub(super) struct StudyDesk {
 impl StudyDesk {
     pub(super) fn has_input(&self) -> bool {
         self.input.is_some() || self.conflict.as_ref().is_some_and(|c| c.editing)
+    }
+
+    fn deferred_count(&self) -> usize {
+        self.conflicted
+            .iter()
+            .filter(|c| self.deferred_conflicts.contains_key(&c.item))
+            .count()
     }
 
     fn open_session(
@@ -247,10 +262,21 @@ impl StudyDesk {
             self.revealed = false;
             self.scroll = 0;
         }
+        let active_conflicts: BTreeMap<NodeId, ConflictVersions> = all
+            .conflicted()
+            .iter()
+            .map(|c| (c.item, c.versions()))
+            .collect();
+        self.deferred_conflicts
+            .retain(|item, versions| active_conflicts.get(item) == Some(versions));
         self.all_due = all.due_count() as u64;
         self.due = current.due_cards().to_vec();
         self.conflicted = current.conflicted().to_vec();
-        match self.conflicted.first() {
+        let next_conflict = self
+            .conflicted
+            .iter()
+            .find(|c| !self.deferred_conflicts.contains_key(&c.item));
+        match next_conflict {
             Some(first) => {
                 if self.conflict.as_ref().is_none_or(|existing| {
                     existing.item != first.item || existing.versions != first.versions()
@@ -463,6 +489,22 @@ impl StudyDesk {
                     conflict.editing = true;
                     return Ok(None);
                 }
+                KeyCode::Char('s') => {
+                    let item = conflict.item;
+                    let versions = conflict.versions.clone();
+                    self.deferred_conflicts.insert(item, versions);
+                    self.conflict = None;
+                    self.scroll = 0;
+                    self.refresh(store)?;
+                    let msg = if self.conflict.is_some() {
+                        "Conflict set aside for this session · next conflict ready"
+                    } else if !self.due.is_empty() {
+                        "Conflict set aside for this session"
+                    } else {
+                        "Conflict set aside · no ready cards due"
+                    };
+                    return Ok(Some(msg.into()));
+                }
                 KeyCode::Char('r') => {
                     self.refresh(store)?;
                     return Ok(Some(format!("Refreshed · {} due", self.due.len())));
@@ -479,6 +521,15 @@ impl StudyDesk {
             return Ok(None);
         }
         match key.code {
+            KeyCode::Char('s') if !self.deferred_conflicts.is_empty() => {
+                self.deferred_conflicts.clear();
+                self.revealed = false;
+                self.scroll = 0;
+                self.refresh(store)?;
+                if self.conflict.is_some() {
+                    return Ok(Some("Showing set-aside conflicts".into()));
+                }
+            }
             KeyCode::Char('r') => {
                 self.refresh(store)?;
                 return Ok(Some(format!("Refreshed · {} due", self.due.len())));
@@ -565,14 +616,18 @@ pub(crate) fn info(app: &App) -> String {
         .map_or("All cards", StudyFilterSource::label);
     let remaining = desk.due.len() as u64;
     let mut info = format!("Study{dot}{filter}{dot}{remaining} due");
+    let deferred = desk.deferred_count();
     if desk.conflict.is_some() {
-        let count = desk.conflicted.len();
+        let count = desk.conflicted.len().saturating_sub(deferred);
         let word = if count == 1 { "conflict" } else { "conflicts" };
         info.push_str(&format!("{dot}{count} {word}"));
     } else if !desk.due.is_empty() {
         let current = desk.reviewed.saturating_add(1);
         let total = desk.reviewed.saturating_add(remaining);
         info.push_str(&format!("{dot}Card {current} of {total}"));
+    }
+    if deferred > 0 {
+        info.push_str(&format!("{dot}{deferred} set aside"));
     }
     if remaining != desk.all_due {
         info.push_str(&format!("{dot}{} left today", desk.all_due));
@@ -597,18 +652,29 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
         Constraint::Length(1),
     ])
     .areas(inner);
+    let deferred = desk.deferred_count();
     let message = if desk.input.is_some() {
         "Enter a #tag or saved search title · empty for all"
     } else if let Some(conflict) = &desk.conflict {
         if conflict.editing {
             "Enter/Ctrl-S Save resolution · Esc Back"
         } else {
-            "1–9 Pick version · E Edit · ↑↓ Scroll · F Filter"
+            "1–9 Pick version · E Edit · S Set aside · ↑↓ Scroll · F Filter"
         }
     } else if desk.revealed {
-        "0–5 Grade · ↑↓ Scroll · F Filter"
+        if deferred > 0 {
+            "0–5 Grade · S Review conflicts · ↑↓ Scroll · F Filter"
+        } else {
+            "0–5 Grade · ↑↓ Scroll · F Filter"
+        }
     } else if !desk.due.is_empty() {
-        "Enter Reveal · ↑↓ Scroll · F Filter"
+        if deferred > 0 {
+            "Enter Reveal · S Review conflicts · ↑↓ Scroll · F Filter"
+        } else {
+            "Enter Reveal · ↑↓ Scroll · F Filter"
+        }
+    } else if deferred > 0 {
+        "S Review conflicts · F Filter · R Refresh"
     } else {
         "F Filter · R Refresh"
     };
@@ -635,6 +701,16 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
         match desk.due.first() {
             Some(card) if desk.revealed => format!("{}\n\n{}", card.prompt, card.answer),
             Some(card) => card.prompt.clone(),
+            None if deferred > 0 => {
+                let word = if deferred == 1 {
+                    "conflict"
+                } else {
+                    "conflicts"
+                };
+                format!(
+                    "No ready cards due. {deferred} {word} set aside for this session; press S to review."
+                )
+            }
             None => "No cards due.".into(),
         }
     };
