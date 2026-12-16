@@ -1248,6 +1248,16 @@ mod tests {
             book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
             book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
         }
+        if app.open.is_none()
+            && let Some(i) = app
+                .project
+                .nodes
+                .iter()
+                .position(|n| !n.read_only && n.path.extension().is_some_and(|e| e == "md"))
+        {
+            app.open = Some(i);
+        }
+        app.focus = crate::app::Focus::Editor;
         app.open_quote_into_draft();
         assert!(
             matches!(&app.overlay, crate::app::Overlay::ProjectSources(d) if d.is_quote()),
@@ -1282,6 +1292,7 @@ mod tests {
             EpubImport::Saved { key, .. } => key,
             _ => panic!("expected Saved"),
         };
+        drop(staged);
         let staged2 = stage_test_epub(dir.path(), store);
         let epub_path = dir.path().join("test.epub");
         let entry = DropEntry {
@@ -1308,7 +1319,7 @@ mod tests {
             app.commonplace.read.epub.drop_entry.is_none(),
             "drop_entry should be consumed"
         );
-        let receipt_file = lib_root.join(".inbox-receipts.json");
+        let receipt_file = lib_root.join(".wros-inbox-receipts-v1.json");
         assert!(
             receipt_file.exists(),
             "opening existing edition from Duplicate dialog should record drop inbox receipt"
@@ -1352,15 +1363,23 @@ mod tests {
             EpubImport::Saved { key, .. } => key,
             _ => panic!("expected Saved"),
         };
+        drop(staged);
         let staged2 = stage_test_epub(dir.path(), store);
         let lib_root = store.library_root().unwrap().to_path_buf();
         app.commonplace.read.epub.show(Dialog::Destination(
             staged2,
             Editor::from_text(""),
-            vec![(key, ed)],
+            vec![(key, ed.clone())],
         ));
         app.commonplace.read.epub.paste("nonexistent");
-        std::fs::write(lib_root.join("log.jsonl"), "{corrupt json\n").unwrap();
+        let _ = std::fs::remove_dir_all(&lib_root);
+        let _ = app.commonplace.store.as_mut().unwrap().create_work(
+            grimoire_brain::model::Place {
+                parent: None,
+                after: None,
+            },
+            ed.clone(),
+        );
         assert!(
             app.commonplace
                 .read
