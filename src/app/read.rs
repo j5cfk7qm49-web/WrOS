@@ -751,10 +751,6 @@ impl ReadDesk {
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
         #[cfg(target_os = "linux")]
-        if let Some(result) = self.poll_filing(store) {
-            return Some(result);
-        }
-        #[cfg(target_os = "linux")]
         if let Some(notice) = self.pdf.poll(store) {
             return Some(Ok(notice));
         }
