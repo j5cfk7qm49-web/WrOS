@@ -759,3 +759,56 @@ fn real_helper_reads_info_xmp_contradictions_and_image_only_flag() {
     };
     assert!(scan_meta.image_only);
 }
+
+#[test]
+fn rc36_cr256_4952765919_page_has_text_ignores_glyphs_outside_crop_box() {
+    if !has_pdfium() {
+        return;
+    }
+    use std::fmt::Write as _;
+
+    // Place a single glyph at (200, 300), outside /CropBox [0 0 100 100].
+    let content = "BT /F1 12 Tf 200 300 Td (X) Tj ET";
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /CropBox [0 0 100 100]          /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = vec![0usize];
+    for (idx, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        let _ = writeln!(pdf, "{} 0 obj\n{body}\nendobj", idx + 1);
+    }
+    let xref_pos = pdf.len();
+    let _ = writeln!(pdf, "xref\n0 {}", objects.len() + 1);
+    pdf.push_str("0000000000 65535 f \n");
+    for off in &offsets[1..] {
+        let _ = writeln!(pdf, "{off:010} 00000 n ");
+    }
+    let _ = write!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+        objects.len() + 1
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outside-crop.pdf");
+    std::fs::write(&path, pdf.as_bytes()).unwrap();
+    let file = File::open(&path).unwrap();
+    let mut session = Session::open(&file, || false).unwrap();
+    let Reply::PageHasText(has_text) = session.request(Request::PageHasText(0), || false).unwrap()
+    else {
+        panic!("expected PageHasText reply");
+    };
+    assert!(
+        !has_text,
+        "glyph strictly outside CropBox must not count as selectable text"
+    );
+}

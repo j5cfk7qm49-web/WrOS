@@ -159,7 +159,9 @@ fn serve(pdfium: &Pdfium, doc: *mut c_void, source: Source<'_>, pipe: &mut File)
                         }
                     }
                     Request::PageHasText(_) => {
-                        Ok(vec![u8::from(page_has_visible_text(b, page.cast()))])
+                        let has = crop_box(b, page.cast())
+                            .is_some_and(|crop| page_has_visible_text(b, page.cast(), crop));
+                        Ok(vec![u8::from(has)])
                     }
                     Request::Metadata => unreachable!(),
                 };
@@ -527,7 +529,8 @@ fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u3
             return false;
         }
         let flags = page_content(b, page.cast());
-        let has_text = page_has_visible_text(b, page.cast());
+        let has_text = crop_box(b, page.cast())
+            .is_some_and(|crop| page_has_visible_text(b, page.cast(), crop));
         unsafe { b.FPDF_ClosePage(page) };
         if has_text || flags & PAGE_OTHER_CONTENT != 0 {
             return false;
@@ -539,7 +542,7 @@ fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u3
     saw_image
 }
 
-fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> bool {
+fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void, crop: Rect) -> bool {
     let text_page = unsafe { b.FPDFText_LoadPage(page.cast()) };
     if text_page.is_null() {
         return false;
@@ -553,8 +556,27 @@ fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> bo
             && !ch.is_whitespace()
             && !ch.is_control()
         {
-            visible = true;
-            break;
+            let mut raw = PdfRect {
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+            };
+            let ok = unsafe {
+                b.FPDFText_GetLooseCharBox(text_page, index, (&mut raw as *mut PdfRect).cast())
+            };
+            if ok != 0 {
+                let rect = Rect {
+                    left: raw.left,
+                    bottom: raw.bottom,
+                    right: raw.right,
+                    top: raw.top,
+                };
+                if rect.valid() && rect.intersects(crop) {
+                    visible = true;
+                    break;
+                }
+            }
         }
     }
     unsafe { b.FPDFText_ClosePage(text_page) };
