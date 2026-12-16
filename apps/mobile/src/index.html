@@ -876,13 +876,15 @@
     if (leaving) return false;
     leaving = true;
     try {
-      clearTimeout(timer);
-      timer = null;
-      if (saving) {
-        const ok = await saving;
-        if (!ok || !el("conflict").hidden) return false;
-      }
-      if (open && el("scene-text").value !== open.text) {
+      while (open) {
+        clearTimeout(timer);
+        timer = null;
+        if (saving) {
+          const ok = await saving;
+          if (!ok || !el("conflict").hidden) return false;
+          continue;
+        }
+        if (el("scene-text").value === open.text) break;
         const ok = await save();
         if (!ok || !el("conflict").hidden) return false;
       }
@@ -982,10 +984,15 @@
       }
     })();
     saving = run;
+    let ok = false;
     try {
-      return await run;
+      ok = await run;
+      return ok;
     } finally {
       if (saving === run) saving = null;
+      if (ok && !leaving && open && el("conflict").hidden && el("scene-text").value !== open.text && !timer) {
+        timer = setTimeout(save, 700);
+      }
     }
   }
 
