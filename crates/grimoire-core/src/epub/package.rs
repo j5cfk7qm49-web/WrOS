@@ -805,12 +805,28 @@ fn usable_navigation<R: Read + Seek>(
         Err(EpubError::Damaged(_)) => return Ok(Navigation::default()),
         Err(error) => return Err(error),
     };
-    toc.retain(|point| {
-        point
-            .path
-            .as_deref()
-            .is_some_and(|target| archive.contains(target))
-    });
+    let mut kept = vec![false; toc.len()];
+    let mut kept_depths: Vec<usize> = Vec::new();
+    for (idx, point) in toc.iter().enumerate().rev() {
+        if let Some(target) = point.path.as_deref() {
+            if archive.contains(target) {
+                kept[idx] = true;
+                kept_depths.push(point.depth);
+            }
+        } else {
+            let mut has_descendant = false;
+            while kept_depths.last().is_some_and(|&d| d > point.depth) {
+                kept_depths.pop();
+                has_descendant = true;
+            }
+            if has_descendant {
+                kept[idx] = true;
+                kept_depths.push(point.depth);
+            }
+        }
+    }
+    let mut keep_iter = kept.into_iter();
+    toc.retain(|_| keep_iter.next().unwrap_or(false));
     pages.retain(|page| archive.contains(&page.path));
     Ok((toc, pages))
 }
@@ -841,6 +857,7 @@ fn parse_epub3_nav(
     let mut xml_depth = 0usize;
     let mut ol_depth = 0usize;
     let mut active_link: Option<(Option<String>, String)> = None;
+    let mut active_span: Option<(usize, String)> = None;
 
     loop {
         match parser.next_event()? {
@@ -866,6 +883,13 @@ fn parse_epub3_nav(
                     } else if name == b"a" && active_link.is_none() {
                         let href = attr_local(&e, b"href")?;
                         active_link = Some((href, String::new()));
+                    } else if name == b"span"
+                        && active_nav.is_some_and(|(kind, _)| kind == NavKind::Toc)
+                        && active_link.is_none()
+                        && active_span.is_none()
+                        && ol_depth > 0
+                    {
+                        active_span = Some((xml_depth, String::new()));
                     }
                 }
             }
@@ -874,15 +898,26 @@ fn parse_epub3_nav(
                     let raw = std::str::from_utf8(t.as_ref())
                         .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?;
                     label.push_str(&unescape_text(raw)?);
+                } else if let Some((_, ref mut label)) = active_span {
+                    let raw = std::str::from_utf8(t.as_ref())
+                        .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?;
+                    label.push_str(&unescape_text(raw)?);
                 }
             }
             Event::GeneralRef(r) => {
                 if let Some((_, ref mut label)) = active_link {
                     label.push_str(&resolve_general_ref(&r)?);
+                } else if let Some((_, ref mut label)) = active_span {
+                    label.push_str(&resolve_general_ref(&r)?);
                 }
             }
             Event::CData(data) => {
                 if let Some((_, ref mut label)) = active_link {
+                    label.push_str(
+                        std::str::from_utf8(data.as_ref())
+                            .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?,
+                    );
+                } else if let Some((_, ref mut label)) = active_span {
                     label.push_str(
                         std::str::from_utf8(data.as_ref())
                             .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?,
@@ -907,16 +942,14 @@ fn parse_epub3_nav(
                             };
                             match kind {
                                 NavKind::Toc => {
-                                    let (path, fragment) = match resolved {
-                                        Some((p, f)) => (Some(p), f),
-                                        None => (None, None),
-                                    };
-                                    toc.push(NavPoint {
-                                        label,
-                                        path,
-                                        fragment,
-                                        depth: ol_depth.saturating_sub(1),
-                                    });
+                                    if let Some((path, fragment)) = resolved {
+                                        toc.push(NavPoint {
+                                            label,
+                                            path: Some(path),
+                                            fragment,
+                                            depth: ol_depth.saturating_sub(1),
+                                        });
+                                    }
                                 }
                                 NavKind::PageList => {
                                     if let Some((path, fragment)) = resolved {
@@ -927,6 +960,25 @@ fn parse_epub3_nav(
                                         });
                                     }
                                 }
+                            }
+                        }
+                    } else if name == b"span"
+                        && active_span
+                            .as_ref()
+                            .is_some_and(|(depth, _)| *depth == xml_depth)
+                    {
+                        if let Some((_, raw_label)) = active_span.take() {
+                            let label = sanitize_label(&raw_label);
+                            if !label.is_empty() {
+                                if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
+                                    return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
+                                }
+                                toc.push(NavPoint {
+                                    label,
+                                    path: None,
+                                    fragment: None,
+                                    depth: ol_depth.saturating_sub(1),
+                                });
                             }
                         }
                     } else if name == b"ol" {
@@ -1129,5 +1181,36 @@ mod rc36_package_tests {
             "check_rights_xml took {:?} on repeated inherited xmlns",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn rc36_cr214_024_epub3_nav_retains_span_group_headings() {
+        let nav_xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li>
+        <span>Part I</span>
+        <ol>
+          <li><a href="ch1.xhtml">Chapter 1</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#;
+        let (toc, _pages) = parse_epub3_nav("OEBPS/nav.xhtml", nav_xhtml).expect("valid nav");
+        assert_eq!(
+            toc.len(),
+            2,
+            "expected Part I heading + Chapter 1, got {toc:?}"
+        );
+        assert_eq!(toc[0].label, "Part I");
+        assert_eq!(toc[0].path, None);
+        assert_eq!(toc[0].depth, 0);
+        assert_eq!(toc[1].label, "Chapter 1");
+        assert_eq!(toc[1].path.as_deref(), Some("OEBPS/ch1.xhtml"));
+        assert_eq!(toc[1].depth, 1);
     }
 }

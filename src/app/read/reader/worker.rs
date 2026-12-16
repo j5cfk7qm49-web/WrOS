@@ -52,14 +52,17 @@ impl Info {
             .toc
             .iter()
             .filter_map(|item| {
-                let index = *indices.get(item.path.as_deref()?)?;
+                let target = match item.path.as_deref() {
+                    Some(path) => Some(Target {
+                        index: *indices.get(path)?,
+                        fragment: item.fragment.clone(),
+                    }),
+                    None => None,
+                };
                 let text = reading::short_label(&item.label, 100);
                 (!text.is_empty()).then(|| ContentsRow {
                     label: format!("{}{}", "  ".repeat(item.depth.min(4)), text),
-                    target: Target {
-                        index,
-                        fragment: item.fragment.clone(),
-                    },
+                    target,
                 })
             })
             .collect();

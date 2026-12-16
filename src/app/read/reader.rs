@@ -89,7 +89,7 @@ struct Target {
 
 struct ContentsRow {
     label: String,
-    target: Target,
+    target: Option<Target>,
 }
 
 enum Landing {
@@ -330,20 +330,20 @@ impl Reader {
             .filter(|(_, linear)| **linear)
             .map(|(index, _)| ContentsRow {
                 label: self.section(index),
-                target: Target {
+                target: Some(Target {
                     index,
                     fragment: None,
-                },
+                }),
             })
             .collect()
     }
 
     fn section(&self, index: usize) -> String {
-        if let Some(row) = self
-            .info
-            .as_ref()
-            .and_then(|book| book.contents.iter().find(|row| row.target.index == index))
-        {
+        if let Some(row) = self.info.as_ref().and_then(|book| {
+            book.contents
+                .iter()
+                .find(|row| row.target.as_ref().is_some_and(|t| t.index == index))
+        }) {
             return row.label.trim_start().to_owned();
         }
         if index == self.index
@@ -944,8 +944,8 @@ impl Reader {
         if let Some(Panel::Contents(selected)) = self.panel {
             let items = self.contents();
             if key == KeyCode::Enter {
-                if let Some(row) = items.get(selected)
-                    && self.jump(row.target.clone())
+                if let Some(target) = items.get(selected).and_then(|row| row.target.clone())
+                    && self.jump(target)
                 {
                     self.panel = None;
                 }
