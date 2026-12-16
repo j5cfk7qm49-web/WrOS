@@ -980,6 +980,8 @@ impl App {
             || outline.card_draft.is_some()
             || outline.prompt.is_some()
             || outline.confirm.is_some()
+            || outline.panel.is_some()
+            || outline.has_source_edit()
         {
             self.msg = "Save or cancel what's open first.".into();
             return;
@@ -1032,5 +1034,56 @@ impl App {
     /// pane would while a draft or a route is open.
     pub(crate) fn outline_store_for_test(&mut self) -> Option<&mut PagedBrain> {
         self.commonplace.store.as_mut()
+    }
+}
+
+#[cfg(test)]
+mod r142_tests {
+    use super::*;
+    use crate::app::outline::connections::ConnectionAction;
+    use grimoire_brain::model::Place;
+
+    #[test]
+    fn rc36_cr252_005_run_outline_action_blocked_while_panel_is_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.path().join("Commonplace"), dir.path().join("cache"));
+        app.switch_desk_view(DeskView::Outline);
+        let date = chrono::Local::now().date_naive();
+        let today = NodeId::Today(date);
+        {
+            let store = app.commonplace.store.as_mut().unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Alpha note",
+                )
+                .unwrap();
+        }
+        app.commonplace.open_today(date).unwrap();
+        app.run_connection_action(ConnectionAction::Connections);
+        assert!(app.commonplace.outline.as_ref().unwrap().panel.is_some());
+
+        app.run_outline_action(OutlineAction::MakeCard);
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .card_draft
+                .is_none(),
+            "run_outline_action must not open card_draft while Connections panel is open"
+        );
+        assert!(
+            app.msg.contains("Save or cancel"),
+            "expected busy-guard message, got: {}",
+            app.msg
+        );
     }
 }

@@ -894,6 +894,17 @@ impl CommonplaceDesk {
 }
 
 impl Outline {
+    pub(super) fn has_source_edit(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.pdf_edit.is_some() || self.epub_edit.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     fn selected(&self) -> Option<&OutlineRow> {
         self.rows.get(self.location.selected)
     }
