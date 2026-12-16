@@ -2499,6 +2499,42 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn rc36_cr249_073_deferred_page_dispatches_on_poll_without_stale_page_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+
+        events_tx.send(Event::Opened(20)).expect("open");
+        let _ = reader.poll(&mut store);
+
+        let turns = u32::try_from(JOB_QUEUE_CAPACITY + 4).expect("turns");
+        let mut notice = String::new();
+        for _ in 0..turns {
+            let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        }
+        assert_eq!(reader.target, turns);
+        assert_eq!(reader.pending_page, Some(turns));
+
+        // Drain the channel without sending any Event::Page(0) reply.
+        while jobs_rx.try_recv().is_ok() {}
+
+        // A single poll with no incoming worker events must dispatch the deferred target.
+        let _ = reader.poll(&mut store);
+        let sent = jobs_rx.try_recv().expect("deferred page must be sent on poll");
+        assert!(matches!(sent, Job::Page(p) if p == turns));
+        assert_eq!(reader.pending_page, None);
+    }
+
     #[test]
     fn page_turns_filling_worker_queue_stay_open_and_land_on_latest_page() {
         let Ok(dir) = tempfile::tempdir() else {
