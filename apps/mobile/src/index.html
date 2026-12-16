@@ -772,9 +772,14 @@
     for (const [key, node] of Object.entries(views)) node.hidden = key !== name;
     el("editor-bar").hidden = name !== "editor";
     el("back").hidden = name === "shelf";
-    el("bar-title").innerHTML = place
-      ? `${title}<span class="place">${place}</span>`
-      : (title ?? "Grimoire");
+    const barTitle = el("bar-title");
+    barTitle.textContent = title ?? "Grimoire";
+    if (place) {
+      const span = document.createElement("span");
+      span.className = "place";
+      span.textContent = place;
+      barTitle.append(span);
+    }
     el("bar-count").textContent = count ?? "";
   }
 
@@ -800,8 +805,17 @@
       const li = document.createElement("li");
       const b = document.createElement("button");
       b.className = "row";
-      b.innerHTML = `<span class="title">${book.title}<span class="sub">${book.scenes} scenes</span></span>
-                     <span class="words">${book.words.toLocaleString()} w</span>`;
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "title";
+      titleSpan.textContent = book.title;
+      const subSpan = document.createElement("span");
+      subSpan.className = "sub";
+      subSpan.textContent = `${book.scenes} scenes`;
+      titleSpan.append(subSpan);
+      const wordsSpan = document.createElement("span");
+      wordsSpan.className = "words";
+      wordsSpan.textContent = `${book.words.toLocaleString()} w`;
+      b.append(titleSpan, wordsSpan);
       b.addEventListener("click", () => showOutline(book));
       li.append(b);
       list.append(li);
@@ -833,9 +847,20 @@
       }
       const b = document.createElement("button");
       b.className = "row";
-      const mark = row.conflict_copy ? `<span class="sub chip">${row.copy_source || "parked copy"}</span>` : "";
-      b.innerHTML = `<span class="title">${row.title}${mark}</span>
-                     <span class="words" data-empty="${row.words === 0}">${row.words ? row.words.toLocaleString() + " w" : "empty"}</span>`;
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "title";
+      titleSpan.textContent = row.title;
+      if (row.conflict_copy) {
+        const markSpan = document.createElement("span");
+        markSpan.className = "sub chip";
+        markSpan.textContent = row.copy_source || "parked copy";
+        titleSpan.append(markSpan);
+      }
+      const wordsSpan = document.createElement("span");
+      wordsSpan.className = "words";
+      wordsSpan.dataset.empty = String(row.words === 0);
+      wordsSpan.textContent = row.words ? `${row.words.toLocaleString()} w` : "empty";
+      b.append(titleSpan, wordsSpan);
       b.addEventListener("click", () => showEditor(row));
       li.append(b);
       list.append(li);
@@ -986,10 +1011,21 @@
     const li = document.createElement("li");
     const b = document.createElement("button");
     b.className = "row";
-    const tag = folder.vault ? `<span class="tag">vault</span>` : "";
     const held = folder.books === 1 ? "1 book" : `${folder.books} books`;
-    b.innerHTML = `<span class="title">${folder.name}${tag}
-                     <span class="sub">${folder.books ? held : ""}</span></span>`;
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "title";
+    titleSpan.textContent = folder.name;
+    if (folder.vault) {
+      const tagSpan = document.createElement("span");
+      tagSpan.className = "tag";
+      tagSpan.textContent = "vault";
+      titleSpan.append(tagSpan);
+    }
+    const subSpan = document.createElement("span");
+    subSpan.className = "sub";
+    subSpan.textContent = folder.books ? held : "";
+    titleSpan.append(subSpan);
+    b.append(titleSpan);
     b.addEventListener("click", onPick);
     li.append(b);
     return li;
