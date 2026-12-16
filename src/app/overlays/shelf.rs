@@ -275,6 +275,11 @@ impl App {
             self.msg = format!("{} · so the copy stays unopened for now", self.msg);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.suspend_epub() {
+            self.msg = format!("{notice} · so the copy stays unopened for now");
+            return;
+        }
         let root = match grimoire_core::shelf::open_copy(file, &self.books_home) {
             Ok(root) => root,
             Err(e) => {
@@ -447,12 +452,20 @@ impl App {
         if !self.save_before_leaving() {
             return Err(format!("{} · so this project stays open for now", self.msg));
         }
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.suspend_epub() {
+            return Err(format!("{notice} · so this project stays open for now"));
+        }
         self.load_book(&root).map(|()| true)
     }
 
     /// Open the book at `root` in place of this one, which has already been
     /// saved and put away.
     pub(crate) fn load_book(&mut self, root: &Path) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.suspend_epub() {
+            return Err(format!("{notice} · so this project stays open for now"));
+        }
         let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let here =
             fs::canonicalize(&self.project.root).unwrap_or_else(|_| self.project.root.clone());
