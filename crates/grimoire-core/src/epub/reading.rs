@@ -380,8 +380,24 @@ pub enum ScanEnd {
     MoreMatches,
 }
 
-/// Scan one block at a time. The second fold keeps only the source offsets a
-/// match ending at the current grapheme could still reach.
+fn kmp_prefix_table(pat: &[u8]) -> Vec<usize> {
+    let mut pi = vec![0usize; pat.len()];
+    let mut k = 0usize;
+    for i in 1..pat.len() {
+        while k > 0 && pat[k] != pat[i] {
+            k = pi[k - 1];
+        }
+        if pat[k] == pat[i] {
+            k += 1;
+        }
+        pi[i] = k;
+    }
+    pi
+}
+
+/// Scan one block at a time in a single streaming KMP pass over folded
+/// graphemes, keeping only the source offsets a match ending at the current
+/// grapheme could still reach.
 pub fn scan(
     chapter: &ChapterStream,
     needle: &str,
@@ -392,58 +408,79 @@ pub fn scan(
     if needle.is_empty() {
         return (hits, ScanEnd::Complete);
     }
+    let pat = needle.as_bytes();
+    let pi = kmp_prefix_table(pat);
+
     for (index, block) in chapter.blocks.iter().enumerate() {
         if !keep_going() {
             return (hits, ScanEnd::Interrupted);
         }
         let text = block_text(block);
-        let haystack = query(&text);
-        let find = |from| {
-            let start = from + haystack.get(from..)?.find(needle)?;
-            Some(start..start + needle.len())
-        };
-        let mut candidate = find(0);
-        if candidate.is_none() {
-            continue;
-        }
-        let mut folded_byte = 0;
-        let mut starts = VecDeque::new();
-        let mut more = false;
         let (lead, trimmed) = trim_graphemes(&text);
-        fold(trimmed, |source, value| {
+        let mut folded_byte = 0usize;
+        let mut starts = VecDeque::new();
+        let mut matched = 0usize;
+        let mut next_allowed_start = 0usize;
+        let mut more = false;
+        let mut interrupted = false;
+        let mut steps = 0usize;
+
+        fold_while(trimmed, |source, value| {
+            steps += 1;
+            if steps.is_multiple_of(256) && !keep_going() {
+                interrupted = true;
+                return false;
+            }
             let end = folded_byte + value.len();
             starts.push_back((folded_byte, lead + source.start));
-            let oldest = end.saturating_sub(needle.len());
+            let oldest = end.saturating_sub(pat.len());
             while starts.front().is_some_and(|&(at, _)| at < oldest) {
                 starts.pop_front();
             }
-            while let Some(range) = candidate.clone()
-                && range.end <= end
-            {
-                let Some(&(_, source_start)) = starts
-                    .front()
-                    .filter(|&&(at, _)| range.end == end && at == range.start)
-                else {
-                    candidate = haystack[range.start..]
-                        .char_indices()
-                        .nth(1)
-                        .and_then(|(next, _)| find(range.start + next));
-                    continue;
-                };
-                if hits.len() == remaining {
-                    more = true;
-                    break;
+
+            let bytes = value.as_bytes();
+            let mut matched_at_end = false;
+            for (offset, &b) in bytes.iter().enumerate() {
+                while matched > 0 && pat[matched] != b {
+                    matched = pi[matched - 1];
                 }
-                let source_end = lead + source.end;
-                hits.push(Hit {
-                    block: index,
-                    range: source_start..source_end,
-                    excerpt: short_label(&text[source_start..], 80),
-                });
-                candidate = find(range.end);
+                if pat[matched] == b {
+                    matched += 1;
+                }
+                if matched == pat.len() {
+                    if offset + 1 == bytes.len() {
+                        matched_at_end = true;
+                    }
+                    matched = pi[matched - 1];
+                }
             }
+
+            if matched_at_end {
+                let match_start = end - pat.len();
+                if match_start >= next_allowed_start
+                    && let Some(&(_, source_start)) =
+                        starts.front().filter(|&&(at, _)| at == match_start)
+                {
+                    if hits.len() == remaining {
+                        more = true;
+                        return false;
+                    }
+                    let source_end = lead + source.end;
+                    hits.push(Hit {
+                        block: index,
+                        range: source_start..source_end,
+                        excerpt: short_label(&text[source_start..], 80),
+                    });
+                    next_allowed_start = end;
+                }
+            }
+
             folded_byte = end;
+            true
         });
+        if interrupted {
+            return (hits, ScanEnd::Interrupted);
+        }
         if more {
             return (hits, ScanEnd::MoreMatches);
         }
@@ -452,6 +489,13 @@ pub fn scan(
 }
 
 fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
+    fold_while(text, |range, cluster| {
+        emit(range, cluster);
+        true
+    });
+}
+
+fn fold_while(text: &str, mut emit: impl FnMut(Range<usize>, &str) -> bool) {
     let mut space = None;
     let mut folded = String::new();
     let mut normalized = String::new();
@@ -460,8 +504,10 @@ fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
             space = Some(space.unwrap_or(start));
             continue;
         }
-        if let Some(first) = space.take() {
-            emit(first..start, " ");
+        if let Some(first) = space.take()
+            && !emit(first..start, " ")
+        {
+            return;
         }
         normalized.clear();
         if cluster.is_ascii() {
@@ -477,7 +523,9 @@ fn fold(text: &str, mut emit: impl FnMut(Range<usize>, &str)) {
             }
             normalized.extend(folded.nfc());
         }
-        emit(start..start + cluster.len(), &normalized);
+        if !emit(start..start + cluster.len(), &normalized) {
+            return;
+        }
     }
 }
 
@@ -886,5 +934,56 @@ mod tests {
             "leading nbsp+combining mark should match whole grapheme"
         );
         assert_eq!(hits[0].range, 0..text.len());
+    }
+
+    #[test]
+    fn rc36_cr214_060_scan_combining_mark_chain_is_linear() {
+        let marks = "\u{0301}".repeat(120_000);
+        let body = format!("<p>a{marks}x</p>");
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let needle = query(&"\u{0301}".repeat(400));
+        let started = std::time::Instant::now();
+        let (hits, end) = scan(&chapter, &needle, MAX_HITS, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert!(hits.is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "scan took {:?} on combining-mark chain",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn rc36_cr233_002_scan_dotted_i_chain_is_linear() {
+        let text = "\u{0130}".repeat(120_000);
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>{text}</p></body></html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let needle = query(&format!("{}i", "\u{0130}".repeat(127)));
+        let started = std::time::Instant::now();
+        let (hits, end) = scan(&chapter, &needle, MAX_HITS, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert!(hits.is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "scan took {:?} on dotted-I chain",
+            started.elapsed()
+        );
     }
 }
