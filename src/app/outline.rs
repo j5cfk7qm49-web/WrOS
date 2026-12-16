@@ -533,6 +533,14 @@ impl CommonplaceDesk {
             }
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.epub_edit.is_some())
+        {
+            return;
+        }
         if let Some(editor) = self
             .outline
             .as_mut()
@@ -3007,4 +3015,109 @@ mod tests {
             "edit_history(true) must redo inside outline.pdf_edit"
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr258_4954421300_edit_history_does_not_undo_placement_during_epub_edit() {
+        use grimoire_brain::epub_reference::{
+            EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceReference, EpubSourceTarget,
+            RECORD_VERSION, compose_note_body,
+        };
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let (note, epub_body, undo) = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            let edition = dummy_edition_key(store);
+            let reference = EpubSourceReference {
+                version: RECORD_VERSION,
+                target: EpubSourceTarget {
+                    edition,
+                    media_sha256: "a".repeat(64),
+                },
+                display: EpubSourceDisplay {
+                    title: "Field Guide".into(),
+                    credits: "Mira Rao".into(),
+                    section: Some("Chapter 1".into()),
+                    quote: Some("Passage".into()),
+                },
+                locator: EpubLocator {
+                    locator_version: 1,
+                    start: EpubPlace {
+                        href: "ch1.xhtml".into(),
+                        version: 1,
+                        block: 0,
+                        grapheme: 0,
+                        element: vec![0],
+                        cfi: None,
+                        before: String::new(),
+                        excerpt: "Passage".into(),
+                        after: String::new(),
+                    },
+                    span: None,
+                },
+                capture: String::new(),
+            };
+            let body = compose_note_body("EPUB note", &reference).unwrap();
+            let note = store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    &body,
+                )
+                .unwrap();
+            let placed = store.place_existing(note, Some(today), None).unwrap();
+            (note, body, placed.undo)
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            outline.last_change = undo.map(|u| (u, "placing EPUB note".to_owned()));
+        }
+
+        assert!(app.edit_epub_source(note, &epub_body));
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .epub_edit
+                .is_some()
+        );
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some()
+        );
+
+        app.undo_desk_input(false);
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "Undo while EPUB source editor is open must not fall through and undo a background placement"
+        );
+        assert!(
+            app.msg.is_empty(),
+            "Undo while EPUB source editor is open must not report a placement undo, got: {}",
+            app.msg
+        );
+    }
+
 }
