@@ -1979,6 +1979,7 @@ impl App {
                                     .into(),
                             ));
                         }
+                        self.commonplace.read.pdf.clear();
                         self.commonplace
                             .read
                             .pdf
@@ -1997,6 +1998,7 @@ impl App {
                                 user_note,
                                 old_reference: *reference,
                             };
+                            self.commonplace.read.pdf.clear();
                             self.commonplace
                                 .read
                                 .pdf
@@ -2510,6 +2512,92 @@ mod tests {
             editor.text().contains("pasted text"),
             "CommonplaceDesk::paste must route pasted text into outline.pdf_edit, got: {}",
             editor.text()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_028_open_selected_pdf_source_clears_stale_pdf_chooser() {
+        use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+        use grimoire_brain::library::filing::stage_local_media;
+        use grimoire_brain::library::{Edition, bibliography_for_work};
+        use grimoire_brain::pdf_reference::compose_note_body;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let pdf1 = dir.path().join("one.pdf");
+        let pdf2 = dir.path().join("two.pdf");
+        let minimal_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        let minimal_pdf_2 = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 201 201]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        std::fs::write(&pdf1, minimal_pdf).unwrap();
+        std::fs::write(&pdf2, minimal_pdf_2).unwrap();
+
+        let library = dir.path().join("Commonplace");
+        let staged1 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf1,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let store = app.commonplace.open_store().unwrap();
+        let edition = Edition::new(
+            bibliography_for_work(grimoire_brain::model::Builtin::Book, "Field Guide", &[]),
+            0,
+        );
+        let MediaImport::Saved { key, media: m1, .. } = store
+            .import_media_staged(MediaDestination::New(edition), &staged1, false)
+            .unwrap()
+        else {
+            panic!("expected saved first PDF");
+        };
+        drop(staged1);
+        let staged2 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf2,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let _ = store
+            .import_media_staged(MediaDestination::Existing(key), &staged2, false)
+            .unwrap();
+        drop(staged2);
+
+        let today = store.ensure_today(date).unwrap();
+        let reference = sample_pdf_reference(key, &m1.sha256);
+        let body = compose_note_body("Note on page 1", &reference).unwrap();
+        store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                &body,
+            )
+            .unwrap();
+
+        // Open Read and trigger the 2-PDF attachment chooser so read.pdf.has_panel() is true.
+        app.switch_desk_view(DeskView::Read);
+        app.on_desk_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.on_desk_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            app.commonplace.read.has_panel(),
+            "precondition: Read should have the PDF attachment chooser open"
+        );
+
+        // Switch to Outline and open the selected PDF source directly.
+        app.switch_desk_view(DeskView::Outline);
+        app.open_selected_pdf_source(false);
+        assert_eq!(app.desk_view, DeskView::Read);
+        assert!(
+            !app.commonplace.read.has_panel(),
+            "open_selected_pdf_source must clear stale ReadPdf chooser/review overlays"
         );
     }
 }
