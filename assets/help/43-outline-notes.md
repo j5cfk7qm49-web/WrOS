@@ -90,8 +90,16 @@ answer, write `front ::` and put each answer line in a child note.
 
 ## Exporting to Markdown
 
-Choose **File › Export Markdown…** while Outline, read or Study is showing, or open **Find anything** (`Ctrl-K`) from anywhere and choose **Export Markdown…**.
+Choose **File › Export Commonplace… › Markdown files** while Outline, read or Study is showing (or with the Commonplace side pane open), or open **Find anything** (`Ctrl-K`) from anywhere and choose **Export Markdown…**.
 
 WrOS pre-fills the destination box with `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`, which you can edit before pressing `Enter`; `Esc` closes the box without exporting. The Markdown files land in a numbered folder inside it, such as `export-0001`, and the status line shows that folder when the export finishes. If that folder holds an earlier Markdown export, WrOS asks before replacing it (`Enter` replaces it, `Esc` keeps it), and replaces only the export: a file you saved beside the numbered export folders stays, while anything saved inside an older numbered export folder is removed with it. It asks too when an interrupted export left an earlier one set aside next to that folder. If another export is saved to that folder after you choose it, the new export stops, keeps that one, and asks again. A folder that holds anything else, or a `LATEST.txt` WrOS did not write, is refused, so your own files are never replaced; choose an empty or new folder. Paths equal to, inside, or above Commonplace (`~/Documents/Commonplace`, `store/`, `files/`) or the open project folder are refused.
 
 The export runs in the background so you can keep working, and `Esc` cancels it while leaving any earlier export untouched, up until WrOS starts finishing `LATEST.txt`. When it finishes, the status line reports how many files, canonical items, shared references and unfiled items were written. Each note is written once with a stable anchor, extra placements become links, Unfiled notes go to `unfiled.md`, and reader captures keep their source citations and quotes.
+
+## Exporting and restoring Commonplace
+
+Use **File › Export Commonplace… › WrOS library bundle** (or `Ctrl-K`, then type *Export WrOS library*) to write a portable WrOS bundle of your notes, places, links, Library editions, PDF captures and Study review history. WrOS suggests `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD` (or `-2`, `-3` if that folder is taken) and refuses to overwrite an existing folder or write inside Commonplace.
+
+The export runs in the background so you can keep writing. When it finishes, the status line reports how many source files were included, any missing files by hash, and the history summary. Your encrypted backup in Settings remains the main recovery path.
+
+To inspect or restore a bundle from a terminal into a new folder, run `grimoire wros outline inspect-bundle BUNDLE` or `grimoire wros outline restore-bundle BUNDLE NEW_DIR` (add `--require-blobs` to require every source file). See *On disk*.

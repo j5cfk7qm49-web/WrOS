@@ -42,6 +42,8 @@ pub enum Action {
     Icons,
     SpellingSuggestions,
     Export,
+    ExportCommonplace,
+    ExportWrosLibrary,
     ExportBrainMarkdown,
     /// The submission manuscript's look (format, paper, headings…).
     ManuscriptLook,
@@ -545,7 +547,9 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Action::SpellingSuggestions,
         ),
         Entry::new("Export for readers (Word, PDF, EPUB)", "", Action::Export),
+        Entry::new("Export Commonplace…", "", Action::ExportCommonplace),
         Entry::new("Export Markdown…", "", Action::ExportBrainMarkdown),
+        Entry::new("Export WrOS library…", "", Action::ExportWrosLibrary),
         Entry::new(
             "Manuscript look (format, paper, headings)",
             "",

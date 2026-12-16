@@ -104,9 +104,9 @@ impl App {
                 ) || self.commonplace.side_visible
                 {
                     rows.push(BarRow::new(
-                        "Export Markdown…",
+                        "Export Commonplace…",
                         "",
-                        Action::ExportBrainMarkdown,
+                        Action::ExportCommonplace,
                     ));
                 }
                 if !self.conflicts().is_empty() {

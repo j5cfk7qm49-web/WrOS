@@ -35,12 +35,14 @@ use crate::theme::Theme;
 mod cards;
 pub(super) mod commands;
 mod connections;
+mod export_bundle;
 mod export_markdown;
 mod placements;
 mod query_editor;
 mod schema;
 use commands::Command;
 pub use connections::ConnectionAction;
+pub(crate) use export_bundle::draw_export_wros_library;
 pub use placements::OutlineAction;
 use placements::{Confirm, DraftSeen, DraftWarning, Placing};
 
@@ -90,6 +92,9 @@ pub struct CommonplaceDesk {
     note_hits: Vec<(Rect, usize)>,
     /// A message from the last Outline action for the status line.
     notice: Option<String>,
+    bundle_export_job: Option<export_bundle::BundleExportJob>,
+    #[cfg(test)]
+    bundle_copies_dir_override: Option<PathBuf>,
     markdown_export: Option<export_markdown::MarkdownExportState>,
 }
 
@@ -272,6 +277,19 @@ impl CommonplaceDesk {
     pub(crate) fn store_for_test(&mut self) -> &mut PagedBrain {
         self.open_store()
             .unwrap_or_else(|error| panic!("open test Brain store: {error}"))
+    }
+
+    pub(super) fn bundle_copies_dir(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = &self.bundle_copies_dir_override {
+            return dir.clone();
+        }
+        crate::home().join("Documents/Copies")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_bundle_copies_dir_for_test(&mut self, dir: PathBuf) {
+        self.bundle_copies_dir_override = Some(dir);
     }
 
     pub(crate) fn commonplace_path(&self) -> PathBuf {

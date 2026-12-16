@@ -90,7 +90,19 @@ dropping layouts it saved least recently.
 
 ## Commonplace Markdown exports
 
-Choosing **Export Markdown…** writes a self-contained folder of readable Markdown files (`INDEX.md`, one file per top-level page, and `unfiled.md` for Unfiled notes). The files go in a numbered folder inside the folder you choose, such as `export-0001`, and `LATEST.txt` beside it names the newest complete one. Each new export adds the next number and then removes the older numbered folders that WrOS made, so a stopped export never leaves you without a complete copy. A file or folder you save beside the numbered export folders is left alone, even one named like `export-0042`, and so are the pages an older WrOS exported straight into that folder. Anything you save inside an older numbered export folder is removed with it when a later export cleans up. If the folder holds a `LATEST.txt` that WrOS did not write, WrOS refuses the folder and leaves it untouched. The default destination is `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`. WrOS refuses any path equal to, inside, or above `~/Documents/Commonplace` (including `store/` and `files/`) or the open project folder, so an export can never overwrite live data. The background readable copy at `~/Documents/Commonplace/readable` stays separate and unchanged. See *Outline notes and their places*.
+Choosing **File › Export Commonplace… › Markdown files** (or **Export Markdown…** in `Ctrl-K`) writes a self-contained folder of readable Markdown files (`INDEX.md`, one file per top-level page, and `unfiled.md` for Unfiled notes). The files go in a numbered folder inside the folder you choose, such as `export-0001`, and `LATEST.txt` beside it names the newest complete one. Each new export adds the next number and then removes the older numbered folders that WrOS made, so a stopped export never leaves you without a complete copy. A file or folder you save beside the numbered export folders is left alone, even one named like `export-0042`, and so are the pages an older WrOS exported straight into that folder. Anything you save inside an older numbered export folder is removed with it when a later export cleans up. If the folder holds a `LATEST.txt` that WrOS did not write, WrOS refuses the folder and leaves it untouched. The default destination is `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`. WrOS refuses any path equal to, inside, or above `~/Documents/Commonplace` (including `store/` and `files/`) or the open project folder, so an export can never overwrite live data. The background readable copy at `~/Documents/Commonplace/readable` stays separate and unchanged. See *Outline notes and their places*.
+
+## WrOS library bundles
+
+**File › Export Commonplace… › WrOS library bundle** (also **Export WrOS library…** in `Ctrl-K`) writes a versioned, self-contained copy of Commonplace to a new folder. It defaults to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`, adding `-2`, `-3` and so on if that folder already exists.
+
+Each bundle holds the checked authority checkpoint, streamed versioned records, available source files in `blobs/`, a verified manifest and a `COMPLETE` marker. Derived caches, local reader places, settings and your device ID stay out of the bundle. Missing source files never stop the export; the summary lists how many are missing and their hashes.
+
+From a terminal, inspect or restore a bundle into a brand-new folder without touching your live Commonplace:
+
+- `grimoire wros outline export-bundle DEST` writes a bundle from the terminal.
+- `grimoire wros outline inspect-bundle BUNDLE` checks checksums, conflicts, unresolved references, missing blobs and blockers without writing anything.
+- `grimoire wros outline restore-bundle BUNDLE NEW_DIR` restores into a new empty folder outside Commonplace with a fresh device ID, then proves the restored store opens against a temporary cache. Add `--require-blobs` to refuse bundles with missing source files. Use `grimoire wros outline list NEW_DIR` to read it.
 
 ## Your settings
 

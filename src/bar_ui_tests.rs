@@ -343,6 +343,8 @@ fn nothing_in_ctrl_k_is_missing_from_the_bar() {
                     | A::Settings | A::SystemSettings | A::MusicSource
                     | A::Spellcheck | A::SpellingLanguage | A::Icons | A::LineWidth
                     | A::Typewriter | A::Voices | A::ManuscriptLook | A::AuthorDetails
+                    // Reached through File › Export Commonplace….
+                    | A::ExportBrainMarkdown | A::ExportWrosLibrary
             )
         })
         .filter(|e| !on_bar.contains(&e.action))

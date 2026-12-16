@@ -78,6 +78,9 @@ impl App {
             {
                 "outline-notes"
             }
+            Overlay::ExportCommonplace { .. } | Overlay::ExportWrosLibrary { .. } => {
+                "outline-notes"
+            }
             Overlay::NewBook { .. }
             | Overlay::Books { .. }
             | Overlay::Import(_)
@@ -154,6 +157,7 @@ impl App {
             | Overlay::Rename { .. }
             | Overlay::Sprint { .. }
             | Overlay::Author { .. }
+            | Overlay::ExportWrosLibrary { .. }
             | Overlay::NewBook { .. }
             | Overlay::Goals { .. }
             | Overlay::Details { .. }
