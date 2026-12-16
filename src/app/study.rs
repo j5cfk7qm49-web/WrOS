@@ -441,9 +441,20 @@ impl StudyDesk {
                 if let (Some(prev), Some(updated)) = (previous, &mut self.conflict)
                     && updated.item == prev.item
                 {
+                    let draft_text = prev.editor.text();
+                    let keep_picked = prev.picked_text.as_deref() == Some(draft_text.as_str())
+                        && prev.preferred_cards.is_some()
+                        && updated.options.iter().any(|opt| {
+                            opt.text == draft_text && opt.preferred_cards == prev.preferred_cards
+                        });
                     updated.editor = prev.editor;
-                    updated.picked_text = None;
-                    updated.preferred_cards = None;
+                    if keep_picked {
+                        updated.picked_text = prev.picked_text;
+                        updated.preferred_cards = prev.preferred_cards;
+                    } else {
+                        updated.picked_text = None;
+                        updated.preferred_cards = None;
+                    }
                 }
                 anyhow::bail!("Newer versions arrived; review the updated conflict before saving");
             }

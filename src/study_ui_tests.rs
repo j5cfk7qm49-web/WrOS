@@ -2092,3 +2092,136 @@ fn rc36_cr253_041_restore_s_only_restores_conflicts_in_current_filter() {
         "restoring inside #alpha filter must not clear deferred conflicts outside that filter"
     );
 }
+
+#[test]
+fn rc36_cr258_4954421360_conflict_reload_preserves_empty_card_set_on_unchanged_draft() {
+    let mut h = harness("rc36-cr258-4954421360");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 101,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+
+    let base = peer1
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base).unwrap();
+    }
+    store(&mut h.d).import(&base).unwrap();
+
+    let quote = "Quote with :: separator";
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+                text: quote.into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&create).unwrap();
+    }
+    store(&mut h.d).import(&create).unwrap();
+
+    let card_edit = |id: OpId, text: &str, cards: Vec<Card>| Edit {
+        id,
+        dependencies: BTreeSet::from([token]),
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards,
+            added_links: BTreeSet::new(),
+        },
+    };
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let c = OpId {
+        clock: 10,
+        device: 303,
+    };
+    // Peer 1 saves an explicitly empty card set for the quote containing `::`.
+    let e1 = peer1.append(card_edit(a, quote, Vec::new())).unwrap();
+    // Peer 2 concurrently saves a parsed card on the same note, creating a conflict.
+    let e2 = peer2
+        .append(card_edit(
+            b,
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(h.d.shows("Quote with :: separator (no cards)"));
+    // Option 1 is peer 1's empty card set ("Quote with :: separator (no cards)").
+    h.d.key(KeyCode::Char('1'));
+
+    // Before saving, peer 3 adds a third competing version so saving hits ConflictVersionsChanged.
+    let third = "Other :: Version";
+    let e3 = peer3
+        .append(card_edit(
+            c,
+            third,
+            grimoire_brain::review::cards_for_text(third, &[], c),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e3).unwrap();
+
+    // First save fails with ConflictVersionsChanged and reloads while retaining draft.
+    h.d.key(KeyCode::Enter);
+    assert!(
+        h.d.app.msg.contains("Newer versions arrived"),
+        "expected ConflictVersionsChanged notice, got: {}",
+        h.d.app.msg
+    );
+
+    // Re-enter edit mode with the retained draft and save: it must keep the empty
+    // card set instead of reparsing "Quote with :: separator" into a card.
+    h.d.key(KeyCode::Char('e'));
+    h.d.key(KeyCode::Enter);
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+
+    assert!(
+        due_card_ids(&mut h, note).is_empty(),
+        "retrying an unchanged no-cards option after ConflictVersionsChanged must keep the empty card set"
+    );
+    assert_eq!(store(&mut h.d).note(note).unwrap().unwrap(), quote);
+}
