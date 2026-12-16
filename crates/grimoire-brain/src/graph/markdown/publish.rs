@@ -53,7 +53,7 @@
 
 use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -88,6 +88,35 @@ Exporting to it again replaces the numbered export folders it made.\n";
 /// made. Cleanup removes a numbered folder only when it carries this file, so
 /// a folder of the writer's own that happens to be named `export-0042` stays.
 const EXPORT_FOLDER_MARKER: &str = ".wros-markdown-export-folder";
+
+/// Maximum byte length of a valid `LATEST.txt` or `LATEST.txt.tmp-*` pointer
+/// file (`export-` + up to 20 digits + CRLF is 29 bytes; 64 leaves ample room
+/// while bounding reads of unknown files).
+const MAX_LATEST_POINTER_BYTES: u64 = 64;
+
+/// Identity of a real directory on disk (device and inode on Unix).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FolderIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FolderIdentity {
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            let (dev, ino) = identity(meta);
+            Self { dev, ino }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Self {}
+        }
+    }
+}
 
 /// What `LATEST.txt` must say when an export publishes, so it replaces only
 /// the earlier export the writer agreed to replace.
@@ -161,13 +190,61 @@ pub fn open_latest_markdown_export(chosen: &Path) -> io::Result<Option<LatestMar
     )
 }
 
-/// Open [`EXPORT_READERS_LOCK`] in `chosen`, creating it if it is missing.
+/// Open a regular file at `path` for reading without following symlinks.
+fn open_regular_no_follow(path: &Path) -> io::Result<File> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("'{}' is not a regular file", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("'{}' is not a regular file", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    if identity(&opened) != identity(&meta) {
+        return Err(io::Error::other(format!(
+            "'{}' changed while it was being opened",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+/// Open [`EXPORT_READERS_LOCK`] in `chosen`, creating it if it is missing,
+/// without ever following a symlink.
 fn open_readers_lock(chosen: &Path) -> io::Result<File> {
     let path = chosen.join(EXPORT_READERS_LOCK);
-    match File::open(&path) {
+    match open_regular_no_follow(&path) {
         Ok(file) => Ok(file),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            OpenOptions::new().append(true).create(true).open(&path)
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => Ok(file),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    open_regular_no_follow(&path)
+                }
+                Err(err) => Err(err),
+            }
         }
         Err(err) => Err(err),
     }
@@ -308,15 +385,23 @@ impl StagingDir {
             let candidate = destination.join(format!("{STAGING_PREFIX}{pid}-{seq}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => {
-                    let held = match HeldFolder::open(&candidate)
-                        .and_then(|held| mark_as_exporter_folder(&held, &candidate).map(|()| held))
-                    {
+                    #[cfg(test)]
+                    if let Some(hook) = test_hooks::take_after_staging_mkdir() {
+                        hook(&candidate);
+                    }
+                    // Until ownership is proven via `HeldFolder::open` and
+                    // `mark_as_exporter_folder`, never recursively delete
+                    // `candidate`: another process may have replaced it.
+                    let held = match HeldFolder::open(&candidate) {
                         Ok(held) => held,
-                        Err(err) => {
-                            let _ = fs::remove_dir_all(&candidate);
-                            return Err(ExportError::Io(err));
-                        }
+                        Err(err) => return Err(ExportError::Io(err)),
                     };
+                    if let Err(err) = mark_as_exporter_folder(&held, &candidate) {
+                        if held.is_at(&candidate).unwrap_or(false) {
+                            let _ = fs::remove_dir(&candidate);
+                        }
+                        return Err(ExportError::Io(err));
+                    }
                     return Ok(Self {
                         destination: destination.to_path_buf(),
                         path: candidate,
@@ -395,7 +480,9 @@ impl StagingDir {
         }
 
         // Under the lock, so no other export can change LATEST.txt between
-        // this check and step 5.
+        // this check and step 5. Also verify any existing LATEST.txt is one
+        // WrOS made (Invariant 1) before touching anything.
+        inspect_owned_latest(&self.destination)?;
         self.check_latest_unchanged()?;
 
         // Step 4: rename staging directory to the next free export-NNNN folder.
@@ -411,6 +498,9 @@ impl StagingDir {
             )));
         }
 
+        // Re-verify any existing LATEST.txt is still ours immediately before
+        // overwriting it at the commit point.
+        inspect_owned_latest(&self.destination)?;
         // Step 5: atomically replace LATEST.txt to point at the new folder.
         commit_latest_pointer(&self.destination, &version_name)?;
         storage::sync_directory(&self.destination)?;
@@ -488,7 +578,8 @@ impl StagingDir {
             LatestBeforeExport::Missing => None,
             LatestBeforeExport::Names(name) => Some(name.as_str()),
         };
-        if read_latest_name(&self.destination)?.as_deref() == expected {
+        let current = inspect_owned_latest(&self.destination)?.map(|(name, _)| name);
+        if current.as_deref() == expected {
             return Ok(());
         }
         Err(ExportError::InvalidDestination(format!(
@@ -522,7 +613,9 @@ impl HeldFolder {
     /// the contents stay for the writer to remove.
     fn remove_from(&self, name: &Path) {
         let Cow::Owned(inside) = self.path_or(name) else {
-            let _ = fs::remove_dir(name);
+            if self.is_at(name).unwrap_or(false) {
+                let _ = fs::remove_dir(name);
+            }
             return;
         };
         if let Ok(entries) = fs::read_dir(&inside) {
@@ -534,7 +627,9 @@ impl HeldFolder {
                 };
             }
         }
-        let _ = fs::remove_dir(name);
+        if self.is_at(name).unwrap_or(false) {
+            let _ = fs::remove_dir(name);
+        }
     }
 }
 
@@ -549,6 +644,15 @@ pub(crate) mod test_hooks {
 
     thread_local! {
         static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static AFTER_STAGING_MKDIR: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn set_after_staging_mkdir(hook: impl FnOnce(&Path) + 'static) {
+        AFTER_STAGING_MKDIR.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn take_after_staging_mkdir() -> Option<Hook> {
+        AFTER_STAGING_MKDIR.with(|slot| slot.borrow_mut().take())
     }
 
     #[cfg(feature = "runtime")]
@@ -587,7 +691,7 @@ impl Default for PublishHooks<fn(&Path)> {
 /// [`EXPORT_MARKER`] file, which every export writes before staging and
 /// cleanup never removes. Dropping the returned file releases the lock.
 fn lock_publication(destination: &Path) -> io::Result<File> {
-    let marker = File::open(destination.join(EXPORT_MARKER))?;
+    let marker = open_regular_no_follow(&destination.join(EXPORT_MARKER))?;
     marker.lock()?;
     Ok(marker)
 }
@@ -674,7 +778,27 @@ fn ensure_marker(dir: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
-    let mut file = File::create(&marker_path)?;
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker_path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let meta = marker_path.symlink_metadata()?;
+            if meta.is_file() {
+                return Ok(());
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Export marker '{}' exists and is not a regular file",
+                    marker_path.display()
+                ),
+            ));
+        }
+        Err(err) => return Err(err),
+    };
     file.write_all(EXPORT_MARKER_TEXT)?;
     file.sync_all()?;
     storage::sync_directory(dir)?;
@@ -708,18 +832,41 @@ fn commit_latest_pointer(destination: &Path, version_name: &str) -> Result<(), E
             "Could not allocate a unique temporary pointer file for LATEST.txt",
         )));
     };
+    #[cfg(unix)]
+    let tmp_id = identity(&file.metadata()?);
+    let remove_if_ours = |path: &Path| {
+        #[cfg(unix)]
+        let ours = path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && identity(&meta) == tmp_id);
+        #[cfg(not(unix))]
+        let ours = path.symlink_metadata().is_ok_and(|meta| meta.is_file());
+        if ours {
+            let _ = fs::remove_file(path);
+        }
+    };
     let contents = format!("{version_name}\n");
     if let Err(err) = file
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all())
     {
         drop(file);
-        let _ = fs::remove_file(&tmp_path);
+        remove_if_ours(&tmp_path);
         return Err(ExportError::Io(err));
     }
     drop(file);
+    #[cfg(unix)]
+    if !tmp_path
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file() && identity(&meta) == tmp_id)
+    {
+        return Err(ExportError::Io(io::Error::other(format!(
+            "Temporary pointer file '{}' was replaced before commit",
+            tmp_path.display()
+        ))));
+    }
     if let Err(err) = fs::rename(&tmp_path, destination.join(LATEST_FILENAME)) {
-        let _ = fs::remove_file(&tmp_path);
+        remove_if_ours(&tmp_path);
         return Err(ExportError::Io(err));
     }
     Ok(())
@@ -777,22 +924,18 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str) {
         };
         let path = entry.path();
         if let Some(number) = parse_export_dir_number(name) {
-            if number < keep_number
-                && readers.is_some()
-                && file_type.is_dir()
-                && is_exporter_folder(&path)
-            {
-                let _ = fs::remove_dir_all(&path);
+            if number < keep_number && readers.is_some() && file_type.is_dir() {
+                remove_owned_folder(&path);
             }
         } else if let Some(pid) = leftover_pid(name, STAGING_PREFIX) {
             if file_type.is_dir() && !pid_may_be_in_use(pid) {
-                let _ = fs::remove_dir_all(&path);
+                remove_owned_folder(&path);
             }
         } else if let Some(pid) = leftover_pid(name, LATEST_TMP_PREFIX)
             && file_type.is_file()
             && !pid_may_be_in_use(pid)
         {
-            let _ = fs::remove_file(&path);
+            remove_owned_latest_tmp(&path);
         }
     }
     let _ = storage::sync_directory(destination);
@@ -801,13 +944,76 @@ fn cleanup_old_exports(destination: &Path, keep_version: &str) {
 /// Write [`EXPORT_FOLDER_MARKER`] into a staging folder just made, through
 /// its open handle, so the numbered folder it becomes is known to be ours.
 fn mark_as_exporter_folder(held: &HeldFolder, name: &Path) -> io::Result<()> {
+    let marker_path = held.path_or(name).join(EXPORT_FOLDER_MARKER);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(held.path_or(name).join(EXPORT_FOLDER_MARKER))?;
-    file.write_all(EXPORT_MARKER_TEXT)?;
-    file.sync_all()?;
-    held.folder.sync_all()
+        .open(&marker_path)?;
+    if let Err(err) = file
+        .write_all(EXPORT_MARKER_TEXT)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| held.folder.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&marker_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Best-effort removal of an `export-NNNN` or `.staging-<pid>-<seq>` folder
+/// only after opening it without following symlinks and confirming it carries
+/// [`EXPORT_FOLDER_MARKER`] inside the open handle.
+fn remove_owned_folder(path: &Path) {
+    let Ok(held) = HeldFolder::open(path) else {
+        return;
+    };
+    if is_exporter_folder(&held.path_or(path)) {
+        held.remove_from(path);
+    }
+}
+
+/// Best-effort removal of a stale `LATEST.txt.tmp-<pid>-<seq>` file only when
+/// it is a regular file whose entire content is an exact pointer written by
+/// `commit_latest_pointer` (`export-NNNN\n`).
+fn remove_owned_latest_tmp(path: &Path) {
+    let Ok(file) = open_regular_no_follow(path) else {
+        return;
+    };
+    #[cfg(unix)]
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    #[cfg(unix)]
+    let file_id = identity(&meta);
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_LATEST_POINTER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return;
+    }
+    if bytes.len() as u64 > MAX_LATEST_POINTER_BYTES {
+        return;
+    }
+    let Ok(raw) = std::str::from_utf8(&bytes) else {
+        return;
+    };
+    let Some(name) = raw.strip_suffix('\n') else {
+        return;
+    };
+    if !is_valid_export_dir_name(name) {
+        return;
+    }
+    #[cfg(unix)]
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && identity(&m) == file_id)
+    {
+        return;
+    }
+    let _ = fs::remove_file(path);
 }
 
 /// Whether the numbered folder at `path` was made by this exporter.
@@ -837,13 +1043,59 @@ fn pid_may_be_in_use(pid: u32) -> bool {
     pid == std::process::id() || process_is_running(pid)
 }
 
-/// The raw name `LATEST.txt` in `chosen` holds, or `None` when it is missing.
-fn read_latest_name(chosen: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(chosen.join(LATEST_FILENAME)) {
-        Ok(raw) => Ok(Some(strip_single_trailing_newline(&raw).to_owned())),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
+/// Read `LATEST.txt` in `chosen` and prove it is an exporter-owned pointer:
+/// - Missing (`NotFound`) -> `Ok(None)` (first export or flat-layout migration).
+/// - Regular file (never a symlink) containing a valid `export-NNNN` name whose
+///   target in `chosen` is a real directory carrying [`EXPORT_FOLDER_MARKER`] ->
+///   `Ok(Some((name, FolderIdentity)))`.
+/// - Anything else -> `Err(ExportError::InvalidDestination(...))`, leaving the
+///   file intact.
+fn inspect_owned_latest(chosen: &Path) -> Result<Option<(String, FolderIdentity)>, ExportError> {
+    let latest_path = chosen.join(LATEST_FILENAME);
+    let file = match open_regular_no_follow(&latest_path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+            return Err(foreign_latest_error(chosen));
+        }
+        Err(err) => return Err(ExportError::Io(err)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_LATEST_POINTER_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_LATEST_POINTER_BYTES {
+        return Err(foreign_latest_error(chosen));
     }
+    let Ok(raw) = std::str::from_utf8(&bytes) else {
+        return Err(foreign_latest_error(chosen));
+    };
+    let name = strip_single_trailing_newline(raw);
+    if !is_valid_export_dir_name(name) {
+        return Err(foreign_latest_error(chosen));
+    }
+    let target = chosen.join(name);
+    let target_meta = match target.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => meta,
+        Ok(_) => return Err(foreign_latest_error(chosen)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(foreign_latest_error(chosen));
+        }
+        Err(err) => return Err(ExportError::Io(err)),
+    };
+    if !is_exporter_folder(&target) {
+        return Err(foreign_latest_error(chosen));
+    }
+    Ok(Some((
+        name.to_owned(),
+        FolderIdentity::from_metadata(&target_meta),
+    )))
+}
+
+fn foreign_latest_error(destination: &Path) -> ExportError {
+    ExportError::InvalidDestination(format!(
+        "Export destination '{}' has a LATEST.txt file that was not made by WrOS;          choose an empty or new folder",
+        destination.display()
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -874,7 +1126,10 @@ fn check_replaceable(destination: &Path) -> Result<(), ExportError> {
         return Ok(());
     }
     match destination.join(EXPORT_MARKER).symlink_metadata() {
-        Ok(marker) if marker.is_file() => Ok(()),
+        Ok(marker) if marker.is_file() => {
+            inspect_owned_latest(destination)?;
+            Ok(())
+        }
         Ok(_) => Err(not_an_export(destination)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(not_an_export(destination)),
         Err(error) => Err(ExportError::Io(error)),
@@ -962,7 +1217,14 @@ pub fn earlier_export_latest(destination: &Path) -> io::Result<LatestBeforeExpor
         Err(error) => return Err(error),
     };
     let latest = match source {
-        Some(folder) => read_latest_name(&folder)?,
+        Some(folder) => match inspect_owned_latest(&folder) {
+            Ok(found) => found.map(|(name, _)| name),
+            Err(ExportError::Io(err)) => return Err(err),
+            Err(ExportError::InvalidDestination(msg)) => {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            }
+            Err(err) => return Err(io::Error::other(err.to_string())),
+        },
         None => None,
     };
     Ok(match latest {
@@ -988,6 +1250,18 @@ pub(crate) fn recover_interrupted_swap(
     // the writer's own with a backup-like name stays where it is.
     let newest = newest_marked_backup(parent, name)?;
     if let Some(previous) = newest {
+        let held = HeldFolder::open(&previous)?;
+        let marked = held
+            .path_or(&previous)
+            .join(EXPORT_MARKER)
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file());
+        if !marked || !held.is_at(&previous)? {
+            return Ok(());
+        }
+        if destination.symlink_metadata().is_ok() {
+            return Ok(());
+        }
         fs::rename(&previous, destination)?;
         storage::sync_directory(parent)?;
     }
@@ -1560,6 +1834,7 @@ mod tests {
         let dead_staging = out.join(format!("{STAGING_PREFIX}4294967294-1"));
         let dead_tmp = out.join(format!("{LATEST_TMP_PREFIX}4294967294-2"));
         fs::create_dir(&dead_staging)?;
+        fs::write(dead_staging.join(EXPORT_FOLDER_MARKER), EXPORT_MARKER_TEXT)?;
         fs::write(&dead_tmp, b"export-0001\n")?;
 
         cleanup_old_exports(&out, "export-0002");
@@ -1572,6 +1847,164 @@ mod tests {
         assert!(!dead_tmp.exists());
         assert!(out.join(EXPORT_MARKER).is_file());
         assert!(out.join(LATEST_FILENAME).is_file());
+        Ok(())
+    }
+
+    /// Finding 2 (4941728245): if another process replaces the staging entry
+    /// before ownership is established and staging setup fails, the replacement
+    /// must not be recursively deleted.
+    #[test]
+    fn r129_f2_failed_staging_setup_leaves_replaced_entry_alone() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let moved = tmp.path().join("moved-staging");
+        let captured_path = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let cap = captured_path.clone();
+        test_hooks::set_after_staging_mkdir(move |candidate: &Path| {
+            *cap.borrow_mut() = Some(candidate.to_path_buf());
+            fs::rename(candidate, &moved).unwrap();
+            fs::create_dir(candidate).unwrap();
+            fs::write(candidate.join("keep.txt"), b"writer file").unwrap();
+            fs::write(candidate.join(EXPORT_FOLDER_MARKER), b"not yours").unwrap();
+        });
+        let res = StagingDir::create_for(&out);
+        assert!(res.is_err());
+        let candidate = captured_path.borrow().clone().unwrap();
+        assert_eq!(
+            fs::read(candidate.join("keep.txt"))?,
+            b"writer file",
+            "failed staging setup deleted a replaced directory"
+        );
+        Ok(())
+    }
+
+    /// Finding 3 (4941728254): a writer's own LATEST.txt saved after a cancelled
+    /// first export (arbitrary text, missing target, unmarked target, or symlink)
+    /// must cause the folder to be refused and leave LATEST.txt intact.
+    #[test]
+    fn r129_f3_foreign_latest_txt_is_refused_and_kept() -> TestResult {
+        let tmp = TempDir::new()?;
+        let cancel = CancelHandle::default();
+
+        // Case 1: arbitrary text in LATEST.txt after cancelled first export.
+        let out1 = tmp.path().join("export-text");
+        drop(StagingDir::create_for(&out1)?);
+        fs::write(out1.join(LATEST_FILENAME), b"my release notes\n")?;
+        let res = StagingDir::create_for(&out1);
+        assert!(matches!(res, Err(ExportError::InvalidDestination(_))));
+        assert_eq!(fs::read(out1.join(LATEST_FILENAME))?, b"my release notes\n");
+
+        // Case 2: pointer text naming a non-existent export-0001.
+        let out2 = tmp.path().join("export-missing-target");
+        drop(StagingDir::create_for(&out2)?);
+        fs::write(out2.join(LATEST_FILENAME), b"export-0001\n")?;
+        let res = StagingDir::create_for(&out2);
+        assert!(matches!(res, Err(ExportError::InvalidDestination(_))));
+        assert_eq!(fs::read(out2.join(LATEST_FILENAME))?, b"export-0001\n");
+
+        // Case 3: pointer text naming an unmarked writer folder export-0001.
+        let out3 = tmp.path().join("export-unmarked-target");
+        drop(StagingDir::create_for(&out3)?);
+        fs::create_dir(out3.join("export-0001"))?;
+        fs::write(out3.join("export-0001").join("draft.md"), b"mine")?;
+        fs::write(out3.join(LATEST_FILENAME), b"export-0001\n")?;
+        let res = StagingDir::create_for(&out3);
+        assert!(matches!(res, Err(ExportError::InvalidDestination(_))));
+        assert_eq!(fs::read(out3.join(LATEST_FILENAME))?, b"export-0001\n");
+        assert_eq!(
+            fs::read(out3.join("export-0001").join("draft.md"))?,
+            b"mine"
+        );
+
+        // Case 4: foreign LATEST.txt planted after create_for before publish.
+        let out4 = tmp.path().join("export-race-latest");
+        let s = StagingDir::create_for(&out4)?;
+        stage_file(&s, "INDEX.md", b"v1")?;
+        fs::write(out4.join(LATEST_FILENAME), b"my notes\n")?;
+        let res = s.publish(&cancel);
+        assert!(matches!(res, Err(ExportError::InvalidDestination(_))));
+        assert_eq!(fs::read(out4.join(LATEST_FILENAME))?, b"my notes\n");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r129_f3_symlinked_latest_and_readers_lock_are_refused_or_ignored() -> TestResult {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new()?;
+        let cancel = CancelHandle::default();
+
+        // Symlinked LATEST.txt is refused and target is untouched.
+        let out = tmp.path().join("export-link-latest");
+        let target_file = tmp.path().join("outside.txt");
+        fs::write(&target_file, b"export-0001\n")?;
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        s1.publish(&cancel)?;
+        fs::remove_file(out.join(LATEST_FILENAME))?;
+        symlink(&target_file, out.join(LATEST_FILENAME))?;
+        let res = StagingDir::create_for(&out);
+        assert!(matches!(res, Err(ExportError::InvalidDestination(_))));
+        assert_eq!(fs::read(&target_file)?, b"export-0001\n");
+
+        // Symlinked .wros-markdown-export.readers is not followed by cleanup.
+        let out2 = tmp.path().join("export-link-readers");
+        let s2 = StagingDir::create_for(&out2)?;
+        stage_file(&s2, "INDEX.md", b"v1")?;
+        let dir1 = s2.publish(&cancel)?;
+        let outside_lock = tmp.path().join("outside-lock");
+        fs::write(&outside_lock, b"keep")?;
+        let _ = fs::remove_file(out2.join(EXPORT_READERS_LOCK));
+        symlink(&outside_lock, out2.join(EXPORT_READERS_LOCK))?;
+        let s3 = StagingDir::create_for(&out2)?;
+        stage_file(&s3, "INDEX.md", b"v2")?;
+        s3.publish(&cancel)?;
+        assert!(
+            dir1.is_dir(),
+            "cleanup skips old export when readers lock is a symlink"
+        );
+        assert_eq!(fs::read(&outside_lock)?, b"keep");
+        Ok(())
+    }
+
+    /// Finding 6 (4941105826): cleanup must leave unmarked .staging-<pid>-<seq>
+    /// folders and non-pointer LATEST.txt.tmp-<pid>-<seq> files even for dead PIDs,
+    /// while still removing genuine marked staging dirs and exact pointer temp files.
+    #[test]
+    fn r129_f6_cleanup_requires_ownership_proof_for_staging_and_tmp_leftovers() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        s1.publish(&cancel)?;
+
+        // Writer's own entries with exact leftover names and dead PID: must stay.
+        let user_staging = out.join(format!("{STAGING_PREFIX}4294967294-1"));
+        fs::create_dir(&user_staging)?;
+        fs::write(user_staging.join("keep.txt"), b"my staging")?;
+        let user_tmp = out.join(format!("{LATEST_TMP_PREFIX}4294967294-2"));
+        fs::write(&user_tmp, b"my notes, not a pointer\n")?;
+        let user_tmp_no_nl = out.join(format!("{LATEST_TMP_PREFIX}4294967294-3"));
+        fs::write(&user_tmp_no_nl, b"export-0001")?;
+
+        // Genuine exporter leftovers with dead PID: must be cleaned.
+        let ours_staging = out.join(format!("{STAGING_PREFIX}4294967294-4"));
+        fs::create_dir(&ours_staging)?;
+        fs::write(ours_staging.join(EXPORT_FOLDER_MARKER), EXPORT_MARKER_TEXT)?;
+        let ours_tmp = out.join(format!("{LATEST_TMP_PREFIX}4294967294-5"));
+        fs::write(&ours_tmp, b"export-0001\n")?;
+
+        let s2 = StagingDir::create_for(&out)?;
+        stage_file(&s2, "INDEX.md", b"v2")?;
+        s2.publish(&cancel)?;
+
+        assert_eq!(fs::read(user_staging.join("keep.txt"))?, b"my staging");
+        assert_eq!(fs::read(&user_tmp)?, b"my notes, not a pointer\n");
+        assert_eq!(fs::read(&user_tmp_no_nl)?, b"export-0001");
+        assert!(!ours_staging.exists(), "marked dead staging dir is cleaned");
+        assert!(!ours_tmp.exists(), "exact pointer dead tmp file is cleaned");
         Ok(())
     }
 }

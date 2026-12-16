@@ -356,6 +356,11 @@ fn r128_leftovers_cleaned_and_numbering_widens_past_9999() -> TestResult {
         b"marker",
     )?;
     fs::create_dir(out.join(".staging-4294967294-1"))?;
+    fs::write(
+        out.join(".staging-4294967294-1")
+            .join(".wros-markdown-export-folder"),
+        b"marker",
+    )?;
     fs::write(out.join("LATEST.txt.tmp-4294967294-2"), b"export-9999\n")?;
 
     let report = export_markdown(&read, &out, &cancel)?;
