@@ -412,7 +412,15 @@ impl CommonplaceDesk {
         let outline = self.outline.as_mut().context("Outline unavailable")?;
         outline.show_query(store, title, SavedQuery::LinksTo(work))?;
         loop {
-            if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
+            if let Some(index) = saved_placement
+                .and_then(|placement| {
+                    outline
+                        .placements
+                        .iter()
+                        .position(|p| *p == Some(placement))
+                })
+                .or_else(|| outline.rows.iter().position(|row| row.id == node))
+            {
                 outline.location.selected = index;
                 return Ok(true);
             }
@@ -649,6 +657,7 @@ impl CommonplaceDesk {
             }
         }
         let here = !draft.append && draft.parent == outline.location.parent;
+        let saved_placement = draft.placement;
         let node = match placements::write_draft(store, draft, &body, links, outline.date) {
             Ok(node) => node,
             Err(error) => {
@@ -2634,6 +2643,66 @@ mod tests {
         assert!(
             app.commonplace.outline.as_ref().unwrap().pdf_edit.is_some(),
             "prepare_paired_view must not overwrite outline while a source edit form is open"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_078_save_reselects_saved_placement_when_note_appears_twice() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let store = app.commonplace.open_store().unwrap();
+        let today = store.ensure_today(date).unwrap();
+        let note = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Repeated",
+            )
+            .unwrap();
+        let _ = store.place_existing(note, Some(today), None).unwrap();
+
+        // Reload outline and select the second occurrence (index 1) of the same node.
+        let second_placement = {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            assert!(outline.rows.len() >= 2, "expected two placements of note");
+            assert_eq!(outline.rows[0].id, note);
+            assert_eq!(outline.rows[1].id, note);
+            outline.location.selected = 1;
+            outline.placements[1].expect("second row placement")
+        };
+
+        // Open edit draft on the second placement and save.
+        app.commonplace.browse(KeyCode::Enter, false).unwrap();
+        app.commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .draft
+            .as_mut()
+            .unwrap()
+            .editor
+            .insert_str(" edited");
+        app.commonplace.save().unwrap();
+
+        let outline = app.commonplace.outline.as_ref().unwrap();
+        assert_eq!(
+            outline
+                .placements
+                .get(outline.location.selected)
+                .copied()
+                .flatten(),
+            Some(second_placement),
+            "saving a draft on the second placement must keep that placement selected"
         );
     }
 }
