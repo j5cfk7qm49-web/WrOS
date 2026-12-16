@@ -973,13 +973,30 @@ fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
 }
 
 fn decode_xml_entities(input: &str) -> String {
+    const MAX_ENTITY_LEN: usize = 12;
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';') {
-            let entity = &after[..semi];
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'&') else {
+            out.push_str(&input[i..]);
+            break;
+        };
+        out.push_str(&input[i..i + rel]);
+        let start = i + rel + 1;
+        let max_end = (start + MAX_ENTITY_LEN).min(bytes.len());
+        let mut semi = None;
+        for (offset, &b) in bytes[start..max_end].iter().enumerate() {
+            if b == b';' {
+                semi = Some(start + offset);
+                break;
+            }
+            if !(b.is_ascii_alphanumeric() || b == b'#') {
+                break;
+            }
+        }
+        if let Some(end) = semi {
+            let entity = &input[start..end];
             let decoded = match entity {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
@@ -998,14 +1015,13 @@ fn decode_xml_entities(input: &str) -> String {
             };
             if let Some(ch) = decoded {
                 out.push(ch);
-                rest = &after[semi + 1..];
+                i = end + 1;
                 continue;
             }
         }
         out.push('&');
-        rest = after;
+        i = start;
     }
-    out.push_str(rest);
     out
 }
 
@@ -1083,5 +1099,18 @@ mod tests {
         let xmp = read_xmp(source);
         assert_eq!(xmp.title.as_deref(), Some("Updated Title"));
         assert_eq!(xmp.doi.as_deref(), Some("10.1000/new"));
+    }
+
+    #[test]
+    fn rc36_cr249_018() {
+        assert_eq!(
+            decode_xml_entities("A &amp; B &lt; &#x41; &#66; &bad&quot;"),
+            "A & B < A B &bad\""
+        );
+        let amps = "&".repeat(200_000);
+        let started = std::time::Instant::now();
+        let decoded = decode_xml_entities(&amps);
+        assert_eq!(decoded.len(), amps.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }
