@@ -8,7 +8,7 @@ places* for moving notes around.
 
 ## Connections
 
-Choose a note and press `C` for **Connections** (or *Edit › Connections*). It
+Choose a note and press `c` for **Connections** (or *Edit › Connections*). It
 lists every link and relationship the note has, both ways: `←` marks one that
 points at this note and `→` one that goes from it.
 
