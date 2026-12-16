@@ -18,11 +18,10 @@ for x in it + rb:
     exists_dev, exists_brain = x['path'] in dev, x['path'] in brain
     if x['id'] in ('CR242-009', 'CR242-010'): status = 'done: landed with #247 (help topic 41, Foot removed)'
     elif x['pr'] == 249 and x['sev'] == 'Major': status = 'done: fixed before #249 merged (r104-r106, 3f57db2)'
-    elif x['pr'] == 250 and x['sev'] in ('Major', 'Critical'): status = "Duet: #250 merge gate (Neon r112-r126), not in this pass"
+    elif x['pr'] == 250 and x['sev'] in ('Major', 'Critical'): status = "done: #250 merge gate (Neon r112-r126, merged 2026-12-16)"
+    elif x.get('url', '').endswith(('4943793356', '4946784880')): status = 'candidate (deferred on thread by the owner, 2026-12-16)'
     elif rc == 'fixed-claimed': status = 'done: reply says fixed'
     elif rc == 'answered': status = 'done: answered on thread (kept as is)'
-    elif x['pr'] == 250 and not exists_dev and exists_brain: status = 'candidate (#250, recheck after it merges)'
-    elif x['pr'] == 250: status = 'candidate (#250, recheck after it merges)'
     elif not exists_dev: status = 'check: file gone from development'
     elif rc == 'deferred': status = 'candidate (deferred on thread)'
     elif x.get('state') == 'outdated': status = 'candidate (outdated thread, may be fixed)'
@@ -49,6 +48,10 @@ issue_items = [
  ('I234-S2','#234 (from #233)','src/app/read/reader.rs','Lost navigation notice when a missing-fragment link and a failed save land on one tick (small)'),
 ]
 issue_items = [i for i in issue_items if i[0] in ('I246-7', 'I246-8')]  # the rest duplicate CR214/CR233/CR242 thread rows
+issue_items += [
+ ('CR254-A01','#254 review (architecture)','src/wros_cli_bundle.rs','Restore publishes the library before the CLI verifies it: a cache failure or a second opener returns an error with a populated folder, and retry is refused as not empty'),
+ ('CR254-A02','#254 review (architecture, Trivial)','crates/grimoire-brain/src/graph/bundle/export.rs','Bundle export can replace an empty folder another process creates after the checks: publish without replacement'),
+]
 for iid, src, path, title in issue_items:
     rows.append(dict(id=iid, pr=None, kind='issue', source=src, sev='Minor', path=path, line=None, title=title, status='candidate' if path in dev else 'check: file gone from development'))
 carry = [
@@ -75,7 +78,7 @@ def area(p):
 groups = collections.defaultdict(list)
 for r in cand: groups[r.get('area') or area(r['path'])].append(r)
 L = ['# rc36 Minor-bug inventory', '',
-     f"Built 2026-12-15. development at {open('raw/dev-head.txt').read().strip()}, #250 head {heads.get('250', ['?'])[0]}. Re-run `collect.py` and `build.py` to refresh.", '',
+     f"Built 2026-12-16. development at {open('raw/dev-head.txt').read().strip()}, #250 head {heads.get('250', ['?'])[0]}. Re-run `collect.py` and `build.py` to refresh.", '',
      'Duplicates removed: the deferred lists on #246 and #234 are the same findings as threads CR214-001/006-011, CR233-002/003 and CR242-011..016.', '',
      'Sources: every CodeRabbit thread on the 23 PRs merged into development since rc35, plus #250, that CodeRabbit did not resolve itself; findings outside the diff in review bodies; the deferred lists on #246 and #234. Full text of each finding is in `inventory.json` and `raw/`.', '',
      '## Status counts', '', '| Status | Count |', '|---|---|'] + [f'| {k} | {v} |' for k, v in collections.Counter(r['status'] for r in rows).most_common()] + ['',
