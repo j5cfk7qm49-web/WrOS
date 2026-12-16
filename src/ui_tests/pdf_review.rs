@@ -275,12 +275,13 @@ fn review_cancel_and_lookup_preview_opt_in_make_zero_requests_and_save_nothing()
         desk.rows()
     );
     assert!(
-        desk.app.commonplace.read.review.is_none(),
-        "second Esc should clear the review overlay"
+        !desk.shows("Review details"),
+        "second Esc should clear the review overlay: {:?}",
+        desk.rows()
     );
     assert!(
-        desk.shows("Library"),
-        "second Esc should return to the Library view: {:?}",
+        desk.shows("Enter Editions") && desk.shows("0 works"),
+        "second Esc should return to the Library works view: {:?}",
         desk.rows()
     );
     assert!(fetch.requests().is_empty());
@@ -478,6 +479,7 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
     desk.key(KeyCode::Enter);
     wait_for_msg_or_screen(&mut desk, "candidate");
 
+    let baseline_refs = Arc::strong_count(&fetch);
     // Open candidates list (C)
     desk.key(KeyCode::Char('c'));
     desk.draw();
@@ -526,17 +528,30 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
         desk.app.msg
     );
 
-    // CR249-078: deterministically release the gated Open Library author lookup
-    // after Crossref is selected and wait for it to finish before saving.
+    // CR249-078 / CR256-4952765982: deterministically release the gated Open Library
+    // author lookup after Crossref is selected, wait until the resolver thread finishes
+    // sending its reply and drops its Fetch handle, then tick the open review before saving.
     release_tx.send(()).unwrap();
     finished_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("Open Library author fetch should finish");
-    for _ in 0..10 {
-        std::thread::yield_now();
-        desk.app.tick_deck();
-        desk.draw();
+    let wait_start = std::time::Instant::now();
+    while Arc::strong_count(&fetch) > baseline_refs && wait_start.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(
+        Arc::strong_count(&fetch),
+        baseline_refs,
+        "stale Open Library resolver thread should finish and send before ticking"
+    );
+    desk.app.tick_deck();
+    desk.draw();
+    assert!(
+        desk.shows("Crossref Latest Title"),
+        "stale Open Library reply must not replace Crossref title on the open review: {:?}",
+        desk.rows()
+    );
 
     // Save to Library and verify Crossref won while typed Publisher stayed untouched.
     desk.key(KeyCode::Char('S'));
