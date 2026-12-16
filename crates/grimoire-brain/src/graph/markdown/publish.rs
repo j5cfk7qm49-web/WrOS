@@ -455,14 +455,15 @@ impl Drop for StagingDir {
 
 impl HeldFolder {
     /// Best-effort removal of this folder from `name`. Its contents are
-    /// removed through the open handle where the system offers one, and the
-    /// name is then removed only as an empty folder, so a folder someone else
-    /// put under the name keeps its contents.
+    /// removed only through the open handle, and the name is then removed
+    /// only as an empty folder, so a folder someone else put under the name
+    /// keeps its contents. Where the system offers no path through the handle,
+    /// the contents stay for the writer to remove.
     fn remove_from(&self, name: &Path) {
-        let inside = self.path_or(name);
-        if matches!(inside, Cow::Borrowed(_)) && !self.is_at(name).unwrap_or(false) {
+        let Cow::Owned(inside) = self.path_or(name) else {
+            let _ = fs::remove_dir(name);
             return;
-        }
+        };
         if let Ok(entries) = fs::read_dir(&inside) {
             for entry in entries.flatten() {
                 let path = inside.join(entry.file_name());
