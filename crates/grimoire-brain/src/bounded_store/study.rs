@@ -12,7 +12,7 @@ use crate::graph::query::{Cell, ColumnKind};
 use crate::graph::study::{
     CardConflict, CardDraft, QueryFilterResult, StudyFilter, StudySession, StudyState,
     prepare_capture_note_edit, prepare_create_card_note_edit, prepare_edit_capture_note_edit,
-    prepare_grade_edit, prepare_resolve_card_conflict_edit,
+    prepare_grade_edit, prepare_pick_card_set_edit, prepare_resolve_card_conflict_edit,
 };
 use crate::model::{NodeId, Place};
 use crate::projection::{Result, read_note};
@@ -137,6 +137,24 @@ impl PagedBrain {
             resolved_text,
             preferred,
         )?;
+        self.append(edit)?;
+        Ok(cards)
+    }
+
+    /// Resolve a card conflict by picking one competing card-set version
+    /// unchanged: save `text` with exactly `cards`, one of the item's saved
+    /// card sets, keeping an empty set empty.
+    pub fn pick_card_set_version(
+        &mut self,
+        item: NodeId,
+        text: &str,
+        cards: &[Card],
+    ) -> Result<Vec<Card>> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let study = StudyState::replay(&history)?;
+        let (edit, cards) =
+            prepare_pick_card_set_edit(&history, &study, self.device, item, text, cards)?;
         self.append(edit)?;
         Ok(cards)
     }

@@ -232,6 +232,16 @@ impl StagingDir {
     ///
     /// Returns the path of the newly published `export-NNNN` folder.
     pub fn publish(self, cancel: &CancelHandle) -> Result<PathBuf, ExportError> {
+        #[cfg(test)]
+        if let Some(before_commit) = test_hooks::take_before_commit() {
+            return self.publish_with_hooks(
+                cancel,
+                PublishHooks {
+                    stop: PublishStop::None,
+                    before_commit: Some(before_commit),
+                },
+            );
+        }
         self.publish_with_hooks(cancel, PublishHooks::default())
     }
 
@@ -341,6 +351,28 @@ impl Drop for StagingDir {
         if !self.committed {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+}
+
+/// A hook other modules' tests can set to act between promotion and the
+/// pointer update of the next export published on this thread.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnOnce(&Path)>;
+
+    thread_local! {
+        static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set_before_commit(hook: impl FnOnce(&Path) + 'static) {
+        BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn take_before_commit() -> Option<Hook> {
+        BEFORE_COMMIT.with(|slot| slot.borrow_mut().take())
     }
 }
 
@@ -638,7 +670,7 @@ fn not_an_export(destination: &Path) -> ExportError {
 /// Migration guard: if a legacy export was moved aside and the process stopped
 /// before the new one moved in, put the newest previous export back before
 /// publishing in the new layout.
-fn recover_interrupted_swap(
+pub(crate) fn recover_interrupted_swap(
     parent: &Path,
     name: &str,
     destination: &Path,

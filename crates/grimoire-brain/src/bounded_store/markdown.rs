@@ -79,7 +79,8 @@ struct BoundFolder {
     /// The checked path of `folder`, shown in place of its descriptor path.
     folder_path: PathBuf,
     /// The destination's remaining components below `folder`, never empty.
-    /// After [`BoundFolder::descend`] it is just the destination's name.
+    /// After [`BoundFolder::descend`] `folder` is the destination itself and
+    /// this is `.`.
     rest: PathBuf,
 }
 
@@ -141,7 +142,8 @@ impl BoundFolder {
     }
 
     /// Create and open each missing folder below the held one, again
-    /// without following links, and hold the destination's own parent.
+    /// without following links, and hold the destination folder itself, so
+    /// replacing any folder on the path afterwards cannot redirect the export.
     fn descend(&self) -> Result<Self, ExportError> {
         let mut folder = self.folder.try_clone()?;
         let mut folder_path = self.folder_path.clone();
@@ -169,17 +171,38 @@ impl BoundFolder {
         let Some(Component::Normal(leaf)) = leaf else {
             return Err(self.invalid("needs a valid folder name"));
         };
+        let parent = fd_path(&folder);
+        let next = parent.join(leaf);
+        let name = leaf
+            .to_str()
+            .ok_or_else(|| self.invalid("needs a valid folder name"))?;
+        // An export interrupted in the older layout may have moved the
+        // destination aside; put it back before creating an empty one.
+        crate::graph::markdown::recover_interrupted_swap(&parent, name, &next)?;
+        match fs::create_dir(&next) {
+            Ok(()) => folder.sync_all()?,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(ExportError::Io(err)),
+        }
+        let destination = match open_dir_no_follow(&next) {
+            Ok(opened) => opened,
+            Err(err) if is_link_or_file(&err) => {
+                return Err(self.invalid("is a link or a file, not a folder"));
+            }
+            Err(err) => return Err(ExportError::Io(err)),
+        };
+        folder_path.push(leaf);
         Ok(Self {
-            folder,
+            folder: destination,
             folder_path,
-            rest: PathBuf::from(leaf),
+            rest: PathBuf::from("."),
         })
     }
 
     fn invalid(&self, reason: &str) -> ExportError {
         ExportError::InvalidDestination(format!(
             "Export destination '{}' {reason}",
-            self.folder_path.join(&self.rest).display()
+            self.real_path(&self.destination()).display()
         ))
     }
 
@@ -191,6 +214,7 @@ impl BoundFolder {
     /// Turn a path through the held folder back into the checked path.
     fn real_path(&self, path: &Path) -> PathBuf {
         match path.strip_prefix(fd_path(&self.folder)) {
+            Ok(below) if below.as_os_str().is_empty() => self.folder_path.clone(),
             Ok(below) => self.folder_path.join(below),
             Err(_) => path.to_path_buf(),
         }
@@ -199,9 +223,12 @@ impl BoundFolder {
     fn describe_error(&self, err: ExportError) -> ExportError {
         match err {
             ExportError::InvalidDestination(message) => {
-                let through = fd_path(&self.folder).display().to_string();
+                let through = fd_path(&self.folder);
                 let real = self.folder_path.display().to_string();
-                ExportError::InvalidDestination(message.replace(&through, &real))
+                let message = message
+                    .replace(&through.join(".").display().to_string(), &real)
+                    .replace(&through.display().to_string(), &real);
+                ExportError::InvalidDestination(message)
             }
             other => other,
         }
@@ -748,5 +775,74 @@ fn initial_card_identity(node: NodeId) -> OpId {
             clock: 0,
             device: 0,
         },
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::graph::markdown::{LATEST_FILENAME, latest_markdown_export, publish_test_hooks};
+    use crate::model::Place;
+
+    /// Every file below `dir` with its contents, so a test can show nothing
+    /// in it changed.
+    fn snapshot(dir: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+        let mut files = BTreeMap::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(current) = stack.pop() {
+            for entry in fs::read_dir(&current)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let below = path.strip_prefix(dir).map_err(io::Error::other)?;
+                    files.insert(below.to_path_buf(), fs::read(&path)?);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    #[test]
+    fn a_destination_swapped_for_a_link_during_publication_is_not_followed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut brain =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .unwrap();
+        brain
+            .create_note_with_text(Place::default(), "Stay where I was sent")
+            .unwrap();
+        let cancel = CancelHandle::default();
+        let options = ExportOptions::default();
+
+        // Two earlier exports: the chosen folder, and another folder whose
+        // files must stay as they are.
+        let dest = dir.path().join("out");
+        let elsewhere = dir.path().join("elsewhere");
+        brain.export_markdown(&dest, &options, &cancel).unwrap();
+        brain
+            .export_markdown(&elsewhere, &options, &cancel)
+            .unwrap();
+        let before = snapshot(&elsewhere).unwrap();
+
+        // While the next export publishes, another process moves the chosen
+        // folder away and puts a link to the other export in its place.
+        let moved = dir.path().join("out-moved");
+        let (from, to, link_to) = (dest.clone(), moved.clone(), elsewhere.clone());
+        publish_test_hooks::set_before_commit(move |_| {
+            fs::rename(&from, &to).unwrap();
+            std::os::unix::fs::symlink(&link_to, &from).unwrap();
+        });
+        let report = brain.export_markdown(&dest, &options, &cancel).unwrap();
+
+        assert_eq!(
+            snapshot(&elsewhere).unwrap(),
+            before,
+            "the export must not write into or clean up the linked folder"
+        );
+        let latest = latest_markdown_export(&moved).unwrap().unwrap();
+        assert_eq!(latest.file_name(), report.published_dir.file_name());
+        assert!(moved.join(LATEST_FILENAME).is_file());
+        assert!(!report.published_dir.starts_with("/proc"));
     }
 }
