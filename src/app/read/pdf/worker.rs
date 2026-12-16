@@ -262,9 +262,7 @@ fn run_loop(
             let started = Instant::now();
             let deadline = started + remaining;
             let stop_page = || {
-                cancelled()
-                    || search.cancel.load(Ordering::Relaxed)
-                    || Instant::now() >= deadline
+                cancelled() || search.cancel.load(Ordering::Relaxed) || Instant::now() >= deadline
             };
             let result = page(session, index, &stop_page);
 
@@ -280,8 +278,10 @@ fn run_loop(
                 });
                 continue;
             }
-            if matches!(result, Err(Error::Cancelled) | Ok((_, Err(Error::Cancelled))))
-                || search.budget_exhausted(started.elapsed())
+            if matches!(
+                result,
+                Err(Error::Cancelled) | Ok((_, Err(Error::Cancelled)))
+            ) || search.budget_exhausted(started.elapsed())
             {
                 let _ = replies.send(Event::SearchDone {
                     id: search.id,
@@ -539,7 +539,8 @@ mod tests {
 
     #[test]
     fn rc36_cr249_040_search_carries_remaining_scan_budget_into_next_page() {
-        let mut search = ActiveSearch::new(1, "needle".into(), 0, 5, Arc::new(AtomicBool::new(false)));
+        let mut search =
+            ActiveSearch::new(1, "needle".into(), 0, 5, Arc::new(AtomicBool::new(false)));
         search.active_time = SEARCH_SCAN_LIMIT - Duration::from_millis(100);
         assert_eq!(search.remaining_budget(), Duration::from_millis(100));
         assert!(!search.budget_exhausted(Duration::from_millis(50)));

@@ -657,11 +657,15 @@ impl App {
                     &mut self.commonplace.store,
                 ) {
                     let Some(page) = book.current_page().filter(|p| p.index == book.target) else {
-                        self.msg = "Wait for the PDF page to finish loading before confirming reattach.".into();
+                        self.msg =
+                            "Wait for the PDF page to finish loading before confirming reattach."
+                                .into();
                         return true;
                     };
                     if page.facts.is_none() {
-                        self.msg = "This PDF page could not be opened, so the note was not reattached.".into();
+                        self.msg =
+                            "This PDF page could not be opened, so the note was not reattached."
+                                .into();
                         return true;
                     }
                     let Some(reattach) = book.reattach.take() else {
@@ -2103,9 +2107,8 @@ fn original_page_overlays(
         .unwrap_or_default();
 
     let mark_room = LIMIT.saturating_sub(sel_overlays.len() + hit_overlays.len());
-    let mut overlays = Vec::with_capacity(
-        (sel_overlays.len() + hit_overlays.len() + mark_room).min(LIMIT),
-    );
+    let mut overlays =
+        Vec::with_capacity((sel_overlays.len() + hit_overlays.len() + mark_room).min(LIMIT));
     for &(lo, hi) in marks {
         let rem = mark_room.saturating_sub(overlays.len());
         if rem == 0 {
@@ -2283,7 +2286,6 @@ mod tests {
         (reader, jobs_rx, events_tx)
     }
 
-
     #[test]
     fn rc36_cr249_039_cancelled_label_lookup_does_not_complete_next_lookup() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2326,17 +2328,20 @@ mod tests {
         assert_ne!(id_a, id_b);
 
         // Stale reply from cancelled lookup A must not close lookup B.
-        events_tx.send(Event::Labels(id_a, Ok(Vec::new()))).expect("stale A");
+        events_tx
+            .send(Event::Labels(id_a, Ok(Vec::new())))
+            .expect("stale A");
         let poll_notice = reader.poll(&mut store);
         assert!(poll_notice.is_none());
         assert!(matches!(reader.panel, Some(Panel::Finding(ref l)) if l == "v"));
 
         // Reply from lookup B completes it.
-        events_tx.send(Event::Labels(id_b, Ok(vec![3]))).expect("reply B");
+        events_tx
+            .send(Event::Labels(id_b, Ok(vec![3])))
+            .expect("reply B");
         let _ = reader.poll(&mut store);
         assert_eq!(reader.target, 3);
     }
-
 
     #[test]
     fn rc36_cr249_041_cancelled_search_ignores_in_flight_hits() {
@@ -2386,7 +2391,6 @@ mod tests {
             "hits from a cancelled search must not be added"
         );
     }
-
 
     #[test]
     fn rc36_cr249_006_late_source_page_reply_does_not_restore_selection_after_page_turn() {
@@ -2472,7 +2476,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn rc36_cr249_007_resolved_brain_marks_are_cached_across_redraws() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2529,7 +2532,6 @@ mod tests {
         assert_eq!(reader.resolved_marks_page, None);
         assert!(reader.resolved_marks.is_empty());
     }
-
 
     #[test]
     fn rc36_cr249_008_original_view_pans_to_offscreen_search_hit_at_high_zoom() {
@@ -2606,7 +2608,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn rc36_cr249_073_deferred_page_dispatches_on_poll_without_stale_page_reply() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2637,11 +2638,12 @@ mod tests {
 
         // A single poll with no incoming worker events must dispatch the deferred target.
         let _ = reader.poll(&mut store);
-        let sent = jobs_rx.try_recv().expect("deferred page must be sent on poll");
+        let sent = jobs_rx
+            .try_recv()
+            .expect("deferred page must be sent on poll");
         assert!(matches!(sent, Job::Page(p) if p == turns));
         assert_eq!(reader.pending_page, None);
     }
-
 
     #[test]
     fn rc36_cr249_004_enter_while_loading_keeps_reattach_pending() {
@@ -2692,7 +2694,6 @@ mod tests {
             "reattach must stay pending while the destination page is still loading"
         );
     }
-
 
     #[test]
     fn rc36_cr249_005_reattach_rejects_cached_error_page_without_changing_note() {
@@ -2778,7 +2779,6 @@ mod tests {
         assert_eq!(after, before, "saved note must remain unchanged");
     }
 
-
     #[test]
     fn rc36_cr249_070_esc_cancelling_unsent_pending_label_releases_busy_and_scan() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2826,7 +2826,6 @@ mod tests {
             "busy must be cleared after cancelling an unsent label lookup"
         );
     }
-
 
     #[test]
     fn rc36_cr249_071_highlight_reports_span_limit_for_65_interleaved_column_runs() {
@@ -2907,7 +2906,10 @@ mod tests {
         sel.refresh_cached(page);
         assert!(matches!(
             selection_snapshot(Some(&sel), page),
-            Err(capture::SnapshotError::TooManySpans { count: 65, limit: 64 })
+            Err(capture::SnapshotError::TooManySpans {
+                count: 65,
+                limit: 64
+            })
         ));
 
         reader.selection = Some(sel);

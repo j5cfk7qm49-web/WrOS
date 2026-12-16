@@ -269,7 +269,6 @@ fn build_crop_relative_rects(chars: &[MappedChar], crop: PdfRect) -> Vec<PdfRect
     merged
 }
 
-
 fn merge_rect_pairs(rects: &mut Vec<PdfRect>) {
     if rects.len() <= 1 {
         return;
@@ -427,7 +426,10 @@ impl CaptureForm {
                 .unwrap_or(fallback_title),
             MAX_TITLE_BYTES,
         );
-        let credits_str = truncate_utf8(&edition.map(edition_credits).unwrap_or_default(), MAX_CREDITS_BYTES);
+        let credits_str = truncate_utf8(
+            &edition.map(edition_credits).unwrap_or_default(),
+            MAX_CREDITS_BYTES,
+        );
         let label_str = page_label
             .map(|s| truncate_utf8(s, MAX_LABEL_BYTES))
             .unwrap_or_default();
@@ -1220,7 +1222,13 @@ mod tests {
 
         // Empty selection returns SnapshotError::Empty.
         assert_eq!(
-            mapped.selection_snapshot(TextSelection { anchor: 0, focus: 0 }, &[]),
+            mapped.selection_snapshot(
+                TextSelection {
+                    anchor: 0,
+                    focus: 0
+                },
+                &[]
+            ),
             Err(SnapshotError::Empty)
         );
 

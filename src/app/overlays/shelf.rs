@@ -921,7 +921,8 @@ mod tests {
         // Use ReadPdf::flush via a real open_book/load_book path by seeding a PDF reader on cached page 3.
         let lib_dir = dir.path().join("library");
         let cache_dir = dir.path().join("cache");
-        let mut store = grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let mut store =
+            grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
         let edition = store
             .create_work(
                 grimoire_brain::model::Place::default(),
@@ -935,11 +936,20 @@ mod tests {
                 ),
             )
             .unwrap();
-        app.commonplace.read.pdf.seed_dirty_page_for_test(edition, sha.clone(), 3, &pdf_data);
-        assert!(!sidecar.exists(), "cached page turn only marks dirty before switch");
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(edition, sha.clone(), 3, &pdf_data);
+        assert!(
+            !sidecar.exists(),
+            "cached page turn only marks dirty before switch"
+        );
 
         app.load_book(&book_b).expect("switch project");
-        assert!(sidecar.is_file(), "load_book must flush dirty PDF reading place before switching");
+        assert!(
+            sidecar.is_file(),
+            "load_book must flush dirty PDF reading place before switching"
+        );
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
         assert_eq!(saved["last"].as_u64(), Some(3));

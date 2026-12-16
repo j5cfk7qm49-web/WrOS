@@ -558,12 +558,7 @@ impl PageView {
 
     /// Pan Original view so `rect` (in PDF page coordinates) is visible inside `area`,
     /// clamping both axes to the page bounds.
-    pub(super) fn pan_to_pdf_rect(
-        &mut self,
-        rect: PdfRect,
-        facts: &PageFacts,
-        area: Rect,
-    ) -> bool {
+    pub(super) fn pan_to_pdf_rect(&mut self, rect: PdfRect, facts: &PageFacts, area: Rect) -> bool {
         let Some(vp) = Viewport::compute(facts, area, self.zoom(), self.pan) else {
             return false;
         };
@@ -601,10 +596,7 @@ impl PageView {
             let center_y = top.saturating_add(bottom) / 2;
             next_y = center_y.saturating_sub(vp.vp_h / 3);
         }
-        let clamped = (
-            next_x.clamp(0, vp.max_pan_x),
-            next_y.clamp(0, vp.max_pan_y),
-        );
+        let clamped = (next_x.clamp(0, vp.max_pan_x), next_y.clamp(0, vp.max_pan_y));
         self.pan = clamped;
         true
     }

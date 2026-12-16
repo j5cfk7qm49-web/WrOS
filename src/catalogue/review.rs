@@ -260,7 +260,6 @@ pub fn stage_local_media(
     })
 }
 
-
 fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> {
     use std::io::{Read, Seek, SeekFrom};
 
@@ -397,13 +396,14 @@ fn inspect_staged_pdf(
                 Ok(Reply::Metadata(meta)) => {
                     let extracted = ExtractedMetadata::from(*meta);
                     if extracted.image_only && pages > 3 {
-                        let (status, handle) = spawn_image_only_scan(3, pages, move |page, watch| {
-                            let cancelled = || watch.is_cancelled();
-                            match session.request(Request::PageHasText(page), cancelled) {
-                                Ok(Reply::PageHasText(has_text)) => Ok(has_text),
-                                _ => Err(()),
-                            }
-                        });
+                        let (status, handle) =
+                            spawn_image_only_scan(3, pages, move |page, watch| {
+                                let cancelled = || watch.is_cancelled();
+                                match session.request(Request::PageHasText(page), cancelled) {
+                                    Ok(Reply::PageHasText(has_text)) => Ok(has_text),
+                                    _ => Err(()),
+                                }
+                            });
                         Ok((status, Some(extracted), handle))
                     } else if extracted.image_only {
                         Ok((FileStatus::ImageOnly { pages }, Some(extracted), None))
@@ -783,7 +783,8 @@ impl ReviewForm {
             }
         } else if kind == FieldKind::Author && !self.author_alt_structured_json.is_empty() {
             let alt_structured = self.author_alt_structured_json.remove(0);
-            let old_structured = std::mem::replace(&mut self.author_structured_json, alt_structured);
+            let old_structured =
+                std::mem::replace(&mut self.author_structured_json, alt_structured);
             if had_old {
                 self.author_alt_structured_json.push(old_structured);
             }
@@ -1399,11 +1400,11 @@ fn evaluate_candidate(
     });
     let (exact_id_match, queried_conflict) = match query_kind {
         LookupQueryKind::Doi(queried) => {
-            let form_changed_or_cleared =
-                (form.doi.source == FieldSource::Edited && form_doi.is_none())
-                    || form_doi
-                        .as_deref()
-                        .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
+            let form_changed_or_cleared = (form.doi.source == FieldSource::Edited
+                && form_doi.is_none())
+                || form_doi
+                    .as_deref()
+                    .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
             match rec_doi.as_deref() {
                 Some(found) if found.eq_ignore_ascii_case(queried) => {
                     (!form_changed_or_cleared, false)
@@ -1413,11 +1414,11 @@ fn evaluate_candidate(
             }
         }
         LookupQueryKind::Isbn(queried) => {
-            let form_changed_or_cleared =
-                (form.isbn.source == FieldSource::Edited && form_isbn.is_none())
-                    || form_isbn
-                        .as_deref()
-                        .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
+            let form_changed_or_cleared = (form.isbn.source == FieldSource::Edited
+                && form_isbn.is_none())
+                || form_isbn
+                    .as_deref()
+                    .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
             match rec_isbn.as_deref() {
                 Some(found) if found.eq_ignore_ascii_case(queried) => {
                     (!form_changed_or_cleared, false)
@@ -2032,7 +2033,10 @@ mod tests {
     fn rc36_cr249_043_auto_prefill_does_not_replace_preset_source_type() {
         let mut form = ReviewForm::from_local("chapter.pdf", MediaKind::Pdf, None);
         assert_eq!(form.field(FieldKind::SourceType).value, "book");
-        assert_eq!(form.field(FieldKind::SourceType).source, FieldSource::Default);
+        assert_eq!(
+            form.field(FieldKind::SourceType).source,
+            FieldSource::Default
+        );
 
         let record: sources::Record = json!({
             "type": "article-journal",
@@ -2046,7 +2050,10 @@ mod tests {
         // Automatic prefill (overwrite_untyped = false) must keep nonblank Type as "book".
         apply_record(&mut form, &record, "Crossref", false);
         assert_eq!(form.field(FieldKind::SourceType).value, "book");
-        assert_eq!(form.field(FieldKind::SourceType).source, FieldSource::Default);
+        assert_eq!(
+            form.field(FieldKind::SourceType).source,
+            FieldSource::Default
+        );
 
         // Explicit choice (overwrite_untyped = true) may update it.
         apply_record(&mut form, &record, "Crossref", true);
@@ -2080,7 +2087,10 @@ mod tests {
         assert_eq!(form.field(FieldKind::Publisher).value, "Journal A");
         let edition = form.to_edition(0).expect("valid edition");
         assert_eq!(
-            edition.bibliography.get("container-title").and_then(Value::as_str),
+            edition
+                .bibliography
+                .get("container-title")
+                .and_then(Value::as_str),
             Some("Journal A")
         );
         assert!(edition.bibliography.get("publisher").is_none());
@@ -2138,7 +2148,9 @@ mod tests {
         let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
         form.edit_field(FieldKind::Doi, "10.1000/first").unwrap();
         let mut lookup = ReviewLookup::new(slow_fetch.clone(), true, "sha".into());
-        lookup.start(LookupPlan::from_form(&form), Instant::now()).unwrap();
+        lookup
+            .start(LookupPlan::from_form(&form), Instant::now())
+            .unwrap();
         form.edit_field(FieldKind::Doi, "10.1000/second").unwrap();
         tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(2));
         assert_eq!(lookup.candidates().len(), 1);
@@ -2149,7 +2161,9 @@ mod tests {
         let mut form2 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
         form2.edit_field(FieldKind::Doi, "10.1000/first").unwrap();
         let mut lookup2 = ReviewLookup::new(slow_fetch, true, "sha".into());
-        lookup2.start(LookupPlan::from_form(&form2), Instant::now()).unwrap();
+        lookup2
+            .start(LookupPlan::from_form(&form2), Instant::now())
+            .unwrap();
         form2.edit_field(FieldKind::Doi, "").unwrap();
         tick_until_done(&mut lookup2, &mut form2, "sha", Duration::from_secs(2));
         assert_eq!(lookup2.candidates().len(), 1);
@@ -2196,7 +2210,10 @@ mod tests {
         let fake_mp3 = tmp.path().join("notes.mp3");
         fs::write(&fake_mp3, b"plain text pretending to be audio").unwrap();
         let err = stage_local_media(&lib, &fake_mp3, &cancel).unwrap_err();
-        assert!(err.to_lowercase().contains("audio"), "unexpected err: {err}");
+        assert!(
+            err.to_lowercase().contains("audio"),
+            "unexpected err: {err}"
+        );
 
         let fake_wav = tmp.path().join("notes.wav");
         fs::write(&fake_wav, b"RIFF\x00\x00\x00\x00AVI ").unwrap();

@@ -158,7 +158,9 @@ fn serve(pdfium: &Pdfium, doc: *mut c_void, source: Source<'_>, pipe: &mut File)
                             (_, Err(_)) => Err(Failure::Text),
                         }
                     }
-                    Request::PageHasText(_) => Ok(vec![u8::from(page_has_visible_text(b, page.cast()))]),
+                    Request::PageHasText(_) => {
+                        Ok(vec![u8::from(page_has_visible_text(b, page.cast()))])
+                    }
                     Request::Metadata => unreachable!(),
                 };
                 unsafe { b.FPDF_ClosePage(page) };
