@@ -845,7 +845,23 @@
     el("back").onclick = showShelf;
   }
 
+  async function leaveEditor() {
+    clearTimeout(timer);
+    timer = null;
+    if (open && el("scene-text").value !== open.text) {
+      await save();
+      if (!el("conflict").hidden) return false;
+    }
+    open = null;
+    return true;
+  }
+
   async function showEditor(row) {
+    // Cancel any pending debounce and detach the previous scene before clearing
+    // the textarea, so a stale timer can never overwrite the old scene with "".
+    clearTimeout(timer);
+    timer = null;
+    open = null;
     // Android's web view restores what a textarea held last time it was alive.
     // For a writing app that is the worst possible helpfulness: reopening a
     // scene would show yesterday's words and then save them over whatever the
@@ -859,7 +875,11 @@
     el("scene-text").value = scene.text;
     state("idle", scene.text.trim() ? "Opened" : "Empty scene — start writing");
     show("editor", { title: scene.title, place: row.place, count: `${words(scene.text).toLocaleString()} w` });
-    el("back").onclick = () => (book_ ? showOutline({ path: book_ }) : showShelf());
+    el("back").onclick = async () => {
+      if (!(await leaveEditor())) return;
+      if (book_) showOutline({ path: book_ });
+      else showShelf();
+    };
   }
 
   function state(kind, text) {
@@ -898,6 +918,7 @@
   });
 
   async function save() {
+    timer = null;
     if (!open) return;
     const text = el("scene-text").value;
     const out = await call("save_scene", { path: open.path, text, front: open.front ?? null, seen: seen_ });
