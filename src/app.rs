@@ -914,7 +914,11 @@ pub enum Overlay {
         files: usize,
         bytes: u64,
     },
-    /// Destination folder prompt for File › Export WrOS library….
+    /// Two-choice box for File › Export Commonplace….
+    ExportCommonplace {
+        sel: usize,
+    },
+    /// Destination folder prompt for Export WrOS library….
     ExportWrosLibrary {
         buf: String,
     },
@@ -2906,6 +2910,7 @@ impl App {
             }
             Action::OpenCodex => self.open_codex(),
             Action::Export => self.open_export(),
+            Action::ExportCommonplace => self.open_export_commonplace(),
             Action::ExportWrosLibrary => self.open_export_wros_library(),
             Action::ExportBrainMarkdown => self.open_brain_markdown_export(),
             Action::ManuscriptLook => self.open_look(None),

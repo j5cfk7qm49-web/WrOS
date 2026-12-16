@@ -298,6 +298,14 @@ A click on a menu row chooses it. Right-click a row in the outline to open the *
 |---|---|
 | `o` | open the exports folder |
 
+## Export Commonplace
+
+| Key | Does |
+|---|---|
+| `↑` `↓` | choose Markdown files or WrOS library bundle; `j` `k` too |
+| `Enter` | open the chosen export box |
+| `Esc` | close the box without exporting |
+
 ## Export Markdown
 
 | Key | Does |

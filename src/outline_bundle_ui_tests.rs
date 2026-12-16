@@ -239,7 +239,9 @@ fn file_menu_export_wros_library_runs_in_background_and_reports_counts() {
     d.app.commonplace.set_paths(library, cache);
     d.app.commonplace.set_bundle_copies_dir_for_test(copies_dir);
 
-    // Open File menu and choose "Export WrOS library…".
+    // Open File menu in Outline and choose "Export Commonplace…" › "WrOS library bundle".
+    d.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
     d.key(KeyCode::Esc);
     d.key(KeyCode::Enter);
     for _ in 0..16 {
@@ -247,13 +249,15 @@ fn file_menu_export_wros_library_runs_in_background_and_reports_counts() {
             let rows = d.app.bar_rows(title);
             if rows
                 .get(sel)
-                .is_some_and(|r| r.label == "Export WrOS library…")
+                .is_some_and(|r| r.label == "Export Commonplace…")
             {
                 break;
             }
         }
         d.key(KeyCode::Down);
     }
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Down);
     d.key(KeyCode::Enter);
 
     // Prompt opens pre-filled with Commonplace-bundle-YYYY-MM-DD.

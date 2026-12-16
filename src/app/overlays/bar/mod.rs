@@ -104,9 +104,9 @@ impl App {
                 ) || self.commonplace.side_visible
                 {
                     rows.push(BarRow::new(
-                        "Export Markdown…",
+                        "Export Commonplace…",
                         "",
-                        Action::ExportBrainMarkdown,
+                        Action::ExportCommonplace,
                     ));
                 }
                 if !self.conflicts().is_empty() {
@@ -118,11 +118,6 @@ impl App {
                     BarRow::new("Export…", "", Action::Export),
                 ]);
                 if self.desk_view != DeskView::Read {
-                    rows.push(BarRow::new(
-                        "Export WrOS library…",
-                        "",
-                        Action::ExportWrosLibrary,
-                    ));
                     rows.push(BarRow::new("Compile to Markdown", "", Action::Compile));
                 }
                 rows.extend([

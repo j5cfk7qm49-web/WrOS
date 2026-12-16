@@ -5339,6 +5339,12 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Read aloud", "-", &[]),
     ("Read aloud", "+", &[]),
     ("Export results", "o", &[]),
+    ("Export Commonplace", "↑", &[]),
+    ("Export Commonplace", "↓", &[]),
+    ("Export Commonplace", "j", &[]),
+    ("Export Commonplace", "k", &[]),
+    ("Export Commonplace", "Enter", &[]),
+    ("Export Commonplace", "Esc", &[]),
     ("Export Markdown", "Enter", &[]),
     ("Export Markdown", "Esc", &[]),
     ("Taught words", "d", &[]),
@@ -5469,6 +5475,15 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
             d.typed("Ada opened the door.");
             d.app.start_reading();
             assert!(matches!(d.app.overlay, Overlay::Reading));
+        }
+        "Export Commonplace" => {
+            d.press(key_named("Super+3"));
+            d.menu(&["File", "Export Commonplace…"]);
+            assert!(
+                d.shows("Markdown files") && d.shows("WrOS library bundle"),
+                "{}",
+                d.rows().join("\n")
+            );
         }
         "Export Markdown" => {
             d.press(key_named("Super+3"));

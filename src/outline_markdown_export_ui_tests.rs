@@ -55,7 +55,8 @@ fn file_menu_export_markdown_runs_and_reports_counts_at_80x24() {
     let mut env = export_desk("file-menu", &["First note", "Second note"]);
     let d = &mut env.d;
 
-    d.menu(&["File", "Export Markdown…"]);
+    d.menu(&["File", "Export Commonplace…"]);
+    d.key(KeyCode::Enter);
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     assert!(
         d.shows(&format!("Commonplace-markdown-{today}")),
@@ -181,7 +182,8 @@ fn export_markdown_refuses_commonplace_and_open_project_paths() {
 
     for forbidden in forbidden_paths {
         let d = &mut env.d;
-        d.menu(&["File", "Export Markdown…"]);
+        d.menu(&["File", "Export Commonplace…"]);
+        d.key(KeyCode::Enter);
         replace_prompt_with(d, &forbidden);
         assert!(
             !d.app.commonplace.is_markdown_export_running(),
@@ -209,16 +211,16 @@ fn file_menu_shows_export_markdown_only_in_outline_read_and_study() {
     d.app.switch_desk_view(DeskView::Write);
     let write_rows = d.app.bar_rows(crate::palette::Title::File);
     assert!(
-        !write_rows.iter().any(|r| r.label == "Export Markdown…"),
-        "Write File menu should not show Export Markdown…"
+        !write_rows.iter().any(|r| r.label == "Export Commonplace…"),
+        "Write File menu should not show Export Commonplace…"
     );
 
     for view in [DeskView::Outline, DeskView::Read, DeskView::Study] {
         d.app.switch_desk_view(view);
         let rows = d.app.bar_rows(crate::palette::Title::File);
         assert!(
-            rows.iter().any(|r| r.label == "Export Markdown…"),
-            "{view:?} File menu should show Export Markdown…"
+            rows.iter().any(|r| r.label == "Export Commonplace…"),
+            "{view:?} File menu should show Export Commonplace…"
         );
     }
 }
@@ -232,7 +234,8 @@ fn esc_cancels_active_markdown_export_and_preserves_prior_export() {
     // Complete an initial export first.
     {
         let d = &mut env.d;
-        d.menu(&["File", "Export Markdown…"]);
+        d.menu(&["File", "Export Commonplace…"]);
+        d.key(KeyCode::Enter);
         replace_prompt_with(d, &dest);
         wait_for_export(d);
     }
@@ -251,7 +254,8 @@ fn esc_cancels_active_markdown_export_and_preserves_prior_export() {
         d.typed("Added note");
         d.key(KeyCode::Enter);
 
-        d.menu(&["File", "Export Markdown…"]);
+        d.menu(&["File", "Export Commonplace…"]);
+        d.key(KeyCode::Enter);
         replace_prompt_with(d, &dest);
         // Confirm replacing the non-empty folder.
         d.key(KeyCode::Enter);
