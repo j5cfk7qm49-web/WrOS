@@ -387,20 +387,53 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
     let cr_body = r#"{"message":{"items":[{"DOI":"10.1000/latest","type":"journal-article","title":["Crossref Latest Title"],"author":[{"given":"Ada","family":"Lovelace"}],"publisher":"Crossref Press","issued":{"date-parts":[[2024]]}}]}}"#;
     let author_body = r#"{"personal_name":"Stale, Author"}"#;
 
-    let fetch = Arc::new(
-        FixtureFetch::new()
+    struct GatedFetch {
+        inner: FixtureFetch,
+        gate_prefix: &'static str,
+        started: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        finished: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+
+    impl crate::catalogue::fetch::Fetch for GatedFetch {
+        fn fetch(
+            &self,
+            request: &crate::catalogue::fetch::Request,
+        ) -> anyhow::Result<crate::catalogue::fetch::Response> {
+            let gated = request.url.starts_with(self.gate_prefix);
+            if gated {
+                if let Some(tx) = self.started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            let result = self.inner.fetch(request);
+            if gated && let Some(tx) = self.finished.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            result
+        }
+    }
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let fetch = Arc::new(GatedFetch {
+        inner: FixtureFetch::new()
             .reply("https://openlibrary.org/search.json", 200, ol_body)
             .reply("https://api.crossref.org/works?", 200, cr_body)
             .reply(
                 "https://openlibrary.org/authors/OL1A.json",
                 200,
                 author_body,
-            )
-            .slow(
-                "https://openlibrary.org/authors/OL1A.json",
-                Duration::from_millis(200),
             ),
-    );
+        gate_prefix: "https://openlibrary.org/authors/OL1A.json",
+        started: std::sync::Mutex::new(Some(started_tx)),
+        release: std::sync::Mutex::new(Some(release_rx)),
+        finished: std::sync::Mutex::new(Some(finished_tx)),
+    });
 
     let pdf_path = data.path().join("study.pdf");
     fs::write(&pdf_path, minimal_pdf()).unwrap();
@@ -460,6 +493,9 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
         "expected async Open Library resolve, got: {}",
         desk.app.msg
     );
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Open Library author fetch should be in flight");
 
     // Before Open Library finishes, reopen candidates and pick Crossref (synchronous Ready).
     desk.key(KeyCode::Char('c'));
@@ -481,9 +517,14 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
         desk.app.msg
     );
 
-    // Wait for the slow Open Library author lookup to arrive and tick the desk.
-    std::thread::sleep(Duration::from_millis(300));
-    for _ in 0..5 {
+    // CR249-078: deterministically release the gated Open Library author lookup
+    // after Crossref is selected and wait for it to finish before saving.
+    release_tx.send(()).unwrap();
+    finished_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Open Library author fetch should finish");
+    for _ in 0..10 {
+        std::thread::yield_now();
         desk.app.tick_deck();
         desk.draw();
     }
