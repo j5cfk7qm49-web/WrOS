@@ -8,7 +8,7 @@ use grimoire_brain::pdf_reference::{
     MAX_CONTEXT_BYTES, MAX_CREDITS_BYTES, MAX_EXACT_QUOTE_BYTES, MAX_HIGHLIGHT_RECTS,
     MAX_LABEL_BYTES, MAX_QUOTE_BYTES, MAX_TITLE_BYTES, PageChar, PdfHighlightAnchor, PdfRect,
     PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION, TEXT_LAYER_VERSION,
-    resolve_anchor,
+    compose_note_body, resolve_anchor,
 };
 use grimoire_core::editor::Editor;
 use ratatui::Frame;
@@ -260,6 +260,92 @@ fn build_crop_relative_rects(chars: &[MappedChar], crop: PdfRect) -> Vec<PdfRect
     merged
 }
 
+
+fn merge_rect_pairs(rects: &mut Vec<PdfRect>) {
+    if rects.len() <= 1 {
+        return;
+    }
+    let mut next = Vec::with_capacity(rects.len().div_ceil(2));
+    let mut iter = rects.drain(..);
+    while let Some(mut first) = iter.next() {
+        if let Some(second) = iter.next() {
+            first.left = first.left.min(second.left);
+            first.bottom = first.bottom.min(second.bottom);
+            first.right = first.right.max(second.right);
+            first.top = first.top.max(second.top);
+        }
+        next.push(first);
+    }
+    *rects = next;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit_capture_to_record_budget(
+    target: &PdfSourceTarget,
+    title: &str,
+    credits: &str,
+    page_label: &str,
+    page_count: Option<u32>,
+    quote_str: &mut String,
+    raw_quote: &mut Option<String>,
+    dehyphenated_quote: &mut Option<String>,
+    anchor: &mut Option<PdfHighlightAnchor>,
+) {
+    let fits = |q: &str, anc: &Option<PdfHighlightAnchor>| -> bool {
+        let reference = PdfSourceReference {
+            version: RECORD_VERSION,
+            target: target.clone(),
+            display: PdfSourceDisplay {
+                title: title.trim().to_owned(),
+                credits: credits.trim().to_owned(),
+                page_label: (!page_label.trim().is_empty()).then(|| page_label.trim().to_owned()),
+                page_count,
+                quote: (!q.trim().is_empty()).then(|| q.to_owned()),
+            },
+            anchor: anc.clone(),
+        };
+        compose_note_body("", &reference).is_ok()
+    };
+
+    if fits(quote_str, anchor) {
+        return;
+    }
+
+    if let Some(anc) = anchor.as_mut() {
+        while anc.rects.len() > 1 {
+            merge_rect_pairs(&mut anc.rects);
+            if fits(quote_str, anchor) {
+                return;
+            }
+        }
+        if !anc.prefix.is_empty() || !anc.suffix.is_empty() {
+            anc.prefix.clear();
+            anc.suffix.clear();
+            if fits(quote_str, anchor) {
+                return;
+            }
+        }
+        while !anc.exact_quote.is_empty() && !fits(quote_str, anchor) {
+            let next_len = anc.exact_quote.len() / 2;
+            anc.exact_quote = truncate_utf8(&anc.exact_quote, next_len);
+        }
+        if fits(quote_str, anchor) {
+            return;
+        }
+    }
+
+    while !quote_str.is_empty() && !fits(quote_str, anchor) {
+        let next_len = quote_str.len().saturating_sub(256).min(quote_str.len() / 2);
+        *quote_str = truncate_utf8(quote_str, next_len);
+        if let Some(raw) = raw_quote.as_mut() {
+            *raw = quote_str.clone();
+        }
+        if let Some(dehyph) = dehyphenated_quote.as_mut() {
+            *dehyph = truncate_utf8(dehyph, quote_str.len());
+        }
+    }
+}
+
 fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     let mut out = String::new();
     for ch in input.chars() {
@@ -325,14 +411,19 @@ impl CaptureForm {
         selection: Option<SelectionSnapshot>,
         highlight_only: bool,
     ) -> Self {
-        let title_str = edition
-            .map(Edition::title)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(fallback_title)
-            .to_owned();
-        let credits_str = edition.map(edition_credits).unwrap_or_default();
+        let title_str = truncate_utf8(
+            edition
+                .map(Edition::title)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback_title),
+            MAX_TITLE_BYTES,
+        );
+        let credits_str = truncate_utf8(&edition.map(edition_credits).unwrap_or_default(), MAX_CREDITS_BYTES);
+        let label_str = page_label
+            .map(|s| truncate_utf8(s, MAX_LABEL_BYTES))
+            .unwrap_or_default();
 
-        let (quote_str, raw_quote, dehyphenated_quote, anchor) = match selection {
+        let (mut quote_str, mut raw_quote, mut dehyphenated_quote, mut anchor) = match selection {
             Some(snap) => {
                 let quote_str = truncate_utf8(&snap.raw_quote, MAX_QUOTE_BYTES);
                 let raw = snap.has_discretionary_hyphen.then(|| quote_str.clone());
@@ -356,19 +447,27 @@ impl CaptureForm {
             None => (String::new(), None, None, None),
         };
 
+        fit_capture_to_record_budget(
+            &target,
+            &title_str,
+            &credits_str,
+            &label_str,
+            page_count,
+            &mut quote_str,
+            &mut raw_quote,
+            &mut dehyphenated_quote,
+            &mut anchor,
+        );
+
         let mut note = Editor::from_text("");
         note.scene_end();
         let mut quote = Editor::from_text(&quote_str);
         quote.scene_end();
-        let mut title = Editor::from_text(&truncate_utf8(&title_str, MAX_TITLE_BYTES));
+        let mut title = Editor::from_text(&title_str);
         title.scene_end();
-        let mut credits = Editor::from_text(&truncate_utf8(&credits_str, MAX_CREDITS_BYTES));
+        let mut credits = Editor::from_text(&credits_str);
         credits.scene_end();
-        let mut label_ed = Editor::from_text(
-            &page_label
-                .map(|s| truncate_utf8(s, MAX_LABEL_BYTES))
-                .unwrap_or_default(),
-        );
+        let mut label_ed = Editor::from_text(&label_str);
         label_ed.scene_end();
 
         Self {
@@ -1014,5 +1113,93 @@ mod tests {
         assert_eq!(form.quote.text(), "line-\nbreak!");
         assert!(!form.toggle_discretionary_hyphens());
         assert_eq!(form.quote.text(), "line-\nbreak!");
+    }
+
+    #[test]
+    fn rc36_cr249_075_large_split_selection_fits_record_budget_and_preserves_quote() {
+        let lines: Vec<String> = (0..MAX_CHAR_SPANS)
+            .map(|i| format!("Left column line {i:02} with forty ascii ch!"))
+            .collect();
+        let full_quote = lines.join("\n");
+        assert!(full_quote.len() > 2500);
+        let spans: Vec<CharSpan> = (0..MAX_CHAR_SPANS as u32)
+            .map(|i| CharSpan {
+                start: i * 100,
+                end: i * 100 + 40,
+            })
+            .collect();
+        let rects: Vec<PdfRect> = (0..MAX_HIGHLIGHT_RECTS)
+            .map(|i| PdfRect {
+                left: 50.125,
+                bottom: 700.25 - (i as f32) * 10.0,
+                right: 260.875,
+                top: 709.75 - (i as f32) * 10.0,
+            })
+            .collect();
+        let snap = SelectionSnapshot {
+            range: (0, full_quote.len()),
+            raw_quote: full_quote.clone(),
+            dehyphenated_quote: full_quote.clone(),
+            has_discretionary_hyphen: false,
+            exact_quote: truncate_utf8(&full_quote, MAX_EXACT_QUOTE_BYTES),
+            prefix: "p".repeat(MAX_CONTEXT_BYTES),
+            suffix: "s".repeat(MAX_CONTEXT_BYTES),
+            char_span: None,
+            char_spans: spans,
+            rects,
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 600.0,
+                top: 800.0,
+            },
+            rotation: 0,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut brain =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .expect("open library");
+        let edition = brain
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, "Dense Two-Column Book", &[]),
+                    1_700_000_000,
+                ),
+            )
+            .expect("create work");
+        let today = brain
+            .ensure_today(NaiveDate::from_ymd_opt(2026, 12, 11).expect("date"))
+            .expect("today");
+
+        let form = CaptureForm::for_new_capture(
+            PdfSourceTarget {
+                edition,
+                media_sha256: "f".repeat(64),
+                page_index: 0,
+            },
+            None,
+            "Dense Two-Column Book",
+            Some(10),
+            Some("1"),
+            Some(snap),
+            true,
+        );
+        assert_eq!(form.quote.text(), full_quote);
+        let node = form
+            .save(
+                &mut brain,
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+            )
+            .expect("budgeted capture must save cleanly");
+        let body = brain.note(node).expect("read note").expect("note exists");
+        assert!(matches!(
+            parse_note_body(&body),
+            grimoire_brain::pdf_reference::ParsedNote::Valid { .. }
+        ));
     }
 }
