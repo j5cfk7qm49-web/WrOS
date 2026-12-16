@@ -274,15 +274,17 @@ fn merge_rect_pairs(rects: &mut Vec<PdfRect>) {
         return;
     }
     let mut next = Vec::with_capacity(rects.len().div_ceil(2));
-    let mut iter = rects.drain(..);
-    while let Some(mut first) = iter.next() {
-        if let Some(second) = iter.next() {
-            first.left = first.left.min(second.left);
-            first.bottom = first.bottom.min(second.bottom);
-            first.right = first.right.max(second.right);
-            first.top = first.top.max(second.top);
+    {
+        let mut iter = rects.drain(..);
+        while let Some(mut first) = iter.next() {
+            if let Some(second) = iter.next() {
+                first.left = first.left.min(second.left);
+                first.bottom = first.bottom.min(second.bottom);
+                first.right = first.right.max(second.right);
+                first.top = first.top.max(second.top);
+            }
+            next.push(first);
         }
-        next.push(first);
     }
     *rects = next;
 }
@@ -299,7 +301,7 @@ fn fit_capture_to_record_budget(
     dehyphenated_quote: &mut Option<String>,
     anchor: &mut Option<PdfHighlightAnchor>,
 ) {
-    let fits = |q: &str, anc: &Option<PdfHighlightAnchor>| -> bool {
+    let fits = |q: &str, anc: Option<&PdfHighlightAnchor>| -> bool {
         let reference = PdfSourceReference {
             version: RECORD_VERSION,
             target: target.clone(),
@@ -310,39 +312,39 @@ fn fit_capture_to_record_budget(
                 page_count,
                 quote: (!q.trim().is_empty()).then(|| q.to_owned()),
             },
-            anchor: anc.clone(),
+            anchor: anc.cloned(),
         };
         compose_note_body("", &reference).is_ok()
     };
 
-    if fits(quote_str, anchor) {
+    if fits(quote_str, anchor.as_ref()) {
         return;
     }
 
     if let Some(anc) = anchor.as_mut() {
         while anc.rects.len() > 1 {
             merge_rect_pairs(&mut anc.rects);
-            if fits(quote_str, anchor) {
+            if fits(quote_str, Some(&*anc)) {
                 return;
             }
         }
         if !anc.prefix.is_empty() || !anc.suffix.is_empty() {
             anc.prefix.clear();
             anc.suffix.clear();
-            if fits(quote_str, anchor) {
+            if fits(quote_str, Some(&*anc)) {
                 return;
             }
         }
-        while !anc.exact_quote.is_empty() && !fits(quote_str, anchor) {
+        while !anc.exact_quote.is_empty() && !fits(quote_str, Some(&*anc)) {
             let next_len = anc.exact_quote.len() / 2;
             anc.exact_quote = truncate_utf8(&anc.exact_quote, next_len);
         }
-        if fits(quote_str, anchor) {
+        if fits(quote_str, Some(&*anc)) {
             return;
         }
     }
 
-    while !quote_str.is_empty() && !fits(quote_str, anchor) {
+    while !quote_str.is_empty() && !fits(quote_str, anchor.as_ref()) {
         let next_len = quote_str.len().saturating_sub(256).min(quote_str.len() / 2);
         *quote_str = truncate_utf8(quote_str, next_len);
         if let Some(raw) = raw_quote.as_mut() {
@@ -1048,8 +1050,14 @@ mod tests {
         let mut form = CaptureForm::for_new_capture(
             PdfSourceTarget {
                 edition: EditionKey {
-                    work: NodeId(1),
-                    edition: NodeId(2),
+                    work: NodeId::Note(grimoire_brain::model::OpId {
+                        clock: 1,
+                        device: 1,
+                    }),
+                    edition: NodeId::Note(grimoire_brain::model::OpId {
+                        clock: 2,
+                        device: 1,
+                    }),
                 },
                 media_sha256: "a".repeat(64),
                 page_index: 0,
@@ -1099,8 +1107,14 @@ mod tests {
         let mut form = CaptureForm::for_new_capture(
             PdfSourceTarget {
                 edition: EditionKey {
-                    work: NodeId(1),
-                    edition: NodeId(2),
+                    work: NodeId::Note(grimoire_brain::model::OpId {
+                        clock: 1,
+                        device: 1,
+                    }),
+                    edition: NodeId::Note(grimoire_brain::model::OpId {
+                        clock: 2,
+                        device: 1,
+                    }),
                 },
                 media_sha256: "b".repeat(64),
                 page_index: 0,

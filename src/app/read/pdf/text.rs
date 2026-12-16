@@ -944,7 +944,7 @@ mod tests {
         assert!(sel.move_caret(&page, KeyCode::End, false));
         assert_eq!(sel.caret, page.fitted.units.len());
 
-        let theme = crate::theme::Theme::from_name("parchment");
+        let theme = crate::theme::default_theme();
         let lines = render_page_lines(&page, Some(&sel), None, &[], &theme);
         assert_eq!(lines.len(), 1);
         let has_caret_cell = lines[0].spans.iter().any(|span| {

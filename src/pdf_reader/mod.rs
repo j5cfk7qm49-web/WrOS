@@ -66,7 +66,7 @@ pub enum Reply {
     Text(Vec<Glyph>),
     Tile(#[allow(dead_code)] Vec<u8>),
     Metadata(Box<DocumentMetadata>),
-    PageHasText(bool),
+    PageHasText(#[allow(dead_code)] bool),
 }
 
 pub struct Session {

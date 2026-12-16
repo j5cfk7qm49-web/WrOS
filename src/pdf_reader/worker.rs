@@ -473,25 +473,26 @@ fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
 
     meta.xmp.identifiers.clear();
     meta.xmp.creators.clear();
-    for field in [
-        &mut meta.info.keywords,
-        &mut meta.info.subject,
-        &mut meta.info.producer,
-        &mut meta.info.creator,
-        &mut meta.info.creation_date,
-        &mut meta.info.mod_date,
-        &mut meta.xmp.create_date,
-        &mut meta.xmp.edition,
-        &mut meta.xmp.container,
-        &mut meta.xmp.publisher,
-        &mut meta.xmp.date,
-        &mut meta.xmp.doi,
-        &mut meta.xmp.isbn,
-        &mut meta.xmp.title,
-        &mut meta.info.author,
-        &mut meta.info.title,
-    ] {
-        *field = None;
+    let clearers: [fn(&mut DocumentMetadata); 16] = [
+        |m| m.info.keywords = None,
+        |m| m.info.subject = None,
+        |m| m.info.producer = None,
+        |m| m.info.creator = None,
+        |m| m.info.creation_date = None,
+        |m| m.info.mod_date = None,
+        |m| m.xmp.create_date = None,
+        |m| m.xmp.edition = None,
+        |m| m.xmp.container = None,
+        |m| m.xmp.publisher = None,
+        |m| m.xmp.date = None,
+        |m| m.xmp.doi = None,
+        |m| m.xmp.isbn = None,
+        |m| m.xmp.title = None,
+        |m| m.info.author = None,
+        |m| m.info.title = None,
+    ];
+    for clear in clearers {
+        clear(&mut meta);
         let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
         if encoded.len() <= MAX_METADATA_BYTES {
             return Ok(encoded);

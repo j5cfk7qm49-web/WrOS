@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use grimoire_brain::bounded_store::{FilingPaths, MediaDestination, PagedBrain};
+use grimoire_brain::bounded_store::{FilingPaths, MediaDestination, MediaImport, PagedBrain};
 use grimoire_brain::library::filing::StagedMedia;
 use grimoire_brain::library::{Edition, EditionKey};
 use ratatui::Frame;
@@ -271,7 +271,6 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use super::*;
-    use grimoire_brain::bounded_store::MediaImport;
     use grimoire_brain::library::filing::stage_local_media;
     use grimoire_brain::library::{MediaKind, bibliography_for_work};
     use grimoire_brain::model::{Builtin, Place};
@@ -460,10 +459,26 @@ mod tests {
 
     #[test]
     fn rc36_cr249_034_filing_key_does_not_intercept_attach_prompt() {
-        let mut app = crate::app::App::for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::with(
+            grimoire_core::project::Project::load(dir.path()).unwrap(),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
         let key = EditionKey {
-            work: grimoire_brain::model::NodeId(1),
-            edition: grimoire_brain::model::NodeId(2),
+            work: grimoire_brain::model::NodeId::Note(grimoire_brain::model::OpId {
+                clock: 1,
+                device: 1,
+            }),
+            edition: grimoire_brain::model::NodeId::Note(grimoire_brain::model::OpId {
+                clock: 2,
+                device: 1,
+            }),
         };
         app.commonplace.read.prompt = Some((
             Input::Attach(key),

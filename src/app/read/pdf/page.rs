@@ -573,7 +573,9 @@ impl PageView {
         let mut max_x = f32::NEG_INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for (px, py) in corners {
-            let (sx, sy) = vp.pdf_point_to_page_pixel(px, py, facts);
+            let Some((sx, sy)) = vp.pdf_point_to_page_pixel(facts, px, py) else {
+                continue;
+            };
             min_x = min_x.min(sx);
             min_y = min_y.min(sy);
             max_x = max_x.max(sx);

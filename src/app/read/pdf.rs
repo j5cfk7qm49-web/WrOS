@@ -668,18 +668,22 @@ impl App {
                                 .into();
                         return true;
                     }
-                    let Some(reattach) = book.reattach.take() else {
+                    if book.reattach.is_none() {
+                        return true;
+                    }
+                    let page_index = page.index;
+                    let page_label = page.label.clone();
+                    let Ok(selection) = reattach_selection(book.selection.as_ref(), page) else {
+                        self.msg = "This selection can't be saved as a highlight. Select a shorter passage, or press Esc to clear it and reattach to the page only.".into();
                         return true;
                     };
-                    let Ok(selection) = reattach_selection(book.selection.as_ref(), page) else {
-                        book.reattach = Some(reattach);
-                        self.msg = "This selection can't be saved as a highlight. Select a shorter passage, or press Esc to clear it and reattach to the page only.".into();
+                    let Some(reattach) = book.reattach.take() else {
                         return true;
                     };
                     let mut updated = reattach.old_reference.clone();
                     updated.target.media_sha256 = book.media.sha256.clone();
-                    updated.target.page_index = page.index;
-                    updated.display.page_label = page.label.clone();
+                    updated.target.page_index = page_index;
+                    updated.display.page_label = page_label;
                     updated.display.page_count = book.count;
                     if let Some(snap) = selection {
                         updated.display.quote = Some(snap.raw_quote);
@@ -2513,7 +2517,7 @@ mod tests {
 
         let backend = ratatui::backend::TestBackend::new(80, 24);
         let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
-        let theme = crate::theme::Theme::default();
+        let theme = crate::theme::default_theme();
         assert_eq!(reader.resolved_marks_page, None);
         terminal
             .draw(|frame| reader.draw(frame, frame.area(), &theme, None, true))
@@ -2572,7 +2576,7 @@ mod tests {
 
         let backend = ratatui::backend::TestBackend::new(80, 24);
         let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
-        let theme = crate::theme::Theme::default();
+        let theme = crate::theme::default_theme();
         let mut pics = crate::display::FramePictures::default();
         // Initial draw establishes viewport_area, then zoom in to 3x so the bottom is offscreen.
         terminal
@@ -2659,7 +2663,10 @@ mod tests {
             .expect("create_work");
         let (mut reader, _jobs_rx, _events_tx) = reader_with_mock_worker(dir.path(), edition);
         reader.reattach = Some(capture::ReattachPending {
-            node: grimoire_brain::model::NodeId(99),
+            node: grimoire_brain::model::NodeId::Note(grimoire_brain::model::OpId {
+                clock: 99,
+                device: 1,
+            }),
             user_note: "Note".into(),
             old_reference: PdfSourceReference {
                 version: grimoire_brain::pdf_reference::RECORD_VERSION,
@@ -2678,7 +2685,17 @@ mod tests {
                 anchor: None,
             },
         });
-        let mut app = App::for_test();
+        let _app_dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::with(
+            grimoire_core::project::Project::load(_app_dir.path()).expect("project"),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .expect("app");
         app.commonplace.store = Some(store);
         app.commonplace.read.pdf.book = Some(reader);
 
@@ -2754,7 +2771,17 @@ mod tests {
         let _ = reader.poll(&mut store);
         assert!(reader.current_page().is_some_and(|p| p.facts.is_none()));
 
-        let mut app = App::for_test();
+        let _app_dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::with(
+            grimoire_core::project::Project::load(_app_dir.path()).expect("project"),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .expect("app");
         app.commonplace.store = Some(store);
         app.commonplace.read.pdf.book = Some(reader);
 
@@ -2913,7 +2940,17 @@ mod tests {
         ));
 
         reader.selection = Some(sel);
-        let mut app = App::for_test();
+        let _app_dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::with(
+            grimoire_core::project::Project::load(_app_dir.path()).expect("project"),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .expect("app");
         app.commonplace.store = Some(store);
         app.commonplace.read.pdf.book = Some(reader);
 
