@@ -1269,6 +1269,8 @@ impl App {
                 }) {
                     self.prepare_project_outline()?;
                     self.commonplace.outline = self.commonplace.other_outline.take();
+                    self.commonplace.side_visible = false;
+                    self.commonplace.side_area = Rect::default();
                 }
                 self.pair.outline_ready = true;
             }
@@ -2776,6 +2778,27 @@ mod tests {
         assert!(
             !app.pair.outline_ready,
             "replacing Outline with Today must clear pair.outline_ready"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_010_prepare_paired_view_clears_side_visible_when_taking_other_outline() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.toggle_outline_beside();
+        assert!(app.commonplace.side_visible);
+        assert!(app.commonplace.other_outline.is_some());
+
+        app.pair.outline_ready = false;
+        app.prepare_paired_view(DeskView::Outline).unwrap();
+        assert!(
+            !app.commonplace.side_visible,
+            "taking other_outline into paired Outline must clear side_visible"
+        );
+        assert_eq!(
+            app.commonplace.side_area,
+            Rect::default(),
+            "taking other_outline into paired Outline must clear side_area"
         );
     }
 }
