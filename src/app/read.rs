@@ -1410,8 +1410,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr214_061_failed_epub_record_save_blocks_project_switch_and_keeps_reader() {
-        use std::io::Write;
-
         let dir = tempfile::tempdir().unwrap();
         let book_a = dir.path().join("book-a");
         let book_b = dir.path().join("book-b");
@@ -1425,33 +1423,100 @@ mod tests {
             .unwrap();
 
         let proj_a = grimoire_core::project::Project::load(&book_a).unwrap();
-        let mut app = App::with(proj_a, crate::app::Setup::default()).unwrap();
+        let mut app = App::with(
+            proj_a,
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
 
-        // Write a minimal valid EPUB so Reader loads chapter 0 cleanly.
+        // Write a minimal valid stored-ZIP EPUB so Reader loads chapter 0 cleanly.
         let epub_path = dir.path().join("sample.epub");
         {
-            let file = std::fs::File::create(&epub_path).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let stored = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("mimetype", stored).unwrap();
-            zip.write_all(b"application/epub+zip").unwrap();
-            zip.start_file("META-INF/container.xml", stored).unwrap();
-            zip.write_all(
-                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
-            )
-            .unwrap();
-            zip.start_file("content.opf", stored).unwrap();
-            zip.write_all(
-                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Sample</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
-            )
-            .unwrap();
-            zip.start_file("ch1.xhtml", stored).unwrap();
-            zip.write_all(
-                br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello world.</p></body></html>"#,
-            )
-            .unwrap();
-            zip.finish().unwrap();
+            fn crc32(data: &[u8]) -> u32 {
+                let mut crc = 0xFFFF_FFFFu32;
+                for &b in data {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        crc = if crc & 1 != 0 {
+                            (crc >> 1) ^ 0xEDB8_8320
+                        } else {
+                            crc >> 1
+                        };
+                    }
+                }
+                !crc
+            }
+            let entries: &[(&str, &[u8])] = &[
+                ("mimetype", b"application/epub+zip"),
+                (
+                    "META-INF/container.xml",
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                ),
+                (
+                    "content.opf",
+                    br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Sample</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+                ),
+                (
+                    "ch1.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello world.</p></body></html>"#,
+                ),
+            ];
+            let mut out = Vec::new();
+            let mut central = Vec::new();
+            for (name, data) in entries {
+                let offset = out.len() as u32;
+                let name_bytes = name.as_bytes();
+                let crc = crc32(data);
+                let size = data.len() as u32;
+                out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+                out.extend_from_slice(&20u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&crc.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(name_bytes);
+                out.extend_from_slice(data);
+                central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&crc.to_le_bytes());
+                central.extend_from_slice(&size.to_le_bytes());
+                central.extend_from_slice(&size.to_le_bytes());
+                central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u32.to_le_bytes());
+                central.extend_from_slice(&offset.to_le_bytes());
+                central.extend_from_slice(name_bytes);
+            }
+            let cd_offset = out.len() as u32;
+            let cd_size = central.len() as u32;
+            out.extend_from_slice(&central);
+            out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_offset.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            std::fs::write(&epub_path, out).unwrap();
         }
 
         let hash = "c".repeat(64);
@@ -1464,8 +1529,14 @@ mod tests {
         let file = std::fs::File::open(&epub_path).unwrap();
         let mut epub_reader = reader::Reader::open(
             EditionKey {
-                work: NodeId(1),
-                edition: NodeId(2),
+                work: NodeId::Note(grimoire_brain::model::OpId {
+                    clock: 1,
+                    device: 1,
+                }),
+                edition: NodeId::Note(grimoire_brain::model::OpId {
+                    clock: 2,
+                    device: 1,
+                }),
             },
             file,
             hash,

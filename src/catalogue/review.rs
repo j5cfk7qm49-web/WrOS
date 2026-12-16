@@ -1778,7 +1778,7 @@ mod tests {
         assert_eq!(staged.media.kind, MediaKind::Audio);
         assert_eq!(staged.media.name, "lecture.mp3");
         assert_eq!(
-            Path::new(&staged.staged.unwrap().media().name)
+            Path::new(&staged.staged.as_ref().unwrap().media().name)
                 .extension()
                 .and_then(|e| e.to_str()),
             Some("mp3")
@@ -2188,7 +2188,7 @@ mod tests {
         assert_eq!(form.field(FieldKind::Author).value, "Plato");
         let edition = form.to_edition(1).unwrap();
         assert_eq!(
-            edition.record.get("author"),
+            edition.bibliography.get("author"),
             Some(&json!([{"family": "Plato"}]))
         );
 
@@ -2196,7 +2196,7 @@ mod tests {
         form.edit_field(FieldKind::Author, "Aristotle").unwrap();
         let edited = form.to_edition(2).unwrap();
         assert_eq!(
-            edited.record.get("author"),
+            edited.bibliography.get("author"),
             Some(&json!([{"literal": "Aristotle"}]))
         );
     }

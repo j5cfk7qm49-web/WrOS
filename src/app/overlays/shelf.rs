@@ -910,7 +910,16 @@ mod tests {
         project::Template::Blank.scaffold(&book_b, None).unwrap();
 
         let proj_a = Project::load(&book_a).unwrap();
-        let mut app = App::with(proj_a, Setup::default()).unwrap();
+        let mut app = App::with(
+            proj_a,
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
 
         // Prepare a PDF sidecar record in a temp data dir and simulate moving to a cached page (dirty = true).
         let pdf_data = dir.path().join("pdf-data");
