@@ -1043,12 +1043,7 @@ pub fn apply_record(
         if field.source == FieldSource::Edited {
             continue;
         }
-        let may_fill = if overwrite_untyped {
-            true
-        } else {
-            field.is_blank()
-                || (kind == FieldKind::SourceType && field.source == FieldSource::Default)
-        };
+        let may_fill = overwrite_untyped || field.is_blank();
         if may_fill && !same_text(&field.value, &value) {
             if !field.is_blank() && field.source != FieldSource::Default {
                 let prev = (field.source, field.value.clone());
@@ -1745,5 +1740,30 @@ mod tests {
         assert_eq!(form.field(FieldKind::Publisher).value, "Typed Press");
         assert_eq!(form.field(FieldKind::Publisher).source, FieldSource::Edited);
         assert!(form.field(FieldKind::Isbn).value.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_043_auto_prefill_does_not_replace_preset_source_type() {
+        let mut form = ReviewForm::from_local("chapter.pdf", MediaKind::Pdf, None);
+        assert_eq!(form.field(FieldKind::SourceType).value, "book");
+        assert_eq!(form.field(FieldKind::SourceType).source, FieldSource::Default);
+
+        let record: sources::Record = json!({
+            "type": "article-journal",
+            "title": "Some Article",
+            "DOI": "10.1000/abc",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        // Automatic prefill (overwrite_untyped = false) must keep nonblank Type as "book".
+        apply_record(&mut form, &record, "Crossref", false);
+        assert_eq!(form.field(FieldKind::SourceType).value, "book");
+        assert_eq!(form.field(FieldKind::SourceType).source, FieldSource::Default);
+
+        // Explicit choice (overwrite_untyped = true) may update it.
+        apply_record(&mut form, &record, "Crossref", true);
+        assert_eq!(form.field(FieldKind::SourceType).value, "article-journal");
     }
 }
