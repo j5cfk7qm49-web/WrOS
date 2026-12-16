@@ -13,9 +13,9 @@ use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
 };
 use grimoire_brain::graph::markdown::{
-    ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME,
-    SourceCitation, UNFILED_FILENAME, anchor_id, export_markdown, export_markdown_with_options,
-    export_markdown_with_sink, latest_markdown_export,
+    CreatedFileIdentity, ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink,
+    INDEX_FILENAME, SourceCitation, UNFILED_FILENAME, anchor_id, export_markdown,
+    export_markdown_with_options, export_markdown_with_sink, latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReadRevision,
@@ -765,13 +765,21 @@ struct CancelAfterFirstWriteSink {
 }
 
 impl ExportSink for CancelAfterFirstWriteSink {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
-        self.inner.write_file(dir, filename, contents)?;
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+        let (created, res) = self.inner.write_file(dir, filename, contents);
+        if let Err(err) = res {
+            return (created, Err(err));
+        }
         self.writes += 1;
         if self.writes == 1 {
             self.cancel.cancel();
         }
-        Ok(())
+        (created, Ok(()))
     }
 }
 
@@ -782,13 +790,21 @@ struct FailOnNthWriteSink {
 }
 
 impl ExportSink for FailOnNthWriteSink {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
         self.writes += 1;
         if self.writes == self.fail_on {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "injected write failure",
-            ));
+            return (
+                None,
+                Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "injected write failure",
+                )),
+            );
         }
         self.inner.write_file(dir, filename, contents)
     }

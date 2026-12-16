@@ -35,10 +35,11 @@ use crate::model::NodeId;
 
 pub use filenames::{anchor_id, sanitize_link_label, slugify};
 pub use publish::{
-    DestinationCheck, EXPORT_MARKER, EXPORT_READERS_LOCK, ExpectedFolder, ExpectedLatest,
-    ExportConsent, ExportSink, FolderIdentity, FsExportSink, LATEST_FILENAME, LatestBeforeExport,
-    LatestMarkdownExport, earlier_export_latest, holds_interrupted_export_backup,
-    inspect_export_destination, latest_markdown_export, open_latest_markdown_export,
+    CreatedFileIdentity, DestinationCheck, EXPORT_MARKER, EXPORT_READERS_LOCK, ExpectedFolder,
+    ExpectedLatest, ExportConsent, ExportSink, FolderIdentity, FsExportSink, LATEST_FILENAME,
+    LatestBeforeExport, LatestMarkdownExport, earlier_export_latest,
+    holds_interrupted_export_backup, inspect_export_destination, latest_markdown_export,
+    open_latest_markdown_export,
 };
 pub use render::{INDEX_FILENAME, UNFILED_FILENAME};
 

@@ -10,8 +10,8 @@ use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
 };
 use grimoire_brain::graph::markdown::{
-    ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME,
-    export_markdown, export_markdown_with_sink, latest_markdown_export,
+    CreatedFileIdentity, ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink,
+    INDEX_FILENAME, export_markdown, export_markdown_with_sink, latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection, Revision,
@@ -230,8 +230,13 @@ fn r114_overwrite_keeps_an_export_visible_throughout() -> TestResult {
 struct FailFirstWrite;
 
 impl ExportSink for FailFirstWrite {
-    fn write_file(&mut self, _dir: &Path, _filename: &str, _contents: &[u8]) -> io::Result<()> {
-        Err(io::Error::other("injected failure"))
+    fn write_file(
+        &mut self,
+        _dir: &Path,
+        _filename: &str,
+        _contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+        (None, Err(io::Error::other("injected failure")))
     }
 }
 

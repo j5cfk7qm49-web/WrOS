@@ -188,10 +188,48 @@ pub(crate) fn replaced_after_choice_error(destination: &Path) -> ExportError {
     ))
 }
 
+/// Identity of a regular file exclusively created by an [`ExportSink`],
+/// obtained directly from the opened file handle (never from a path lookup).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreatedFileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl CreatedFileIdentity {
+    /// Capture the on-disk identity of a file handle just opened with
+    /// `create_new(true)`.
+    pub fn from_file(file: &File) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let (dev, ino) = identity(&file.metadata()?);
+            Ok(Self { dev, ino })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            Ok(Self {})
+        }
+    }
+}
+
 /// Abstraction over writing files into the staging directory so tests can
 /// inject deterministic write failures without modifying filesystem permissions.
 pub trait ExportSink {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()>;
+    /// Exclusively create `filename` inside `dir` and write `contents`.
+    ///
+    /// Returns the identity of the file this sink actually created (taken from
+    /// the opened handle, never from a path lookup) — even when a subsequent
+    /// write or sync on that handle fails — or `None` when no file was created
+    /// (for example on `AlreadyExists`).
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>);
 }
 
 /// Default durable filesystem sink: writes each file and calls `sync_all`.
@@ -199,14 +237,25 @@ pub trait ExportSink {
 pub struct FsExportSink;
 
 impl ExportSink for FsExportSink {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
         let path = dir.join(filename);
         // `create_new` never follows a link or reuses a file already there,
         // so nothing outside the staging folder can be written through.
-        let mut file = File::options().write(true).create_new(true).open(&path)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        Ok(())
+        let mut file = match File::options().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(err) => return (None, Err(err)),
+        };
+        let created = match CreatedFileIdentity::from_file(&file) {
+            Ok(id) => Some(id),
+            Err(err) => return (None, Err(err)),
+        };
+        let res = file.write_all(contents).and_then(|()| file.sync_all());
+        (created, res)
     }
 }
 
@@ -583,8 +632,9 @@ impl StagingDir {
         self.held.path_or(&self.path)
     }
 
-    /// Write a single staged file via `sink` and record its identity so
-    /// uncommitted cleanup removes only entries this export created.
+    /// Write a single staged file via `sink` and record its handle-derived
+    /// identity so uncommitted cleanup removes only entries this export
+    /// actually created.
     pub fn write_file<S: ExportSink>(
         &mut self,
         sink: &mut S,
@@ -592,17 +642,16 @@ impl StagingDir {
         contents: &[u8],
     ) -> io::Result<()> {
         let dir = self.path().into_owned();
-        let entry_path = dir.join(filename);
-        let existed_before = entry_path.symlink_metadata().is_ok();
-        let res = sink.write_file(&dir, filename, contents);
-        if !existed_before
-            && let Ok(meta) = entry_path.symlink_metadata()
-            && meta.is_file()
-        {
+        #[cfg(test)]
+        if let Some(hook) = test_hooks::take_before_sink_write() {
+            hook(&dir.join(filename));
+        }
+        let (created, res) = sink.write_file(&dir, filename, contents);
+        if let Some(id) = created {
             self.created_entries.push(CreatedEntry {
                 name: filename.to_owned(),
                 #[cfg(unix)]
-                id: identity(&meta),
+                id: (id.dev, id.ino),
             });
         }
         res
@@ -937,6 +986,15 @@ pub(crate) mod test_hooks {
     thread_local! {
         static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static AFTER_STAGING_MKDIR: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static BEFORE_SINK_WRITE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn set_before_sink_write(hook: impl FnOnce(&Path) + 'static) {
+        BEFORE_SINK_WRITE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn take_before_sink_write() -> Option<Hook> {
+        BEFORE_SINK_WRITE.with(|slot| slot.borrow_mut().take())
     }
 
     pub(super) fn set_after_staging_mkdir(hook: impl FnOnce(&Path) + 'static) {
@@ -2700,6 +2758,100 @@ mod tests {
         assert!(
             !staging_path.join(EXPORT_FOLDER_MARKER).exists(),
             "exporter's own folder marker is removed"
+        );
+        Ok(())
+    }
+
+    /// Round 136 A (threads 4943793326 & 4941728245): if another process
+    /// creates `INDEX.md` inside the staging folder right before `create_new`,
+    /// the sink fails with `AlreadyExists` without returning a created handle,
+    /// so `StagingDir::drop` leaves the foreign file untouched.
+    #[test]
+    fn r136_a_foreign_file_created_between_check_and_create_new_survives() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let mut staging = StagingDir::create_for(&out)?;
+        let staging_path = staging.path.clone();
+
+        test_hooks::set_before_sink_write(|entry_path: &Path| {
+            fs::write(entry_path, b"foreign file").unwrap();
+        });
+
+        let mut sink = FsExportSink;
+        let err = staging
+            .write_file(&mut sink, "INDEX.md", b"wros export")
+            .expect_err("create_new must fail when foreign file already exists");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+
+        drop(staging);
+
+        let foreign = staging_path.join("INDEX.md");
+        assert!(
+            foreign.is_file(),
+            "foreign file must survive StagingDir::drop"
+        );
+        assert_eq!(fs::read(&foreign)?, b"foreign file");
+        assert!(
+            !staging_path.join(EXPORT_FOLDER_MARKER).exists(),
+            "exporter's own marker is still cleaned up"
+        );
+        Ok(())
+    }
+
+    /// Round 136 A (threads 4943793326 & 4941728245): when the sink creates a
+    /// file with `create_new` and a later write/sync on that handle fails, its
+    /// handle-derived identity is still recorded so `StagingDir::drop` removes
+    /// the partial file and the staging folder.
+    #[test]
+    fn r136_a_file_created_then_failed_write_is_cleaned_up() -> TestResult {
+        struct CreateThenFailSink;
+        impl ExportSink for CreateThenFailSink {
+            fn write_file(
+                &mut self,
+                dir: &Path,
+                filename: &str,
+                _contents: &[u8],
+            ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+                let path = dir.join(filename);
+                let mut file = match File::options().write(true).create_new(true).open(&path) {
+                    Ok(file) => file,
+                    Err(err) => return (None, Err(err)),
+                };
+                let created = match CreatedFileIdentity::from_file(&file) {
+                    Ok(id) => Some(id),
+                    Err(err) => return (None, Err(err)),
+                };
+                let _ = file.write_all(b"partial");
+                (
+                    created,
+                    Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "injected write failure after create_new",
+                    )),
+                )
+            }
+        }
+
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let mut staging = StagingDir::create_for(&out)?;
+        let staging_path = staging.path.clone();
+
+        let mut sink = CreateThenFailSink;
+        let err = staging
+            .write_file(&mut sink, "INDEX.md", b"full content")
+            .expect_err("injected write failure must propagate");
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+        assert!(
+            staging_path.join("INDEX.md").is_file(),
+            "partial file exists before StagingDir drops"
+        );
+
+        drop(staging);
+
+        assert!(
+            !staging_path.exists(),
+            "partial file WrOS created and its staging folder must be cleaned up on drop"
         );
         Ok(())
     }

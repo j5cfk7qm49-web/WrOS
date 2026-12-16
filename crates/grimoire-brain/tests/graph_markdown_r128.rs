@@ -11,9 +11,9 @@ use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
 };
 use grimoire_brain::graph::markdown::{
-    EXPORT_MARKER, EXPORT_READERS_LOCK, ExportError, ExportOptions, ExportSink, ExportSupplement,
-    FsExportSink, INDEX_FILENAME, LATEST_FILENAME, export_markdown, export_markdown_with_sink,
-    latest_markdown_export, open_latest_markdown_export,
+    CreatedFileIdentity, EXPORT_MARKER, EXPORT_READERS_LOCK, ExportError, ExportOptions,
+    ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME, LATEST_FILENAME, export_markdown,
+    export_markdown_with_sink, latest_markdown_export, open_latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection, Revision,
@@ -218,13 +218,21 @@ struct CancelAfterFirstWrite {
 }
 
 impl ExportSink for CancelAfterFirstWrite {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
-        self.inner.write_file(dir, filename, contents)?;
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+        let (created, res) = self.inner.write_file(dir, filename, contents);
+        if let Err(err) = res {
+            return (created, Err(err));
+        }
         self.writes += 1;
         if self.writes == 1 {
             self.cancel.cancel();
         }
-        Ok(())
+        (created, Ok(()))
     }
 }
 
@@ -234,10 +242,18 @@ struct FailOnSecondWrite {
 }
 
 impl ExportSink for FailOnSecondWrite {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
         self.writes += 1;
         if self.writes == 2 {
-            return Err(io::Error::other("injected write error during step 3"));
+            return (
+                None,
+                Err(io::Error::other("injected write error during step 3")),
+            );
         }
         self.inner.write_file(dir, filename, contents)
     }
