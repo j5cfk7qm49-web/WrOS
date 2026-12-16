@@ -1165,16 +1165,34 @@ fn evaluate_candidate(
             .is_some_and(|found| !found.eq_ignore_ascii_case(local))
     });
     let (exact_id_match, queried_conflict) = match query_kind {
-        LookupQueryKind::Doi(queried) => match rec_doi.as_deref() {
-            Some(found) if found.eq_ignore_ascii_case(queried) => (true, false),
-            Some(_) => (false, true),
-            None => (false, false),
-        },
-        LookupQueryKind::Isbn(queried) => match rec_isbn.as_deref() {
-            Some(found) if found.eq_ignore_ascii_case(queried) => (true, false),
-            Some(_) => (false, true),
-            None => (false, false),
-        },
+        LookupQueryKind::Doi(queried) => {
+            let form_changed_or_cleared =
+                (form.doi.source == FieldSource::Edited && form_doi.is_none())
+                    || form_doi
+                        .as_deref()
+                        .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
+            match rec_doi.as_deref() {
+                Some(found) if found.eq_ignore_ascii_case(queried) => {
+                    (!form_changed_or_cleared, false)
+                }
+                Some(_) => (false, true),
+                None => (false, false),
+            }
+        }
+        LookupQueryKind::Isbn(queried) => {
+            let form_changed_or_cleared =
+                (form.isbn.source == FieldSource::Edited && form_isbn.is_none())
+                    || form_isbn
+                        .as_deref()
+                        .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
+            match rec_isbn.as_deref() {
+                Some(found) if found.eq_ignore_ascii_case(queried) => {
+                    (!form_changed_or_cleared, false)
+                }
+                Some(_) => (false, true),
+                None => (false, false),
+            }
+        }
         LookupQueryKind::TitleAuthor(_) => (false, false),
     };
     let conflicting_id = queried_conflict || doi_conflict || isbn_conflict;
@@ -1866,5 +1884,43 @@ mod tests {
         assert!(lookup.candidates()[0].conflicting_id);
         assert!(form.field(FieldKind::Publisher).value.is_empty());
         assert!(form.field(FieldKind::Issued).value.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_060_changing_or_clearing_doi_in_flight_prevents_auto_prefill() {
+        let slow_fetch = Arc::new(
+            FixtureFetch::new()
+                .reply(
+                    "https://api.crossref.org/works/10.1000%2Ffirst",
+                    200,
+                    &crossref_single_doi_body("10.1000/first", "First Paper", "First Press", 1990),
+                )
+                .slow(
+                    "https://api.crossref.org/works/10.1000%2Ffirst",
+                    Duration::from_millis(80),
+                ),
+        );
+
+        // Case 1: writer changes DOI A -> DOI B while lookup A is in flight.
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        form.edit_field(FieldKind::Doi, "10.1000/first").unwrap();
+        let mut lookup = ReviewLookup::new(slow_fetch.clone(), true, "sha".into());
+        lookup.start(LookupPlan::from_form(&form), Instant::now()).unwrap();
+        form.edit_field(FieldKind::Doi, "10.1000/second").unwrap();
+        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(2));
+        assert_eq!(lookup.candidates().len(), 1);
+        assert!(!lookup.candidates()[0].exact_id_match);
+        assert!(form.field(FieldKind::Author).value.is_empty());
+
+        // Case 2: writer clears DOI A while lookup A is in flight.
+        let mut form2 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        form2.edit_field(FieldKind::Doi, "10.1000/first").unwrap();
+        let mut lookup2 = ReviewLookup::new(slow_fetch, true, "sha".into());
+        lookup2.start(LookupPlan::from_form(&form2), Instant::now()).unwrap();
+        form2.edit_field(FieldKind::Doi, "").unwrap();
+        tick_until_done(&mut lookup2, &mut form2, "sha", Duration::from_secs(2));
+        assert_eq!(lookup2.candidates().len(), 1);
+        assert!(!lookup2.candidates()[0].exact_id_match);
+        assert!(form2.field(FieldKind::Author).value.is_empty());
     }
 }
