@@ -252,10 +252,12 @@ fn stage_restored_library(
     {
         let reopened = Journal::<PagedLoroStore>::open(&store_dir, device_id)?;
         let history = reopened.graph_history()?;
-        if history.library.is_some() && history.library != inspection.library_id {
+        // Check the identity the placement and export readers will use, not
+        // only a published one, so a v1-only library is checked too.
+        if history.library_or_derived() != inspection.library_id {
             return Err(BundleError::LibraryIdMismatch {
                 expected: inspection.library_id,
-                found: history.library,
+                found: history.library_or_derived(),
             });
         }
         let reopened_frontier = CausalFrontier::from_history(&history, reopened.has_pending()?);
@@ -473,10 +475,20 @@ fn validate_bundle_with_checkpoint(
         Err(error) => return Err(BundleError::Store(error)),
     };
 
-    if history.library.is_some() && history.library != manifest.library_id {
+    // The identity the restored library will use is the published one, or for
+    // a v1-only library the one its first graph command derives from its
+    // oldest edit. A manifest that names any other identity cannot be kept by
+    // the restored store, so refuse it. A manifest with no identity is an
+    // older export of a v1-only library, which still derives the same one.
+    let own = history.library_or_derived();
+    let manifest_disagrees = match manifest.library_id {
+        Some(named) => Some(named) != own,
+        None => history.library.is_some(),
+    };
+    if manifest_disagrees {
         return Err(BundleError::LibraryIdMismatch {
             expected: manifest.library_id,
-            found: history.library,
+            found: own,
         });
     }
 
@@ -534,7 +546,7 @@ fn validate_bundle_with_checkpoint(
 
     Ok((
         InspectionReport {
-            library_id: history.library.or(manifest.library_id),
+            library_id: own,
             manifest,
             frontier,
             unknown_records,

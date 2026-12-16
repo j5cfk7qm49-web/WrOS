@@ -341,6 +341,70 @@ impl ItemGraph {
             }
         }
 
+        // Detect mirrored or compatibility-only v1 reorders (as RC35 "Go back"
+        // sees them). When none exist, plain v1 replay keeps its exact v1 order
+        // keys. When any exist, plain v1 inserts/moves with an `after` anchor
+        // that were not already part of the pre-reorder v1 prefix are
+        // translated against the Go-back forest so they keep the place Go back
+        // showed without renumbering earlier v1 siblings.
+        let (go_back_undone, go_back_restored) = go_back_undo_and_restore(history);
+        let mirrored_reorder_cmds: BTreeSet<GraphOpId> = history
+            .legacy
+            .iter()
+            .filter(|&(&edit_id, edit)| {
+                !history.legacy_pending.contains(&edit_id)
+                    && !go_back_undone.contains(&edit_id)
+                    && matches!(edit.content(), Change::Move { .. })
+            })
+            .filter_map(|(&edit_id, _)| match history.members.get(&edit_id) {
+                Some(&(cmd_id, LegacyRole::Mirror | LegacyRole::CompatibilityOnly))
+                    if !history.graph_pending.contains(&cmd_id)
+                        && !undone.contains(&OperationId::Graph(cmd_id)) =>
+                {
+                    Some(cmd_id)
+                }
+                _ => None,
+            })
+            .collect();
+        let minimal_reorders: Vec<GraphOpId> = mirrored_reorder_cmds
+            .iter()
+            .copied()
+            .filter(|&cmd_id| {
+                !mirrored_reorder_cmds.iter().any(|&other| {
+                    other != cmd_id
+                        && causal.depends_on(OperationId::Graph(cmd_id), OperationId::Graph(other))
+                })
+            })
+            .collect();
+        let mut translated_edits: BTreeSet<OpId> = BTreeSet::new();
+        if !minimal_reorders.is_empty() {
+            for &edit_id in &applicable_legacy {
+                if history.members.contains_key(&edit_id)
+                    || undone.contains(&OperationId::Legacy(edit_id))
+                {
+                    continue;
+                }
+                let Some(edit) = history.legacy.get(&edit_id) else {
+                    continue;
+                };
+                let has_after_anchor = match edit.content() {
+                    Change::Create { place, .. }
+                    | Change::CreateWork { place, .. }
+                    | Change::CreateWithText { place, .. }
+                    | Change::Move { place, .. } => place.after.is_some(),
+                    Change::Split { .. } => true,
+                    _ => false,
+                };
+                if has_after_anchor
+                    && !minimal_reorders.iter().any(|&cmd| {
+                        causal.depends_on(OperationId::Graph(cmd), OperationId::Legacy(edit_id))
+                    })
+                {
+                    translated_edits.insert(edit_id);
+                }
+            }
+        }
+
         // Replay applicable v1 operations for items, body tokens, aliases, and
         // legacy placement position candidates.
         let mut v1 = V1Replay::default();
@@ -352,6 +416,7 @@ impl ItemGraph {
             };
             let op = OperationId::Legacy(edit_id);
             let active = !undone.contains(&op);
+            let skip_order = translated_edits.contains(&edit_id);
             let owner_cmd = history
                 .members
                 .get(&edit_id)
@@ -371,7 +436,7 @@ impl ItemGraph {
                         canonical_overridden_placements
                             .contains(&(cmd_id, PlacementId::Legacy(*node)))
                     });
-                    v1.create(op, *node, *place, active, suppress_position);
+                    v1.create(op, *node, *place, active, suppress_position, skip_order);
                 }
                 Change::CreateWork { place, edition } => {
                     let node = NodeId::Note(edit_id);
@@ -379,7 +444,7 @@ impl ItemGraph {
                         canonical_overridden_placements
                             .contains(&(cmd_id, PlacementId::Legacy(node)))
                     });
-                    v1.create(op, node, *place, active, suppress_position);
+                    v1.create(op, node, *place, active, suppress_position, skip_order);
                     v1.insert_text(edit_id, node, None, edition.title().to_owned(), active);
                 }
                 Change::CreateWithText { place, text, .. } => {
@@ -388,7 +453,7 @@ impl ItemGraph {
                         canonical_overridden_placements
                             .contains(&(cmd_id, PlacementId::Legacy(node)))
                     });
-                    v1.create(op, node, *place, active, suppress_position);
+                    v1.create(op, node, *place, active, suppress_position, skip_order);
                     v1.insert_text(edit_id, node, None, text.clone(), active);
                 }
                 Change::InsertText { node, after, text } => {
@@ -402,13 +467,13 @@ impl ItemGraph {
                 }
                 _ if !active => {}
                 Change::Move { node, place } => {
-                    v1.move_node_op(op, *node, *place);
+                    v1.move_node_op(op, *node, *place, skip_order);
                 }
                 Change::Split { at, right } => {
                     if let Some(owner) = v1.tokens.get(at).map(|token| token.owner)
                         && !blocked(owner)
                     {
-                        v1.split(op, owner, *at, *right);
+                        v1.split(op, owner, *at, *right, skip_order);
                     } else {
                         v1.nodes.entry(*right).or_default();
                     }
@@ -429,6 +494,21 @@ impl ItemGraph {
             }
         }
 
+        let translated_orders = if translated_edits.is_empty() {
+            BTreeMap::new()
+        } else {
+            translate_v1_positions_against_go_back(
+                history,
+                &causal,
+                &decoded_commands,
+                &undone,
+                &go_back_undone,
+                &go_back_restored,
+                &translated_edits,
+                &v1,
+            )
+        };
+
         // Convert v1 position events into deterministic position candidates.
         let mut placement_children: BTreeMap<PlacementId, NodeId> = BTreeMap::new();
         let mut placement_created_by: BTreeMap<PlacementId, OperationId> = BTreeMap::new();
@@ -439,7 +519,10 @@ impl ItemGraph {
             let placement_id = PlacementId::Legacy(event.node);
             placement_children.entry(placement_id).or_insert(event.node);
             placement_created_by.entry(placement_id).or_insert(event.op);
-            let order = v1.order_key_for(event.parent, event.node, event.op);
+            let order = translated_orders
+                .get(&(event.op, event.node))
+                .cloned()
+                .unwrap_or_else(|| v1.order_key_for(event.parent, event.node, event.op));
             let parent = event.parent.map_or(Parent::Root, Parent::Item);
             let after = event.after.map(PlacementId::Legacy);
             position_candidates.entry(placement_id).or_default().push((
@@ -973,16 +1056,33 @@ impl ItemGraph {
     /// lists them. Only branches that hold an ancestor of `item` are walked,
     /// and the walk stops once `limit` routes are found.
     pub fn routes_to_page(&self, item: NodeId, limit: usize) -> Vec<Route> {
+        self.routes_to_slice(item, 0, limit)
+    }
+
+    /// Up to `limit` routes to `item` starting at zero-based `offset`, in the
+    /// order [`Self::routes_to`] lists them. Only branches that hold an
+    /// ancestor of `item` are walked; when `offset > 0`, whole subtrees whose
+    /// route count fits within the remaining skip are passed over without
+    /// building their routes.
+    pub fn routes_to_slice(&self, item: NodeId, offset: u64, limit: usize) -> Vec<Route> {
         let mut routes = Vec::new();
         if limit == 0 {
             return routes;
         }
-        let ancestors = self.ancestors_of(item);
+        let (ancestors, ways_down) = if offset == 0 {
+            (self.ancestors_of(item), None)
+        } else {
+            let (ancestors, ways) = self.ancestors_and_ways_down(item);
+            (ancestors, Some(ways))
+        };
         let mut stack = Vec::new();
+        let mut skip = offset;
         self.collect_routes(
             Parent::Root,
             item,
             &ancestors,
+            ways_down.as_ref(),
+            &mut skip,
             limit,
             &mut stack,
             &mut routes,
@@ -1045,12 +1145,44 @@ impl ItemGraph {
         ancestors
     }
 
+    /// Items with an admitted path down to `item`, plus for each such item
+    /// (and `item` itself) the saturated count of admitted routes down to
+    /// `item`.
+    fn ancestors_and_ways_down(&self, item: NodeId) -> (BTreeSet<NodeId>, BTreeMap<NodeId, u64>) {
+        let mut ancestors = BTreeSet::new();
+        let mut forward: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        let mut queue = vec![item];
+        while let Some(next) = queue.pop() {
+            for &id in self.placements_by_item.get(&next).into_iter().flatten() {
+                ROUTE_VISITS.with(|count| count.set(count.get() + 1));
+                if let Some(Parent::Item(parent)) =
+                    self.admitted.get(&id).map(|position| position.parent)
+                {
+                    forward.entry(parent).or_default().push(next);
+                    if ancestors.insert(parent) {
+                        queue.push(parent);
+                    }
+                }
+            }
+        }
+        let mut memo = BTreeMap::new();
+        let mut visiting = BTreeSet::new();
+        memo.insert(item, 1);
+        for &ancestor in &ancestors {
+            count_ways_down(ancestor, item, &forward, &mut memo, &mut visiting);
+        }
+        (ancestors, memo)
+    }
+
     /// Returns `true` once `limit` routes are collected.
+    #[allow(clippy::too_many_arguments)]
     fn collect_routes(
         &self,
         parent: Parent,
         target: NodeId,
         ancestors: &BTreeSet<NodeId>,
+        ways_down: Option<&BTreeMap<NodeId, u64>>,
+        skip: &mut u64,
         limit: usize,
         current: &mut Route,
         out: &mut Vec<Route>,
@@ -1060,13 +1192,26 @@ impl ItemGraph {
             if placement.child != target && !reaches {
                 continue;
             }
+            if *skip > 0
+                && let Some(ways) = ways_down
+            {
+                let count = ways.get(&placement.child).copied().unwrap_or(0);
+                if count < u64::MAX && *skip >= count {
+                    *skip -= count;
+                    continue;
+                }
+            }
             ROUTE_VISITS.with(|count| count.set(count.get() + 1));
             current.push(placement.id);
             if placement.child == target {
-                out.push(current.clone());
-                if out.len() >= limit {
-                    current.pop();
-                    return true;
+                if *skip > 0 {
+                    *skip -= 1;
+                } else {
+                    out.push(current.clone());
+                    if out.len() >= limit {
+                        current.pop();
+                        return true;
+                    }
                 }
             }
             if reaches
@@ -1074,6 +1219,8 @@ impl ItemGraph {
                     Parent::Item(placement.child),
                     target,
                     ancestors,
+                    ways_down,
+                    skip,
                     limit,
                     current,
                     out,
@@ -1801,21 +1948,26 @@ impl V1Replay {
         place: Place,
         active: bool,
         suppress_position: bool,
+        skip_order: bool,
     ) {
         let note = self.nodes.entry(node).or_default();
         if !active || note.created {
             return;
         }
         note.created = true;
-        let final_place = if self.move_node_v1_forest(node, place) {
+        let final_place = if self.move_node_v1_forest(node, place, skip_order) {
             place
         } else {
-            self.move_node_v1_forest(node, Place::default());
+            self.move_node_v1_forest(node, Place::default(), skip_order);
             Place::default()
         };
         if !suppress_position {
             let parent = final_place.parent.map(|id| self.resolve(id));
-            let after = self.sibling_before(parent, node);
+            let after = if skip_order {
+                final_place.after.map(|a| self.resolve(a))
+            } else {
+                self.sibling_before(parent, node)
+            };
             self.position_events.push(V1PositionEvent {
                 op,
                 node,
@@ -1825,10 +1977,14 @@ impl V1Replay {
         }
     }
 
-    fn move_node_op(&mut self, op: OperationId, node: NodeId, place: Place) {
+    fn move_node_op(&mut self, op: OperationId, node: NodeId, place: Place, skip_order: bool) {
         let resolved_parent = place.parent.map(|id| self.resolve(id));
-        if self.move_node_v1_forest(node, place) {
-            let after = self.sibling_before(resolved_parent, node);
+        if self.move_node_v1_forest(node, place, skip_order) {
+            let after = if skip_order {
+                place.after.map(|a| self.resolve(a))
+            } else {
+                self.sibling_before(resolved_parent, node)
+            };
             self.position_events.push(V1PositionEvent {
                 op,
                 node,
@@ -1848,7 +2004,7 @@ impl V1Replay {
         }
     }
 
-    fn move_node_v1_forest(&mut self, node: NodeId, place: Place) -> bool {
+    fn move_node_v1_forest(&mut self, node: NodeId, place: Place, skip_order: bool) -> bool {
         if place.after == Some(node) {
             return false;
         }
@@ -1863,13 +2019,17 @@ impl V1Replay {
         let Some(note) = self.nodes.get_mut(&node) else {
             return false;
         };
-        self.order
-            .entry(note.parent)
-            .or_default()
-            .retain(|id| *id != node);
+        if !skip_order {
+            self.order
+                .entry(note.parent)
+                .or_default()
+                .retain(|id| *id != node);
+        }
         note.parent = parent;
-        let siblings = self.order.entry(parent).or_default();
-        siblings.insert(after_index(siblings, place.after), node);
+        if !skip_order {
+            let siblings = self.order.entry(parent).or_default();
+            siblings.insert(after_index(siblings, place.after), node);
+        }
         true
     }
 
@@ -1912,7 +2072,7 @@ impl V1Replay {
         owner
     }
 
-    fn split(&mut self, op: OperationId, left: NodeId, at: OpId, right: NodeId) {
+    fn split(&mut self, op: OperationId, left: NodeId, at: OpId, right: NodeId, skip_order: bool) {
         if right == left || self.nodes.get(&right).is_some_and(|note| note.created) {
             return;
         }
@@ -1932,6 +2092,7 @@ impl V1Replay {
             },
             true,
             false,
+            skip_order,
         );
         let Some(note) = self.nodes.get_mut(&left) else {
             return;
@@ -1961,6 +2122,7 @@ impl V1Replay {
                     parent: Some(left),
                     after: None,
                 },
+                false,
             );
         }
         self.aliases.insert(right, left);
@@ -1984,4 +2146,274 @@ fn after_index<T: PartialEq>(items: &[T], anchor: Option<T>) -> usize {
         .as_ref()
         .and_then(|a| items.iter().position(|item| item == a))
         .map_or(items.len(), |position| position + 1)
+}
+
+fn go_back_undo_and_restore(history: &History) -> (BTreeSet<OpId>, BTreeSet<OpId>) {
+    let mut undone = BTreeSet::new();
+    let mut restored = BTreeSet::new();
+    for (&edit_id, edit) in history.legacy.iter().rev() {
+        if history.legacy_pending.contains(&edit_id) || undone.contains(&edit_id) {
+            continue;
+        }
+        match edit.change {
+            Change::Undo { target } => {
+                undone.insert(target);
+            }
+            Change::Restore { deletion } => {
+                restored.insert(deletion);
+            }
+            _ => {}
+        }
+    }
+    (undone, restored)
+}
+
+/// Replay the full v1 forest (including `Mirror` and `CompatibilityOnly`
+/// members, as RC35 "Go back" builds it) alongside graph placement keys, and
+/// compute translated `OrderKey`s for plain v1 inserts/moves with an `after`
+/// anchor.
+#[allow(clippy::too_many_arguments)]
+fn translate_v1_positions_against_go_back(
+    history: &History,
+    causal: &CausalGraph<'_>,
+    decoded_commands: &BTreeMap<GraphOpId, Vec<PlacementCommand>>,
+    graph_undone: &BTreeSet<OperationId>,
+    go_back_undone: &BTreeSet<OpId>,
+    go_back_restored: &BTreeSet<OpId>,
+    translated_edits: &BTreeSet<OpId>,
+    v1: &V1Replay,
+) -> BTreeMap<(OperationId, NodeId), OrderKey> {
+    let mut non_translated_keys: BTreeMap<OperationId, Vec<(NodeId, Parent, OrderKey)>> =
+        BTreeMap::new();
+    for event in &v1.position_events {
+        if let OperationId::Legacy(edit_id) = event.op
+            && translated_edits.contains(&edit_id)
+        {
+            continue;
+        }
+        let parent = event.parent.map_or(Parent::Root, Parent::Item);
+        let order = v1.order_key_for(event.parent, event.node, event.op);
+        non_translated_keys
+            .entry(event.op)
+            .or_default()
+            .push((event.node, parent, order));
+    }
+
+    // Apply each ready, non-undone graph command's legacy placement keys as
+    // soon as its last v1 member is seen (since an RC35 edit observing that
+    // member can have a clock equal to the graph command's clock), or by clock
+    // order when the command has no v1 members.
+    let mut cmd_after_legacy: BTreeMap<OpId, Vec<GraphOpId>> = BTreeMap::new();
+    let mut legacy_free_cmds: Vec<GraphOpId> = Vec::new();
+    for &cmd_id in decoded_commands.keys() {
+        if graph_undone.contains(&OperationId::Graph(cmd_id)) {
+            continue;
+        }
+        if let Some(last_member) = history
+            .commands
+            .get(&cmd_id)
+            .and_then(|cmd| cmd.legacy.last())
+        {
+            cmd_after_legacy
+                .entry(last_member.id)
+                .or_default()
+                .push(cmd_id);
+        } else {
+            legacy_free_cmds.push(cmd_id);
+        }
+    }
+
+    let go_back_deletions: Vec<(OpId, &BTreeSet<NodeId>)> = history
+        .legacy
+        .iter()
+        .filter(|&(id, _)| {
+            !history.legacy_pending.contains(id)
+                && !go_back_undone.contains(id)
+                && !go_back_restored.contains(id)
+        })
+        .filter_map(|(id, edit)| match &edit.change {
+            Change::Delete { members } => Some((*id, members)),
+            _ => None,
+        })
+        .collect();
+
+    let mut go_back = V1Replay::default();
+    let mut graph_keys: BTreeMap<NodeId, (Parent, OrderKey)> = BTreeMap::new();
+    let mut translated_orders: BTreeMap<(OperationId, NodeId), OrderKey> = BTreeMap::new();
+    let mut free_idx = 0;
+
+    let apply_cmd_keys = |cmd_id: GraphOpId, keys: &mut BTreeMap<NodeId, (Parent, OrderKey)>| {
+        if let Some(commands) = decoded_commands.get(&cmd_id) {
+            for command in commands {
+                match command {
+                    PlacementCommand::Place(placement) => {
+                        if let PlacementId::Legacy(node) = placement.id {
+                            keys.insert(
+                                node,
+                                (placement.position.parent, placement.position.order.clone()),
+                            );
+                        }
+                    }
+                    PlacementCommand::Move {
+                        id: PlacementId::Legacy(node),
+                        position,
+                    } => {
+                        keys.insert(*node, (position.parent, position.order.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+
+    for (&edit_id, edit) in &history.legacy {
+        if history.legacy_pending.contains(&edit_id) {
+            continue;
+        }
+        while free_idx < legacy_free_cmds.len() && legacy_free_cmds[free_idx].clock < edit_id.clock
+        {
+            apply_cmd_keys(legacy_free_cmds[free_idx], &mut graph_keys);
+            free_idx += 1;
+        }
+
+        let op = OperationId::Legacy(edit_id);
+        let active = !go_back_undone.contains(&edit_id);
+        let blocked = |node: NodeId| {
+            go_back_deletions.iter().any(|&(deletion, members)| {
+                members.contains(&node) && !causal.depends_on(OperationId::Legacy(deletion), op)
+            })
+        };
+
+        let mut moved_or_created: Option<(NodeId, Option<NodeId>)> = None;
+        match edit.content() {
+            Change::Create { node, place } => {
+                go_back.create(op, *node, *place, active, false, false);
+                if active {
+                    moved_or_created = Some((*node, place.after));
+                }
+            }
+            Change::CreateWork { place, edition } => {
+                let node = NodeId::Note(edit_id);
+                go_back.create(op, node, *place, active, false, false);
+                go_back.insert_text(edit_id, node, None, edition.title().to_owned(), active);
+                if active {
+                    moved_or_created = Some((node, place.after));
+                }
+            }
+            Change::CreateWithText { place, text, .. } => {
+                let node = NodeId::Note(edit_id);
+                go_back.create(op, node, *place, active, false, false);
+                go_back.insert_text(edit_id, node, None, text.clone(), active);
+                if active {
+                    moved_or_created = Some((node, place.after));
+                }
+            }
+            Change::InsertText { node, after, text } => {
+                go_back.insert_text(edit_id, *node, *after, text.clone(), active);
+            }
+            Change::Split { right, .. } if !active => {
+                go_back.nodes.entry(*right).or_default();
+            }
+            _ if !active => {}
+            Change::Move { node, place } => {
+                if go_back.move_node_v1_forest(*node, *place, false) {
+                    moved_or_created = Some((*node, place.after));
+                }
+            }
+            Change::Split { at, right } => {
+                if let Some(owner) = go_back.tokens.get(at).map(|token| token.owner)
+                    && !blocked(owner)
+                {
+                    go_back.split(op, owner, *at, *right, false);
+                    moved_or_created = Some((*right, Some(owner)));
+                } else {
+                    go_back.nodes.entry(*right).or_default();
+                }
+            }
+            Change::Join { left, right } => {
+                let owner = go_back.resolve(*left);
+                if !blocked(owner) && !blocked(*right) {
+                    go_back.join(op, owner, *right);
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(cmds) = cmd_after_legacy.get(&edit_id) {
+            for &cmd_id in cmds {
+                apply_cmd_keys(cmd_id, &mut graph_keys);
+            }
+        }
+
+        if translated_edits.contains(&edit_id) {
+            if let Some((node, raw_after)) = moved_or_created {
+                let go_back_parent = go_back.parent(node);
+                let target_parent = go_back_parent.map_or(Parent::Root, Parent::Item);
+                if let Some(siblings) = go_back.order.get(&go_back_parent)
+                    && let Some(idx) = siblings.iter().position(|&id| id == node)
+                {
+                    let left_key = if idx > 0 && Some(siblings[idx - 1]) == raw_after {
+                        graph_keys
+                            .get(&siblings[idx - 1])
+                            .filter(|(p, _)| *p == target_parent)
+                            .map(|(_, k)| k.clone())
+                    } else {
+                        None
+                    };
+                    let right_key = siblings[idx + 1..].iter().find_map(|sib| {
+                        let (p, k) = graph_keys.get(sib)?;
+                        if *p == target_parent && left_key.as_ref().is_none_or(|lk| k > lk) {
+                            Some(k.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    let order = match (&left_key, &right_key) {
+                        (Some(left), Some(right)) => OrderKey::between(Some(left), Some(right)),
+                        (Some(left), None) => OrderKey::between(Some(left), None),
+                        (None, Some(right)) => OrderKey::between(None, Some(right)),
+                        (None, None) => {
+                            let max_key = graph_keys
+                                .values()
+                                .filter(|(p, _)| *p == target_parent)
+                                .map(|(_, k)| k)
+                                .max();
+                            OrderKey::between(max_key, None)
+                        }
+                    };
+                    graph_keys.insert(node, (target_parent, order.clone()));
+                    translated_orders.insert((op, node), order);
+                }
+            }
+        } else if let Some(entries) = non_translated_keys.get(&op) {
+            for (node, parent, order) in entries {
+                graph_keys.insert(*node, (*parent, order.clone()));
+            }
+        }
+    }
+
+    translated_orders
+}
+
+fn count_ways_down(
+    node: NodeId,
+    target: NodeId,
+    forward: &BTreeMap<NodeId, Vec<NodeId>>,
+    memo: &mut BTreeMap<NodeId, u64>,
+    visiting: &mut BTreeSet<NodeId>,
+) -> u64 {
+    if let Some(&count) = memo.get(&node) {
+        return count;
+    }
+    if !visiting.insert(node) {
+        return 0;
+    }
+    let mut total: u64 = u64::from(node == target);
+    for &child in forward.get(&node).into_iter().flatten() {
+        let via = count_ways_down(child, target, forward, memo, visiting);
+        total = total.saturating_add(via);
+    }
+    visiting.remove(&node);
+    memo.insert(node, total);
+    total
 }

@@ -338,6 +338,23 @@ impl Journal<PagedLoroStore> {
     ) -> Result<Vec<u8>, StorageError> {
         self.require_healthy()?;
         let bytes = self.store.prepare_graph(command, legacy)?;
+        self.commit_graph_update(bytes)
+    }
+
+    /// As [`Self::append_graph`], reusing a `History` already validated for
+    /// this journal's current revision so the document is not re-read.
+    pub fn append_graph_with(
+        &mut self,
+        history: &History,
+        command: &Command,
+        legacy: &[Edit],
+    ) -> Result<Vec<u8>, StorageError> {
+        self.require_healthy()?;
+        let bytes = self.store.prepare_graph_with(history, command, legacy)?;
+        self.commit_graph_update(bytes)
+    }
+
+    fn commit_graph_update(&mut self, bytes: Vec<u8>) -> Result<Vec<u8>, StorageError> {
         if !bytes.is_empty() {
             self.save_update(&bytes)?;
             if let Err(error) = self.store.import(&bytes) {
