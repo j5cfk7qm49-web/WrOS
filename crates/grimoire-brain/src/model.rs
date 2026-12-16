@@ -3,6 +3,8 @@
 //! Rebuild the view from the operation graph. This is a correctness oracle for
 //! the storage adapter, so it favors explicit replay over incremental updates.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::convert::Infallible;
 use std::ops::Bound;
@@ -385,6 +387,8 @@ pub(crate) struct SnapshotStepper {
     restored: BTreeSet<OpId>,
     deletions: Vec<OpId>,
     view: Snapshot,
+    #[cfg(test)]
+    deletion_checks: Cell<usize>,
 }
 
 impl SnapshotStepper {
@@ -395,6 +399,8 @@ impl SnapshotStepper {
             restored: BTreeSet::new(),
             deletions: Vec::new(),
             view: Snapshot::default(),
+            #[cfg(test)]
+            deletion_checks: Cell::new(0),
         }
     }
 
@@ -405,7 +411,14 @@ impl SnapshotStepper {
             restored: BTreeSet::new(),
             deletions: Vec::new(),
             view: Snapshot::default(),
+            #[cfg(test)]
+            deletion_checks: Cell::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deletion_checks(&self) -> usize {
+        self.deletion_checks.get()
     }
 
     pub(crate) fn step(
@@ -515,8 +528,12 @@ impl SnapshotStepper {
                         self.view.frontier.observe(id, &edit.dependencies);
                         let active = !self.undone.contains(&id);
                         let deletions = &self.deletions;
+                        #[cfg(test)]
+                        let deletion_checks = &self.deletion_checks;
                         let blocked = |node| {
-                            deletions.iter().any(|deletion| {
+                            deletions.iter().rev().any(|deletion| {
+                                #[cfg(test)]
+                                deletion_checks.set(deletion_checks.get() + 1);
                                 matches!(
                                     history.legacy.get(deletion).map(|e| &e.change),
                                     Some(Change::Delete { members }) if members.contains(&node)
@@ -661,8 +678,12 @@ impl SnapshotStepper {
                         self.view.frontier.observe(id, &edit.dependencies);
                         let active = !self.undone.contains(&id);
                         let deletions = &self.deletions;
+                        #[cfg(test)]
+                        let deletion_checks = &self.deletion_checks;
                         let blocked = |node| {
-                            deletions.iter().any(|deletion| {
+                            deletions.iter().rev().any(|deletion| {
+                                #[cfg(test)]
+                                deletion_checks.set(deletion_checks.get() + 1);
                                 matches!(
                                     model.edits.get(deletion).map(|e| &e.change),
                                     Some(Change::Delete { members }) if members.contains(&node)

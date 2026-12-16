@@ -1156,3 +1156,118 @@ fn model_snapshot_stepper_matches_reference_across_chunk_sizes() {
     let resumed = run_to_completion(7, &cancel, |b, c| stepper.step_model(&model, b, c)).unwrap();
     assert_eq!(resumed, expected);
 }
+
+#[test]
+fn snapshot_stepper_searches_deletions_oldest_first_for_blocked_splits() {
+    const BLOCKED_SPLITS: usize = 50;
+    const NEWER_DELETIONS: usize = 200;
+
+    let mut legacy = BTreeMap::new();
+    let victim_op = op(1, 1);
+    let victim = note_id(1, 1);
+    legacy.insert(
+        victim_op,
+        make_edit(
+            1,
+            1,
+            &[],
+            Change::CreateWithText {
+                place: Place::default(),
+                text: "victim note".into(),
+                tag: None,
+            },
+        ),
+    );
+
+    // Early active deletion blocking concurrent splits on `victim`.
+    let del_victim = make_edit(
+        2,
+        1,
+        &[victim_op],
+        Change::Delete {
+            members: BTreeSet::from([victim]),
+        },
+    );
+    legacy.insert(del_victim.id, del_victim);
+
+    // Many concurrent splits that do not observe the early deletion.
+    for i in 0..BLOCKED_SPLITS {
+        let clock = 3 + i as u64;
+        let split_op = op(clock, 2);
+        legacy.insert(
+            split_op,
+            make_edit(
+                clock,
+                2,
+                &[victim_op],
+                Change::Split {
+                    at: victim_op,
+                    right: NodeId::Note(split_op),
+                },
+            ),
+        );
+    }
+
+    // Many unrelated newer deletions.
+    for k in 0..NEWER_DELETIONS {
+        let create_clock = 100 + (k as u64) * 2;
+        let del_clock = create_clock + 1;
+        let other_op = op(create_clock, 3);
+        let other_node = NodeId::Note(other_op);
+        legacy.insert(
+            other_op,
+            make_edit(
+                create_clock,
+                3,
+                &[],
+                Change::CreateWithText {
+                    place: Place::default(),
+                    text: format!("other {k}"),
+                    tag: None,
+                },
+            ),
+        );
+        let del_other = make_edit(
+            del_clock,
+            3,
+            &[other_op],
+            Change::Delete {
+                members: BTreeSet::from([other_node]),
+            },
+        );
+        legacy.insert(del_other.id, del_other);
+    }
+
+    let history = History::new(legacy, BTreeMap::new()).unwrap();
+    let mut model = Model::default();
+    for edit in history.legacy.values() {
+        model.insert(edit.clone()).unwrap();
+    }
+
+    let expected_hist = v1_snapshot_reference(&history).unwrap();
+    let expected_model = model_snapshot_reference(&model);
+    assert_eq!(expected_hist, expected_model);
+
+    let cancel = CancelHandle::default();
+
+    // History-backed SnapshotStepper path.
+    let mut hist_stepper = SnapshotStepper::new();
+    let actual_hist = run_to_completion(7, &cancel, |b, c| hist_stepper.step(&history, b, c)).unwrap();
+    assert_eq!(actual_hist, expected_hist);
+    assert_eq!(
+        hist_stepper.deletion_checks(),
+        BLOCKED_SPLITS,
+        "history snapshot path should short-circuit on the oldest blocking deletion (linear checks)"
+    );
+
+    // Model-backed SnapshotStepper path.
+    let mut model_stepper = SnapshotStepper::new_for_model();
+    let actual_model =
+        run_to_completion(7, &cancel, |b, c| model_stepper.step_model(&model, b, c)).unwrap();
+    assert_eq!(actual_model, expected_model);
+    assert_eq!(
+        model_stepper.deletion_checks(),
+        BLOCKED_SPLITS,
+        "model snapshot path should short-circuit on the oldest blocking deletion (linear checks)"
+    );
+}
