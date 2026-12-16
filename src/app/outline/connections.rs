@@ -204,6 +204,10 @@ impl Panel {
             _ => None,
         }
     }
+
+    pub(super) fn has_editor(&self) -> bool {
+        self.ask.is_some() || matches!(&self.view, View::Query(query) if query.editing)
+    }
 }
 
 /// Connections of `item`, incoming first, as panel rows.

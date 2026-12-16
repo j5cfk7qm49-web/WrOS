@@ -504,13 +504,16 @@ impl CommonplaceDesk {
             card_draft.paste(text);
             return;
         }
-        let editor = if let Some(prompt) = &mut outline.prompt {
-            &mut prompt.editor
-        } else if let Some(draft) = &mut outline.draft {
-            &mut draft.editor
-        } else {
-            return;
-        };
+        let editor =
+            if let Some(editor) = outline.panel.as_mut().and_then(connections::Panel::editor) {
+                editor
+            } else if let Some(prompt) = &mut outline.prompt {
+                &mut prompt.editor
+            } else if let Some(draft) = &mut outline.draft {
+                &mut draft.editor
+            } else {
+                return;
+            };
         let text: String = text
             .replace("\r\n", "\n")
             .chars()
@@ -1101,6 +1104,10 @@ impl App {
                     || outline.draft.is_some()
                     || outline.card_draft.is_some()
                     || outline.has_source_edit()
+                    || outline
+                        .panel
+                        .as_ref()
+                        .is_some_and(connections::Panel::has_editor)
             }),
         }
     }
@@ -2883,6 +2890,56 @@ mod tests {
             SUSPEND_READ_EPUB_CALLS.with(|c| c.get()),
             1,
             "replacing Read in a pair must suspend any active EPUB reader"
+        );
+    }
+
+    #[test]
+    fn rc36_n142_002_panel_editor_routes_paste_and_counts_as_active_desk_editor() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let store = app.commonplace.open_store().unwrap();
+        let today = store.ensure_today(date).unwrap();
+        store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Anchor",
+            )
+            .unwrap();
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+        }
+
+        app.run_connection_action(ConnectionAction::AddType);
+        assert!(
+            app.has_active_desk_editor(),
+            "has_active_desk_editor must return true when Connections panel prompt editor is open"
+        );
+
+        app.commonplace.paste("Concept");
+        let text = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .panel
+            .as_mut()
+            .and_then(connections::Panel::editor)
+            .expect("panel editor")
+            .text();
+        assert_eq!(
+            text, "Concept",
+            "CommonplaceDesk::paste must route pasted text into open Connections panel editor"
         );
     }
 }
