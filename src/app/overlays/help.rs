@@ -49,7 +49,8 @@ impl App {
             // In the menu, the topic for the highlighted row.
             #[cfg(target_os = "linux")]
             Overlay::Bar { .. }
-                if self.pdf_read_help()
+                if self.pdf_book_open()
+                    && !self.epub_book_open()
                     && self
                         .bar_highlight()
                         .is_some_and(|row| row.action == Action::QuoteIntoDraft) =>
@@ -64,7 +65,9 @@ impl App {
             Overlay::Import(_) if self.importing_epub() => "read-an-epub",
             Overlay::Import(_) if self.importing_media() => "read-a-pdf",
             #[cfg(target_os = "linux")]
-            Overlay::ProjectSources(dialog) if dialog.is_quote() && self.pdf_read_help() => {
+            Overlay::ProjectSources(dialog)
+                if dialog.is_quote() && self.pdf_book_open() && !self.epub_book_open() =>
+            {
                 "read-a-pdf"
             }
             Overlay::ProjectSources(dialog) if dialog.is_quote() => "read-an-epub",
@@ -912,6 +915,10 @@ mod tests {
             .pdf
             .open_at_source(store, &pdf_ref)
             .unwrap();
+        // While the EPUB reader is still open, an EPUB quote keeps read-an-epub.
+        assert_eq!(app.help_context(), "read-an-epub");
+        // With only the PDF reader open, the quote/cite preview routes to read-a-pdf.
+        app.restore_paired_epub(None);
         assert_eq!(app.help_context(), "read-a-pdf");
     }
 }
