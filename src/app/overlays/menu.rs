@@ -262,7 +262,7 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         ),
         #[cfg(target_os = "linux")]
         Action::QuoteIntoDraft => (
-            "Preview the selected EPUB passage and insert it into Write with its citation.",
+            "Preview the selected passage and insert it into Write with its citation.",
             "read-an-epub",
         ),
         #[cfg(target_os = "linux")]
@@ -487,4 +487,86 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         says.to_string()
     };
     (says, topic)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use grimoire_brain::bounded_store::PagedBrain;
+    use grimoire_brain::library::{Edition, bibliography_for_work};
+    use grimoire_brain::model::{Builtin, Place};
+    use grimoire_brain::pdf_reference::{PdfSourceDisplay, PdfSourceReference, PdfSourceTarget};
+
+    #[test]
+    fn rc36_rb249_002() {
+        let (says, default_topic) = about_row(&Action::QuoteIntoDraft, "part");
+        assert!(
+            !says.contains("EPUB"),
+            "QuoteIntoDraft row blurb should be format-neutral, got: {says}"
+        );
+        assert_eq!(default_topic, "read-an-epub");
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        grimoire_core::project::scaffold(&proj_dir).unwrap();
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        let lib_dir = dir.path().join("Commonplace");
+        let cache_dir = dir.path().join("cache");
+        app.commonplace
+            .set_paths(lib_dir.clone(), cache_dir.clone());
+        app.set_pdf_data_dir(dir.path().join("pdf-data"));
+
+        let mut store = PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample PDF", &[]), 0),
+            )
+            .unwrap();
+        let pdf_path = dir.path().join("sample.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let pdf_file = store.attach_media(edition, &pdf_path).unwrap();
+        drop(store);
+
+        app.switch_desk_view(crate::app::outline::DeskView::Read);
+        let pdf_ref = PdfSourceReference {
+            version: 1,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: pdf_file.sha256,
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Sample PDF".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: None,
+                quote: None,
+            },
+            anchor: None,
+        };
+        let store = app.commonplace.store.as_mut().unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .open_at_source(store, &pdf_ref)
+            .unwrap();
+
+        let rows = app.bar_rows(Title::View);
+        let sel = rows
+            .iter()
+            .position(|row| row.action == Action::QuoteIntoDraft)
+            .expect("View menu must include QuoteIntoDraft while reading a PDF");
+        app.overlay = Overlay::Bar {
+            title: Title::View,
+            control: None,
+            open: true,
+            sel,
+            side: None,
+            tile: None,
+        };
+        assert_eq!(app.help_context(), "read-a-pdf");
+    }
 }

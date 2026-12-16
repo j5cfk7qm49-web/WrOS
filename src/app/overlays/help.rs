@@ -47,6 +47,15 @@ impl App {
             Overlay::Scratchpad => "scratchpad",
             Overlay::Handoff => "handoff",
             // In the menu, the topic for the highlighted row.
+            #[cfg(target_os = "linux")]
+            Overlay::Bar { .. }
+                if self.pdf_read_help()
+                    && self
+                        .bar_highlight()
+                        .is_some_and(|row| row.action == Action::QuoteIntoDraft) =>
+            {
+                "read-a-pdf"
+            }
             Overlay::Bar { .. } => self
                 .bar_description()
                 .map_or("getting-started", |(_, topic)| topic),
