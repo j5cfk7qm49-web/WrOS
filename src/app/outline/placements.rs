@@ -641,10 +641,16 @@ impl Outline {
             chain.push(location);
         }
         for (location, step) in chain.iter_mut().zip(rest) {
-            if let Some((offset, selected)) = find_row(store, location.parent, step.placement)? {
-                location.offset = offset;
-                location.selected = selected;
-            }
+            let Some((offset, selected)) = find_row(store, location.parent, step.placement)? else {
+                if let Some(node) = self.details_node {
+                    self.show_details_page(store, node, self.details_page)?;
+                }
+                return Ok(Some(
+                    "That placement is no longer there. Locations refreshed.".into(),
+                ));
+            };
+            location.offset = offset;
+            location.selected = selected;
         }
         let Some(last) = chain.pop() else {
             return Ok(None);
@@ -1084,6 +1090,67 @@ mod r142_tests {
             app.msg.contains("Save or cancel"),
             "expected busy-guard message, got: {}",
             app.msg
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_080_open_route_rejects_removed_placement_and_refreshes_locations() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let today = store.ensure_today(date).unwrap();
+        let alpha = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Alpha",
+            )
+            .unwrap();
+        let beta = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Beta",
+            )
+            .unwrap();
+        let placed = store.place_existing(alpha, Some(beta), None).unwrap();
+
+        let mut outline = Outline::open(&mut store, date, Location::today(date), None).unwrap();
+        outline.show_details_page(&mut store, alpha, 0).unwrap();
+        let beta_route = outline
+            .routes
+            .iter()
+            .find(|r| r.iter().any(|step| step.item == beta))
+            .cloned()
+            .expect("expected route through Beta");
+
+        // Remove the placement under Beta before trying to open the stale route.
+        store
+            .remove_placement(placed.placement.expect("placement"))
+            .unwrap();
+
+        let notice = outline.open_route(&mut store, &beta_route).unwrap();
+        assert!(
+            notice.is_some(),
+            "open_route must explain when the target placement is gone"
+        );
+        assert_eq!(
+            outline.location.parent,
+            Some(today),
+            "open_route must not navigate into a stale route"
+        );
+        assert!(
+            outline
+                .routes
+                .iter()
+                .all(|r| r.iter().all(|step| step.item != beta)),
+            "open_route must refresh the open locations list"
         );
     }
 }
