@@ -10,10 +10,13 @@
 
 mod filenames;
 mod publish;
-#[cfg(feature = "runtime")]
-pub(crate) use publish::recover_interrupted_swap;
 #[cfg(all(test, feature = "runtime"))]
 pub(crate) use publish::test_hooks as publish_test_hooks;
+#[cfg(feature = "runtime")]
+pub(crate) use publish::{
+    has_marked_backup, recover_interrupted_swap, recover_interrupted_swap_matching,
+    replaced_after_choice_error,
+};
 mod render;
 
 use std::collections::BTreeMap;
@@ -32,9 +35,10 @@ use crate::model::NodeId;
 
 pub use filenames::{anchor_id, sanitize_link_label, slugify};
 pub use publish::{
-    EXPORT_MARKER, EXPORT_READERS_LOCK, ExportSink, FsExportSink, LATEST_FILENAME,
-    LatestBeforeExport, LatestMarkdownExport, earlier_export_latest,
-    holds_interrupted_export_backup, latest_markdown_export, open_latest_markdown_export,
+    DestinationCheck, EXPORT_MARKER, EXPORT_READERS_LOCK, ExpectedFolder, ExpectedLatest,
+    ExportConsent, ExportSink, FolderIdentity, FsExportSink, LATEST_FILENAME, LatestBeforeExport,
+    LatestMarkdownExport, earlier_export_latest, holds_interrupted_export_backup,
+    inspect_export_destination, latest_markdown_export, open_latest_markdown_export,
 };
 pub use render::{INDEX_FILENAME, UNFILED_FILENAME};
 
@@ -53,6 +57,9 @@ pub struct ExportOptions {
     /// replaces only the earlier export the writer agreed to replace. If it
     /// says anything else, the export fails and `LATEST.txt` is unchanged.
     pub latest_before: LatestBeforeExport,
+    /// The exact destination folder identity, `LATEST.txt` value, and named
+    /// `export-NNNN` folder identity recorded when the writer chose the folder.
+    pub consent: Option<ExportConsent>,
 }
 
 impl Default for ExportOptions {
@@ -62,6 +69,7 @@ impl Default for ExportOptions {
             include_unfiled: true,
             include_index: true,
             latest_before: LatestBeforeExport::Unchecked,
+            consent: None,
         }
     }
 }
@@ -156,6 +164,14 @@ pub enum ExportError {
     InvalidDestination(String),
 }
 
+impl ExportError {
+    /// Whether this error indicates that another export arrived or replaced
+    /// the destination after the writer chose it.
+    pub fn is_replaced_after_choice(&self) -> bool {
+        matches!(self, Self::InvalidDestination(msg) if msg.contains(publish::REPLACED_AFTER_CHOICE_HINT))
+    }
+}
+
 /// Export a pinned [`ReadRevision`] to `output_dir` using default options and
 /// no supplemental metadata.
 pub fn export_markdown<R: ReadRevision>(
@@ -241,7 +257,8 @@ fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
     let rendered = render::render_revision(read, options, supplement, cancel)?;
 
     let staging =
-        publish::StagingDir::create_for(output_dir)?.expecting(options.latest_before.clone());
+        publish::StagingDir::create_for_with_consent(output_dir, options.consent.clone())?
+            .expecting(options.latest_before.clone());
     for file in &rendered.files {
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);

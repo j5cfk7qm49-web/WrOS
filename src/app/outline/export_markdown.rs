@@ -8,17 +8,17 @@
 //! earlier export, runs the export on a background
 //! thread with `CancelHandle` support, and reports completion counts.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering, fence};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use chrono::Local;
 use grimoire_brain::bounded_store::{resolve_export_destination, validate_export_destination};
 use grimoire_brain::graph::markdown::{
-    EXPORT_MARKER, ExportError, ExportOptions, ExportReport, LatestBeforeExport,
-    earlier_export_latest, holds_interrupted_export_backup,
+    DestinationCheck, ExportConsent, ExportError, ExportOptions, ExportReport,
+    inspect_export_destination,
 };
 use grimoire_brain::graph::query::CancelHandle;
 use grimoire_core::editor::Editor;
@@ -39,13 +39,16 @@ pub(super) enum MarkdownExportState {
     },
     ConfirmReplace {
         destination: PathBuf,
-        /// What `LATEST.txt` said when the question was asked, so agreeing
-        /// replaces that export and never one published since.
-        latest: LatestBeforeExport,
+        /// The exact folder identity, `LATEST.txt` pointer, and named
+        /// `export-NNNN` folder identity recorded when the question was asked.
+        consent: ExportConsent,
     },
     Running {
         destination: PathBuf,
         cancel: CancelHandle,
+        /// Set to `true` by the worker immediately before the atomic
+        /// `LATEST.txt` rename, after which `Esc` can no longer stop it.
+        committing: Arc<AtomicBool>,
         rx: Receiver<Result<ExportReport, ExportError>>,
         cancelling: bool,
     },
@@ -105,21 +108,6 @@ fn expand_destination(raw: &str) -> Option<PathBuf> {
     }
 }
 
-fn dir_is_non_empty(path: &Path) -> io::Result<bool> {
-    if !path.exists() || !path.is_dir() {
-        return Ok(false);
-    }
-    Ok(fs::read_dir(path)?.next().is_some())
-}
-
-/// The exporter replaces only a folder it made itself, which carries its
-/// marker file. Any other non-empty folder holds the writer's own files.
-fn is_earlier_export(path: &Path) -> bool {
-    path.join(EXPORT_MARKER)
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file())
-}
-
 fn plural(count: usize, singular: &str, plural: &str) -> String {
     if count == 1 {
         format!("1 {singular}")
@@ -146,10 +134,15 @@ fn format_completion(report: &ExportReport) -> String {
 impl App {
     /// Open the destination prompt for **Export Markdown…**.
     pub fn open_brain_markdown_export(&mut self) {
-        if let Some(MarkdownExportState::Running { cancelling, .. }) =
-            &self.commonplace.markdown_export
+        if let Some(MarkdownExportState::Running {
+            cancelling,
+            committing,
+            ..
+        }) = &self.commonplace.markdown_export
         {
-            self.msg = if *cancelling {
+            self.msg = if committing.load(Ordering::SeqCst) {
+                "Finishing Markdown export…".into()
+            } else if *cancelling {
                 "Markdown export is cancelling…".into()
             } else {
                 "Markdown export is already running · Esc to cancel.".into()
@@ -176,17 +169,27 @@ impl App {
 
     /// Poll a background Markdown export and report completion, cancellation, or error.
     pub(super) fn poll_brain_markdown_export(&mut self) {
+        let mut is_committing = false;
         let outcome = match &self.commonplace.markdown_export {
             Some(MarkdownExportState::Running {
-                destination, rx, ..
+                destination,
+                committing,
+                rx,
+                ..
             }) => match rx.try_recv() {
                 Ok(result) => Some((destination.clone(), Ok(result))),
                 Err(TryRecvError::Disconnected) => Some((destination.clone(), Err(()))),
-                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Empty) => {
+                    is_committing = committing.load(Ordering::SeqCst);
+                    None
+                }
             },
             _ => None,
         };
-        let Some((_destination, received)) = outcome else {
+        let Some((destination, received)) = outcome else {
+            if is_committing {
+                self.msg = "Finishing Markdown export…".into();
+            }
             return;
         };
         self.commonplace.markdown_export = None;
@@ -199,7 +202,19 @@ impl App {
                     "Markdown export cancelled. Any earlier export was left untouched.".into();
             }
             Ok(Err(err)) => {
+                let replaced = err.is_replaced_after_choice();
                 self.msg = format!("Markdown export failed · {err}");
+                if replaced
+                    && self.desk_view == DeskView::Outline
+                    && !self.has_active_desk_editor()
+                    && let Ok(DestinationCheck::NeedsConfirm(consent)) =
+                        inspect_export_destination(&destination)
+                {
+                    self.commonplace.markdown_export = Some(MarkdownExportState::ConfirmReplace {
+                        destination,
+                        consent,
+                    });
+                }
             }
             Err(()) => {
                 self.msg = "Markdown export stopped unexpectedly.".into();
@@ -252,49 +267,38 @@ impl App {
                                     match self.validate_brain_markdown_destination(&destination) {
                                         Err(reason) => Some(reason),
                                         Ok(()) => {
-                                            let asks =
-                                                dir_is_non_empty(&destination).map(|non_empty| {
-                                                    if non_empty {
-                                                        is_earlier_export(&destination)
-                                                            .then_some(true)
-                                                    } else {
-                                                        // An earlier export that an
-                                                        // interrupted export left aside is
-                                                        // put back and then replaced, so
-                                                        // ask first here too.
-                                                        Some(holds_interrupted_export_backup(
-                                                            &destination,
-                                                        ))
-                                                    }
-                                                });
-                                            match asks.and_then(|asks| match asks {
-                                                None => Ok((None, LatestBeforeExport::Unchecked)),
-                                                Some(asks) => earlier_export_latest(&destination)
-                                                    .map(|latest| (Some(asks), latest)),
-                                            }) {
-                                                Ok((None, _)) => Some(
-                                                    "That folder already holds files that are not a Markdown export. Choose an empty or new folder."
-                                                        .to_owned(),
-                                                ),
-                                                Ok((Some(true), latest)) => {
+                                            // Inspect once so the decision and the recorded
+                                            // folder + export identity cannot drift apart.
+                                            match inspect_export_destination(&destination) {
+                                                Ok(DestinationCheck::NeedsConfirm(consent)) => {
                                                     self.msg.clear();
                                                     self.commonplace.markdown_export =
                                                         Some(MarkdownExportState::ConfirmReplace {
                                                             destination,
-                                                            latest,
+                                                            consent,
                                                         });
                                                     return true;
                                                 }
-                                                Ok((Some(false), latest)) => {
+                                                Ok(DestinationCheck::Ready(consent)) => {
                                                     self.start_brain_markdown_export(
                                                         destination,
-                                                        latest,
+                                                        consent,
                                                     );
                                                     return true;
                                                 }
-                                                Err(err) => {
-                                                    Some(format!("Could not read that folder: {err}"))
+                                                Err(ExportError::InvalidDestination(reason)) => {
+                                                    if reason.contains("already holds files that are not a Markdown export") {
+                                                        Some(
+                                                            "That folder already holds files that are not a Markdown export. Choose an empty or new folder."
+                                                                .to_owned(),
+                                                        )
+                                                    } else {
+                                                        Some(reason)
+                                                    }
                                                 }
+                                                Err(err) => Some(format!(
+                                                    "Could not read that folder: {err}"
+                                                )),
                                             }
                                         }
                                     }
@@ -335,11 +339,11 @@ impl App {
             }
             MarkdownExportState::ConfirmReplace {
                 destination,
-                latest,
+                consent,
             } => {
                 match key.code {
                     KeyCode::Enter => {
-                        self.start_brain_markdown_export(destination, latest);
+                        self.start_brain_markdown_export(destination, consent);
                     }
                     KeyCode::Esc => {
                         self.msg = "Markdown export cancelled.".into();
@@ -348,7 +352,7 @@ impl App {
                         self.commonplace.markdown_export =
                             Some(MarkdownExportState::ConfirmReplace {
                                 destination,
-                                latest,
+                                consent,
                             });
                     }
                 }
@@ -357,16 +361,27 @@ impl App {
             MarkdownExportState::Running {
                 destination,
                 cancel,
+                committing,
                 rx,
                 mut cancelling,
             } => {
                 if key.code == KeyCode::Esc && key.modifiers.is_empty() {
-                    cancel.cancel();
-                    cancelling = true;
-                    self.msg = "Cancelling Markdown export…".into();
+                    if committing.load(Ordering::SeqCst) {
+                        self.msg = "Finishing Markdown export…".into();
+                    } else {
+                        cancel.cancel();
+                        fence(Ordering::SeqCst);
+                        if committing.load(Ordering::SeqCst) {
+                            self.msg = "Finishing Markdown export…".into();
+                        } else {
+                            cancelling = true;
+                            self.msg = "Cancelling Markdown export…".into();
+                        }
+                    }
                     self.commonplace.markdown_export = Some(MarkdownExportState::Running {
                         destination,
                         cancel,
+                        committing,
                         rx,
                         cancelling,
                     });
@@ -375,6 +390,7 @@ impl App {
                 self.commonplace.markdown_export = Some(MarkdownExportState::Running {
                     destination,
                     cancel,
+                    committing,
                     rx,
                     cancelling,
                 });
@@ -397,10 +413,10 @@ impl App {
         validate_export_destination(destination, &forbidden).map_err(|err| err.to_string())
     }
 
-    /// Start the export to `destination`. It publishes only if `LATEST.txt`
-    /// there still says `latest`, what it said when the writer chose the
-    /// folder, so it never replaces an export they were not asked about.
-    fn start_brain_markdown_export(&mut self, destination: PathBuf, latest: LatestBeforeExport) {
+    /// Start the export to `destination`. It publishes only if the chosen
+    /// folder, `LATEST.txt`, and the `export-NNNN` folder it names still match
+    /// `consent` recorded when the writer chose the folder.
+    fn start_brain_markdown_export(&mut self, destination: PathBuf, consent: ExportConsent) {
         if let Err(reason) = self.validate_brain_markdown_destination(&destination) {
             self.msg = format!("Cannot export there · {reason}");
             return;
@@ -411,7 +427,7 @@ impl App {
         };
         let project_root = self.project.root.clone();
         let options = ExportOptions {
-            latest_before: latest,
+            consent: Some(consent),
             ..ExportOptions::default()
         };
         let prepared = match store.prepare_markdown_export(
@@ -427,11 +443,13 @@ impl App {
         };
         let cancel = CancelHandle::default();
         let worker_cancel = cancel.clone();
+        let committing = Arc::new(AtomicBool::new(false));
+        let worker_committing = Arc::clone(&committing);
         let (tx, rx) = mpsc::channel();
         if let Err(err) = thread::Builder::new()
             .name("brain-markdown-export".into())
             .spawn(move || {
-                let result = prepared.run(&worker_cancel);
+                let result = prepared.run_tracking_commit(&worker_cancel, Some(&worker_committing));
                 let _ = tx.send(result);
             })
         {
@@ -441,6 +459,7 @@ impl App {
         self.commonplace.markdown_export = Some(MarkdownExportState::Running {
             destination,
             cancel,
+            committing,
             rx,
             cancelling: false,
         });
@@ -493,5 +512,44 @@ pub(super) fn draw_markdown_export(
             true
         }
         MarkdownExportState::Running { .. } => false,
+    }
+}
+
+#[cfg(test)]
+mod r129_tests {
+    use super::*;
+
+    #[test]
+    fn r129_f1_ui_stops_claiming_esc_cancels_once_commit_starts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        let (_tx, rx) = mpsc::channel();
+        let cancel = CancelHandle::default();
+        let committing = Arc::new(AtomicBool::new(true));
+        app.commonplace.markdown_export = Some(MarkdownExportState::Running {
+            destination: dir.path().join("out"),
+            cancel: cancel.clone(),
+            committing,
+            rx,
+            cancelling: false,
+        });
+        app.msg = "Exporting Markdown… · Esc to cancel.".into();
+
+        app.poll_brain_markdown_export();
+        assert_eq!(app.msg, "Finishing Markdown export…");
+
+        app.open_brain_markdown_export();
+        assert_eq!(app.msg, "Finishing Markdown export…");
+
+        let consumed =
+            app.on_brain_markdown_export_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(consumed);
+        assert_eq!(app.msg, "Finishing Markdown export…");
+        assert!(
+            !cancel.is_cancelled(),
+            "Esc must not claim to cancel once commit rename has started"
+        );
     }
 }

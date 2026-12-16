@@ -402,3 +402,114 @@ fn an_export_published_after_the_replace_question_is_kept() {
         d.app.msg
     );
 }
+
+/// 4941728229: swapping the chosen folder for a different real folder whose
+/// `LATEST.txt` says the same `export-0001` name is refused; the swapped-in
+/// folder is kept and the screen asks again.
+#[test]
+fn r129_f4_swapped_folder_after_confirm_is_kept_and_asks_again() {
+    let mut env = export_desk("swap-folder-race", &["Swap note"]);
+    let d = &mut env.d;
+    let dest = env.data.path().join("Copies").join("out");
+    let other = env.data.path().join("Copies").join("other");
+
+    // Export once to `dest` and once to `other` so both hold `export-0001`.
+    for target in [&dest, &other] {
+        d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        d.typed("Export Markdown");
+        d.key(KeyCode::Enter);
+        replace_prompt_with(d, target);
+        wait_for_export(d);
+    }
+    let other_marker = other.join("export-0001").join("other-only.txt");
+    fs::write(&other_marker, b"keep other").unwrap();
+
+    // Open confirm prompt for `dest`.
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dest);
+    assert!(
+        d.shows("Replace existing folder?"),
+        "expected replace confirmation:\n{}",
+        d.rows().join("\n")
+    );
+
+    // Swap `other` into `dest`'s path while the confirmation is open.
+    let aside = env.data.path().join("Copies").join("out-aside");
+    fs::rename(&dest, &aside).unwrap();
+    fs::rename(&other, &dest).unwrap();
+
+    // Confirming must fail, leave `other` intact, and ask again.
+    d.key(KeyCode::Enter);
+    wait_for_export(d);
+    d.draw();
+    assert!(
+        d.app.msg.contains("Markdown export failed"),
+        "msg={}",
+        d.app.msg
+    );
+    assert_eq!(
+        fs::read(dest.join("export-0001").join("other-only.txt")).unwrap(),
+        b"keep other"
+    );
+    assert!(
+        d.shows("Replace existing folder?"),
+        "expected screen to ask again after folder swap:\n{}",
+        d.rows().join("\n")
+    );
+}
+
+/// 4941105817: when another WrOS publishes into a folder after the writer
+/// chose it (even in the no-confirmation case), the newcomer is kept and the
+/// screen asks again.
+#[test]
+fn r129_f5_no_confirm_export_keeps_newcomer_and_asks_again() {
+    let mut env = export_desk("no-confirm-race", &["No-confirm note"]);
+    let d = &mut env.d;
+    let dest = env.data.path().join("Copies").join("fresh-out");
+
+    // Pre-create a valid WrOS export in a separate folder to move into `dest`
+    // once we've tested the single-inspection consent path.
+    let newcomer = env.data.path().join("Copies").join("newcomer");
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &newcomer);
+    wait_for_export(d);
+    fs::write(newcomer.join("export-0001").join("newcomer.txt"), b"theirs").unwrap();
+
+    // Inspect `dest` while missing: Ready(ExpectedFolder::Missing).
+    let check = grimoire_brain::graph::markdown::inspect_export_destination(&dest).unwrap();
+    let grimoire_brain::graph::markdown::DestinationCheck::Ready(consent) = check else {
+        panic!("expected Ready for missing folder");
+    };
+    assert_eq!(
+        consent.folder,
+        grimoire_brain::graph::markdown::ExpectedFolder::Missing
+    );
+
+    // Move the newcomer into `dest` before the export runs.
+    fs::rename(&newcomer, &dest).unwrap();
+
+    // Open a second WrOS library and attempt to publish with the stale Missing
+    // consent recorded before the newcomer arrived.
+    let mut brain = grimoire_brain::bounded_store::PagedBrain::open_library(
+        &env.data.path().join("OtherCommonplace"),
+        &env.data.path().join("cache-second"),
+    )
+    .unwrap();
+    let options = grimoire_brain::graph::markdown::ExportOptions {
+        consent: Some(consent),
+        ..Default::default()
+    };
+    let prepared = brain.prepare_markdown_export(&dest, &options, &[]).unwrap();
+    let err = prepared
+        .run(&grimoire_brain::graph::query::CancelHandle::default())
+        .expect_err("newcomer must not be replaced");
+    assert!(err.is_replaced_after_choice(), "got {err}");
+    assert_eq!(
+        fs::read(dest.join("export-0001").join("newcomer.txt")).unwrap(),
+        b"theirs"
+    );
+}

@@ -131,6 +131,60 @@ pub enum LatestBeforeExport {
     Names(String),
 }
 
+/// What folder identity an export expects at its chosen destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpectedFolder {
+    /// The destination folder did not exist (and had no marked backup) when
+    /// the writer chose it.
+    Missing,
+    /// The destination folder (or the marked backup that will be put back)
+    /// had this exact identity on disk when the writer chose it.
+    Identity(FolderIdentity),
+}
+
+/// What `LATEST.txt` (and the `export-NNNN` folder it names) an export
+/// expects when it publishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExpectedLatest {
+    /// `LATEST.txt` was absent when the writer chose the folder.
+    Missing,
+    /// `LATEST.txt` named this `export-NNNN` folder, which had this identity.
+    Export {
+        name: String,
+        identity: FolderIdentity,
+    },
+}
+
+/// The exact folder and earlier export the writer consented to replace (or
+/// confirmed was absent/empty). Checked under the publication lock immediately
+/// before commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportConsent {
+    pub folder: ExpectedFolder,
+    pub latest: ExpectedLatest,
+}
+
+/// Result of inspecting a chosen export destination once before starting or
+/// asking for confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DestinationCheck {
+    /// Missing or empty folder: no confirmation needed, but still bound to the
+    /// recorded [`ExportConsent`] so an export arriving meanwhile is kept.
+    Ready(ExportConsent),
+    /// Earlier WrOS export (or marked interrupted-swap backup): ask the writer
+    /// before replacing, bound to the recorded [`ExportConsent`].
+    NeedsConfirm(ExportConsent),
+}
+
+pub(crate) const REPLACED_AFTER_CHOICE_HINT: &str = "after you chose it, so it was kept";
+
+pub(crate) fn replaced_after_choice_error(destination: &Path) -> ExportError {
+    ExportError::InvalidDestination(format!(
+        "another Markdown export was saved to '{}' after you chose it, so it was kept.          Export again to replace it",
+        destination.display()
+    ))
+}
+
 /// Abstraction over writing files into the staging directory so tests can
 /// inject deterministic write failures without modifying filesystem permissions.
 pub trait ExportSink {
@@ -290,6 +344,8 @@ pub struct StagingDir {
     committed: bool,
     /// What `LATEST.txt` must say when this export publishes.
     expected_latest: LatestBeforeExport,
+    /// The exact folder and earlier export identity the writer consented to.
+    consent: Option<ExportConsent>,
 }
 
 /// A folder held open, with its identity on disk.
@@ -323,6 +379,20 @@ impl HeldFolder {
             )));
         }
         Ok(held)
+    }
+
+    fn folder_identity(&self) -> FolderIdentity {
+        #[cfg(unix)]
+        {
+            FolderIdentity {
+                dev: self.identity.0,
+                ino: self.identity.1,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            FolderIdentity {}
+        }
     }
 
     /// Whether `path` names this folder itself, not a link or another folder.
@@ -362,19 +432,70 @@ fn identity(meta: &fs::Metadata) -> (u64, u64) {
 impl StagingDir {
     /// Validate `destination`, ensure the marker exists, and create a fresh
     /// `.staging-<pid>-<seq>` directory inside `destination`.
+    #[cfg(test)]
     pub fn create_for(destination: &Path) -> Result<Self, ExportError> {
+        Self::create_for_with_consent(destination, None)
+    }
+
+    /// Like [`Self::create_for`], binding the export to `consent` recorded
+    /// when the writer chose the folder (including the missing/empty case).
+    pub fn create_for_with_consent(
+        destination: &Path,
+        mut consent: Option<ExportConsent>,
+    ) -> Result<Self, ExportError> {
         let (parent, name) = validate_destination(destination)?;
         fs::create_dir_all(&parent)?;
-        recover_interrupted_swap(&parent, &name, destination)?;
-        check_replaceable(destination)?;
-
-        match destination.symlink_metadata() {
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(destination)?;
-                storage::sync_directory(&parent)?;
+        match consent.as_ref().map(|c| c.folder) {
+            Some(ExpectedFolder::Missing) => {
+                if destination.symlink_metadata().is_ok()
+                    || newest_marked_backup(&parent, &name)?.is_some()
+                {
+                    return Err(replaced_after_choice_error(destination));
+                }
+                match fs::create_dir(destination) {
+                    Ok(()) => storage::sync_directory(&parent)?,
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(replaced_after_choice_error(destination));
+                    }
+                    Err(err) => return Err(ExportError::Io(err)),
+                }
+                let created = HeldFolder::open(destination)?;
+                if let Some(c) = consent.as_mut() {
+                    c.folder = ExpectedFolder::Identity(created.folder_identity());
+                }
             }
-            Err(err) => return Err(ExportError::Io(err)),
+            Some(ExpectedFolder::Identity(expected_id)) => {
+                recover_interrupted_swap_matching(&parent, &name, destination, Some(expected_id))?;
+                let meta = match destination.symlink_metadata() {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        return Err(replaced_after_choice_error(destination));
+                    }
+                    Err(err) => return Err(ExportError::Io(err)),
+                };
+                if !meta.is_dir() {
+                    return Err(ExportError::InvalidDestination(format!(
+                        "Export destination '{}' exists and is not a directory",
+                        destination.display()
+                    )));
+                }
+                if FolderIdentity::from_metadata(&meta) != expected_id {
+                    return Err(replaced_after_choice_error(destination));
+                }
+                check_replaceable(destination)?;
+            }
+            None => {
+                recover_interrupted_swap(&parent, &name, destination)?;
+                check_replaceable(destination)?;
+                match destination.symlink_metadata() {
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        fs::create_dir(destination)?;
+                        storage::sync_directory(&parent)?;
+                    }
+                    Err(err) => return Err(ExportError::Io(err)),
+                }
+            }
         }
 
         ensure_marker(destination)?;
@@ -408,6 +529,7 @@ impl StagingDir {
                         held,
                         committed: false,
                         expected_latest: LatestBeforeExport::Unchecked,
+                        consent,
                     });
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -438,6 +560,7 @@ impl StagingDir {
     /// atomically replace `LATEST.txt`, and clean up superseded exports.
     ///
     /// Returns the path of the newly published `export-NNNN` folder.
+    #[cfg(test)]
     pub fn publish(self, cancel: &CancelHandle) -> Result<PathBuf, ExportError> {
         self.publish_tracking_commit(cancel, None)
     }
@@ -493,9 +616,11 @@ impl StagingDir {
         }
 
         // Under the lock, so no other export can change LATEST.txt between
-        // this check and step 5. Also verify any existing LATEST.txt is one
-        // WrOS made (Invariant 1) before touching anything.
+        // this check and step 5. Verify any existing LATEST.txt is one WrOS
+        // made (Invariant 1) and matches the writer's recorded consent
+        // (Invariant 2) before promoting.
         inspect_owned_latest(&self.destination)?;
+        self.check_consent_unchanged()?;
         self.check_latest_unchanged()?;
 
         // Step 4: rename staging directory to the next free export-NNNN folder.
@@ -519,9 +644,16 @@ impl StagingDir {
             )));
         }
 
-        // Re-verify any existing LATEST.txt is still ours immediately before
-        // overwriting it at the commit point.
-        inspect_owned_latest(&self.destination)?;
+        // Re-verify ownership (Invariant 1) and consent (Invariant 2)
+        // immediately before overwriting LATEST.txt at the commit point.
+        if let Err(err) = inspect_owned_latest(&self.destination)
+            .and_then(|_| self.check_consent_unchanged())
+            .and_then(|()| self.check_latest_unchanged())
+        {
+            self.held.remove_from(&version_path);
+            let _ = storage::sync_directory(&self.destination);
+            return Err(err);
+        }
         // Step 5: atomically replace LATEST.txt to point at the new folder.
         if let Err(err) =
             commit_latest_pointer(&self.destination, &version_name, cancel, committing)
@@ -601,6 +733,45 @@ impl StagingDir {
     /// Fail when `LATEST.txt` no longer says what this export was told to
     /// expect: another export was published since the writer chose the
     /// folder, and they did not agree to replace that one.
+    /// Fail when the destination folder identity, `LATEST.txt` pointer, or the
+    /// identity of the `export-NNNN` folder it names no longer matches the
+    /// consent recorded when the writer chose the folder (Invariant 2).
+    fn check_consent_unchanged(&self) -> Result<(), ExportError> {
+        let Some(consent) = &self.consent else {
+            return Ok(());
+        };
+        let meta = match self.destination.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => meta,
+            Ok(_) => return Err(replaced_after_choice_error(&self.destination)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(replaced_after_choice_error(&self.destination));
+            }
+            Err(err) => return Err(ExportError::Io(err)),
+        };
+        let current_folder = FolderIdentity::from_metadata(&meta);
+        match consent.folder {
+            ExpectedFolder::Identity(expected_id) if current_folder == expected_id => {}
+            _ => return Err(replaced_after_choice_error(&self.destination)),
+        }
+        let current_latest = inspect_owned_latest(&self.destination)?;
+        let matches = match (&consent.latest, current_latest) {
+            (ExpectedLatest::Missing, None) => true,
+            (
+                ExpectedLatest::Export {
+                    name: expected_name,
+                    identity: expected_id,
+                },
+                Some((current_name, current_id)),
+            ) => current_name == *expected_name && current_id == *expected_id,
+            _ => false,
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err(replaced_after_choice_error(&self.destination))
+        }
+    }
+
     fn check_latest_unchanged(&self) -> Result<(), ExportError> {
         let expected = match &self.expected_latest {
             LatestBeforeExport::Unchecked => return Ok(()),
@@ -611,11 +782,7 @@ impl StagingDir {
         if current.as_deref() == expected {
             return Ok(());
         }
-        Err(ExportError::InvalidDestination(format!(
-            "another Markdown export was saved to '{}' after you chose it, so it was kept. \
-             Export again to replace it",
-            self.destination.display()
-        )))
+        Err(replaced_after_choice_error(&self.destination))
     }
 
     fn replaced(&self) -> ExportError {
@@ -1145,7 +1312,7 @@ fn inspect_owned_latest(chosen: &Path) -> Result<Option<(String, FolderIdentity)
 
 fn foreign_latest_error(destination: &Path) -> ExportError {
     ExportError::InvalidDestination(format!(
-        "Export destination '{}' has a LATEST.txt file that was not made by WrOS;          choose an empty or new folder",
+        "Export destination '{}' has a LATEST.txt file that was not made by WrOS; choose an empty or new folder",
         destination.display()
     ))
 }
@@ -1288,10 +1455,89 @@ pub fn earlier_export_latest(destination: &Path) -> io::Result<LatestBeforeExpor
 /// Migration guard: if a legacy export was moved aside and the process stopped
 /// before the new one moved in, put the newest previous export that carries
 /// [`EXPORT_MARKER`] back before publishing in the new layout.
+/// Inspect `destination` once before starting an export or asking the writer
+/// to confirm replacing an earlier export.
+///
+/// Records the chosen folder's identity (`dev`, `ino`), what `LATEST.txt`
+/// names (or that there is none), and the identity of that `export-NNNN`
+/// folder in one pass, including the no-question case for a missing or empty
+/// folder. Refuses non-directories, symlinks, non-empty folders without
+/// [`EXPORT_MARKER`], and any foreign `LATEST.txt`.
+pub fn inspect_export_destination(destination: &Path) -> Result<DestinationCheck, ExportError> {
+    let (parent, name) = validate_destination(destination)?;
+    match destination.symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if let Some(backup) = newest_marked_backup(&parent, &name)? {
+                let held = HeldFolder::open(&backup)?;
+                let view = held.path_or(&backup);
+                let latest = match inspect_owned_latest(&view)? {
+                    None => ExpectedLatest::Missing,
+                    Some((latest_name, identity)) => ExpectedLatest::Export {
+                        name: latest_name,
+                        identity,
+                    },
+                };
+                return Ok(DestinationCheck::NeedsConfirm(ExportConsent {
+                    folder: ExpectedFolder::Identity(held.folder_identity()),
+                    latest,
+                }));
+            }
+            Ok(DestinationCheck::Ready(ExportConsent {
+                folder: ExpectedFolder::Missing,
+                latest: ExpectedLatest::Missing,
+            }))
+        }
+        Err(err) => Err(ExportError::Io(err)),
+        Ok(meta) if !meta.is_dir() => Err(ExportError::InvalidDestination(format!(
+            "Export destination '{}' exists and is not a directory",
+            destination.display()
+        ))),
+        Ok(_) => {
+            let held = HeldFolder::open(destination)?;
+            let folder_id = held.folder_identity();
+            let view = held.path_or(destination);
+            if fs::read_dir(&view)?.next().is_none() {
+                return Ok(DestinationCheck::Ready(ExportConsent {
+                    folder: ExpectedFolder::Identity(folder_id),
+                    latest: ExpectedLatest::Missing,
+                }));
+            }
+            match view.join(EXPORT_MARKER).symlink_metadata() {
+                Ok(marker) if marker.is_file() => {}
+                Ok(_) => return Err(not_an_export(destination)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return Err(not_an_export(destination));
+                }
+                Err(err) => return Err(ExportError::Io(err)),
+            }
+            let latest = match inspect_owned_latest(&view)? {
+                None => ExpectedLatest::Missing,
+                Some((latest_name, identity)) => ExpectedLatest::Export {
+                    name: latest_name,
+                    identity,
+                },
+            };
+            Ok(DestinationCheck::NeedsConfirm(ExportConsent {
+                folder: ExpectedFolder::Identity(folder_id),
+                latest,
+            }))
+        }
+    }
+}
+
 pub(crate) fn recover_interrupted_swap(
     parent: &Path,
     name: &str,
     destination: &Path,
+) -> Result<(), ExportError> {
+    recover_interrupted_swap_matching(parent, name, destination, None)
+}
+
+pub(crate) fn recover_interrupted_swap_matching(
+    parent: &Path,
+    name: &str,
+    destination: &Path,
+    expected_identity: Option<FolderIdentity>,
 ) -> Result<(), ExportError> {
     match destination.symlink_metadata() {
         Ok(_) => return Ok(()),
@@ -1303,6 +1549,11 @@ pub(crate) fn recover_interrupted_swap(
     let newest = newest_marked_backup(parent, name)?;
     if let Some(previous) = newest {
         let held = HeldFolder::open(&previous)?;
+        if let Some(expected_id) = expected_identity
+            && held.folder_identity() != expected_id
+        {
+            return Ok(());
+        }
         let marked = held
             .path_or(&previous)
             .join(EXPORT_MARKER)
@@ -1318,6 +1569,10 @@ pub(crate) fn recover_interrupted_swap(
         storage::sync_directory(parent)?;
     }
     Ok(())
+}
+
+pub(crate) fn has_marked_backup(parent: &Path, name: &str) -> io::Result<bool> {
+    Ok(newest_marked_backup(parent, name)?.is_some())
 }
 
 #[cfg(test)]
@@ -2119,6 +2374,135 @@ mod tests {
         let dir1 = s1.publish_tracking_commit(&cancel, Some(&committing))?;
         assert!(committing.load(Ordering::SeqCst));
         assert_eq!(latest_markdown_export(&out)?, Some(dir1));
+        Ok(())
+    }
+
+    #[test]
+    fn r129_f4_swapped_folder_with_same_latest_text_is_refused() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("out");
+        let other = tmp.path().join("other");
+        let cancel = CancelHandle::default();
+
+        // Publish export-0001 into `out` and export-0001 into `other`.
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"out v1")?;
+        s1.publish(&cancel)?;
+
+        let s2 = StagingDir::create_for(&other)?;
+        stage_file(&s2, "INDEX.md", b"other v1")?;
+        s2.publish(&cancel)?;
+
+        // Writer inspects `out` and agrees to replace it.
+        let DestinationCheck::NeedsConfirm(consent) = inspect_export_destination(&out)? else {
+            panic!("expected NeedsConfirm for existing export");
+        };
+
+        // Another process swaps `other` into `out`'s path. Both have
+        // `LATEST.txt = export-0001\n`, but their folder identities differ.
+        let aside = tmp.path().join("out-aside");
+        fs::rename(&out, &aside)?;
+        fs::rename(&other, &out)?;
+
+        let err = StagingDir::create_for_with_consent(&out, Some(consent))
+            .err()
+            .expect("swapped folder with same LATEST.txt must be refused");
+        assert!(err.is_replaced_after_choice(), "got {err}");
+        assert_eq!(fs::read(out.join("export-0001/INDEX.md"))?, b"other v1");
+        assert_eq!(latest_markdown_export(&out)?, Some(out.join("export-0001")));
+        Ok(())
+    }
+
+    #[test]
+    fn r129_f4_replaced_export_dir_same_name_is_refused() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("out");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"original")?;
+        s1.publish(&cancel)?;
+
+        let DestinationCheck::NeedsConfirm(consent) = inspect_export_destination(&out)? else {
+            panic!("expected NeedsConfirm for existing export");
+        };
+
+        // Inside the SAME destination folder, replace `export-0001` with a
+        // different directory of the same name carrying the folder marker.
+        let replacement = out.join(".replacement-0001");
+        fs::create_dir(&replacement)?;
+        fs::write(replacement.join(EXPORT_FOLDER_MARKER), EXPORT_MARKER_TEXT)?;
+        fs::write(replacement.join("INDEX.md"), b"different inode")?;
+        fs::remove_dir_all(out.join("export-0001"))?;
+        fs::rename(&replacement, out.join("export-0001"))?;
+
+        let s2 = StagingDir::create_for_with_consent(&out, Some(consent))?;
+        stage_file(&s2, "INDEX.md", b"should not publish")?;
+        let err = s2
+            .publish(&cancel)
+            .expect_err("export-0001 inode swap must be refused");
+        assert!(err.is_replaced_after_choice(), "got {err}");
+        assert_eq!(
+            fs::read(out.join("export-0001/INDEX.md"))?,
+            b"different inode"
+        );
+        assert_eq!(latest_markdown_export(&out)?, Some(out.join("export-0001")));
+        Ok(())
+    }
+
+    #[test]
+    fn r129_f5_missing_folder_filled_meanwhile_is_refused() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("brand-new");
+        let cancel = CancelHandle::default();
+
+        // Decision time: folder is missing -> Ready(ExpectedFolder::Missing).
+        let DestinationCheck::Ready(consent) = inspect_export_destination(&out)? else {
+            panic!("expected Ready for missing folder");
+        };
+        assert_eq!(consent.folder, ExpectedFolder::Missing);
+        assert_eq!(consent.latest, ExpectedLatest::Missing);
+
+        // Another WrOS publishes to `out` before this export starts.
+        let other = StagingDir::create_for(&out)?;
+        stage_file(&other, "INDEX.md", b"newcomer")?;
+        let newcomer = other.publish(&cancel)?;
+
+        let err = StagingDir::create_for_with_consent(&out, Some(consent))
+            .err()
+            .expect("newcomer published to missing folder must be refused");
+        assert!(err.is_replaced_after_choice(), "got {err}");
+        assert_eq!(latest_markdown_export(&out)?, Some(newcomer.clone()));
+        assert_eq!(fs::read(newcomer.join("INDEX.md"))?, b"newcomer");
+        Ok(())
+    }
+
+    #[test]
+    fn r129_f4_empty_folder_filled_meanwhile_is_refused() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("empty-dir");
+        fs::create_dir(&out)?;
+        let cancel = CancelHandle::default();
+
+        // Decision time: folder is empty -> Ready(Identity(id), Missing).
+        let DestinationCheck::Ready(consent) = inspect_export_destination(&out)? else {
+            panic!("expected Ready for empty folder");
+        };
+        assert_eq!(consent.latest, ExpectedLatest::Missing);
+
+        // Another WrOS publishes to `out` before this export publishes.
+        let other = StagingDir::create_for(&out)?;
+        stage_file(&other, "INDEX.md", b"newcomer")?;
+        let newcomer = other.publish(&cancel)?;
+
+        let s2 = StagingDir::create_for_with_consent(&out, Some(consent))?;
+        stage_file(&s2, "INDEX.md", b"mine")?;
+        let err = s2
+            .publish(&cancel)
+            .expect_err("newcomer published to empty folder must be refused");
+        assert!(err.is_replaced_after_choice(), "got {err}");
+        assert_eq!(latest_markdown_export(&out)?, Some(newcomer.clone()));
+        assert_eq!(fs::read(newcomer.join("INDEX.md"))?, b"newcomer");
         Ok(())
     }
 }
