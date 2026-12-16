@@ -479,6 +479,11 @@ impl CommonplaceDesk {
             return;
         };
         #[cfg(target_os = "linux")]
+        if let Some(edit) = &mut outline.pdf_edit {
+            edit.paste(text);
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if let Some(edit) = &mut outline.epub_edit {
             edit.paste(text);
             return;
@@ -2433,6 +2438,78 @@ mod tests {
             app.desk_view,
             DeskView::Outline,
             "switch_desk_view must not leave Outline while Markdown export modal is open in Solo mode"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dummy_edition_key(store: &mut PagedBrain) -> grimoire_brain::library::EditionKey {
+        let edition = grimoire_brain::library::Edition::new(
+            grimoire_brain::library::bibliography_for_work(
+                grimoire_brain::model::Builtin::Book,
+                "Field Guide",
+                &[],
+            ),
+            0,
+        );
+        store.create_work(Place::default(), edition).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sample_pdf_reference(
+        edition: grimoire_brain::library::EditionKey,
+        sha256: &str,
+    ) -> grimoire_brain::pdf_reference::PdfSourceReference {
+        use grimoire_brain::pdf_reference::{
+            PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
+        };
+        PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: sha256.to_owned(),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Field Guide".into(),
+                credits: "Mira Rao".into(),
+                page_label: Some("1".into()),
+                page_count: Some(1),
+                quote: Some("Original quote".into()),
+            },
+            anchor: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_027_commonplace_paste_routes_to_pdf_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        let form = super::super::read::pdf::capture::CaptureForm::for_existing(
+            note, "Before ", &reference,
+        );
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+
+        app.commonplace.paste("pasted text");
+        let (editor, _) = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .pdf_edit
+            .as_mut()
+            .unwrap()
+            .active_editor();
+        assert!(
+            editor.text().contains("pasted text"),
+            "CommonplaceDesk::paste must route pasted text into outline.pdf_edit, got: {}",
+            editor.text()
         );
     }
 }
