@@ -73,6 +73,9 @@ matches after clearing any selection. Esc cancels a running search or closes the
 Search matches words broken by a line-end hyphen whether you type the
 hyphen or leave it out. Ordinary hyphens inside a line stay literal.
 When pages have no usable text, search reports how many it skipped.
+Search runs within an active-work time limit and can stop partway
+through a slow page when time runs out. When it times out, WrOS shows
+a timeout status and keeps every match from the pages it finished.
 
 ## Select and copy text
 
