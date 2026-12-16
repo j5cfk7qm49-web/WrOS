@@ -2100,7 +2100,7 @@ mod tests {
             "The gauge dipped[^tide].\n\n[^tide]: Measured at low water.\n",
         )
         .unwrap();
-        let project = crate::project::Project::load(&dir).expect("load temp project");
+        let project = crate::project::Project::load(dir).expect("load temp project");
         let opts = crate::export::ExportOptions {
             docx: false,
             pdf: false,
@@ -2162,7 +2162,7 @@ mod tests {
 
     #[test]
     fn rc36_cr214_033_spine_checkpoint_reports_active_spine_index() {
-        let mut reader = EpubReader::open(Cursor::new(minimal_epub())).expect("open");
+        let mut reader = EpubReader::open(Cursor::new(valid_epub3())).expect("open");
         assert!(!reader.has_spine_checkpoint(0));
         let _ = reader
             .resume_spine_item(0, &|| Ok(()))

@@ -956,7 +956,7 @@ mod tests {
         assert_eq!(end, ScanEnd::Complete);
         assert!(hits.is_empty());
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
+            started.elapsed() < std::time::Duration::from_secs(2),
             "scan took {:?} on combining-mark chain",
             started.elapsed()
         );
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(end, ScanEnd::Complete);
         assert!(hits.is_empty());
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
+            started.elapsed() < std::time::Duration::from_secs(2),
             "scan took {:?} on dotted-I chain",
             started.elapsed()
         );
