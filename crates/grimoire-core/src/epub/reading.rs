@@ -342,9 +342,27 @@ pub fn valid_label(text: &str, limit: usize) -> bool {
     text.len() <= 1024 && text.graphemes(true).take(limit + 1).count() <= limit
 }
 
+fn trim_graphemes(text: &str) -> (usize, &str) {
+    let mut start = None;
+    let mut end = 0;
+    for (idx, cluster) in text.grapheme_indices(true) {
+        if !cluster.chars().all(char::is_whitespace) {
+            if start.is_none() {
+                start = Some(idx);
+            }
+            end = idx + cluster.len();
+        }
+    }
+    match start {
+        Some(s) => (s, &text[s..end]),
+        None => (0, ""),
+    }
+}
+
 pub fn query(text: &str) -> String {
     let mut result = String::new();
-    fold(text.trim(), |_, cluster| result.push_str(cluster));
+    let (_, trimmed) = trim_graphemes(text);
+    fold(trimmed, |_, cluster| result.push_str(cluster));
     result
 }
 
@@ -391,8 +409,7 @@ pub fn scan(
         let mut folded_byte = 0;
         let mut starts = VecDeque::new();
         let mut more = false;
-        let trimmed = text.trim();
-        let lead = text.len() - text.trim_start().len();
+        let (lead, trimmed) = trim_graphemes(&text);
         fold(trimmed, |source, value| {
             let end = folded_byte + value.len();
             starts.push_back((folded_byte, lead + source.start));
@@ -845,5 +862,29 @@ mod tests {
             .expect("resolved position");
         assert_eq!(resolved.byte_offset, pos.byte_offset);
         assert_eq!(resolved.anchor, pos.anchor);
+    }
+
+    #[test]
+    fn rc36_cr214_025_trim_preserves_leading_nbsp_combining_grapheme() {
+        let text = "\u{00A0}\u{0301}word";
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><pre>{text}</pre></body></html>"#
+        );
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            &xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let q = query(text);
+        let (hits, end) = scan(&chapter, &q, MAX_HITS, || true);
+        assert_eq!(end, ScanEnd::Complete);
+        assert_eq!(
+            hits.len(),
+            1,
+            "leading nbsp+combining mark should match whole grapheme"
+        );
+        assert_eq!(hits[0].range, 0..text.len());
     }
 }
