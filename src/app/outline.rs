@@ -1155,6 +1155,14 @@ impl App {
     }
 
     pub fn switch_desk_view(&mut self, view: DeskView) {
+        if self
+            .commonplace
+            .markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::is_modal)
+        {
+            return;
+        }
         if self.pair.mode != super::pair::Mode::Solo && self.pair_modal() {
             return;
         }
@@ -2408,6 +2416,23 @@ mod tests {
         assert!(
             app.pair.edits_waiting_for_screens.is_empty(),
             "pair_command must cancel pending openings when the active view changes"
+        );
+    }
+
+    #[test]
+    fn rc36_rb253_011_switch_desk_view_blocked_by_markdown_export_modal_in_solo_mode() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        app.open_brain_markdown_export();
+        assert!(app.commonplace.markdown_export.is_some());
+        assert_eq!(app.pair.mode, super::super::pair::Mode::Solo);
+
+        app.switch_desk_view(DeskView::Write);
+        assert_eq!(
+            app.desk_view,
+            DeskView::Outline,
+            "switch_desk_view must not leave Outline while Markdown export modal is open in Solo mode"
         );
     }
 }
