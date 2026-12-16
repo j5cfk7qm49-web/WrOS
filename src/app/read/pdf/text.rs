@@ -248,6 +248,11 @@ impl PageCache {
     pub fn evict_non_current(&mut self, current: u32) {
         self.pages.retain(|page| page.index == current);
     }
+
+    #[cfg(test)]
+    pub fn clear(&mut self) {
+        self.pages.clear();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

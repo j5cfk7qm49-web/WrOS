@@ -461,6 +461,15 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn pdf_evict_all_pages_and_reload(&mut self) {
+        if let Some(book) = &mut self.commonplace.read.pdf.book {
+            book.cache.clear();
+            let target = book.target;
+            book.go(target);
+        }
+    }
+
     pub(in crate::app) fn pdf_book_open(&self) -> bool {
         self.commonplace.read.pdf.book.is_some()
     }

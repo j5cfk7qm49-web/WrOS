@@ -410,6 +410,19 @@ fn pdf_search_selection_copy_and_eviction_in_the_terminal() {
         desk.app.pdf_selection_copy().as_deref(),
         Some(selected.as_str())
     );
+    assert_eq!(desk.app.pdf_selection_anchor(), Some(anchor_before.clone()));
+
+    // CR249-046: evict the page that owns the selection too and reload it so
+    // selection rehydration from source offsets is genuinely exercised.
+    desk.app.pdf_evict_all_pages_and_reload();
+    assert_eq!(desk.app.pdf_cache_len(), 0);
+    assert!(desk.app.pdf_selection_copy().is_none());
+    wait_for(&mut desk, "self-contained");
+    assert_eq!(desk.app.pdf_cache_len(), 1);
+    assert_eq!(
+        desk.app.pdf_selection_copy().as_deref(),
+        Some(selected.as_str())
+    );
     assert_eq!(desk.app.pdf_selection_anchor(), Some(anchor_before));
 }
 
