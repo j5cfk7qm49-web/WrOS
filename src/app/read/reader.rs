@@ -2292,4 +2292,37 @@ mod tests {
         );
         assert!(reader.pending_source);
     }
+
+    #[test]
+    fn rc36_cr251_011_mark_at_caret_matches_when_selection_spans_over_mark() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let node = grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book);
+        reader.marks = vec![capture::SavedMark {
+            node,
+            user_note: "Note".into(),
+            reference,
+        }];
+        reader.placed = None;
+        reader.place_marks();
+        let shown = reader.shown_marks();
+        assert_eq!(shown.len(), 1);
+        let (first, last) = (*shown[0].start(), *shown[0].end());
+        // Select a range strictly enclosing the mark: before `first` to after `last`.
+        reader.selection = Some(LogicalPosition {
+            block_index: first.0,
+            byte_offset: first.1.saturating_sub(1),
+        });
+        reader.caret = Some(LogicalPosition {
+            block_index: last.0,
+            byte_offset: last.1 + 1,
+        });
+        assert_eq!(
+            reader.mark_at_caret(),
+            Some(node),
+            "selection enclosing a mark must match mark_at_caret"
+        );
+    }
 }
