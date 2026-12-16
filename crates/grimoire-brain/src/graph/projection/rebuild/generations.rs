@@ -317,7 +317,7 @@ impl GenerationBackend for ReferenceBackend {
         staged: &mut Self::Staged,
         delta: &Delta,
     ) -> Result<u64, RebuildError> {
-        staged.projection.apply_delta(delta)?;
+        staged.projection.apply_staging_delta(delta)?;
         // Track bounded memory/staging growth deterministically.
         staged.approx_bytes = staged
             .approx_bytes

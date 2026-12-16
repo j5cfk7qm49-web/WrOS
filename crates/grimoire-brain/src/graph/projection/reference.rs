@@ -228,6 +228,23 @@ impl ReferenceProjection {
         next.stamp.status = status;
         self.state = Arc::new(next);
     }
+
+    /// Apply a staging batch in place when this projection has sole ownership
+    /// of its state (no live [`ReferenceRead`] handles), avoiding an `O(N)`
+    /// full-state clone per staging batch. Falls back to copy-on-write
+    /// [`Projection::apply_delta`] if a reader is currently pinned.
+    pub(crate) fn apply_staging_delta(&mut self, delta: &Delta) -> Result<(), ProjectionError> {
+        validate_delta_header(&self.state.stamp.revision, delta)?;
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            for change in &delta.changes {
+                state.apply_change(change)?;
+            }
+            state.stamp.revision = delta.to.clone();
+            Ok(())
+        } else {
+            self.apply_delta(delta)
+        }
+    }
 }
 
 /// Pinned immutable read handle for [`ReferenceProjection`].
@@ -512,5 +529,93 @@ impl ReadRevision for ReferenceRead {
     ) -> Result<SchemaPreview, ProjectionError> {
         check_cancelled(cancel)?;
         Err(NotBuiltYet.into())
+    }
+}
+
+#[cfg(test)]
+mod r124_tests {
+    use super::*;
+    use crate::graph::LibraryId;
+    use crate::graph::items::Item;
+    use crate::graph::projection::GRAPH_PROJECTION_SCHEMA;
+
+    fn rev(lib: u64) -> Revision {
+        Revision {
+            library: LibraryId(lib),
+            frontier: BTreeSet::new(),
+            schema: GRAPH_PROJECTION_SCHEMA,
+        }
+    }
+
+    #[test]
+    fn apply_staging_delta_mutates_in_place_and_apply_delta_keeps_cow() {
+        let mut proj = ReferenceProjection::new(rev(1));
+        let ptr_before = Arc::as_ptr(&proj.state);
+        let item_id = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let delta = Delta {
+            from: rev(1),
+            to: rev(1),
+            changes: vec![FactChange::Item(
+                item_id,
+                Some(ItemRead {
+                    status: ItemStatus::Unfiled,
+                    item: Some(Item {
+                        id: item_id,
+                        lifecycle: Lifecycle::Live,
+                        body: "In-place".into(),
+                        tokens: Vec::new(),
+                    }),
+                }),
+            )],
+        };
+        proj.apply_staging_delta(&delta)
+            .expect("in-place staging delta succeeds");
+        assert_eq!(
+            Arc::as_ptr(&proj.state),
+            ptr_before,
+            "sole-owner staging should mutate Arc<ReferenceState> in place"
+        );
+        assert_eq!(
+            proj.open_read()
+                .unwrap()
+                .item(item_id)
+                .unwrap()
+                .item
+                .unwrap()
+                .body,
+            "In-place"
+        );
+
+        // With a pinned reader, public apply_delta keeps copy-on-write isolation.
+        let pinned = proj.open_read().unwrap();
+        let item2 = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let delta2 = Delta {
+            from: rev(1),
+            to: rev(1),
+            changes: vec![FactChange::Item(
+                item2,
+                Some(ItemRead {
+                    status: ItemStatus::Unfiled,
+                    item: Some(Item {
+                        id: item2,
+                        lifecycle: Lifecycle::Live,
+                        body: "Second".into(),
+                        tokens: Vec::new(),
+                    }),
+                }),
+            )],
+        };
+        proj.apply_delta(&delta2).expect("apply_delta succeeds");
+        assert_eq!(pinned.item(item2).unwrap().status, ItemStatus::Missing);
+        assert_eq!(
+            proj.open_read().unwrap().item(item2).unwrap().status,
+            ItemStatus::Unfiled
+        );
     }
 }
