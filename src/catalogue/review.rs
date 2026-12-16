@@ -1397,6 +1397,39 @@ pub fn hit_provider(hit: &Hit) -> &'static str {
     }
 }
 
+fn canonical_isbn(raw: &str) -> String {
+    let upper = raw.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    if bytes.len() == 10
+        && bytes[..9].iter().all(u8::is_ascii_digit)
+        && (bytes[9].is_ascii_digit() || bytes[9] == b'X')
+    {
+        let mut digits = [0u8; 12];
+        digits[0] = 9;
+        digits[1] = 7;
+        digits[2] = 8;
+        for i in 0..9 {
+            digits[3 + i] = bytes[i] - b'0';
+        }
+        let sum: u32 = digits
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| u32::from(d) * if i % 2 == 0 { 1 } else { 3 })
+            .sum();
+        let check = ((10 - (sum % 10)) % 10) as u8;
+        let mut out = String::with_capacity(13);
+        out.push_str("978");
+        out.push_str(&upper[..9]);
+        out.push((b'0' + check) as char);
+        return out;
+    }
+    upper
+}
+
+fn same_isbn(a: &str, b: &str) -> bool {
+    canonical_isbn(a) == canonical_isbn(b)
+}
+
 fn evaluate_candidate(
     hit: &Hit,
     form: &ReviewForm,
@@ -1443,7 +1476,7 @@ fn evaluate_candidate(
     let isbn_conflict = form_isbn.as_deref().is_some_and(|local| {
         rec_isbn
             .as_deref()
-            .is_some_and(|found| !found.eq_ignore_ascii_case(local))
+            .is_some_and(|found| !same_isbn(found, local))
     });
     let (exact_id_match, queried_conflict) = match query_kind {
         LookupQueryKind::Doi(queried) => {
@@ -1465,11 +1498,9 @@ fn evaluate_candidate(
                 && form_isbn.is_none())
                 || form_isbn
                     .as_deref()
-                    .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
+                    .is_some_and(|local| !same_isbn(local, queried));
             match rec_isbn.as_deref() {
-                Some(found) if found.eq_ignore_ascii_case(queried) => {
-                    (!form_changed_or_cleared, false)
-                }
+                Some(found) if same_isbn(found, queried) => (!form_changed_or_cleared, false),
                 Some(_) => (false, true),
                 None => (false, false),
             }
@@ -2385,14 +2416,10 @@ mod tests {
     fn rc36_cr256_4952765883_explicit_apply_updates_author_structure_and_publisher_role_when_text_matches()
      {
         let mut meta = ExtractedMetadata::default();
-        meta.title = Some("Republic".into());
-        meta.author = Some("Plato".into());
-        meta.publisher = Some("Classical Quarterly".into());
-        let mut form = ReviewForm::from_staged(StagedMedia::synthetic(
-            sample_media(),
-            FileStatus::Readable { pages: 10 },
-            Some(meta),
-        ));
+        meta.info.title = Some("Republic".into());
+        meta.info.author = Some("Plato".into());
+        meta.xmp.publisher = Some("Classical Quarterly".into());
+        let mut form = ReviewForm::from_local("sample.pdf", MediaKind::Pdf, Some(&meta));
         assert_eq!(form.field(FieldKind::Author).value, "Plato");
         assert_eq!(
             form.field(FieldKind::Publisher).value,
@@ -2429,5 +2456,59 @@ mod tests {
         assert!(edition.bibliography.get("publisher").is_none());
         assert_eq!(form.field(FieldKind::Author).alternatives.len(), 1);
         assert_eq!(form.field(FieldKind::Publisher).alternatives.len(), 1);
+    }
+
+    #[test]
+    fn rc36_cr256_4952765898_equivalent_isbn10_and_isbn13_match_without_conflict() {
+        let mut meta = ExtractedMetadata::default();
+        meta.xmp.doi = Some("10.1000/test".into());
+        meta.xmp.isbn = Some("0807083690".into());
+        let form = ReviewForm::from_local("sample.pdf", MediaKind::Pdf, Some(&meta));
+        let hit = Hit {
+            record: json!({
+                "title": "Sample Title",
+                "DOI": "10.1000/test",
+                "ISBN": "9780807083697",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            work: None,
+            editions: None,
+            authors: Vec::new(),
+        };
+
+        // DOI lookup with local ISBN-10 and remote ISBN-13 must NOT conflict.
+        let doi_eval =
+            evaluate_candidate(&hit, &form, &LookupQueryKind::Doi("10.1000/test".into()));
+        assert!(!doi_eval.conflicting_id);
+        assert!(doi_eval.exact_id_match);
+
+        // ISBN-10 lookup returning equivalent ISBN-13 is an exact match without conflict.
+        let isbn_eval =
+            evaluate_candidate(&hit, &form, &LookupQueryKind::Isbn("0807083690".into()));
+        assert!(!isbn_eval.conflicting_id);
+        assert!(isbn_eval.exact_id_match);
+
+        // A genuinely different ISBN still conflicts.
+        let other_hit = Hit {
+            record: json!({
+                "title": "Other Book",
+                "DOI": "10.1000/test",
+                "ISBN": "9780140449136",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            work: None,
+            editions: None,
+            authors: Vec::new(),
+        };
+        let conflict_eval = evaluate_candidate(
+            &other_hit,
+            &form,
+            &LookupQueryKind::Doi("10.1000/test".into()),
+        );
+        assert!(conflict_eval.conflicting_id);
     }
 }
