@@ -19,6 +19,7 @@ mod render;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use thiserror::Error;
 
@@ -180,8 +181,25 @@ pub fn export_markdown_with_options<R: ReadRevision>(
     supplement: &ExportSupplement,
     cancel: &CancelHandle,
 ) -> Result<ExportReport, ExportError> {
+    export_markdown_with_options_tracking_commit(
+        read, output_dir, options, supplement, cancel, None,
+    )
+}
+
+/// Like [`export_markdown_with_options`], setting `committing` to `true` right
+/// before the atomic `LATEST.txt` rename (the commit point).
+pub fn export_markdown_with_options_tracking_commit<R: ReadRevision>(
+    read: &R,
+    output_dir: &Path,
+    options: &ExportOptions,
+    supplement: &ExportSupplement,
+    cancel: &CancelHandle,
+    committing: Option<&AtomicBool>,
+) -> Result<ExportReport, ExportError> {
     let mut sink = FsExportSink;
-    export_markdown_with_sink(read, output_dir, options, supplement, cancel, &mut sink)
+    export_markdown_with_sink_tracking_commit(
+        read, output_dir, options, supplement, cancel, committing, &mut sink,
+    )
 }
 
 /// Export a pinned [`ReadRevision`] to `output_dir` using a caller-supplied
@@ -201,6 +219,20 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
     cancel: &CancelHandle,
     sink: &mut S,
 ) -> Result<ExportReport, ExportError> {
+    export_markdown_with_sink_tracking_commit(
+        read, output_dir, options, supplement, cancel, None, sink,
+    )
+}
+
+fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
+    read: &R,
+    output_dir: &Path,
+    options: &ExportOptions,
+    supplement: &ExportSupplement,
+    cancel: &CancelHandle,
+    committing: Option<&AtomicBool>,
+    sink: &mut S,
+) -> Result<ExportReport, ExportError> {
     if cancel.is_cancelled() {
         return Err(ExportError::Cancelled);
     }
@@ -217,7 +249,7 @@ pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
         sink.write_file(&staging.path(), &file.filename, file.contents.as_bytes())?;
     }
 
-    let published_dir = staging.publish(cancel)?;
+    let published_dir = staging.publish_tracking_commit(cancel, committing)?;
 
     let files = rendered
         .files

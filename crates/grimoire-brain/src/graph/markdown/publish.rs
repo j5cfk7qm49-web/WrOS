@@ -55,7 +55,7 @@ use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::graph::query::CancelHandle;
 use crate::storage;
@@ -439,22 +439,35 @@ impl StagingDir {
     ///
     /// Returns the path of the newly published `export-NNNN` folder.
     pub fn publish(self, cancel: &CancelHandle) -> Result<PathBuf, ExportError> {
+        self.publish_tracking_commit(cancel, None)
+    }
+
+    /// Like [`Self::publish`], setting `committing` to `true` immediately before
+    /// the atomic `LATEST.txt` rename (the commit point) after which `Esc` can
+    /// no longer stop the export.
+    pub fn publish_tracking_commit(
+        self,
+        cancel: &CancelHandle,
+        committing: Option<&AtomicBool>,
+    ) -> Result<PathBuf, ExportError> {
         #[cfg(test)]
         if let Some(before_commit) = test_hooks::take_before_commit() {
             return self.publish_with_hooks(
                 cancel,
+                committing,
                 PublishHooks {
                     stop: PublishStop::None,
                     before_commit: Some(before_commit),
                 },
             );
         }
-        self.publish_with_hooks(cancel, PublishHooks::default())
+        self.publish_with_hooks(cancel, committing, PublishHooks::default())
     }
 
     fn publish_with_hooks<F>(
         mut self,
         cancel: &CancelHandle,
+        committing: Option<&AtomicBool>,
         hooks: PublishHooks<F>,
     ) -> Result<PathBuf, ExportError>
     where
@@ -492,6 +505,14 @@ impl StagingDir {
         if let Some(before_commit) = hooks.before_commit {
             before_commit(&self.destination);
         }
+        // Invariant 3: check cancellation after step 4's sync and immediately
+        // before step 5. If cancelled, remove the just-promoted unreferenced
+        // folder while holding the publication lock and leave LATEST.txt intact.
+        if cancel.is_cancelled() {
+            self.held.remove_from(&version_path);
+            let _ = storage::sync_directory(&self.destination);
+            return Err(ExportError::Cancelled);
+        }
         if hooks.stop == PublishStop::AfterStep4 {
             return Err(ExportError::Io(io::Error::other(
                 "injected stop after step 4",
@@ -502,7 +523,15 @@ impl StagingDir {
         // overwriting it at the commit point.
         inspect_owned_latest(&self.destination)?;
         // Step 5: atomically replace LATEST.txt to point at the new folder.
-        commit_latest_pointer(&self.destination, &version_name)?;
+        if let Err(err) =
+            commit_latest_pointer(&self.destination, &version_name, cancel, committing)
+        {
+            if matches!(err, ExportError::Cancelled) {
+                self.held.remove_from(&version_path);
+                let _ = storage::sync_directory(&self.destination);
+            }
+            return Err(err);
+        }
         storage::sync_directory(&self.destination)?;
 
         if hooks.stop == PublishStop::AfterStep5 {
@@ -805,7 +834,12 @@ fn ensure_marker(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn commit_latest_pointer(destination: &Path, version_name: &str) -> Result<(), ExportError> {
+fn commit_latest_pointer(
+    destination: &Path,
+    version_name: &str,
+    cancel: &CancelHandle,
+    committing: Option<&AtomicBool>,
+) -> Result<(), ExportError> {
     let pid = std::process::id();
     let mut tmp_path = None;
     let mut file = None;
@@ -865,7 +899,25 @@ fn commit_latest_pointer(destination: &Path, version_name: &str) -> Result<(), E
             tmp_path.display()
         ))));
     }
+    // Invariant 3: check cancellation immediately before the commit rename.
+    // Once `committing` is published as true (and cancel is still false), the
+    // rename starts and Esc can no longer stop the export.
+    if cancel.is_cancelled() {
+        remove_if_ours(&tmp_path);
+        return Err(ExportError::Cancelled);
+    }
+    if let Some(flag) = committing {
+        flag.store(true, Ordering::SeqCst);
+        if cancel.is_cancelled() {
+            flag.store(false, Ordering::SeqCst);
+            remove_if_ours(&tmp_path);
+            return Err(ExportError::Cancelled);
+        }
+    }
     if let Err(err) = fs::rename(&tmp_path, destination.join(LATEST_FILENAME)) {
+        if let Some(flag) = committing {
+            flag.store(false, Ordering::SeqCst);
+        }
         remove_if_ours(&tmp_path);
         return Err(ExportError::Io(err));
     }
@@ -1426,6 +1478,7 @@ mod tests {
         stage_file(&s1, "INDEX.md", b"v1")?;
         let stopped = s1.publish_with_hooks(
             &cancel,
+            None,
             PublishHooks {
                 stop: PublishStop::AfterStep4,
                 before_commit: None::<fn(&Path)>,
@@ -1614,6 +1667,7 @@ mod tests {
         stage_file(&s2, "INDEX.md", b"v2")?;
         let err = s2.publish_with_hooks(
             &cancel,
+            None,
             PublishHooks {
                 stop: PublishStop::AfterStep4,
                 before_commit: None::<fn(&Path)>,
@@ -1695,6 +1749,7 @@ mod tests {
         let b_thread = std::cell::RefCell::new(None);
         let dir_a = a.publish_with_hooks(
             &cancel,
+            None,
             PublishHooks {
                 stop: PublishStop::None,
                 before_commit: Some(|_: &Path| {
@@ -1745,6 +1800,7 @@ mod tests {
         stage_file(&s2, "INDEX.md", b"v2")?;
         let err = s2.publish_with_hooks(
             &cancel,
+            None,
             PublishHooks {
                 stop: PublishStop::AfterStep5,
                 before_commit: None::<fn(&Path)>,
@@ -1783,6 +1839,7 @@ mod tests {
         let checked_before_commit = Cell::new(false);
         let dir = staging.publish_with_hooks(
             &cancel,
+            None,
             PublishHooks {
                 stop: PublishStop::None,
                 before_commit: Some(|dest: &Path| {
@@ -2005,6 +2062,63 @@ mod tests {
         assert_eq!(fs::read(&user_tmp_no_nl)?, b"export-0001");
         assert!(!ours_staging.exists(), "marked dead staging dir is cleaned");
         assert!(!ours_tmp.exists(), "exact pointer dead tmp file is cleaned");
+        Ok(())
+    }
+
+    /// Finding 1 (4941728249): cancelling after step 4's directory sync and
+    /// before LATEST.txt rename must abort with Cancelled, leave the earlier
+    /// export named and intact, and clean up the unreferenced export folder.
+    #[test]
+    fn r129_f1_cancel_before_latest_rename_keeps_earlier_export() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        let dir1 = s1.publish(&cancel)?;
+
+        let s2 = StagingDir::create_for(&out)?;
+        stage_file(&s2, "INDEX.md", b"v2")?;
+        let cancel_clone = cancel.clone();
+        let committing = AtomicBool::new(false);
+        let res = s2.publish_with_hooks(
+            &cancel,
+            Some(&committing),
+            PublishHooks {
+                stop: PublishStop::None,
+                before_commit: Some(move |_: &Path| {
+                    cancel_clone.cancel();
+                }),
+            },
+        );
+        assert!(matches!(res, Err(ExportError::Cancelled)), "got {res:?}");
+        assert!(
+            !committing.load(Ordering::SeqCst),
+            "commit flag stays false when cancelled before rename"
+        );
+        assert_eq!(latest_markdown_export(&out)?, Some(dir1.clone()));
+        assert_eq!(fs::read(dir1.join("INDEX.md"))?, b"v1");
+        assert!(
+            !out.join("export-0002").exists(),
+            "unreferenced promoted folder is removed on cancel"
+        );
+        Ok(())
+    }
+
+    /// Invariant 3: committing flag flips true when the LATEST.txt rename starts.
+    #[test]
+    fn r129_f1_commit_flag_flips_true_at_latest_rename() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+        let committing = AtomicBool::new(false);
+
+        let s1 = StagingDir::create_for(&out)?;
+        stage_file(&s1, "INDEX.md", b"v1")?;
+        let dir1 = s1.publish_tracking_commit(&cancel, Some(&committing))?;
+        assert!(committing.load(Ordering::SeqCst));
+        assert_eq!(latest_markdown_export(&out)?, Some(dir1));
         Ok(())
     }
 }

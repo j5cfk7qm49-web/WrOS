@@ -6,13 +6,14 @@ use std::fs;
 #[cfg(target_os = "linux")]
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use crate::graph::edges::EdgeState;
 use crate::graph::fields::{EntryId, FieldCommand, FieldStore, TaxonomyView};
 use crate::graph::items::{ItemGraph, ItemStatus};
 use crate::graph::markdown::{
     ExportError, ExportOptions, ExportReport, ExportSupplement, SourceCitation,
-    export_markdown_with_options,
+    export_markdown_with_options_tracking_commit,
 };
 use crate::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ProjectionError,
@@ -50,6 +51,16 @@ impl PreparedMarkdownExport {
     /// when the export was prepared, so moving or relinking a parent folder
     /// in between cannot send them anywhere else.
     pub fn run(self, cancel: &CancelHandle) -> Result<ExportReport, ExportError> {
+        self.run_tracking_commit(cancel, None)
+    }
+
+    /// Like [`Self::run`], setting `committing` to `true` immediately before
+    /// the atomic `LATEST.txt` rename (the commit point).
+    pub fn run_tracking_commit(
+        self,
+        cancel: &CancelHandle,
+        committing: Option<&AtomicBool>,
+    ) -> Result<ExportReport, ExportError> {
         check_cancel(cancel)?;
         let history = self
             .history
@@ -63,19 +74,27 @@ impl PreparedMarkdownExport {
         #[cfg(target_os = "linux")]
         {
             let bound = self.anchor.descend()?;
-            let mut report = export_markdown_with_options(
+            let mut report = export_markdown_with_options_tracking_commit(
                 &read,
                 &bound.destination(),
                 &self.options,
                 &supplement,
                 cancel,
+                committing,
             )
             .map_err(|err| bound.describe_error(err))?;
             report.published_dir = bound.real_path(&report.published_dir);
             Ok(report)
         }
         #[cfg(not(target_os = "linux"))]
-        export_markdown_with_options(&read, &self.output_dir, &self.options, &supplement, cancel)
+        export_markdown_with_options_tracking_commit(
+            &read,
+            &self.output_dir,
+            &self.options,
+            &supplement,
+            cancel,
+            committing,
+        )
     }
 }
 
