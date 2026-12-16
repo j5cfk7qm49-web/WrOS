@@ -253,7 +253,7 @@ fn open_regular_no_follow(path: &Path) -> io::Result<File> {
             format!("'{}' is not a regular file", path.display()),
         ));
     }
-    #[cfg(unix)]
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new()
@@ -261,7 +261,7 @@ fn open_regular_no_follow(path: &Path) -> io::Result<File> {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)?
     };
-    #[cfg(not(unix))]
+    #[cfg(not(all(target_os = "linux", feature = "runtime")))]
     let file = File::open(path)?;
     let opened = file.metadata()?;
     if !opened.is_file() {
@@ -1571,6 +1571,7 @@ pub(crate) fn recover_interrupted_swap_matching(
     Ok(())
 }
 
+#[cfg(feature = "runtime")]
 pub(crate) fn has_marked_backup(parent: &Path, name: &str) -> io::Result<bool> {
     Ok(newest_marked_backup(parent, name)?.is_some())
 }
