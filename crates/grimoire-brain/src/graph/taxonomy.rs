@@ -15,6 +15,9 @@ mod replay;
 pub use commands::{MismatchedRelation, TAXONOMY_PAYLOAD_VERSION, TaxonomyCommand, TaxonomyError};
 pub use cycle::{CycleConflict, CycleConflictReason, CycleGraphKind};
 pub use replay::{DefinitionRecord, TaxonomyState};
+// Wired into BoundedRebuilder in step 4 of the round-124 plan.
+#[allow(unused_imports)]
+pub(crate) use replay::TaxonomyReplayStepper;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
