@@ -16,7 +16,9 @@ use std::thread;
 
 use chrono::Local;
 use grimoire_brain::bounded_store::{resolve_export_destination, validate_export_destination};
-use grimoire_brain::graph::markdown::{EXPORT_MARKER, ExportError, ExportOptions, ExportReport};
+use grimoire_brain::graph::markdown::{
+    EXPORT_MARKER, ExportError, ExportOptions, ExportReport, holds_interrupted_export_backup,
+};
 use grimoire_brain::graph::query::CancelHandle;
 use grimoire_core::editor::Editor;
 use ratatui::Frame;
@@ -251,6 +253,21 @@ impl App {
                                                     .to_owned(),
                                             ),
                                             Ok(true) => {
+                                                self.msg.clear();
+                                                self.commonplace.markdown_export =
+                                                    Some(MarkdownExportState::ConfirmReplace {
+                                                        destination,
+                                                    });
+                                                return true;
+                                            }
+                                            // An earlier export that an interrupted
+                                            // export left aside is put back and then
+                                            // replaced, so ask first here too.
+                                            Ok(false)
+                                                if holds_interrupted_export_backup(
+                                                    &destination,
+                                                ) =>
+                                            {
                                                 self.msg.clear();
                                                 self.commonplace.markdown_export =
                                                     Some(MarkdownExportState::ConfirmReplace {

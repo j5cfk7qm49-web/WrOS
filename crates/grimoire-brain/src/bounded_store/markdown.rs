@@ -211,12 +211,33 @@ impl BoundFolder {
         fd_path(&self.folder).join(&self.rest)
     }
 
-    /// Turn a path through the held folder back into the checked path.
+    /// Turn a path through the held folder back into a real path, naming
+    /// where the held folder is now: if it was moved, that is its new name,
+    /// not the one it had when it was checked.
     fn real_path(&self, path: &Path) -> PathBuf {
+        let folder = self.current_folder_path();
         match path.strip_prefix(fd_path(&self.folder)) {
-            Ok(below) if below.as_os_str().is_empty() => self.folder_path.clone(),
-            Ok(below) => self.folder_path.join(below),
+            Ok(below) if below.as_os_str().is_empty() => folder,
+            Ok(below) => folder.join(below),
             Err(_) => path.to_path_buf(),
+        }
+    }
+
+    /// The held folder's current path as the kernel reports it, or the
+    /// checked path when it can no longer be named (for example after the
+    /// folder was deleted).
+    fn current_folder_path(&self) -> PathBuf {
+        match fs::read_link(fd_path(&self.folder)) {
+            Ok(current)
+                if current.is_absolute()
+                    && !current
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .ends_with(b" (deleted)") =>
+            {
+                current
+            }
+            _ => self.folder_path.clone(),
         }
     }
 
@@ -848,8 +869,7 @@ mod tests {
             "the export must not write into or clean up the linked folder"
         );
         let latest = latest_markdown_export(&moved).unwrap().unwrap();
-        assert_eq!(latest.file_name(), report.published_dir.file_name());
+        assert_eq!(report.published_dir, fs::canonicalize(&latest).unwrap());
         assert!(moved.join(LATEST_FILENAME).is_file());
-        assert!(!report.published_dir.starts_with("/proc"));
     }
 }

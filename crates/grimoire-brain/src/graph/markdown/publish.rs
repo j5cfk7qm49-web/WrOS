@@ -834,6 +834,39 @@ fn not_an_export(destination: &Path) -> ExportError {
     ))
 }
 
+/// Whether an export to `destination` would first put back an earlier export
+/// that an interrupted older WrOS left beside it as `.<name>.previous-*`:
+/// the destination is missing and such a folder carrying the export marker
+/// exists. Callers that ask before replacing an earlier export should ask in
+/// this case too, since the export replaces what it puts back.
+pub fn holds_interrupted_export_backup(destination: &Path) -> bool {
+    if destination.symlink_metadata().is_ok() {
+        return false;
+    }
+    let (Some(parent), Some(name)) = (
+        destination.parent(),
+        destination.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return false;
+    };
+    let prefix = format!(".{name}.previous-");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry
+                .path()
+                .join(EXPORT_MARKER)
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_file())
+    })
+}
+
 /// Migration guard: if a legacy export was moved aside and the process stopped
 /// before the new one moved in, put the newest previous export back before
 /// publishing in the new layout.

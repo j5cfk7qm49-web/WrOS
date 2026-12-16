@@ -297,6 +297,13 @@ A click on a menu row chooses it. Right-click a row in the outline to open the *
 |---|---|
 | `o` | open the exports folder |
 
+## Export Markdown
+
+| Key | Does |
+|---|---|
+| `Enter` | export to the folder typed in the destination box, or replace an earlier export when asked |
+| `Esc` | close the destination box or the replace question without exporting, or cancel a running export |
+
 ## Taught words
 
 In Settings › Writing › Editor, open **Words spellcheck was taught…**.

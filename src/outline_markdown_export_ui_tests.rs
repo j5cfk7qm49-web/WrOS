@@ -315,3 +315,43 @@ fn a_dotted_path_to_an_earlier_export_still_asks_before_replacing_it() {
         "nothing is replaced without confirmation"
     );
 }
+
+#[test]
+fn an_earlier_export_left_aside_by_an_interrupted_export_still_asks_before_replacing_it() {
+    let mut env = export_desk("backup-confirm", &["Backup note"]);
+    let d = &mut env.d;
+    let copies = env.data.path().join("Copies");
+    let dest = copies.join("out");
+
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dest);
+    wait_for_export(d);
+
+    // An older WrOS was interrupted while swapping the folder: the earlier
+    // export sits beside the missing destination as a backup, which the next
+    // export puts back before it publishes.
+    let backup = copies.join(".out.previous-1");
+    fs::rename(&dest, &backup).unwrap();
+    let before = latest_markdown_export(&backup)
+        .expect("read LATEST.txt")
+        .expect("LATEST.txt names the export");
+
+    d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    d.typed("Export Markdown");
+    d.key(KeyCode::Enter);
+    replace_prompt_with(d, &dest);
+    assert!(
+        d.shows("Replace existing folder?"),
+        "expected replace confirmation:\n{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Esc);
+    assert!(!d.app.commonplace.is_markdown_export_running());
+    assert_eq!(
+        latest_markdown_export(&backup).expect("read LATEST.txt"),
+        Some(before),
+        "nothing is replaced without confirmation"
+    );
+}

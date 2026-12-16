@@ -431,14 +431,9 @@ fn a_swapped_parent_folder_does_not_redirect_a_prepared_export() {
         .expect("the export landed in the checked folder");
     assert!(written.join(INDEX_FILENAME).is_file());
     assert_eq!(
-        report.published_dir.file_name(),
-        written.file_name(),
-        "the report names the published export folder"
-    );
-    assert!(
-        !report.published_dir.starts_with("/proc"),
-        "the report shows a real path, got {}",
-        report.published_dir.display()
+        report.published_dir,
+        fs::canonicalize(&written).expect("resolve the written export"),
+        "the report names where the export landed, not the old name"
     );
 }
 
