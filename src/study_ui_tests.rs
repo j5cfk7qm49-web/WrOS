@@ -509,12 +509,26 @@ fn make_card_from_capture_links_without_mutating_and_shows_due_in_study() {
         "new card note must link back to capture"
     );
 
-    // Study shows the new card as due (and 0 accidental cards from the capture).
+    // Study shows only the new card as due (and 0 accidental cards from the capture).
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(
+        session.due_cards().len(),
+        1,
+        "expected exactly 1 due card from the sibling card note, got {:?}",
+        session.due_cards()
+    );
+    assert_eq!(
+        session.due_cards()[0].key.node,
+        card_node,
+        "due card must belong to the new card note, not the capture"
+    );
     h.d.app.switch_desk_view(DeskView::Study);
     h.d.draw();
     assert!(
-        h.d.info().contains("due") && !h.d.info().contains("0 due"),
-        "expected new card due in Study, got info: {}",
+        h.d.info().contains("1 due"),
+        "expected 1 due card in Study, got info: {}",
         h.d.info()
     );
 }
