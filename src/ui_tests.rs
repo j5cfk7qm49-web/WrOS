@@ -5261,6 +5261,7 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Outline", "←", &["→"]),
     ("Outline", "p", &[]),
     ("Outline", "t", &["p"]),
+    ("Outline", "Shift-C", &[]),
     ("Outline", "i", &[]),
     ("Outline", "Delete", &[]),
     ("Outline", "Shift-Delete", &[]),
@@ -13337,6 +13338,8 @@ mod spark_ui_tests;
 mod outline_bundle_ui_tests;
 #[path = "outline_placement_ui_tests.rs"]
 mod outline_placement_ui_tests;
+#[path = "study_ui_tests.rs"]
+mod study_ui_tests;
 
 #[path = "outline_connection_ui_tests.rs"]
 mod outline_connection_ui_tests;

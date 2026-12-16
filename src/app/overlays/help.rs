@@ -71,8 +71,13 @@ impl App {
             }
             // A connections, schema or query panel has its own topic.
             Overlay::None if self.outline_panel_open() => "outline-connections",
-            // The Outline's own topic while it has the keyboard.
-            Overlay::None if self.outline_actions_available() => "outline-notes",
+            // The Outline and Study share the Outline notes topic.
+            Overlay::None
+                if self.outline_actions_available()
+                    || self.desk_view == crate::app::outline::DeskView::Study =>
+            {
+                "outline-notes"
+            }
             Overlay::ExportWrosLibrary { .. } => "outline-notes",
             Overlay::NewBook { .. }
             | Overlay::Books { .. }

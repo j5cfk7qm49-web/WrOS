@@ -1,0 +1,423 @@
+//! Brain session 14 UI tests at 80x24: StudyDesk on the graph StudySession API,
+//! conflict resolution before grading, query filter validation, Make card… in
+//! Outline (Shift-C, Edit menu, Ctrl-K), and F1 help routing in Study.
+
+use super::*;
+use crate::app::outline::DeskView;
+use std::collections::BTreeSet;
+
+use chrono::NaiveDate;
+use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::graph::query::{Cell, ColumnKind};
+use grimoire_brain::graph::study::{QueryFilterResult, StudyFilter};
+use grimoire_brain::library::{Edition, bibliography_for_work};
+use grimoire_brain::model::{Builtin, Change, Edit, NodeId, OpId, Place};
+use grimoire_brain::pdf_reference::{
+    ANCHOR_VERSION, CharSpan, PdfHighlightAnchor, PdfRect, PdfSourceDisplay, PdfSourceReference,
+    PdfSourceTarget, RECORD_VERSION, TEXT_LAYER_VERSION,
+};
+
+struct StudyHarness {
+    d: Desk,
+    _data: tempfile::TempDir,
+}
+
+fn harness(tag: &str) -> StudyHarness {
+    let data = tempfile::tempdir().unwrap();
+    let library = data.path().join("Commonplace");
+    let mut d = Desk::open(book(&format!("study-{tag}"), true), 80, 24);
+    d.app
+        .commonplace
+        .set_paths(library, data.path().join("cache"));
+    d.press(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::SUPER));
+    StudyHarness { d, _data: data }
+}
+
+fn store(d: &mut Desk) -> &mut PagedBrain {
+    d.app.outline_store_for_test().expect("the Outline's store")
+}
+
+fn today() -> NodeId {
+    NodeId::Today(chrono::Local::now().date_naive())
+}
+
+fn sample_pdf_ref(edition: grimoire_brain::library::EditionKey, quote: &str) -> PdfSourceReference {
+    let crop = PdfRect {
+        left: 36.0,
+        bottom: 36.0,
+        right: 576.0,
+        top: 756.0,
+    };
+    PdfSourceReference {
+        version: RECORD_VERSION,
+        target: PdfSourceTarget {
+            edition,
+            media_sha256: "b".repeat(64),
+            page_index: 0,
+        },
+        display: PdfSourceDisplay {
+            title: "Estuary Notes".into(),
+            credits: "Mira Rao".into(),
+            page_label: Some("7".into()),
+            page_count: Some(64),
+            quote: Some(quote.to_owned()),
+        },
+        anchor: Some(PdfHighlightAnchor {
+            anchor_version: ANCHOR_VERSION,
+            text_layer_version: TEXT_LAYER_VERSION,
+            crop,
+            rotation: 0,
+            rects: vec![PdfRect {
+                left: 10.0,
+                bottom: 200.0,
+                right: 140.0,
+                top: 212.0,
+            }],
+            char_span: Some(CharSpan {
+                start: 0,
+                end: quote.len() as u32,
+            }),
+            char_spans: Vec::new(),
+            exact_quote: quote.to_owned(),
+            prefix: String::new(),
+            suffix: String::new(),
+        }),
+    }
+}
+
+#[test]
+fn multi_placed_card_appears_once_in_study_and_grades_once() {
+    let mut h = harness("multi");
+    {
+        let s = store(&mut h.d);
+        let page_a = s
+            .create_note_with_text(Place::default(), "Outline A")
+            .unwrap();
+        let page_b = s
+            .create_note_with_text(Place::default(), "Outline B")
+            .unwrap();
+        let card = s
+            .create_note_with_text(
+                Place {
+                    parent: Some(page_a),
+                    after: None,
+                },
+                "Largest ocean :: Pacific",
+            )
+            .unwrap();
+        s.place_existing(card, Some(page_b), None).unwrap();
+    }
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.info().contains("1 due"), "info: {}", h.d.info());
+    assert!(h.d.shows("Largest ocean"));
+
+    h.d.key(KeyCode::Enter);
+    assert!(h.d.shows("Pacific"));
+
+    h.d.key(KeyCode::Char('4'));
+    assert!(h.d.info().contains("0 due"), "info: {}", h.d.info());
+    assert!(h.d.shows("No cards due."));
+}
+
+#[test]
+fn conflicted_card_blocked_from_grading_until_resolved_keeps_reviews() {
+    let mut h = harness("conflict");
+    let peer1_dir = tempfile::tempdir().unwrap();
+    let peer2_dir = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(peer1_dir.path(), 1).unwrap();
+    let mut peer2 = PagedBrain::open(peer2_dir.path(), 2).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let note_id = NodeId::Note(OpId {
+        clock: 2,
+        device: 1,
+    });
+    let token = OpId {
+        clock: 2,
+        device: 1,
+    };
+
+    let u1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 1,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&u1).unwrap();
+
+    let u2 = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 1,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+                text: "Capital of Japan :: Tokyo".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&u2).unwrap();
+
+    let u_e1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 10,
+                device: 1,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Capital of Japan :: Tokyo (Edo)".into(),
+            },
+        })
+        .unwrap();
+    let u_e2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 10,
+                device: 2,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Capital of Japan :: Tokyo".into(),
+            },
+        })
+        .unwrap();
+
+    {
+        let s = store(&mut h.d);
+        s.import(&u1).unwrap();
+        s.import(&u2).unwrap();
+
+        let key = s
+            .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+            .unwrap()
+            .next_due()
+            .unwrap()
+            .key;
+        // Grade far in the past so the card is due again right now after conflict resolution.
+        let past = chrono::DateTime::from_timestamp(1_600_000_000, 0)
+            .unwrap()
+            .fixed_offset();
+        s.grade_card(key, 4, past).unwrap();
+
+        s.import(&u_e1).unwrap();
+        s.import(&u_e2).unwrap();
+    }
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("1."));
+    assert!(h.d.shows("2."));
+    assert!(h.d.shows("device 1"));
+    assert!(h.d.shows("device 2"));
+
+    // Pressing '4' while conflicted must not grade the card.
+    h.d.key(KeyCode::Char('4'));
+    let still_conflicted = store(&mut h.d).study_conflicts().unwrap();
+    assert_eq!(still_conflicted.len(), 1);
+
+    // Press '1' to pick version 1 into the draft editor, then Enter to save.
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+
+    let after_conflicts = store(&mut h.d).study_conflicts().unwrap();
+    assert!(after_conflicts.is_empty(), "conflict should be resolved");
+
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 1);
+    let due = session.next_due().unwrap();
+    assert_eq!(due.key.node, note_id);
+    assert_eq!(due.reviews, 1, "prior review count must be preserved");
+}
+
+#[test]
+fn make_card_from_capture_links_without_mutating_and_shows_due_in_study() {
+    let mut h = harness("make-card");
+    let capture = {
+        let s = store(&mut h.d);
+        let edition = s
+            .create_work(
+                Place::default(),
+                Edition::new(
+                    bibliography_for_work(Builtin::Book, "Estuary Notes", &[]),
+                    1_700_000_000,
+                ),
+            )
+            .unwrap();
+        let day = s.ensure_today(chrono::Local::now().date_naive()).unwrap();
+        let reference = sample_pdf_ref(edition, "Estuary :: tidal {{mouth}}");
+        s.save_pdf_capture(
+            Place {
+                parent: Some(day),
+                after: None,
+            },
+            "Captured passage",
+            &reference,
+        )
+        .unwrap()
+    };
+    let capture_body_before = store(&mut h.d).note(capture).unwrap().unwrap();
+
+    // Reload Today in Outline so the capture is selected.
+    h.d.key(KeyCode::Char('t'));
+    // Press Shift-C to open Make card…
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    assert!(h.d.shows("Estuary :: tidal {{mouth}}"));
+    assert!(h.d.shows("card"));
+
+    // Type an answer and save with Enter.
+    h.d.typed("Where river meets tide");
+    h.d.key(KeyCode::Enter);
+
+    // Capture itself is untouched.
+    assert_eq!(
+        store(&mut h.d).note(capture).unwrap().unwrap(),
+        capture_body_before
+    );
+
+    // New card note is placed right after the capture in Today and linked back to it.
+    let children = store(&mut h.d)
+        .outline_children(Some(today()), 0, 16)
+        .unwrap();
+    assert_eq!(children.len(), 2, "expected capture + sibling card note");
+    assert_eq!(children[0].row.id, capture);
+    let card_node = children[1].row.id;
+    assert!(
+        store(&mut h.d)
+            .details(card_node)
+            .unwrap()
+            .links
+            .contains(&capture),
+        "new card note must link back to capture"
+    );
+
+    // Study shows the new card as due (and 0 accidental cards from the capture).
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(
+        h.d.info().contains("due") && !h.d.info().contains("0 due"),
+        "expected new card due in Study, got info: {}",
+        h.d.info()
+    );
+}
+
+#[test]
+fn make_card_from_unfiled_places_under_today_with_link() {
+    let mut h = harness("make-card-unfiled");
+    // Create a note under Today, then remove its placement so it goes to Unfiled.
+    h.d.key(KeyCode::Char('n'));
+    h.d.typed("Loose source note");
+    h.d.key(KeyCode::Enter);
+    let source = store(&mut h.d)
+        .outline_children(Some(today()), 0, 16)
+        .unwrap()[0]
+        .row
+        .id;
+    h.d.key(KeyCode::Delete);
+
+    // Open Unfiled, select the source, and run Make card…
+    h.d.app
+        .run_outline_action(crate::app::outline::OutlineAction::Unfiled);
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.typed("Loose question :: Loose answer");
+    h.d.key(KeyCode::Enter);
+
+    // Card note is placed under Today with link back to the unfiled source.
+    let today_children = store(&mut h.d)
+        .outline_children(Some(today()), 0, 16)
+        .unwrap();
+    assert_eq!(today_children.len(), 1);
+    let card_node = today_children[0].row.id;
+    assert_ne!(card_node, source);
+    assert!(
+        store(&mut h.d)
+            .details(card_node)
+            .unwrap()
+            .links
+            .contains(&source)
+    );
+}
+
+#[test]
+fn cancelled_and_incomplete_query_filters_refused_in_study_desk() {
+    let mut h = harness("query-refused");
+    let card = {
+        let s = store(&mut h.d);
+        let day = s.ensure_today(chrono::Local::now().date_naive()).unwrap();
+        s.create_note_with_text(
+            Place {
+                parent: Some(day),
+                after: None,
+            },
+            "Sun :: Nearest star",
+        )
+        .unwrap()
+    };
+    let rev = store(&mut h.d).study_revision().unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+
+    let cancelled = QueryFilterResult {
+        revision: rev.clone(),
+        columns: vec![ColumnKind::Item],
+        rows: vec![vec![Cell::Item(card)]],
+        complete: false,
+        cancelled: true,
+        truncated: false,
+    };
+    let err =
+        h.d.app
+            .set_study_query_filter("Cancelled search".into(), cancelled, None)
+            .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.to_lowercase().contains("cancelled"),
+        "expected plain cancelled message, got: {msg}"
+    );
+
+    let incomplete = QueryFilterResult {
+        revision: rev,
+        columns: vec![ColumnKind::Item],
+        rows: vec![vec![Cell::Item(card)]],
+        complete: false,
+        cancelled: false,
+        truncated: true,
+    };
+    let err =
+        h.d.app
+            .set_study_query_filter("Incomplete search".into(), incomplete, None)
+            .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.to_lowercase().contains("incomplete") || msg.to_lowercase().contains("truncated"),
+        "expected plain incomplete message, got: {msg}"
+    );
+}
+
+#[test]
+fn f1_in_study_opens_outline_notes_help_with_study_cards() {
+    let mut h = harness("study-help");
+    h.d.app.switch_desk_view(DeskView::Study);
+    assert_eq!(h.d.app.help_context(), "outline-notes");
+    h.d.key(KeyCode::F(1));
+    assert!(h.d.shows("Outline notes"));
+}
