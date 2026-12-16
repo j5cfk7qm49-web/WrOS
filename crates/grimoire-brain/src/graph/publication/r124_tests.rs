@@ -383,3 +383,48 @@ fn history_builder_stops_on_cancel_mid_legacy_and_mid_commands() {
         );
     }
 }
+
+#[test]
+fn v1_snapshot_recomputes_readiness_after_direct_legacy_mutation() {
+    use crate::model::NodeId;
+
+    let parent_edit = text_edit(1, 1, &[], "parent note");
+    let parent_node = NodeId::Note(parent_edit.id);
+    let child_edit = Edit {
+        id: op(2, 1),
+        dependencies: BTreeSet::from([parent_edit.id]),
+        change: Change::CreateWithText {
+            place: Place {
+                parent: Some(parent_node),
+                after: None,
+            },
+            text: "child note".into(),
+            tag: None,
+        },
+    };
+    let child_node = NodeId::Note(child_edit.id);
+
+    // Build a History missing the parent edit, so the child starts pending.
+    let mut legacy = BTreeMap::new();
+    legacy.insert(child_edit.id, child_edit.clone());
+    let mut history = History::new(legacy, BTreeMap::new()).unwrap();
+    assert!(history.legacy_pending.contains(&child_edit.id));
+
+    let before = history.v1_snapshot().unwrap();
+    assert!(before.pending().contains(&child_edit.id));
+    assert!(!before.is_visible(child_node));
+
+    // Mutate the public `legacy` map directly to supply the missing parent.
+    history.legacy.insert(parent_edit.id, parent_edit);
+
+    let after = history.v1_snapshot().unwrap();
+    let fresh = History::new(history.legacy.clone(), BTreeMap::new())
+        .unwrap()
+        .v1_snapshot()
+        .unwrap();
+
+    assert!(after.pending().is_empty());
+    assert!(after.is_visible(child_node));
+    assert_eq!(after.body(child_node).as_deref(), Some("child note"));
+    assert_eq!(after, fresh);
+}
