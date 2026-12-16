@@ -253,11 +253,27 @@ fn review_cancel_and_lookup_preview_opt_in_make_zero_requests_and_save_nothing()
     assert!(desk.shows("Crossref"));
     assert!(fetch.requests().is_empty());
 
-    // Esc out of preview, then Esc out of review -> nothing saved, zero requests.
+    // CR249-063: first Esc closes lookup preview back to review form;
+    // second Esc closes review back to Library, with zero requests.
     desk.key(KeyCode::Esc);
     desk.draw();
+    assert!(
+        !desk.shows("Crossref"),
+        "first Esc should close lookup preview: {:?}",
+        desk.rows()
+    );
+    assert!(
+        desk.shows("Local Sample"),
+        "first Esc should return to the review form: {:?}",
+        desk.rows()
+    );
     desk.key(KeyCode::Esc);
     desk.draw();
+    assert!(
+        !desk.shows("Local Sample"),
+        "second Esc should close review and return to Library: {:?}",
+        desk.rows()
+    );
     assert!(fetch.requests().is_empty());
     drop(desk);
 
