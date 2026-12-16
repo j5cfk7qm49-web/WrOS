@@ -529,8 +529,11 @@ impl CaptureForm {
             KeyCode::Enter => return Some(true),
             code => {
                 let (editor, limit) = self.active_editor();
-                let current_len = editor.text().len();
-                if !matches!(code, KeyCode::Char(_)) || current_len < limit {
+                let allowed = match code {
+                    KeyCode::Char(ch) => editor.text().len() + ch.len_utf8() <= limit,
+                    _ => true,
+                };
+                if allowed {
                     edit(editor, code);
                 }
             }
@@ -913,5 +916,37 @@ mod tests {
         assert_eq!(marks.len(), 1);
         let mark_ranges = mark_ranges_for_page(&mapped, &fitted, &marks);
         assert_eq!(mark_ranges, vec![(0, l1_len)]);
+    }
+
+    #[test]
+    fn rc36_cr249_033_handle_key_counts_incoming_utf8_bytes() {
+        let mut form = CaptureForm::for_new_capture(
+            PdfSourceTarget {
+                edition: EditionKey {
+                    work: NodeId(1),
+                    edition: NodeId(2),
+                },
+                media_sha256: "a".repeat(64),
+                page_index: 0,
+            },
+            None,
+            "Book",
+            Some(1),
+            Some("1"),
+            None,
+            false,
+        );
+        form.field = 1; // Quote
+        form.quote = Editor::from_text(&"a".repeat(MAX_QUOTE_BYTES - 1));
+        form.quote.scene_end();
+        assert_eq!(form.quote.text().len(), MAX_QUOTE_BYTES - 1);
+
+        // A 2-byte UTF-8 character would push Quote to MAX_QUOTE_BYTES + 1 and must be rejected.
+        form.handle_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE));
+        assert_eq!(form.quote.text().len(), MAX_QUOTE_BYTES - 1);
+
+        // A 1-byte ASCII character still fits exactly.
+        form.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        assert_eq!(form.quote.text().len(), MAX_QUOTE_BYTES);
     }
 }
