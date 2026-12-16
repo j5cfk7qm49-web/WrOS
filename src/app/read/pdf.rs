@@ -578,6 +578,10 @@ impl App {
                         self.msg = "Wait for the PDF page to finish loading before confirming reattach.".into();
                         return true;
                     };
+                    if page.facts.is_none() {
+                        self.msg = "This PDF page could not be opened, so the note was not reattached.".into();
+                        return true;
+                    }
                     let Some(reattach) = book.reattach.take() else {
                         return true;
                     };
@@ -2588,6 +2592,91 @@ mod tests {
                 .is_some_and(|b| b.reattach.is_some()),
             "reattach must stay pending while the destination page is still loading"
         );
+    }
+
+
+    #[test]
+    fn rc36_cr249_005_reattach_rejects_cached_error_page_without_changing_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let today = store
+            .ensure_today(chrono::NaiveDate::from_ymd_opt(2026, 12, 11).expect("date"))
+            .expect("today");
+        let old_ref = PdfSourceReference {
+            version: grimoire_brain::pdf_reference::RECORD_VERSION,
+            target: grimoire_brain::pdf_reference::PdfSourceTarget {
+                edition,
+                media_sha256: "b".repeat(64),
+                page_index: 0,
+            },
+            display: grimoire_brain::pdf_reference::PdfSourceDisplay {
+                title: "Sample".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: Some(1),
+                quote: None,
+            },
+            anchor: None,
+        };
+        let node = store
+            .save_pdf_capture(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Keep this note",
+                &old_ref,
+            )
+            .expect("save note");
+        let before = store.note(node).expect("read").expect("exists");
+
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        reader.reattach = Some(capture::ReattachPending {
+            node,
+            user_note: "Keep this note".into(),
+            old_reference: old_ref,
+        });
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(
+                0,
+                Err(Error::Pdf(crate::pdf_reader::Failure::InvalidPage)),
+            ))
+            .expect("page error");
+        let _ = reader.poll(&mut store);
+        assert!(reader.current_page().is_some_and(|p| p.facts.is_none()));
+
+        let mut app = App::for_test();
+        app.commonplace.store = Some(store);
+        app.commonplace.read.pdf.book = Some(reader);
+
+        assert!(app.on_read_pdf_key(KeyEvent::from(KeyCode::Enter)));
+        assert!(
+            app.commonplace
+                .read
+                .pdf
+                .book
+                .as_ref()
+                .is_some_and(|b| b.reattach.is_some()),
+            "reattach must stay pending when destination page is an error entry"
+        );
+        let after = app
+            .commonplace
+            .store
+            .as_ref()
+            .expect("store")
+            .note(node)
+            .expect("read")
+            .expect("exists");
+        assert_eq!(after, before, "saved note must remain unchanged");
     }
 
     #[test]
