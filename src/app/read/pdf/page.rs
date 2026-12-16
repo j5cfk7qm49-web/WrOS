@@ -594,10 +594,16 @@ impl PageView {
         if left < vp.pan_x || right > vp.pan_x + vp.vp_w {
             let center_x = left.saturating_add(right) / 2;
             next_x = center_x.saturating_sub(vp.vp_w / 2);
+            if right.saturating_sub(left) <= vp.vp_w {
+                next_x = next_x.clamp(right.saturating_sub(vp.vp_w), left);
+            }
         }
         if top < vp.pan_y || bottom > vp.pan_y + vp.vp_h {
             let center_y = top.saturating_add(bottom) / 2;
             next_y = center_y.saturating_sub(vp.vp_h / 3);
+            if bottom.saturating_sub(top) <= vp.vp_h {
+                next_y = next_y.clamp(bottom.saturating_sub(vp.vp_h), top);
+            }
         }
         let clamped = (next_x.clamp(0, vp.max_pan_x), next_y.clamp(0, vp.max_pan_y));
         self.pan = clamped;
@@ -1320,5 +1326,54 @@ mod tests {
         layer.clear();
         view.retire();
         assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn rc36_cr256_4952765790_pan_to_pdf_rect_keeps_fitting_rect_inside_pane() {
+        let facts = PageFacts {
+            label: None,
+            width: 500.0,
+            height: 500.0,
+            rotation: 0,
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 500.0,
+                top: 500.0,
+            },
+            images: false,
+            other_content: false,
+        };
+        let area = Rect::new(0, 0, 80, 24);
+        let mut view = PageView::default();
+        // Zoom to 8x on the 500pt square page.
+        view.zoom_index = ZOOM_LEVELS.len() - 1;
+        let rect = PdfRect {
+            left: 100.0,
+            bottom: 200.0,
+            right: 120.0,
+            top: 250.0,
+        };
+        assert!(view.pan_to_pdf_rect(rect, &facts, area));
+        let vp = Viewport::compute(&facts, area, view.zoom(), view.pan_offset()).expect("vp");
+        let (_, top_y) = vp
+            .pdf_point_to_page_pixel(&facts, rect.left, rect.top)
+            .expect("top");
+        let (_, bot_y) = vp
+            .pdf_point_to_page_pixel(&facts, rect.left, rect.bottom)
+            .expect("bottom");
+        let rect_top = top_y.min(bot_y).floor() as i32;
+        let rect_bottom = top_y.max(bot_y).ceil() as i32;
+        assert!(
+            rect_bottom - rect_top <= vp.vp_h,
+            "test fixture assumes rect fits vertically"
+        );
+        assert!(
+            vp.pan_y <= rect_top && rect_bottom <= vp.pan_y + vp.vp_h,
+            "fitting rect [{rect_top}..{rect_bottom}] must stay fully inside viewport [{}..{}]",
+            vp.pan_y,
+            vp.pan_y + vp.vp_h
+        );
     }
 }
