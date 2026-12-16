@@ -403,11 +403,99 @@ fn document_metadata(
         xmp,
         image_only,
     };
-    let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
-    if encoded.len() > MAX_METADATA_BYTES {
-        return Err(Failure::Limit);
+    encode_metadata(meta)
+}
+
+fn truncate_utf8_in_place(value: &mut String, max_bytes: usize) -> bool {
+    if value.len() > max_bytes {
+        let mut end = max_bytes;
+        while end > 0 && !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        value.truncate(end);
     }
-    Ok(encoded)
+    while value.ends_with(' ') {
+        value.pop();
+    }
+    !value.is_empty()
+}
+
+fn shrink_opt(field: &mut Option<String>, max_bytes: usize) {
+    if let Some(value) = field.as_mut()
+        && !truncate_utf8_in_place(value, max_bytes)
+    {
+        *field = None;
+    }
+}
+
+fn shrink_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) {
+    items.truncate(max_items);
+    items.retain_mut(|item| truncate_utf8_in_place(item, max_bytes));
+}
+
+fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
+    let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+    if encoded.len() <= MAX_METADATA_BYTES {
+        return Ok(encoded);
+    }
+
+    for (max_items, max_bytes) in [(16, 1024), (8, 512), (4, 256)] {
+        shrink_vec(&mut meta.xmp.creators, max_items, max_bytes);
+        shrink_vec(&mut meta.xmp.identifiers, max_items, max_bytes);
+        for field in [
+            &mut meta.info.keywords,
+            &mut meta.info.subject,
+            &mut meta.info.producer,
+            &mut meta.info.creator,
+            &mut meta.info.creation_date,
+            &mut meta.info.mod_date,
+            &mut meta.xmp.create_date,
+            &mut meta.xmp.edition,
+            &mut meta.xmp.container,
+            &mut meta.xmp.publisher,
+            &mut meta.xmp.date,
+            &mut meta.xmp.doi,
+            &mut meta.xmp.isbn,
+            &mut meta.xmp.title,
+            &mut meta.info.author,
+            &mut meta.info.title,
+        ] {
+            shrink_opt(field, max_bytes);
+        }
+        let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+        if encoded.len() <= MAX_METADATA_BYTES {
+            return Ok(encoded);
+        }
+    }
+
+    meta.xmp.identifiers.clear();
+    meta.xmp.creators.clear();
+    for field in [
+        &mut meta.info.keywords,
+        &mut meta.info.subject,
+        &mut meta.info.producer,
+        &mut meta.info.creator,
+        &mut meta.info.creation_date,
+        &mut meta.info.mod_date,
+        &mut meta.xmp.create_date,
+        &mut meta.xmp.edition,
+        &mut meta.xmp.container,
+        &mut meta.xmp.publisher,
+        &mut meta.xmp.date,
+        &mut meta.xmp.doi,
+        &mut meta.xmp.isbn,
+        &mut meta.xmp.title,
+        &mut meta.info.author,
+        &mut meta.info.title,
+    ] {
+        *field = None;
+        let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+        if encoded.len() <= MAX_METADATA_BYTES {
+            return Ok(encoded);
+        }
+    }
+
+    Err(Failure::Limit)
 }
 
 fn meta_text(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, tag: &str) -> Option<String> {
@@ -707,4 +795,26 @@ fn decode_xml_entities(input: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr249_015() {
+        let mut meta = DocumentMetadata::default();
+        meta.info.title = Some("Readable Book".to_string());
+        let creator = "é".repeat(MAX_METADATA_FIELD_BYTES / "é".len());
+        assert_eq!(creator.len(), MAX_METADATA_FIELD_BYTES);
+        meta.xmp.creators = vec![creator; 16];
+        assert!(serde_json::to_vec(&meta).unwrap().len() > MAX_METADATA_BYTES);
+
+        let encoded = encode_metadata(meta).expect("oversized metadata should shrink to fit");
+        assert!(encoded.len() <= MAX_METADATA_BYTES);
+        let decoded: DocumentMetadata = serde_json::from_slice(&encoded).unwrap();
+        assert!(decoded.valid());
+        assert_eq!(decoded.info.title.as_deref(), Some("Readable Book"));
+        assert!(!decoded.xmp.creators.is_empty());
+    }
 }
