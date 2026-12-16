@@ -1539,6 +1539,23 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
         }
     }
 
+    if out_rows.is_empty() && !table.rows.is_empty() {
+        for raw_row in &table.rows {
+            let mut fields = Vec::with_capacity(raw_row.len());
+            for cell in raw_row {
+                let value = cell.text.trim();
+                budget.charge_text(value.len() + size_of::<TableField>())?;
+                fields.push(TableField {
+                    header: None,
+                    value: value.to_owned(),
+                });
+            }
+            if !fields.is_empty() {
+                out_rows.push(TableRow { fields });
+            }
+        }
+    }
+
     Ok(Block {
         anchor: table.anchor,
         kind: BlockKind::Table(TableBlock {
@@ -1905,5 +1922,19 @@ mod rc36_chapter_tests {
                     == "Inner cap"),
             "inner figure lost its image or caption: {figs:?}"
         );
+    }
+
+    #[test]
+    fn rc36_cr214_018_header_only_table_is_not_dropped() {
+        let ch = parse_simple(r#"<table><tr><th>High tide</th><th>Low tide</th></tr></table>"#);
+        let table = ch.blocks.iter().find_map(|b| match &b.kind {
+            BlockKind::Table(t) => Some(&t.rows),
+            _ => None,
+        });
+        let rows = table.expect("header-only table should produce a Table block");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].fields.len(), 2);
+        assert_eq!(rows[0].fields[0].value, "High tide");
+        assert_eq!(rows[0].fields[1].value, "Low tide");
     }
 }
