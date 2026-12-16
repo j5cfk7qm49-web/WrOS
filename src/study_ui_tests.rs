@@ -1579,3 +1579,34 @@ fn rc36_cr253_022_edit_and_save_first_option_without_pressing_1_preserves_cards(
         "saving option 1 via e+Enter must preserve preferred_cards without rebuilding from plain text"
     );
 }
+
+#[test]
+fn rc36_cr253_029_refresh_hides_answer_when_same_card_key_text_changes() {
+    let mut h = harness("rc36-cr253-029");
+    h.d.key(KeyCode::Char('n'));
+    h.d.typed("Front A :: Back A");
+    h.d.key(KeyCode::Enter);
+    let node = store(&mut h.d)
+        .outline_children(Some(today()), 0, 16)
+        .unwrap()[0]
+        .row
+        .id;
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Char(' '));
+    h.d.draw();
+    assert!(h.d.shows("Back A"), "answer should be revealed after Space");
+
+    // Edit the same note in place so CardKey stays identical while prompt/answer change.
+    store(&mut h.d).set_note(node, "Front B :: Back B").unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Front B"),
+        "refreshed prompt should show updated text"
+    );
+    assert!(
+        !h.d.shows("Back B"),
+        "updated answer must start hidden after card text changes"
+    );
+}

@@ -260,9 +260,14 @@ impl StudyDesk {
             Some(filter) => self.open_session(store, now, Some(filter))?,
             None => all.clone(),
         };
-        let next_key = current.next_due().map(|c| c.key);
-        let prev_key = self.due.first().map(|c| c.key);
-        if prev_key != next_key {
+        let next_card = current
+            .next_due()
+            .map(|c| (c.key, c.prompt.as_str(), c.answer.as_str()));
+        let prev_card = self
+            .due
+            .first()
+            .map(|c| (c.key, c.prompt.as_str(), c.answer.as_str()));
+        if prev_card != next_card {
             self.revealed = false;
             self.scroll = 0;
         }
