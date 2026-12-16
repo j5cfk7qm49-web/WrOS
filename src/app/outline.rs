@@ -446,7 +446,10 @@ impl CommonplaceDesk {
 
     fn open_today(&mut self, date: NaiveDate) -> anyhow::Result<()> {
         if let Some(outline) = &mut self.outline
-            && (outline.date == date || outline.draft.is_some() || outline.card_draft.is_some())
+            && (outline.date == date
+                || outline.draft.is_some()
+                || outline.card_draft.is_some()
+                || outline.has_source_edit())
         {
             if let Some(store) = &mut self.store {
                 // Another pane may have changed the graph. A draft or a box
@@ -455,6 +458,7 @@ impl CommonplaceDesk {
                     && outline.card_draft.is_none()
                     && outline.prompt.is_none()
                     && outline.confirm.is_none()
+                    && !outline.has_source_edit()
                 {
                     self.notice = outline.revalidate(store)?;
                 }
@@ -1236,12 +1240,11 @@ impl App {
                 self.commonplace.refresh_read()?;
             }
             DeskView::Outline if !self.pair.outline_ready => {
-                if self
-                    .commonplace
-                    .outline
-                    .as_ref()
-                    .is_none_or(|outline| outline.draft.is_none() && outline.card_draft.is_none())
-                {
+                if self.commonplace.outline.as_ref().is_none_or(|outline| {
+                    outline.draft.is_none()
+                        && outline.card_draft.is_none()
+                        && !outline.has_source_edit()
+                }) {
                     self.prepare_project_outline()?;
                     self.commonplace.outline = self.commonplace.other_outline.take();
                 }
@@ -2598,6 +2601,39 @@ mod tests {
         assert!(
             !app.commonplace.read.has_panel(),
             "open_selected_pdf_source must clear stale ReadPdf chooser/review overlays"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_rb249_003_open_today_and_prepare_paired_view_preserve_source_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        let form = super::super::read::pdf::capture::CaptureForm::for_existing(
+            note,
+            "In progress",
+            &reference,
+        );
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+
+        let tomorrow = app.commonplace.outline.as_ref().unwrap().date + chrono::Duration::days(1);
+        let _ = app.commonplace.open_today(tomorrow).unwrap();
+        assert!(
+            app.commonplace.outline.as_ref().unwrap().pdf_edit.is_some(),
+            "open_today must not replace outline while a source edit form is open"
+        );
+
+        app.pair.outline_ready = false;
+        app.prepare_paired_view(DeskView::Outline).unwrap();
+        assert!(
+            app.commonplace.outline.as_ref().unwrap().pdf_edit.is_some(),
+            "prepare_paired_view must not overwrite outline while a source edit form is open"
         );
     }
 }
