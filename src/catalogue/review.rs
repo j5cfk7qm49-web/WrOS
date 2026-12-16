@@ -83,7 +83,6 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
 pub struct ImageOnlyWatch {
     found_text: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
 }
 
 impl ImageOnlyWatch {
@@ -91,16 +90,11 @@ impl ImageOnlyWatch {
         Self {
             found_text: Arc::new(AtomicBool::new(false)),
             cancelled: Arc::new(AtomicBool::new(false)),
-            finished: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn is_readable(&self) -> bool {
         self.found_text.load(Ordering::Acquire)
-    }
-
-    pub fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Acquire)
     }
 
     pub fn cancel(&self) {
@@ -365,7 +359,6 @@ where
                     Err(()) => break,
                 }
             }
-            worker_watch.finished.store(true, Ordering::Release);
         })
         .ok();
     match handle {
@@ -374,18 +367,15 @@ where
     }
 }
 
+/// What inspecting a staged PDF found, and the background image-only check, if one started.
+type StagedPdfInspection = (
+    FileStatus,
+    Option<ExtractedMetadata>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
 #[cfg(target_os = "linux")]
-fn inspect_staged_pdf(
-    file: &File,
-    cancel: &AtomicBool,
-) -> Result<
-    (
-        FileStatus,
-        Option<ExtractedMetadata>,
-        Option<std::thread::JoinHandle<()>>,
-    ),
-    String,
-> {
+fn inspect_staged_pdf(file: &File, cancel: &AtomicBool) -> Result<StagedPdfInspection, String> {
     use crate::pdf_reader::{Error, Failure, Reply, Request, Session};
 
     let cancelled = || cancel.load(Ordering::Relaxed);
@@ -431,17 +421,7 @@ fn inspect_staged_pdf(
 }
 
 #[cfg(not(target_os = "linux"))]
-fn inspect_staged_pdf(
-    _file: &File,
-    _cancel: &AtomicBool,
-) -> Result<
-    (
-        FileStatus,
-        Option<ExtractedMetadata>,
-        Option<std::thread::JoinHandle<()>>,
-    ),
-    String,
-> {
+fn inspect_staged_pdf(_file: &File, _cancel: &AtomicBool) -> Result<StagedPdfInspection, String> {
     Ok((
         FileStatus::MetadataUnavailable("PDF inspection is Linux-only".into()),
         None,

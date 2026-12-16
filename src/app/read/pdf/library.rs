@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use grimoire_brain::bounded_store::{FilingPaths, MediaDestination, MediaImport, PagedBrain};
+#[cfg(test)]
+use grimoire_brain::bounded_store::MediaImport;
+use grimoire_brain::bounded_store::{FilingPaths, MediaDestination, PagedBrain};
 use grimoire_brain::library::filing::StagedMedia;
 use grimoire_brain::library::{Edition, EditionKey};
 use ratatui::Frame;
@@ -475,10 +477,10 @@ mod tests {
                 clock: 1,
                 device: 1,
             }),
-            edition: grimoire_brain::model::NodeId::Note(grimoire_brain::model::OpId {
+            edition: grimoire_brain::model::OpId {
                 clock: 2,
                 device: 1,
-            }),
+            },
         };
         app.commonplace.read.prompt = Some((
             Input::Attach(key),

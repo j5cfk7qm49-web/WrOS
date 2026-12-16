@@ -532,6 +532,7 @@ impl FittedText {
     ///
     /// At `UnitKind::LineEndHyphen` (`U+0002`), both the hyphenated and de-hyphenated
     /// spellings match the same original source span. Ordinary mid-line hyphens stay literal.
+    #[cfg(test)]
     pub fn search(&self, query: &str, max_hits: usize) -> Vec<PageMatch> {
         self.search_with_cancel(query, max_hits, || false)
     }

@@ -679,13 +679,13 @@ fn parse_last_startxref(source: Source<'_>) -> Option<u64> {
     (offset < source.len).then_some(offset)
 }
 
-fn collect_xref_chain(
-    source: Source<'_>,
-    start_offset: u64,
-) -> (
+/// The catalogue reference and the object offsets found along an xref chain.
+type XrefChain = (
     Option<(u32, u16)>,
     std::collections::HashMap<(u32, u16), u64>,
-) {
+);
+
+fn collect_xref_chain(source: Source<'_>, start_offset: u64) -> XrefChain {
     const MAX_REVISIONS: usize = 16;
     const MAX_XREF_READ: usize = 512 * 1024;
     const MAX_ENTRIES: usize = 65_536;

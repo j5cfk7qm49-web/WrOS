@@ -1407,6 +1407,7 @@ mod tests {
         assert_eq!(fetch.requests(), [url]);
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr214_061_failed_epub_record_save_blocks_project_switch_and_keeps_reader() {
@@ -1522,7 +1523,7 @@ mod tests {
         let hash = "c".repeat(64);
         // Make the EPUB sidecar unreadable/corrupt so saving fails and preserves pending bookmarks.
         let data = dir.path().join("epub-data");
-        let sidecar_dir = data.join("reading");
+        let sidecar_dir = data.join("reader");
         std::fs::create_dir_all(&sidecar_dir).unwrap();
         std::fs::write(sidecar_dir.join(format!("{hash}.json")), b"{corrupt").unwrap();
 
@@ -1533,10 +1534,10 @@ mod tests {
                     clock: 1,
                     device: 1,
                 }),
-                edition: NodeId::Note(grimoire_brain::model::OpId {
+                edition: grimoire_brain::model::OpId {
                     clock: 2,
                     device: 1,
-                }),
+                },
             },
             file,
             hash,

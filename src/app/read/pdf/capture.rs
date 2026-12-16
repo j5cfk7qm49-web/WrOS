@@ -1054,10 +1054,10 @@ mod tests {
                         clock: 1,
                         device: 1,
                     }),
-                    edition: NodeId::Note(grimoire_brain::model::OpId {
+                    edition: grimoire_brain::model::OpId {
                         clock: 2,
                         device: 1,
-                    }),
+                    },
                 },
                 media_sha256: "a".repeat(64),
                 page_index: 0,
@@ -1111,10 +1111,10 @@ mod tests {
                         clock: 1,
                         device: 1,
                     }),
-                    edition: NodeId::Note(grimoire_brain::model::OpId {
+                    edition: grimoire_brain::model::OpId {
                         clock: 2,
                         device: 1,
-                    }),
+                    },
                 },
                 media_sha256: "b".repeat(64),
                 page_index: 0,
@@ -1140,6 +1140,7 @@ mod tests {
         assert_eq!(form.quote.text(), "line-\nbreak!");
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[test]
     fn rc36_cr249_075_large_split_selection_fits_record_budget_and_preserves_quote() {
         let lines: Vec<String> = (0..MAX_CHAR_SPANS)
@@ -1228,6 +1229,7 @@ mod tests {
         ));
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[test]
     fn rc36_cr249_074_selection_snapshot_distinguishes_span_limit_from_empty() {
         let (facts, layer, fitted) = two_column_fixture();

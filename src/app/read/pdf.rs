@@ -2396,6 +2396,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[test]
     fn rc36_cr249_006_late_source_page_reply_does_not_restore_selection_after_page_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2480,6 +2481,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[test]
     fn rc36_cr249_007_resolved_brain_marks_are_cached_across_redraws() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2537,8 +2539,13 @@ mod tests {
         assert!(reader.resolved_marks.is_empty());
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[test]
     fn rc36_cr249_008_original_view_pans_to_offscreen_search_hit_at_high_zoom() {
+        // Draws real page tiles, so hold the shared bitmap budget like the page tests do.
+        let _guard = crate::app::read::BITMAP_BUDGET_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
         let mut store =
             PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
@@ -2586,6 +2593,8 @@ mod tests {
         reader.page_view.zoom_in(&facts);
         reader.page_view.zoom_in(&facts);
         reader.page_view.zoom_in(&facts);
+        // Zoom keeps the centre; go back to the top of the page so the hit is offscreen.
+        reader.page_view.pan_by(-100_000, -100_000, &facts);
         assert_eq!(reader.page_view.pan_offset(), (0, 0));
 
         // Jump to the search hit at the bottom of the page.
@@ -2798,7 +2807,7 @@ mod tests {
         let after = app
             .commonplace
             .store
-            .as_ref()
+            .as_mut()
             .expect("store")
             .note(node)
             .expect("read")

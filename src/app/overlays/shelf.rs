@@ -925,7 +925,7 @@ mod tests {
         let pdf_data = dir.path().join("pdf-data");
         app.set_pdf_data_dir(pdf_data.clone());
         let sha = "a".repeat(64);
-        let sidecar = pdf_data.join("pdf-places").join(format!("{sha}.json"));
+        let sidecar = pdf_data.join("reader").join(format!("{sha}.pdf.json"));
 
         // Use ReadPdf::flush via a real open_book/load_book path by seeding a PDF reader on cached page 3.
         let lib_dir = dir.path().join("library");

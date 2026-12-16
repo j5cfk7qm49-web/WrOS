@@ -558,6 +558,7 @@ impl PageView {
 
     /// Pan Original view so `rect` (in PDF page coordinates) is visible inside `area`,
     /// clamping both axes to the page bounds.
+    #[allow(clippy::cast_possible_truncation)] // finite page pixels; `as` saturates
     pub(super) fn pan_to_pdf_rect(&mut self, rect: PdfRect, facts: &PageFacts, area: Rect) -> bool {
         let Some(vp) = Viewport::compute(facts, area, self.zoom(), self.pan) else {
             return false;

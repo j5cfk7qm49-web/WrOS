@@ -67,8 +67,11 @@ impl Record {
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        // An unreadable record on open (bad JSON, too big, permission) must never be
+        // overwritten. If it is gone by now (the writer moved it, or the folder was
+        // a file and has been fixed), there is nothing left to protect.
         anyhow::ensure!(
-            !self.write_inhibited,
+            !(self.write_inhibited && record_still_present(path)),
             "Existing reader record could not be read"
         );
         let folder = path
@@ -83,6 +86,17 @@ impl Record {
         file.persist(path)?;
         File::open(folder)?.sync_all()?;
         Ok(())
+    }
+}
+
+/// Whether something other than "nothing" sits at the record path.
+fn record_still_present(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(err) => !matches!(
+            err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
     }
 }
 
@@ -112,6 +126,10 @@ mod tests {
         assert_eq!(fs::read(&record_path).unwrap(), original);
         assert_eq!(record.bookmarks.len(), 1);
 
+        fs::remove_file(&record_path).unwrap();
+        record
+            .save(&record_path)
+            .expect("once the unreadable record is gone, saving is safe again");
         fs::remove_file(&record_path).unwrap();
         let fresh = Record::load(&record_path, HASH.to_string());
         fresh.save(&record_path).unwrap();

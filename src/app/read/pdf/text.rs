@@ -860,6 +860,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[test]
     fn rc36_cr249_037() {
         let crop = Rect {
@@ -906,6 +907,7 @@ mod tests {
         assert_eq!(sel.caret, row1_start);
     }
 
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
     #[test]
     fn rc36_cr249_038() {
         let crop = Rect {

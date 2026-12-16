@@ -264,7 +264,7 @@ fn run_loop(
             let stop_page = || {
                 cancelled() || search.cancel.load(Ordering::Relaxed) || Instant::now() >= deadline
             };
-            let result = page(session, index, &stop_page);
+            let result = page(session, index, stop_page);
 
             if cancelled() {
                 return;
@@ -300,7 +300,7 @@ fn run_loop(
                         search.skipped_no_text = search.skipped_no_text.saturating_add(1);
                     } else {
                         let room = MAX_SEARCH_HITS.saturating_sub(search.hits_found);
-                        let found = fitted.search_with_cancel(&search.query, room, &stop_page);
+                        let found = fitted.search_with_cancel(&search.query, room, stop_page);
                         if cancelled() {
                             return;
                         }
