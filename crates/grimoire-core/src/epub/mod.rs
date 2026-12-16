@@ -2079,11 +2079,8 @@ mod tests {
         assert_eq!(note_ids, vec!["e3-fn", "aria-en"]);
 
         // 2. Real WrOS-exported EPUB with footnotes (see docs/EPUB_FOOTNOTES.md).
-        let dir = std::env::temp_dir().join(format!(
-            "grimoire-epub-reader-roundtrip-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path();
         std::fs::create_dir_all(dir.join("manuscript/01-Act-One/01-Chapter-One")).unwrap();
         std::fs::write(
             dir.join("novel.toml"),
@@ -2114,7 +2111,6 @@ mod tests {
             .find(|p| p.extension().is_some_and(|e| e == "epub"))
             .expect("exported epub path");
         let epub_bytes = std::fs::read(epub_path).expect("read exported epub");
-        let _ = std::fs::remove_dir_all(&dir);
 
         let mut exported_reader =
             EpubReader::open(Cursor::new(epub_bytes)).expect("open WrOS-exported epub");
