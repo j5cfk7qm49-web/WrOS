@@ -76,12 +76,26 @@ pub struct DocumentMetadata {
     pub image_only: bool,
 }
 
+pub fn is_forbidden_metadata_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200B}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
+}
+
 impl DocumentMetadata {
     pub fn valid(&self) -> bool {
         let ok = |value: &str| {
             !value.is_empty()
                 && value.len() <= MAX_METADATA_FIELD_BYTES
-                && !value.chars().any(char::is_control)
+                && !value.chars().any(is_forbidden_metadata_char)
         };
         let opt = |field: &Option<String>| field.as_deref().is_none_or(ok);
         opt(&self.info.title)
@@ -274,4 +288,25 @@ pub fn write_words(writer: &mut impl Write, words: &[u32]) -> io::Result<()> {
         writer.write_all(&word.to_le_bytes())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_i246_8() {
+        let mut accented = DocumentMetadata::default();
+        accented.info.title = Some("L'Étranger — Café & naïve résumé".to_string());
+        accented.xmp.title = Some("Über die Pflichten".to_string());
+        assert!(accented.valid());
+
+        let mut bidi_override = DocumentMetadata::default();
+        bidi_override.info.title = Some("Safe\u{202E}fdp.exe".to_string());
+        assert!(!bidi_override.valid());
+
+        let mut xmp_bidi = DocumentMetadata::default();
+        xmp_bidi.xmp.creators.push("Jane\u{2066}Doe".to_string());
+        assert!(!xmp_bidi.valid());
+    }
 }

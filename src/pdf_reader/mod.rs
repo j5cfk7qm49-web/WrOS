@@ -313,7 +313,7 @@ fn read_page(pipe: &mut impl Read, len: usize) -> Result<PageFacts, Error> {
     }
     let label =
         String::from_utf8(read_data(pipe, len - FIXED)?).map_err(|_| Error::InvalidReply)?;
-    if label.chars().any(char::is_control) {
+    if label.chars().any(is_forbidden_metadata_char) {
         return Err(Error::InvalidReply);
     }
     Ok(PageFacts {

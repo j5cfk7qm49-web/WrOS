@@ -242,7 +242,7 @@ fn page_facts(
             return Err(Failure::InvalidPage);
         }
         label = String::from_utf16_lossy(&units);
-        label.retain(|c| !c.is_control());
+        label.retain(|c| !is_forbidden_metadata_char(c));
         if label.len() > MAX_LABEL_BYTES {
             return Err(Failure::Limit);
         }
@@ -473,6 +473,9 @@ fn clean_meta_string(raw: &str) -> Option<String> {
     let mut out = String::new();
     let mut last_space = true;
     for ch in raw.chars() {
+        if is_forbidden_metadata_char(ch) && !ch.is_control() {
+            continue;
+        }
         let mapped = if ch.is_control() || ch.is_whitespace() {
             ' '
         } else {
