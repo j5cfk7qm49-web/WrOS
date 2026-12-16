@@ -669,5 +669,13 @@ fn pdf_original_page_renders_rotated_tile_selects_and_switches_views() {
     let pictures = wait_for_tile(&mut desk);
     assert!(!pictures.is_empty());
     desk.app.retire_paired_reader_pictures();
+    // CR249-047: draw immediately before polling worker results and assert old tile is gone.
+    let after_retire = draw_graphical(&mut desk);
+    assert!(
+        !after_retire
+            .iter()
+            .any(|p| matches!(p.kind, wros_wayland::image::PlacementKind::Tile { .. })),
+        "retiring paired reader pictures must clear cached PDF tiles immediately"
+    );
     let _ = key_graphical(&mut desk, KeyCode::Esc);
 }
