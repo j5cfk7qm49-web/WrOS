@@ -26,7 +26,8 @@ use crate::review::{Card, CardKey, Review, ReviewError, Schedule};
 pub use capture::{
     CardDraft, prepare_capture_note_edit, prepare_create_card_note_edit,
     prepare_edit_capture_note_edit, prepare_edit_card_note_edit, prepare_grade_edit,
-    prepare_pick_card_set_edit, prepare_resolve_card_conflict_edit,
+    prepare_pick_card_set_edit, prepare_pick_card_set_for_versions,
+    prepare_resolve_card_conflict_edit, prepare_resolve_card_conflict_for_versions,
 };
 pub use replay::{StudyState, initial_identity};
 pub use session::{
@@ -77,6 +78,8 @@ pub enum StudyError {
     InvalidDraft(String),
     #[error("Study state was replayed from a different Brain revision; replay it again")]
     StudyStateStale,
+    #[error("Newer versions arrived for item {0:?}; review the updated conflict before saving")]
+    ConflictVersionsChanged(NodeId),
 }
 
 impl From<ModelError> for StudyError {
@@ -121,6 +124,25 @@ pub struct CardConflict {
     pub body: String,
     /// All historical review events retained for cards belonging to `item`.
     pub attached_events: Vec<(OpId, Review)>,
+}
+
+/// Snapshot of the competing versions shown to the writer for a card conflict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictVersions {
+    pub text_alternatives: Vec<Vec<Version<String>>>,
+    pub card_set_alternatives: Vec<Version<Vec<Card>>>,
+    pub body: String,
+}
+
+impl CardConflict {
+    /// Return the exact competing versions currently shown for this conflict.
+    pub fn versions(&self) -> ConflictVersions {
+        ConflictVersions {
+            text_alternatives: self.text_alternatives.clone(),
+            card_set_alternatives: self.card_set_alternatives.clone(),
+            body: self.body.clone(),
+        }
+    }
 }
 
 /// Full view of a card owned by a graph item.

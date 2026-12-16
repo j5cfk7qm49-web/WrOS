@@ -620,3 +620,147 @@ fn f1_in_study_opens_outline_notes_help_with_study_cards() {
     h.d.key(KeyCode::F(1));
     assert!(h.d.shows("Outline notes"));
 }
+
+#[test]
+fn conflict_picker_reloads_and_refuses_save_when_newer_version_arrives() {
+    let mut h = harness("conflict-stale-save");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let dir4 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+    let mut peer4 = PagedBrain::open(dir4.path(), 404).unwrap();
+
+    let today_id = today();
+    let base_today = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3, &mut peer4] {
+        p.import(&base_today).unwrap();
+    }
+    store(&mut h.d).import(&base_today).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let u_create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "River :: Thames".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3, &mut peer4] {
+        p.import(&u_create).unwrap();
+    }
+    store(&mut h.d).import(&u_create).unwrap();
+
+    let u_v1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 101,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: The Thames".into(),
+            },
+        })
+        .unwrap();
+    let u_v2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 202,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: River Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_v1).unwrap();
+    store(&mut h.d).import(&u_v2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("The Thames"));
+    assert!(h.d.shows("River Thames"));
+    assert!(!h.d.shows("Tidal Thames"));
+
+    h.d.key(KeyCode::Char('1'));
+
+    let u_v3 = peer3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 303,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: Tidal Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_v3).unwrap();
+
+    h.d.key(KeyCode::Enter);
+    assert_eq!(
+        store(&mut h.d).study_conflicts().unwrap().len(),
+        1,
+        "stale pick must not resolve over an unseen newer version"
+    );
+    assert!(
+        h.d.shows("Tidal Thames"),
+        "picker must reload to show the new version; msg: {}",
+        h.d.app.msg
+    );
+
+    let u_v4 = peer4
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 404,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: Estuary Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_v4).unwrap();
+
+    h.d.key(KeyCode::Char('r'));
+    assert!(
+        h.d.shows("Estuary Thames"),
+        "refresh must rebuild the picker when versions change on the same item; msg: {}",
+        h.d.app.msg
+    );
+}

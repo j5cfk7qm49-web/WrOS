@@ -9,9 +9,10 @@ use crate::graph::items::PlacementId;
 use crate::graph::projection::{GRAPH_PROJECTION_SCHEMA, Revision};
 use crate::graph::publication::History;
 use crate::graph::study::{
-    CardConflict, CardDraft, StudyFilter, StudySession, StudyState, prepare_capture_note_edit,
-    prepare_create_card_note_edit, prepare_edit_capture_note_edit, prepare_grade_edit,
-    prepare_pick_card_set_edit, prepare_resolve_card_conflict_edit,
+    CardConflict, CardDraft, ConflictVersions, StudyFilter, StudySession, StudyState,
+    prepare_capture_note_edit, prepare_create_card_note_edit, prepare_edit_capture_note_edit,
+    prepare_grade_edit, prepare_pick_card_set_edit, prepare_pick_card_set_for_versions,
+    prepare_resolve_card_conflict_edit, prepare_resolve_card_conflict_for_versions,
 };
 use crate::model::{NodeId, Place};
 use crate::projection::{Result, read_note};
@@ -142,6 +143,64 @@ impl PagedBrain {
         let study = StudyState::replay(&history)?;
         let (edit, cards) =
             prepare_pick_card_set_edit(&history, &study, self.device, item, text, cards)?;
+        self.append(edit)?;
+        Ok(cards)
+    }
+
+    /// Resolve a card conflict only if `item` still has the exact `expected`
+    /// competing versions the writer was shown.
+    pub fn resolve_card_conflict_for_versions(
+        &mut self,
+        item: NodeId,
+        resolved_text: &str,
+        preferred_cards: Option<&[Card]>,
+        expected: &ConflictVersions,
+    ) -> Result<Vec<Card>> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let study = StudyState::replay(&history)?;
+        let fallback;
+        let preferred = match preferred_cards {
+            Some(cards) => Some(cards),
+            None => {
+                fallback = study.effective_cards(item);
+                (!fallback.is_empty()).then_some(fallback.as_slice())
+            }
+        };
+        let (edit, cards) = prepare_resolve_card_conflict_for_versions(
+            &history,
+            &study,
+            self.device,
+            item,
+            resolved_text,
+            preferred,
+            expected,
+        )?;
+        self.append(edit)?;
+        Ok(cards)
+    }
+
+    /// Pick one competing card-set version unchanged only if `item` still has
+    /// the exact `expected` competing versions the writer was shown.
+    pub fn pick_card_set_version_for_versions(
+        &mut self,
+        item: NodeId,
+        text: &str,
+        cards: &[Card],
+        expected: &ConflictVersions,
+    ) -> Result<Vec<Card>> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let study = StudyState::replay(&history)?;
+        let (edit, cards) = prepare_pick_card_set_for_versions(
+            &history,
+            &study,
+            self.device,
+            item,
+            text,
+            cards,
+            expected,
+        )?;
         self.append(edit)?;
         Ok(cards)
     }

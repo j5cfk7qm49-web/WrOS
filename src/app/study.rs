@@ -9,7 +9,8 @@ use chrono::Local;
 use grimoire_brain::bounded_store::PagedBrain;
 use grimoire_brain::graph::OperationId;
 use grimoire_brain::graph::study::{
-    CardConflict, DueCard, QueryFilterResult, StudyFilter, StudySession,
+    CardConflict, ConflictVersions, DueCard, QueryFilterResult, StudyError, StudyFilter,
+    StudySession,
 };
 use grimoire_brain::model::NodeId;
 use grimoire_brain::review::Card;
@@ -57,6 +58,7 @@ struct ConflictOption {
 
 struct ConflictReview {
     item: NodeId,
+    versions: ConflictVersions,
     options: Vec<ConflictOption>,
     attached_reviews: usize,
     editor: Editor,
@@ -124,6 +126,7 @@ impl ConflictReview {
         let preferred_cards = options.first().and_then(|opt| opt.preferred_cards.clone());
         Self {
             item: conflict.item,
+            versions: conflict.versions(),
             options,
             attached_reviews: conflict.attached_events.len(),
             editor,
@@ -228,11 +231,9 @@ impl StudyDesk {
         self.conflicted = current.conflicted().to_vec();
         match self.conflicted.first() {
             Some(first) => {
-                if self
-                    .conflict
-                    .as_ref()
-                    .is_none_or(|existing| existing.item != first.item)
-                {
+                if self.conflict.as_ref().is_none_or(|existing| {
+                    existing.item != first.item || existing.versions != first.versions()
+                }) {
                     self.conflict = Some(ConflictReview::from_conflict(first));
                     self.scroll = 0;
                 }
@@ -335,17 +336,34 @@ impl StudyDesk {
         if text.trim().is_empty() {
             anyhow::bail!("Card text cannot be blank");
         }
-        match (&conflict.picked_text, &conflict.preferred_cards) {
-            (Some(picked), Some(cards)) if *picked == text => {
-                store.pick_card_set_version(conflict.item, &text, cards)
-            }
-            _ => store.resolve_card_conflict(
+        let outcome = match (&conflict.picked_text, &conflict.preferred_cards) {
+            (Some(picked), Some(cards)) if *picked == text => store
+                .pick_card_set_version_for_versions(
+                    conflict.item,
+                    &text,
+                    cards,
+                    &conflict.versions,
+                ),
+            _ => store.resolve_card_conflict_for_versions(
                 conflict.item,
                 &text,
                 conflict.preferred_cards.as_deref(),
+                &conflict.versions,
             ),
+        };
+        if let Err(error) = outcome {
+            if matches!(
+                error.downcast_ref::<StudyError>(),
+                Some(StudyError::ConflictVersionsChanged(_))
+            ) {
+                self.conflict = None;
+                self.revealed = false;
+                self.scroll = 0;
+                self.refresh(store)?;
+                anyhow::bail!("Newer versions arrived; review the updated conflict before saving");
+            }
+            return Err(anyhow::Error::msg(error));
         }
-        .map_err(anyhow::Error::msg)?;
         self.conflict = None;
         self.revealed = false;
         self.scroll = 0;
