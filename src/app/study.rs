@@ -48,6 +48,9 @@ impl StudyFilterSource {
 #[derive(Clone, Debug)]
 struct ConflictOption {
     label: String,
+    /// What the conflict list shows for this version.
+    display: String,
+    /// The note text saved when this version is picked.
     text: String,
     preferred_cards: Option<Vec<Card>>,
 }
@@ -73,13 +76,18 @@ impl ConflictReview {
                     .map(|cards| cards.value.clone());
                 options.push(ConflictOption {
                     label: origin_label(version.origin),
+                    display: version.value.clone(),
                     text: version.value.clone(),
                     preferred_cards,
                 });
             }
         } else {
+            // Only the card sets compete, so the note text is settled. Each
+            // version is shown by its cards and saves the text it was made
+            // from, so the picked reverse or cloze cards are the ones kept.
+            // A version saved without its text keeps the settled text.
             for version in &conflict.card_set_alternatives {
-                let text = version
+                let display = version
                     .value
                     .iter()
                     .map(|card| {
@@ -93,7 +101,12 @@ impl ConflictReview {
                     .join("\n");
                 options.push(ConflictOption {
                     label: origin_label(version.origin),
-                    text,
+                    display,
+                    text: conflict
+                        .card_set_texts
+                        .get(&version.origin)
+                        .cloned()
+                        .unwrap_or_else(|| conflict.body.clone()),
                     preferred_cards: Some(version.value.clone()),
                 });
             }
@@ -128,7 +141,7 @@ impl ConflictReview {
                 "\n{}. [{}] {}",
                 idx + 1,
                 option.label,
-                option.text
+                option.display
             ));
         }
         out

@@ -36,6 +36,7 @@ mod cards;
 pub(super) mod commands;
 mod connections;
 mod export_bundle;
+mod export_markdown;
 mod placements;
 mod query_editor;
 mod schema;
@@ -94,6 +95,7 @@ pub struct CommonplaceDesk {
     bundle_export_job: Option<export_bundle::BundleExportJob>,
     #[cfg(test)]
     bundle_copies_dir_override: Option<PathBuf>,
+    markdown_export: Option<export_markdown::MarkdownExportState>,
 }
 
 struct Outline {
@@ -310,6 +312,12 @@ impl CommonplaceDesk {
 
     pub(super) fn next_copy_error(&self) -> Option<String> {
         self.store.as_ref().and_then(PagedBrain::readable_error)
+    }
+
+    pub(crate) fn is_markdown_export_running(&self) -> bool {
+        self.markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::is_running)
     }
 
     pub(crate) fn select_side(&mut self, active: bool) {
@@ -1017,6 +1025,14 @@ impl App {
     }
 
     pub(super) fn has_active_desk_editor(&self) -> bool {
+        if self
+            .commonplace
+            .markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::has_editor)
+        {
+            return true;
+        }
         match self.desk_view {
             DeskView::Read => self.commonplace.read.has_input(),
             DeskView::Study => self.commonplace.study.has_input(),
@@ -1308,6 +1324,11 @@ impl App {
 
     pub(crate) fn pair_modal(&self) -> bool {
         self.overlay != Overlay::None
+            || self
+                .commonplace
+                .markdown_export
+                .as_ref()
+                .is_some_and(export_markdown::MarkdownExportState::is_modal)
             || match self.desk_view {
                 DeskView::Read => self.commonplace.read.has_panel(),
                 DeskView::Outline | DeskView::Study => self.has_active_desk_editor(),
@@ -1385,6 +1406,7 @@ impl App {
     }
 
     pub(super) fn tick_read(&mut self) {
+        self.poll_brain_markdown_export();
         let show_preview = (self.desk_view == DeskView::Read
             || self.pair.mode == super::pair::Mode::Pair
                 && self
@@ -1406,6 +1428,14 @@ impl App {
     }
 
     pub fn paste_desk(&mut self, text: &str) {
+        if self
+            .commonplace
+            .markdown_export
+            .as_mut()
+            .is_some_and(|state| state.paste(text))
+        {
+            return;
+        }
         match self.desk_view {
             DeskView::Read => self.commonplace.read.paste(text),
             DeskView::Study => self.commonplace.study.paste(text),
@@ -1491,6 +1521,9 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if self.on_brain_markdown_export_key(key) {
+            return;
         }
         if self.desk_view == DeskView::Read {
             self.on_read_key(key);
@@ -1940,11 +1973,15 @@ pub(crate) fn info(app: &App) -> Option<String> {
     let outline = outline.as_ref()?;
     let title = outline.heading(app.linux_console);
     let dot = crate::ui::info_separator(app.linux_console);
-    Some(match outline.backlinks {
+    let mut text = match outline.backlinks {
         Some(1) => format!("{title}{dot}1 backlink"),
         Some(count) => format!("{title}{dot}{count} backlinks"),
         None => title,
-    })
+    };
+    if app.commonplace.is_markdown_export_running() {
+        text.push_str(&format!("{dot}Exporting Markdown…"));
+    }
+    Some(text)
 }
 
 pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side: bool) {
@@ -1972,6 +2009,21 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
             Line::styled(format!(" {}", outline.heading(app.linux_console)), accent),
             title,
         );
+    }
+    if focused
+        && let Some(state) = &mut app.commonplace.markdown_export
+        && export_markdown::draw_markdown_export(
+            f,
+            state,
+            body,
+            keys,
+            text,
+            dim,
+            accent,
+            app.overlay == Overlay::None,
+        )
+    {
+        return;
     }
     #[cfg(target_os = "linux")]
     if let Some(edit) = &mut outline.epub_edit {

@@ -36,6 +36,9 @@ pub struct StudyState {
     /// Presence of an entry with `vec![]` means an explicit empty card list
     /// (e.g., a source capture) and suppresses fallback card derivation.
     card_sets: BTreeMap<NodeId, Vec<(OpId, Vec<Card>)>>,
+    /// The note text each `NoteCards` edit saved alongside its cards, where
+    /// the edit carried one, so a card set can be restored with its source.
+    card_set_texts: BTreeMap<OpId, String>,
     /// Append-only review events keyed by their durable operation ID.
     reviews: BTreeMap<OpId, Review>,
     /// Replayed FSRS schedule per `CardKey`, kept even for deleted or
@@ -71,6 +74,7 @@ impl StudyState {
         }
 
         let mut card_sets: BTreeMap<NodeId, Vec<(OpId, Vec<Card>)>> = BTreeMap::new();
+        let mut card_set_texts: BTreeMap<OpId, String> = BTreeMap::new();
         let mut reviews: BTreeMap<OpId, Review> = BTreeMap::new();
 
         for (&id, edit) in &ready_legacy {
@@ -85,6 +89,12 @@ impl StudyState {
                 if active {
                     let versions = card_sets.entry(*node).or_default();
                     assign_causal_version(&ready_legacy, versions, id, cards.clone());
+                    if let Change::EditText { text, .. }
+                    | Change::InsertText { text, .. }
+                    | Change::CreateWithText { text, .. } = content.as_ref()
+                    {
+                        card_set_texts.insert(id, text.clone());
+                    }
                 }
                 content
             } else {
@@ -120,6 +130,7 @@ impl StudyState {
         Ok(Self {
             items,
             card_sets,
+            card_set_texts,
             reviews,
             schedules,
             tips: history.tips().clone(),
@@ -216,6 +227,17 @@ impl StudyState {
         if !has_card_signal {
             return None;
         }
+        let card_set_texts = card_versions
+            .map(|versions| {
+                versions
+                    .iter()
+                    .filter_map(|(op, _)| {
+                        let text = self.card_set_texts.get(op)?;
+                        Some((OperationId::Legacy(*op), text.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let card_set_alternatives = card_versions
             .map(|versions| {
                 versions
@@ -231,6 +253,8 @@ impl StudyState {
             item,
             text_alternatives,
             card_set_alternatives,
+            card_set_texts,
+            body: record.body.clone(),
             attached_events,
         })
     }

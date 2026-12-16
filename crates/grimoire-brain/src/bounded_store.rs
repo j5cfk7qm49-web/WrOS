@@ -31,6 +31,7 @@ mod connections;
 mod epub;
 #[cfg(target_os = "linux")]
 mod filing;
+mod markdown;
 mod placements;
 mod queries;
 mod schema;
@@ -49,6 +50,7 @@ pub use crate::search::NoteDetails;
 pub use connections::{
     ConnectionChange, Direction, EndpointLine, OutlineConnection, RelationshipDetails, edge_id_text,
 };
+pub use markdown::{PreparedMarkdownExport, validate_export_destination};
 pub use placements::{
     DeletePreview, ItemLocation, OutlineEntry, PlacementChange, RemovalPreview, RouteCheck,
     RouteStep,
@@ -68,6 +70,7 @@ const PRE_REVIEW_VIEW: &[u8] = b"paged-outline-v4\0";
 
 pub struct PagedBrain {
     journal: Journal<PagedLoroStore>,
+    store_root: PathBuf,
     library_root: Option<PathBuf>,
     view: Connection,
     device: u64,
@@ -111,6 +114,7 @@ impl PagedBrain {
         create_view(&view)?;
         Ok(Self {
             journal,
+            store_root: root.to_owned(),
             library_root: None,
             view,
             device,

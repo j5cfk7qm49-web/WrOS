@@ -83,6 +83,14 @@ answer, write `front ::` and put each answer line in a child note.
 - A cancelled, incomplete, truncated or stale search cannot start a Study
   session. Finish a complete search first.
 
+## Exporting to Markdown
+
+Choose **File › Export Markdown…** while Outline, read or Study is showing, or open **Find anything** (`Ctrl-K`) from anywhere and choose **Export Markdown…**.
+
+WrOS pre-fills the destination box with `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`, which you can edit before pressing `Enter`. The Markdown files land in a numbered folder inside it, such as `export-0001`, and the status line shows that folder when the export finishes. If that folder holds an earlier Markdown export, WrOS asks before replacing it. A folder that holds anything else is refused, so your own files are never replaced; choose an empty or new folder. Paths equal to, inside, or above Commonplace (`~/Documents/Commonplace`, `store/`, `files/`) or the open project folder are refused.
+
+The export runs in the background so you can keep working, and `Esc` cancels it while leaving any earlier export untouched. When it finishes, the status line reports how many files, canonical items, shared references and unfiled items were written. Each note is written once with a stable anchor, extra placements become links, Unfiled notes go to `unfiled.md`, and reader captures keep their source citations and quotes.
+
 ## Exporting and restoring Commonplace
 
 Use **File › Export WrOS library…** (or `Ctrl-K`, then type *Export WrOS library*) to write a portable WrOS bundle of your notes, places, links, Library editions, PDF captures and Study review history. WrOS suggests `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD` (or `-2`, `-3` if that folder is taken) and refuses to overwrite an existing folder or write inside Commonplace.

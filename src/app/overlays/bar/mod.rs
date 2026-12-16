@@ -98,6 +98,17 @@ impl App {
                     rows.push(BarRow::new("Add an EPUB…", write_key("A"), Action::AddEpub));
                     rows.push(BarRow::new("Review drops…", "", Action::ReviewDrops));
                 }
+                if matches!(
+                    self.desk_view,
+                    DeskView::Outline | DeskView::Read | DeskView::Study
+                ) || self.commonplace.side_visible
+                {
+                    rows.push(BarRow::new(
+                        "Export Markdown…",
+                        "",
+                        Action::ExportBrainMarkdown,
+                    ));
+                }
                 if !self.conflicts().is_empty() {
                     rows.push(BarRow::new("Settle conflicts…", "", Action::Conflicts));
                 }
@@ -112,9 +123,9 @@ impl App {
                         "",
                         Action::ExportWrosLibrary,
                     ));
+                    rows.push(BarRow::new("Compile to Markdown", "", Action::Compile));
                 }
                 rows.extend([
-                    BarRow::new("Compile to Markdown", "", Action::Compile),
                     BarRow::new("Update the project map", "", Action::ProjectMap),
                     BarRow::new("Back up now", "", Action::BackUpNow),
                     BarRow::new("Writing sessions…", "", Action::Sessions),
@@ -128,11 +139,13 @@ impl App {
                         Action::MoveHistoryOut,
                     ));
                 }
-                rows.push(BarRow::new(
-                    "MLA 9 paper details…",
-                    "",
-                    Action::MlaPaperDetails,
-                ));
+                if self.desk_view != DeskView::Read {
+                    rows.push(BarRow::new(
+                        "MLA 9 paper details…",
+                        "",
+                        Action::MlaPaperDetails,
+                    ));
+                }
                 rows
             }
             Title::Edit if self.desk_accepts_input() => {
