@@ -272,13 +272,6 @@ fn parse_central_directory_at<R: Read + Seek>(
     let eocd_pos = scan_start + eocd_rel as u64;
     let eocd = &tail[eocd_rel..eocd_rel + EOCD_MIN_LEN];
 
-    // Check for ZIP64 EOCD locator immediately before EOCD (20 bytes).
-    if eocd_rel >= 20 && u32_le(&tail[eocd_rel - 20..eocd_rel - 16]) == ZIP64_EOCD_LOCATOR_SIG {
-        return Err(EpubError::Damaged(
-            "ZIP64 archives are not supported".into(),
-        ));
-    }
-
     let disk_num = u16_le(&eocd[4..6]);
     let cd_start_disk = u16_le(&eocd[6..8]);
     let entries_on_disk = u16_le(&eocd[8..10]);
@@ -318,6 +311,11 @@ fn parse_central_directory_at<R: Read + Seek>(
         .checked_add(u64::from(cd_size))
         .ok_or_else(|| EpubError::Damaged("central directory offset overflow".into()))?;
     if cd_end != eocd_pos {
+        if eocd_rel >= 20 && u32_le(&tail[eocd_rel - 20..eocd_rel - 16]) == ZIP64_EOCD_LOCATOR_SIG {
+            return Err(EpubError::Damaged(
+                "ZIP64 archives are not supported".into(),
+            ));
+        }
         return Err(EpubError::Damaged(
             "central directory does not reach EOCD".into(),
         ));
@@ -886,6 +884,17 @@ mod tests {
         let zip = build_single_entry_zip(b"mimetype", b"application/epub+zip", b"", &fake_eocd);
         let archive =
             SafeArchive::open(Cursor::new(zip)).expect("real EOCD before comment should open");
+        assert!(archive.contains("mimetype"));
+    }
+
+    #[test]
+    fn rc36_cr214_016_zip64_sig_inside_last_cd_entry_comment_still_opens() {
+        let mut entry_comment = vec![0_u8; 20];
+        entry_comment[..4].copy_from_slice(&ZIP64_EOCD_LOCATOR_SIG.to_le_bytes());
+        let zip = build_single_entry_zip(b"mimetype", b"application/epub+zip", &entry_comment, b"");
+        let archive = SafeArchive::open(Cursor::new(zip)).expect(
+            "classic ZIP whose last CD entry comment starts with ZIP64 locator sig should open",
+        );
         assert!(archive.contains("mimetype"));
     }
 }
