@@ -984,6 +984,13 @@ impl App {
             || (self.desk_view == DeskView::Write && self.commonplace.active_side)
     }
 
+    pub(crate) fn outline_is_placing(&self) -> bool {
+        self.commonplace
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.placing.is_some())
+    }
+
     pub(crate) fn run_outline_action(&mut self, action: OutlineAction) {
         if !self.outline_actions_available() {
             self.msg = "Open Outline first (Super+3 or the O tile).".into();
@@ -1002,6 +1009,17 @@ impl App {
             || outline.has_source_edit()
         {
             self.msg = "Save or cancel what's open first.".into();
+            return;
+        }
+        if outline.placing.is_some()
+            && matches!(
+                action,
+                OutlineAction::Locations
+                    | OutlineAction::RemovePlacement
+                    | OutlineAction::DeleteEverywhere
+            )
+        {
+            self.msg = "Finish or cancel placing first.".into();
             return;
         }
         let result = match action {
