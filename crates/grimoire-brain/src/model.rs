@@ -1289,3 +1289,6 @@ fn after<T: PartialEq>(items: &[T], anchor: Option<T>) -> usize {
         .and_then(|a| items.iter().position(|item| item == a))
         .map_or(items.len(), |position| position + 1)
 }
+
+#[cfg(test)]
+mod r124_tests;
