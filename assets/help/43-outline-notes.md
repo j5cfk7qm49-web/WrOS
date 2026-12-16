@@ -66,7 +66,9 @@ answer, write `front ::` and put each answer line in a child note.
   card linked to the selected note without changing that note. On a PDF or EPUB
   capture, it pre-fills a clean prompt with the quote and shows a live card
   count as you type. Saving places the new card right after the source note in
-  an outline, or under Today when you start from Unfiled or search.
+  an outline, or under Today when you start from Unfiled or search. Like a note
+  draft, a card draft stays open across view switches and day changes, and saves
+  when you quit (or closes cleanly if left blank).
 - Quotes captured from a PDF never turn into accidental cards, even if the
   quoted text contains `::`, `:::` or `{{...}}`.
 - Open **Study** (`Super+4`) to review due cards. Press `Enter` or `Space` to

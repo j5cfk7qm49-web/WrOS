@@ -1405,3 +1405,118 @@ fn deferred_conflict_resolving_or_changing_externally_updates_session() {
     h.d.draw();
     assert!(h.d.shows("Settled externally"));
 }
+
+#[test]
+fn card_draft_saved_on_ctrl_q_quit() {
+    let mut h = harness("card-draft-ctrl-q");
+    let today_id = today();
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Source note for quit test",
+        )
+        .unwrap();
+
+    h.d.key(KeyCode::Char('t'));
+    h.d.draw();
+    assert!(h.d.shows("Source note for quit test"));
+
+    // Open Make card… (Shift-C) and type a card.
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.draw();
+    assert!(h.d.shows("Make card"));
+    h.d.typed("Quit front :: Quit back");
+    h.d.draw();
+    assert!(h.d.shows("1 card ready"));
+
+    // Quit via try_quit (the Ctrl-Q quit path); the card draft must be saved before exiting.
+    assert!(h.d.app.has_active_outline_draft());
+    assert!(
+        h.d.app.try_quit(),
+        "try_quit should succeed after saving card draft; msg: {}",
+        h.d.app.msg
+    );
+    assert!(!h.d.app.has_active_outline_draft());
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 1, "card draft must be saved on quit");
+    assert_eq!(session.due_cards()[0].prompt, "Quit front");
+    assert_eq!(session.due_cards()[0].answer, "Quit back");
+}
+
+#[test]
+fn empty_card_draft_discarded_cleanly_on_quit() {
+    let mut h = harness("empty-card-draft-quit");
+    let today_id = today();
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Source note for blank card draft",
+        )
+        .unwrap();
+
+    h.d.key(KeyCode::Char('t'));
+    h.d.draw();
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.draw();
+    assert!(h.d.shows("Make card"));
+
+    // Leave the card draft blank and quit; it must be discarded cleanly without saving an empty card.
+    assert!(
+        h.d.app.try_quit(),
+        "try_quit with a blank card draft should exit cleanly; msg: {}",
+        h.d.app.msg
+    );
+    assert!(!h.d.app.has_active_outline_draft());
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(session.due_count(), 0);
+}
+
+#[test]
+fn card_draft_stays_open_across_day_change_and_paired_view() {
+    let mut h = harness("card-draft-day-and-paired");
+    let today_id = today();
+    store(&mut h.d)
+        .create_note_with_text(
+            Place {
+                parent: Some(today_id),
+                after: None,
+            },
+            "Source note for day change",
+        )
+        .unwrap();
+
+    h.d.key(KeyCode::Char('t'));
+    h.d.draw();
+    h.d.press(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    h.d.typed("Keep me :: Across day and pair");
+    h.d.draw();
+    assert!(h.d.shows("Make card"));
+    assert!(h.d.shows("Keep me :: Across day and pair"));
+
+    // Simulate a day change while the card draft is open.
+    let tomorrow = chrono::Local::now().date_naive() + chrono::Duration::days(1);
+    h.d.app.open_outline_for_date_for_test(tomorrow).unwrap();
+    h.d.draw();
+    assert!(
+        h.d.shows("Make card") && h.d.shows("Keep me :: Across day and pair"),
+        "card draft must stay open across a day change"
+    );
+
+    // Prepare Outline in paired view while the card draft is open.
+    h.d.app.prepare_paired_view(DeskView::Outline).unwrap();
+    h.d.draw();
+    assert!(
+        h.d.shows("Make card") && h.d.shows("Keep me :: Across day and pair"),
+        "card draft must stay open when preparing paired view"
+    );
+}

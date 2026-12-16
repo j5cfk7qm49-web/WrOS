@@ -72,6 +72,10 @@ impl CardDraftBox {
         self.draft.set_text(self.editor.text(), PREVIEW_OP);
     }
 
+    pub(super) fn is_blank(&self) -> bool {
+        self.editor.text().trim().is_empty()
+    }
+
     pub(super) fn paste(&mut self, text: &str) {
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         self.editor.insert_str(&clean);
