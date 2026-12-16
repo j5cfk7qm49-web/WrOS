@@ -352,6 +352,12 @@ impl ReviewField {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublisherRole {
+    Publisher,
+    Container,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewForm {
     pub source_type: ReviewField,
@@ -360,8 +366,9 @@ pub struct ReviewForm {
     pub issued: ReviewField,
     pub publisher: ReviewField,
     // The form shares one row for a publisher or a journal title. Keep the
-    // source field so a DOI alone never turns a publisher into a journal.
-    container_title: Option<String>,
+    // role with the active value and with each alternative so cycling swaps both.
+    publisher_role: PublisherRole,
+    publisher_alt_roles: Vec<PublisherRole>,
     pub edition: ReviewField,
     pub doi: ReviewField,
     pub isbn: ReviewField,
@@ -379,7 +386,8 @@ impl ReviewForm {
             author: ReviewField::blank(),
             issued: ReviewField::blank(),
             publisher: ReviewField::blank(),
-            container_title: meta.and_then(|m| m.xmp.container.clone()),
+            publisher_role: PublisherRole::Publisher,
+            publisher_alt_roles: Vec::new(),
             edition: ReviewField::blank(),
             doi: ReviewField::blank(),
             isbn: ReviewField::blank(),
@@ -405,17 +413,20 @@ impl ReviewForm {
 
             if let Some(container) = meta.xmp.container.as_deref() {
                 form.publisher = ReviewField::with_value(container.to_owned(), FieldSource::PdfXmp);
+                form.publisher_role = PublisherRole::Container;
                 if let Some(pub_name) = meta.xmp.publisher.as_deref()
                     && !same_text(pub_name, container)
                 {
                     form.publisher
                         .alternatives
                         .push((FieldSource::PdfXmp, pub_name.to_owned()));
+                    form.publisher_alt_roles.push(PublisherRole::Publisher);
                 }
                 form.source_type =
                     ReviewField::with_value("article-journal".into(), FieldSource::PdfXmp);
             } else if let Some(pub_name) = meta.xmp.publisher.as_deref() {
                 form.publisher = ReviewField::with_value(pub_name.to_owned(), FieldSource::PdfXmp);
+                form.publisher_role = PublisherRole::Publisher;
             }
 
             if let Some(edition) = meta.xmp.edition.as_deref() {
@@ -551,8 +562,16 @@ impl ReviewForm {
         let (alt_source, alt_value) = field.alternatives.remove(0);
         let old_value = std::mem::replace(&mut field.value, alt_value);
         let old_source = std::mem::replace(&mut field.source, alt_source);
-        if !old_value.is_empty() {
+        let had_old = !old_value.is_empty();
+        if had_old {
             field.alternatives.push((old_source, old_value));
+        }
+        if kind == FieldKind::Publisher && !self.publisher_alt_roles.is_empty() {
+            let alt_role = self.publisher_alt_roles.remove(0);
+            let old_role = std::mem::replace(&mut self.publisher_role, alt_role);
+            if had_old {
+                self.publisher_alt_roles.push(old_role);
+            }
         }
         true
     }
@@ -604,10 +623,13 @@ impl ReviewForm {
         }
 
         if !self.publisher.value.trim().is_empty() {
-            let key = if self.container_title.as_deref() == Some(self.publisher.value.as_str())
-                || (self.publisher.source == FieldSource::Edited
-                    && (source_type.starts_with("article") || source_type == "paper-conference"))
-            {
+            let key = if self.publisher.source == FieldSource::Edited {
+                if source_type.starts_with("article") || source_type == "paper-conference" {
+                    "container-title"
+                } else {
+                    "publisher"
+                }
+            } else if self.publisher_role == PublisherRole::Container {
                 "container-title"
             } else {
                 "publisher"
@@ -1045,18 +1067,30 @@ pub fn apply_record(
         }
         let may_fill = overwrite_untyped || field.is_blank();
         if may_fill && !same_text(&field.value, &value) {
+            let mut pushed_prev = false;
             if !field.is_blank() && field.source != FieldSource::Default {
                 let prev = (field.source, field.value.clone());
                 if !field.alternatives.contains(&prev) {
                     field.alternatives.push(prev);
+                    pushed_prev = true;
                 }
             }
             field.value = value;
             field.source = FieldSource::Catalogue(provider);
-            if kind == FieldKind::Publisher
-                && let Some(container) = record.get("container-title").and_then(Value::as_str)
-            {
-                form.container_title = Some(container.to_owned());
+            if kind == FieldKind::Publisher {
+                let new_role = if record
+                    .get("container-title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    PublisherRole::Container
+                } else {
+                    PublisherRole::Publisher
+                };
+                if pushed_prev {
+                    form.publisher_alt_roles.push(form.publisher_role);
+                }
+                form.publisher_role = new_role;
             }
             updated += 1;
         }
@@ -1765,5 +1799,38 @@ mod tests {
         // Explicit choice (overwrite_untyped = true) may update it.
         apply_record(&mut form, &record, "Crossref", true);
         assert_eq!(form.field(FieldKind::SourceType).value, "article-journal");
+    }
+
+    #[test]
+    fn rc36_cr249_044_cycling_publisher_alternative_preserves_container_title_role() {
+        let meta = ExtractedMetadata {
+            xmp: ExtractedXmp {
+                title: Some("Paper".into()),
+                container: Some("Journal A".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        let record: sources::Record = json!({
+            "type": "article-journal",
+            "title": "Paper",
+            "container-title": "Journal B",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        apply_record(&mut form, &record, "Crossref", true);
+        assert_eq!(form.field(FieldKind::Publisher).value, "Journal B");
+
+        // Pressing Tab restores Journal A; saving must still write it as container-title.
+        assert!(form.cycle_alternative(FieldKind::Publisher));
+        assert_eq!(form.field(FieldKind::Publisher).value, "Journal A");
+        let edition = form.to_edition(0).expect("valid edition");
+        assert_eq!(
+            edition.bibliography.get("container-title").and_then(Value::as_str),
+            Some("Journal A")
+        );
+        assert!(edition.bibliography.get("publisher").is_none());
     }
 }
