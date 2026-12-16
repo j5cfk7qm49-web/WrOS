@@ -412,15 +412,7 @@ impl CommonplaceDesk {
         let outline = self.outline.as_mut().context("Outline unavailable")?;
         outline.show_query(store, title, SavedQuery::LinksTo(work))?;
         loop {
-            if let Some(index) = saved_placement
-                .and_then(|placement| {
-                    outline
-                        .placements
-                        .iter()
-                        .position(|p| *p == Some(placement))
-                })
-                .or_else(|| outline.rows.iter().position(|row| row.id == node))
-            {
+            if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
                 outline.location.selected = index;
                 return Ok(true);
             }
@@ -527,6 +519,20 @@ impl CommonplaceDesk {
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(edit) = self
+            .outline
+            .as_mut()
+            .and_then(|outline| outline.pdf_edit.as_mut())
+        {
+            let (editor, _) = edit.active_editor();
+            if redo {
+                editor.redo();
+            } else {
+                editor.undo();
+            }
+            return;
+        }
         if let Some(editor) = self
             .outline
             .as_mut()
@@ -674,7 +680,15 @@ impl CommonplaceDesk {
         let location = outline.location.clone();
         outline.load(store, location)?;
         self.notice = outline.revalidate(store)?;
-        if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
+        if let Some(index) = saved_placement
+            .and_then(|placement| {
+                outline
+                    .placements
+                    .iter()
+                    .position(|p| *p == Some(placement))
+            })
+            .or_else(|| outline.rows.iter().position(|row| row.id == node))
+        {
             outline.location.selected = index;
         } else if here && outline.has_more {
             outline.step(store, true)?;
@@ -2454,6 +2468,16 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    std::thread_local! {
+        static SUSPEND_READ_EPUB_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn record_suspend_read_epub() {
+        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(c.get() + 1));
+    }
+
     fn test_app(dir: &std::path::Path) -> App {
         grimoire_core::project::scaffold(dir).unwrap();
         let project = grimoire_core::project::Project::load(dir).unwrap();
@@ -2461,6 +2485,45 @@ mod tests {
         app.commonplace
             .set_paths(dir.join("Commonplace"), dir.join("cache"));
         app
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dummy_edition_key(store: &mut PagedBrain) -> grimoire_brain::library::EditionKey {
+        let edition = grimoire_brain::library::Edition::new(
+            grimoire_brain::library::bibliography_for_work(
+                grimoire_brain::model::Builtin::Book,
+                "Field Guide",
+                &[],
+            ),
+            0,
+        );
+        store.create_work(Place::default(), edition).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sample_pdf_reference(
+        edition: grimoire_brain::library::EditionKey,
+        sha256: &str,
+    ) -> grimoire_brain::pdf_reference::PdfSourceReference {
+        use grimoire_brain::pdf_reference::{
+            PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
+        };
+        PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: sha256.to_owned(),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Field Guide".into(),
+                credits: "Mira Rao".into(),
+                page_label: Some("1".into()),
+                page_count: Some(1),
+                quote: Some("Original quote".into()),
+            },
+            anchor: None,
+        }
     }
 
     #[test]
@@ -2505,45 +2568,6 @@ mod tests {
             DeskView::Outline,
             "switch_desk_view must not leave Outline while Markdown export modal is open in Solo mode"
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    fn dummy_edition_key(store: &mut PagedBrain) -> grimoire_brain::library::EditionKey {
-        let edition = grimoire_brain::library::Edition::new(
-            grimoire_brain::library::bibliography_for_work(
-                grimoire_brain::model::Builtin::Book,
-                "Field Guide",
-                &[],
-            ),
-            0,
-        );
-        store.create_work(Place::default(), edition).unwrap()
-    }
-
-    #[cfg(target_os = "linux")]
-    fn sample_pdf_reference(
-        edition: grimoire_brain::library::EditionKey,
-        sha256: &str,
-    ) -> grimoire_brain::pdf_reference::PdfSourceReference {
-        use grimoire_brain::pdf_reference::{
-            PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
-        };
-        PdfSourceReference {
-            version: RECORD_VERSION,
-            target: PdfSourceTarget {
-                edition,
-                media_sha256: sha256.to_owned(),
-                page_index: 0,
-            },
-            display: PdfSourceDisplay {
-                title: "Field Guide".into(),
-                credits: "Mira Rao".into(),
-                page_label: Some("1".into()),
-                page_count: Some(1),
-                quote: Some("Original quote".into()),
-            },
-            anchor: None,
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -2862,16 +2886,6 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    std::thread_local! {
-        static SUSPEND_READ_EPUB_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(super) fn record_suspend_read_epub() {
-        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(c.get() + 1));
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr214_040_apply_pair_command_suspends_epub_when_read_becomes_hidden() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -2940,6 +2954,57 @@ mod tests {
         assert_eq!(
             text, "Concept",
             "CommonplaceDesk::paste must route pasted text into open Connections panel editor"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_n142_003_edit_history_routes_undo_redo_to_pdf_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        let mut form =
+            super::super::read::pdf::capture::CaptureForm::for_existing(note, "Start", &reference);
+        form.paste(" extra");
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+
+        app.commonplace.edit_history(false);
+        let after_undo = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .pdf_edit
+            .as_mut()
+            .unwrap()
+            .active_editor()
+            .0
+            .text();
+        assert_eq!(
+            after_undo, "Start",
+            "edit_history(false) must undo inside outline.pdf_edit"
+        );
+
+        app.commonplace.edit_history(true);
+        let after_redo = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .pdf_edit
+            .as_mut()
+            .unwrap()
+            .active_editor()
+            .0
+            .text();
+        assert_eq!(
+            after_redo, "Start extra",
+            "edit_history(true) must redo inside outline.pdf_edit"
         );
     }
 }
