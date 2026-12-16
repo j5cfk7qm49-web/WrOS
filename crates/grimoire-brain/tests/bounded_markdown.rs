@@ -367,6 +367,8 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
     // temporary LATEST file, but before it renamed either into place.
     let staging = dest.join(".staging-999-1");
     fs::create_dir(&staging).expect("simulate staging folder");
+    fs::write(staging.join(".wros-markdown-export-folder"), b"exporter folder")
+        .expect("simulate exporter staging folder marker");
     fs::write(staging.join(INDEX_FILENAME), "half-written").expect("simulate staged file");
     let latest_tmp = dest.join("LATEST.txt.tmp-999-1");
     fs::write(&latest_tmp, "export-9999\n").expect("simulate temporary LATEST");
