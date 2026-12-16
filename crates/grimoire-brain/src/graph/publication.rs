@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::graph::query::CancelHandle;
 use crate::graph::step::{StepStatus, UNBOUNDED, run_to_completion};
 use crate::graph::{GraphOpId, LibraryId, OperationId};
-use crate::model::{Edit, Model, ModelError, OpId, Snapshot};
+use crate::model::{Edit, ModelError, OpId, Snapshot, SnapshotStepper};
 
 pub const ENVELOPE_VERSION: u32 = 1;
 
@@ -411,11 +411,10 @@ impl History {
     }
 
     pub fn v1_snapshot(&self) -> Result<Snapshot, ModelError> {
-        let mut model = Model::default();
-        for edit in self.legacy.values() {
-            model.insert(edit.clone())?;
-        }
-        Ok(model.snapshot())
+        let mut stepper = SnapshotStepper::new();
+        run_to_completion(UNBOUNDED, &CancelHandle::default(), |budget, cancel| {
+            stepper.step(self, budget, cancel)
+        })
     }
 }
 
