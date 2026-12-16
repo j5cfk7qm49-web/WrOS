@@ -1352,6 +1352,9 @@ impl App {
 
     fn apply_pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
+        if self.pair_modal() && command != Command::Focus {
+            return;
+        }
         match command {
             Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
                 if !self.pair.available
@@ -2799,6 +2802,28 @@ mod tests {
             app.commonplace.side_area,
             Rect::default(),
             "taking other_outline into paired Outline must clear side_area"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_039_apply_pair_command_blocked_when_pair_modal_is_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Pair;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Write,
+            DeskView::Outline,
+        ));
+        app.desk_view = DeskView::Write;
+        app.open_help(None);
+        assert!(app.pair_modal());
+
+        app.pair_command(super::super::pair::Command::ReplaceWith(DeskView::Study));
+        assert_eq!(
+            app.desk_view,
+            DeskView::Write,
+            "apply_pair_command must not execute while pair_modal() is true"
         );
     }
 }
