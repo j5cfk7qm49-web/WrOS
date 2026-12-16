@@ -72,7 +72,7 @@ fn select(d: &mut Desk, title: &str) {
 fn a_relationship_shows_both_ways_with_details_and_comes_back_after_delete() {
     let Outlined { mut d, _data } = outlined("both", &["Claim", "Evidence"]);
     select(&mut d, "Evidence");
-    d.menu(&["Edit", "Add relationship…"]);
+    palette(&mut d, "add relationship");
     assert!(d.shows("Connections · Evidence"), "{}", d.rows().join("\n"));
     d.typed("supports > Claim | it shows the trend");
     d.key(KeyCode::Enter);

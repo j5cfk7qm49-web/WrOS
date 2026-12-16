@@ -1,0 +1,248 @@
+//! Brain session 14: Study adapter and capture card suppression on `PagedBrain`.
+
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, FixedOffset};
+
+use crate::graph::LibraryId;
+use crate::graph::items::PlacementId;
+use crate::graph::projection::{GRAPH_PROJECTION_SCHEMA, Revision};
+use crate::graph::publication::History;
+use crate::graph::query::{Cell, ColumnKind};
+use crate::graph::study::{
+    CardConflict, CardDraft, QueryFilterResult, StudyFilter, StudySession, StudyState,
+    prepare_capture_note_edit, prepare_create_card_note_edit, prepare_edit_capture_note_edit,
+    prepare_grade_edit, prepare_resolve_card_conflict_edit,
+};
+use crate::model::{NodeId, Place};
+use crate::projection::{Result, read_note};
+use crate::review::{Card, CardKey};
+use crate::schema::SavedQuery;
+use crate::search;
+
+use super::PagedBrain;
+
+const SAVED_QUERY_ROW_CAP: usize = 10_000;
+
+fn history_revision(history: &History) -> Revision {
+    Revision {
+        library: history.library.unwrap_or(LibraryId(0)),
+        frontier: history.tips().clone(),
+        schema: GRAPH_PROJECTION_SCHEMA,
+    }
+}
+
+impl PagedBrain {
+    /// Current logical revision for pinning Study sessions and query filters.
+    pub fn study_revision(&mut self) -> Result<Revision> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        Ok(history_revision(&history))
+    }
+
+    /// Open a deduplicated `StudySession` at the current revision.
+    pub fn study_session(&mut self, now: i64, filter: StudyFilter) -> Result<StudySession> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let revision = history_revision(&history);
+        let study = StudyState::replay(&history)?;
+        Ok(StudySession::open(revision, &study, now, filter)?)
+    }
+
+    /// Open a `StudySession` for All cards or a `SavedQuery` (such as a `#tag`
+    /// or a saved search note), pinned to the current revision.
+    pub fn study_session_for_saved_query(
+        &mut self,
+        now: i64,
+        query: Option<&SavedQuery>,
+    ) -> Result<StudySession> {
+        let Some(query) = query else {
+            return self.study_session(now, StudyFilter::All);
+        };
+        self.refresh_view()?;
+        let history = self.journal.graph_history()?;
+        let revision = history_revision(&history);
+
+        let (ids, truncated) = search::matching_note_ids(&self.view, query, SAVED_QUERY_ROW_CAP)?;
+        let rows = ids.into_iter().map(|id| vec![Cell::Item(id)]).collect();
+
+        let result = QueryFilterResult {
+            revision: revision.clone(),
+            columns: vec![ColumnKind::Item],
+            rows,
+            complete: !truncated,
+            cancelled: false,
+            truncated,
+        };
+        let study = StudyState::replay(&history)?;
+        Ok(StudySession::open(
+            revision,
+            &study,
+            now,
+            StudyFilter::Query {
+                result,
+                item_column: Some(0),
+            },
+        )?)
+    }
+
+    /// List all live or unfiled items with competing card text or card-set versions.
+    pub fn study_conflicts(&mut self) -> Result<Vec<CardConflict>> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let study = StudyState::replay(&history)?;
+        Ok(study.conflicted_items())
+    }
+
+    /// Grade a card through `graph::study::prepare_grade_edit`, refusing
+    /// conflicted, deleted, or answerless cards.
+    pub fn study_grade_card(
+        &mut self,
+        card: CardKey,
+        grade: u8,
+        observed_at: DateTime<FixedOffset>,
+    ) -> Result<()> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let study = StudyState::replay(&history)?;
+        let edit = prepare_grade_edit(&history, &study, self.device, card, grade, observed_at)?;
+        self.append(edit)?;
+        Ok(())
+    }
+
+    /// Resolve competing card text or card-set versions on `item`, preserving
+    /// matching card identities and their prior review history.
+    pub fn resolve_card_conflict(
+        &mut self,
+        item: NodeId,
+        resolved_text: &str,
+        preferred_cards: Option<&[Card]>,
+    ) -> Result<Vec<Card>> {
+        self.journal.require_healthy()?;
+        let history = self.journal.graph_history()?;
+        let study = StudyState::replay(&history)?;
+        let fallback;
+        let preferred = match preferred_cards {
+            Some(cards) => Some(cards),
+            None => {
+                fallback = study.effective_cards(item);
+                (!fallback.is_empty()).then_some(fallback.as_slice())
+            }
+        };
+        let (edit, cards) = prepare_resolve_card_conflict_edit(
+            &history,
+            &study,
+            self.device,
+            item,
+            resolved_text,
+            preferred,
+        )?;
+        self.append(edit)?;
+        Ok(cards)
+    }
+
+    /// Create a linked card note from a `CardDraft` at a legacy `Place`.
+    pub fn create_card_note(
+        &mut self,
+        place: Place,
+        draft: &CardDraft,
+    ) -> Result<(NodeId, Vec<Card>)> {
+        self.refresh_view()?;
+        self.validate_place(place)?;
+        for target in &draft.added_links {
+            self.require_visible(*target)?;
+        }
+        if let Some(source) = draft.source_capture {
+            self.require_visible(source)?;
+        }
+        let history = self.journal.graph_history()?;
+        let (edit, node, cards) =
+            prepare_create_card_note_edit(&history, self.device, place, draft)?;
+        self.append(edit)?;
+        Ok((node, cards))
+    }
+
+    /// Create a linked card note from a `CardDraft` placed under `parent`,
+    /// immediately after `after` when given (working in both legacy and
+    /// graph-placement outlines).
+    pub fn create_placed_card_note(
+        &mut self,
+        parent: Option<NodeId>,
+        after: Option<PlacementId>,
+        draft: &CardDraft,
+    ) -> Result<(NodeId, Vec<Card>)> {
+        self.refresh_view()?;
+        if !self.graph_active() {
+            let legacy_after = match after {
+                Some(PlacementId::Legacy(anchor)) => Some(Some(anchor)),
+                Some(PlacementId::Created(_)) => None,
+                None => Some(None),
+            };
+            if let Some(legacy_after) = legacy_after {
+                return self.create_card_note(
+                    Place {
+                        parent,
+                        after: legacy_after,
+                    },
+                    draft,
+                );
+            }
+        }
+        let (node, cards) = self.create_card_note(
+            Place {
+                parent,
+                after: None,
+            },
+            draft,
+        )?;
+        if after.is_some() {
+            self.move_placement(PlacementId::Legacy(node), parent, after)?;
+        }
+        Ok((node, cards))
+    }
+
+    /// Save a source capture note with an explicit empty `NoteCards` envelope
+    /// so quoted `::`, `:::`, or `{{...}}` never creates Study cards.
+    pub fn save_capture_note(
+        &mut self,
+        place: Place,
+        body: &str,
+        tag: Option<NodeId>,
+        source_links: BTreeSet<NodeId>,
+    ) -> Result<NodeId> {
+        self.refresh_view()?;
+        self.validate_place(place)?;
+        for target in &source_links {
+            self.require_visible(*target)?;
+        }
+        let history = self.journal.graph_history()?;
+        let (edit, node) =
+            prepare_capture_note_edit(&history, self.device, place, body, tag, source_links)?;
+        self.append(edit)?;
+        Ok(node)
+    }
+
+    /// Update an existing source capture note while keeping its card list
+    /// explicitly empty so edited quotes never create Study cards.
+    pub fn update_capture_note(
+        &mut self,
+        node: NodeId,
+        body: &str,
+        added_links: BTreeSet<NodeId>,
+    ) -> Result<bool> {
+        self.refresh_view()?;
+        let old = read_note(&self.view, node)?.ok_or("This Brain note is hidden or missing")?;
+        for target in &added_links {
+            self.require_visible(*target)?;
+        }
+        let history = self.journal.graph_history()?;
+        let study = StudyState::replay(&history)?;
+        if old == body && study.effective_cards(node).is_empty() {
+            return Ok(false);
+        }
+        let edit =
+            prepare_edit_capture_note_edit(&history, &study, self.device, node, body, added_links)?;
+        self.append(edit)?;
+        Ok(true)
+    }
+}

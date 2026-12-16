@@ -58,6 +58,7 @@ On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) 
 | `→` `←` | open a note's children or go back |
 | `p` | open Pages |
 | `t` | open Today |
+| `Shift-C` | make a study card linked to the selected note |
 | `i` | show a note's details and every place it sits |
 | `Delete` | take the note out of this place |
 | `Shift-Delete` | delete the note everywhere, after asking |
@@ -192,7 +193,10 @@ already in your project.
 In Outline, write `front :: back` for a card or `front ::: back` for a
 card in each direction. Put `{{words}}` around text you want hidden in
 a sentence. For an answer on several lines, write `front ::` and put
-each answer line in a child note.
+each answer line in a child note. Press `Shift-C` (**Make card…**) on any note or
+capture to start a separate linked card draft without changing the note.
+When a card has conflicting versions from sync, Study lists them numbered
+with device and time so you can pick one or edit before grading.
 
 | Key | Does |
 |---|---|

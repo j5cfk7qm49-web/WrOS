@@ -3,8 +3,7 @@
 Your Outline notes can point at each other, carry a type with its own
 fields, and be found again by a query. None of it changes your words, and
 everything here can be undone or tidied later. The Edit menu has
-**Connections** and **Add relationship…**; press `Ctrl-K` and type a name for
-the rest. See *Outline notes and their
+**Connections**; press `Ctrl-K` and type a name for the rest. See *Outline notes and their
 places* for moving notes around.
 
 ## Connections
@@ -22,7 +21,7 @@ points at this note and `→` one that goes from it.
   notes and any other connections between them alone. `Ctrl-Z` brings it back.
 - `@` still adds a plain link from the list, as before.
 
-**Edit › Add relationship…** records how two notes relate, like *this
+**Add relationship…** (`A` in Connections, or in `Ctrl-K`) records how two notes relate, like *this
 interview supports that claim*. Type the relationship, `>` and the other
 note's title, such as `supports > Remote work helps focus`. Use `<` to turn
 it round: `supports < Survey of 400 writers` means the survey supports this

@@ -22,6 +22,7 @@ use super::{
 pub enum OutlineAction {
     PlaceExisting,
     NewChild,
+    MakeCard,
     Locations,
     RemovePlacement,
     DeleteEverywhere,
@@ -29,9 +30,10 @@ pub enum OutlineAction {
 }
 
 impl OutlineAction {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::PlaceExisting,
         Self::NewChild,
+        Self::MakeCard,
         Self::Locations,
         Self::RemovePlacement,
         Self::DeleteEverywhere,
@@ -42,6 +44,7 @@ impl OutlineAction {
         match self {
             Self::PlaceExisting => "Place existing item…",
             Self::NewChild => "New child…",
+            Self::MakeCard => "Make card…",
             Self::Locations => "Item locations",
             Self::RemovePlacement => "Remove this placement",
             Self::DeleteEverywhere => "Delete item everywhere…",
@@ -51,6 +54,7 @@ impl OutlineAction {
 
     pub fn key(self) -> &'static str {
         match self {
+            Self::MakeCard => "Shift-C",
             Self::Locations => "i",
             Self::RemovePlacement => "Del",
             Self::DeleteEverywhere => "Shift-Del",
@@ -64,6 +68,9 @@ impl OutlineAction {
                 "Puts a note you already have in a second place. Its words and children are shared."
             }
             Self::NewChild => "Starts a new note under the selected one.",
+            Self::MakeCard => {
+                "Starts a study card linked to the selected note without changing the note."
+            }
             Self::Locations => {
                 "Shows every place the selected note sits, with the way back to each."
             }
@@ -969,7 +976,11 @@ impl App {
             self.msg = "Open Outline first (Super+3 or the O tile).".into();
             return;
         };
-        if outline.draft.is_some() || outline.prompt.is_some() || outline.confirm.is_some() {
+        if outline.draft.is_some()
+            || outline.card_draft.is_some()
+            || outline.prompt.is_some()
+            || outline.confirm.is_some()
+        {
             self.msg = "Save or cancel what's open first.".into();
             return;
         }
@@ -984,6 +995,13 @@ impl App {
                 Ok(())
             }
             OutlineAction::NewChild => outline.new_child(),
+            OutlineAction::MakeCard => {
+                outline.placing = None;
+                outline.details = None;
+                super::cards::CardDraftBox::from_outline(outline).map(|draft| {
+                    outline.card_draft = Some(draft);
+                })
+            }
             OutlineAction::Locations => {
                 outline.details = None;
                 desk.browse(KeyCode::Char('i'), false)
