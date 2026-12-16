@@ -581,7 +581,7 @@ pub(super) fn render_page_lines(
         .map(|(_, lo, hi)| (lo, hi));
 
     let mut out = Vec::with_capacity(page.wrapped_lines().len());
-    for line in page.wrapped_lines() {
+    for (row, line) in page.wrapped_lines().iter().enumerate() {
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut current_style = base;
         let mut buf = String::new();
@@ -617,7 +617,7 @@ pub(super) fn render_page_lines(
         if !buf.is_empty() {
             spans.push(Span::styled(buf, current_style));
         }
-        if caret_pos == Some(line.end) && line.start == line.end {
+        if caret_pos == Some(line.end) && page.row_for_unit(line.end) == row {
             spans.push(Span::styled(" ", caret_style));
         }
         out.push(Line::from(spans));
@@ -899,5 +899,56 @@ mod tests {
         assert_eq!(sel.caret, row1_start);
         assert!(sel.move_caret(&page, KeyCode::Home, false));
         assert_eq!(sel.caret, row1_start);
+    }
+
+    #[test]
+    fn rc36_cr249_038() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<Glyph> = "hi"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(20);
+        let mut sel = SelectionState::enter(&page, 0).expect("usable");
+        assert!(sel.move_caret(&page, KeyCode::End, false));
+        assert_eq!(sel.caret, page.fitted.units.len());
+
+        let theme = crate::theme::Theme::from_name("parchment");
+        let lines = render_page_lines(&page, Some(&sel), None, &[], &theme);
+        assert_eq!(lines.len(), 1);
+        let has_caret_cell = lines[0].spans.iter().any(|span| {
+            span.content.as_ref() == " " && span.style.add_modifier.contains(Modifier::REVERSED)
+        });
+        assert!(
+            has_caret_cell,
+            "expected reversed caret cell at end of non-empty row: {:?}",
+            lines[0].spans
+        );
     }
 }
