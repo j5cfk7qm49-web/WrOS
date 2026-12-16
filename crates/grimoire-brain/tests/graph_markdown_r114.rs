@@ -10,8 +10,8 @@ use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
 };
 use grimoire_brain::graph::markdown::{
-    ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME,
-    export_markdown, export_markdown_with_sink, latest_markdown_export,
+    CreatedFileIdentity, ExportError, ExportOptions, ExportSink, ExportSupplement, FsExportSink,
+    INDEX_FILENAME, export_markdown, export_markdown_with_sink, latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection, Revision,
@@ -150,11 +150,11 @@ fn r114_export_refuses_a_nonempty_folder_it_does_not_own() -> TestResult {
     export_markdown(&read, &owned, &cancel)?;
     assert!(latest_dir(&owned)?.join("first-page.md").is_file());
 
-    // If a writer adds a file to an export folder, the next export still
-    // cleans it up: the folder says it belongs to the exporter.
+    // If a writer adds a file to an export folder, the next export leaves
+    // it: the marker says the exports are the exporter's, not the folder.
     fs::write(owned.join("stray.txt"), b"scratch")?;
     export_markdown(&read, &owned, &cancel)?;
-    assert!(!owned.join("stray.txt").exists());
+    assert_eq!(fs::read(owned.join("stray.txt"))?, b"scratch");
     assert!(
         leftovers(tmp.path()).is_empty(),
         "{:?}",
@@ -230,8 +230,13 @@ fn r114_overwrite_keeps_an_export_visible_throughout() -> TestResult {
 struct FailFirstWrite;
 
 impl ExportSink for FailFirstWrite {
-    fn write_file(&mut self, _dir: &Path, _filename: &str, _contents: &[u8]) -> io::Result<()> {
-        Err(io::Error::other("injected failure"))
+    fn write_file(
+        &mut self,
+        _dir: &Path,
+        _filename: &str,
+        _contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+        (None, Err(io::Error::other("injected failure")))
     }
 }
 

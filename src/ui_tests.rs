@@ -4858,6 +4858,18 @@ fn each_place_opens_the_help_on_its_own_topic() {
     d.app.pane_mode = scene::Mode::Music;
     d.key(KeyCode::Char('?'));
     assert_eq!(help_topic(&d), Some("music"));
+    d.key(KeyCode::Esc);
+
+    // Export Commonplace chooser opens Outline notes on F1 and returns to the chooser.
+    d.app
+        .commonplace
+        .set_paths(d.root.join("Commonplace"), d.root.join("commonplace-cache"));
+    d.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+    d.menu(&["File", "Export Commonplace…"]);
+    assert!(matches!(d.app.overlay, Overlay::ExportCommonplace { .. }));
+    assert_eq!(open(&mut d), Some("outline-notes"));
+    assert!(matches!(d.app.overlay, Overlay::ExportCommonplace { .. }));
 }
 
 #[test]
@@ -5339,6 +5351,14 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Read aloud", "-", &[]),
     ("Read aloud", "+", &[]),
     ("Export results", "o", &[]),
+    ("Export Commonplace", "↑", &[]),
+    ("Export Commonplace", "↓", &[]),
+    ("Export Commonplace", "j", &[]),
+    ("Export Commonplace", "k", &[]),
+    ("Export Commonplace", "Enter", &[]),
+    ("Export Commonplace", "Esc", &[]),
+    ("Export Markdown", "Enter", &[]),
+    ("Export Markdown", "Esc", &[]),
     ("Taught words", "d", &[]),
     ("The Pomodoro pane", "Enter", &[]),
     ("The Pomodoro pane", "Space", &[]),
@@ -5467,6 +5487,29 @@ fn desk_for(section: &str) -> (Desk, std::sync::mpsc::Receiver<music::Cmd>) {
             d.typed("Ada opened the door.");
             d.app.start_reading();
             assert!(matches!(d.app.overlay, Overlay::Reading));
+        }
+        "Export Commonplace" => {
+            d.press(key_named("Super+3"));
+            d.menu(&["File", "Export Commonplace…"]);
+            assert!(
+                d.shows("Markdown files") && d.shows("WrOS library bundle"),
+                "{}",
+                d.rows().join("\n")
+            );
+        }
+        "Export Markdown" => {
+            d.press(key_named("Super+3"));
+            d.key(KeyCode::Char('n'));
+            d.typed("A note to export");
+            d.key(KeyCode::Enter);
+            d.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            d.typed("Export Markdown");
+            d.key(KeyCode::Enter);
+            // Point the box at a folder inside this test's own space.
+            d.press(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+            d.key(KeyCode::Backspace);
+            d.typed(&d.root.join("markdown-out").display().to_string());
+            assert!(d.shows("Export Markdown"), "{}", d.rows().join("\n"));
         }
         "Export results" => {
             d.app.open_export();
@@ -13334,6 +13377,8 @@ fn wros_productivity_empty_collection_and_subjective_challenge_do_not_complete_l
 #[path = "spark_ui_tests.rs"]
 mod spark_ui_tests;
 
+#[path = "outline_bundle_ui_tests.rs"]
+mod outline_bundle_ui_tests;
 #[path = "outline_placement_ui_tests.rs"]
 mod outline_placement_ui_tests;
 #[path = "study_ui_tests.rs"]
@@ -13344,6 +13389,9 @@ mod outline_connection_ui_tests;
 
 #[path = "outline_placement_r112_ui_tests.rs"]
 mod outline_placement_r112_ui_tests;
+
+#[path = "outline_markdown_export_ui_tests.rs"]
+mod outline_markdown_export_ui_tests;
 
 #[path = "outline_locations_r126_ui_tests.rs"]
 mod outline_locations_r126_ui_tests;
@@ -16081,5 +16129,83 @@ fn epub_quote_preview_scroll_clamps_and_width_reflow_keeps_selection() {
     assert!(
         desk.app.editor.text().contains("Paragraph 01"),
         "confirming a quote during a width-only reflow must still insert cleanly"
+    );
+}
+
+#[test]
+fn file_export_commonplace_offers_both_exports() {
+    let mut d = Desk::open(book("export-commonplace-both", true), 80, 24);
+    let copies = d.root.join("Copies");
+    fs::create_dir_all(&copies).unwrap();
+    d.app
+        .commonplace
+        .set_paths(d.root.join("Commonplace"), d.root.join("commonplace-cache"));
+    d.app.commonplace.set_bundle_copies_dir_for_test(copies);
+    d.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+
+    // Open File › Export Commonplace… and verify both choices are shown.
+    d.menu(&["File", "Export Commonplace…"]);
+    assert!(
+        matches!(d.app.overlay, Overlay::ExportCommonplace { sel: 0 }),
+        "expected ExportCommonplace chooser, got {:?}",
+        d.app.overlay
+    );
+    assert!(
+        d.shows("Markdown files") && d.shows("WrOS library bundle"),
+        "chooser should show both exports:\n{}",
+        d.rows().join("\n")
+    );
+
+    // Choosing Markdown files opens the Export Markdown destination box.
+    d.key(KeyCode::Enter);
+    assert!(
+        d.shows("Export Markdown to folder:"),
+        "choosing Markdown files should open the Export Markdown destination box:\n{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Esc);
+
+    // Choosing WrOS library bundle opens the Export WrOS library box.
+    d.menu(&["File", "Export Commonplace…"]);
+    d.key(KeyCode::Down);
+    d.key(KeyCode::Enter);
+    assert!(
+        matches!(d.app.overlay, Overlay::ExportWrosLibrary { .. }),
+        "choosing WrOS library bundle should open ExportWrosLibrary, got {:?}",
+        d.app.overlay
+    );
+    assert!(
+        d.shows("EXPORT WROS LIBRARY"),
+        "expected EXPORT WROS LIBRARY box:\n{}",
+        d.rows().join("\n")
+    );
+}
+
+#[test]
+fn export_commonplace_esc_closes_without_exporting() {
+    let mut d = Desk::open(book("export-commonplace-esc", true), 80, 24);
+    let copies = d.root.join("Copies");
+    fs::create_dir_all(&copies).unwrap();
+    d.app
+        .commonplace
+        .set_paths(d.root.join("Commonplace"), d.root.join("commonplace-cache"));
+    d.app
+        .commonplace
+        .set_bundle_copies_dir_for_test(copies.clone());
+    d.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+
+    d.menu(&["File", "Export Commonplace…"]);
+    assert!(matches!(d.app.overlay, Overlay::ExportCommonplace { .. }));
+
+    d.key(KeyCode::Esc);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert!(!d.app.commonplace.is_markdown_export_running());
+    assert!(!d.app.bundle_export_running());
+    assert_eq!(
+        fs::read_dir(&copies).unwrap().count(),
+        0,
+        "Esc in Export Commonplace must not write anything"
     );
 }

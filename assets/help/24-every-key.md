@@ -196,7 +196,10 @@ a sentence. For an answer on several lines, write `front ::` and put
 each answer line in a child note. Press `Shift-C` (**Make card…**) on any note or
 capture to start a separate linked card draft without changing the note.
 When a card has conflicting versions from sync, Study lists them numbered
-with device and time so you can pick one or edit before grading.
+with device and time so you can pick one, press `e` to edit, or press `s`
+to set the conflict aside for this session and study ready cards. Press
+`s` again to bring set-aside conflicts back. Picking a version keeps its
+cards, and puts back the note text they were made from.
 
 | Key | Does |
 |---|---|
@@ -294,6 +297,21 @@ A click on a menu row chooses it. Right-click a row in the outline to open the *
 | Key | Does |
 |---|---|
 | `o` | open the exports folder |
+
+## Export Commonplace
+
+| Key | Does |
+|---|---|
+| `↑` `↓` | choose Markdown files or WrOS library bundle; `j` `k` too |
+| `Enter` | open the chosen export box |
+| `Esc` | close the box without exporting |
+
+## Export Markdown
+
+| Key | Does |
+|---|---|
+| `Enter` | export to the folder typed in the destination box, or replace an earlier export when asked |
+| `Esc` | close the destination box or the replace question without exporting, or cancel a running export |
 
 ## Taught words
 

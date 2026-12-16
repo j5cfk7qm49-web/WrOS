@@ -11,22 +11,23 @@ mod capture;
 mod replay;
 mod session;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
-use crate::graph::Version;
 use crate::graph::items::{ItemStatus, ItemsError};
 use crate::graph::projection::{ProjectionError, Revision};
 use crate::graph::publication::GraphError;
 use crate::graph::query::{Cell, ColumnKind};
+use crate::graph::{OperationId, Version};
 use crate::model::{ModelError, NodeId, OpId};
 use crate::review::{Card, CardKey, Review, ReviewError, Schedule};
 
 pub use capture::{
     CardDraft, prepare_capture_note_edit, prepare_create_card_note_edit,
     prepare_edit_capture_note_edit, prepare_edit_card_note_edit, prepare_grade_edit,
-    prepare_resolve_card_conflict_edit,
+    prepare_pick_card_set_edit, prepare_pick_card_set_for_versions,
+    prepare_resolve_card_conflict_edit, prepare_resolve_card_conflict_for_versions,
 };
 pub use replay::{StudyState, initial_identity};
 pub use session::{
@@ -77,6 +78,8 @@ pub enum StudyError {
     InvalidDraft(String),
     #[error("Study state was replayed from a different Brain revision; replay it again")]
     StudyStateStale,
+    #[error("Newer versions arrived for item {0:?}; review the updated conflict before saving")]
+    ConflictVersionsChanged(NodeId),
 }
 
 impl From<ModelError> for StudyError {
@@ -112,8 +115,37 @@ pub struct CardConflict {
     /// Causally maximal `NoteCards` versions when >1 compete (or the current
     /// card set alongside a text conflict).
     pub card_set_alternatives: Vec<Version<Vec<Card>>>,
+    /// The note text each card set in `card_set_alternatives` was saved with,
+    /// keyed by its origin, where its edit carried one. Picking a card set
+    /// restores this text so the saved cards match it.
+    pub card_set_texts: BTreeMap<OperationId, String>,
+    /// The item's current text. When `text_alternatives` is empty the text is
+    /// settled, and every card set in `card_set_alternatives` belongs to it.
+    pub body: String,
     /// All historical review events retained for cards belonging to `item`.
     pub attached_events: Vec<(OpId, Review)>,
+    /// True when the item has more than one live text token, so single-text
+    /// conflict resolution in Study cannot save a resolution for it.
+    pub multi_token: bool,
+}
+
+/// Snapshot of the competing versions shown to the writer for a card conflict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictVersions {
+    pub text_alternatives: Vec<Vec<Version<String>>>,
+    pub card_set_alternatives: Vec<Version<Vec<Card>>>,
+    pub body: String,
+}
+
+impl CardConflict {
+    /// Return the exact competing versions currently shown for this conflict.
+    pub fn versions(&self) -> ConflictVersions {
+        ConflictVersions {
+            text_alternatives: self.text_alternatives.clone(),
+            card_set_alternatives: self.card_set_alternatives.clone(),
+            body: self.body.clone(),
+        }
+    }
 }
 
 /// Full view of a card owned by a graph item.

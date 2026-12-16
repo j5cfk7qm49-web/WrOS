@@ -13,7 +13,7 @@ use crate::model::{Change, Edit, NodeId, OpId, Place};
 use crate::review::{Card, CardKey, Review, cards_for_text, looks_like_card};
 
 use super::replay::{StudyState, initial_identity};
-use super::{StudyCardState, StudyError};
+use super::{ConflictVersions, StudyCardState, StudyError};
 
 /// Editable card draft started either standalone or from **Make card…** on a
 /// reader capture item.
@@ -319,11 +319,108 @@ pub fn prepare_resolve_card_conflict_edit(
     resolved_text: &str,
     preferred_cards: Option<&[Card]>,
 ) -> Result<(Edit, Vec<Card>), StudyError> {
+    prepare_card_conflict_edit(
+        history,
+        study,
+        device,
+        item,
+        resolved_text,
+        preferred_cards,
+        false,
+        None,
+    )
+}
+
+/// Resolve competing card text or card-set versions only if `item` still has
+/// the exact `expected` competing versions the writer was shown.
+pub fn prepare_resolve_card_conflict_for_versions(
+    history: &History,
+    study: &StudyState,
+    device: u64,
+    item: NodeId,
+    resolved_text: &str,
+    preferred_cards: Option<&[Card]>,
+    expected: &ConflictVersions,
+) -> Result<(Edit, Vec<Card>), StudyError> {
+    prepare_card_conflict_edit(
+        history,
+        study,
+        device,
+        item,
+        resolved_text,
+        preferred_cards,
+        false,
+        Some(expected),
+    )
+}
+
+/// Resolve a card conflict by picking one competing `NoteCards` version
+/// unchanged: save `text` with exactly `cards`, which must be one of the
+/// item's saved card sets, even an empty one or one the text alone would not
+/// produce. Cards that are not one of the saved sets are derived from `text`
+/// as [`prepare_resolve_card_conflict_edit`] does.
+pub fn prepare_pick_card_set_edit(
+    history: &History,
+    study: &StudyState,
+    device: u64,
+    item: NodeId,
+    text: &str,
+    cards: &[Card],
+) -> Result<(Edit, Vec<Card>), StudyError> {
+    let saved = study
+        .saved_card_versions(item)
+        .is_some_and(|versions| versions.iter().any(|(_, set)| set.as_slice() == cards));
+    prepare_card_conflict_edit(history, study, device, item, text, Some(cards), saved, None)
+}
+
+/// Pick one competing `NoteCards` version unchanged only if `item` still has
+/// the exact `expected` competing versions the writer was shown.
+pub fn prepare_pick_card_set_for_versions(
+    history: &History,
+    study: &StudyState,
+    device: u64,
+    item: NodeId,
+    text: &str,
+    cards: &[Card],
+    expected: &ConflictVersions,
+) -> Result<(Edit, Vec<Card>), StudyError> {
+    let saved = study
+        .saved_card_versions(item)
+        .is_some_and(|versions| versions.iter().any(|(_, set)| set.as_slice() == cards));
+    prepare_card_conflict_edit(
+        history,
+        study,
+        device,
+        item,
+        text,
+        Some(cards),
+        saved,
+        Some(expected),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_card_conflict_edit(
+    history: &History,
+    study: &StudyState,
+    device: u64,
+    item: NodeId,
+    resolved_text: &str,
+    preferred_cards: Option<&[Card]>,
+    keep_preferred: bool,
+    expected: Option<&ConflictVersions>,
+) -> Result<(Edit, Vec<Card>), StudyError> {
     study.ensure_replayed_from(history)?;
     match study.items().status(item) {
         ItemStatus::Live | ItemStatus::Unfiled => {}
         ItemStatus::Deleted => return Err(StudyError::ItemDeleted(item)),
         _ => return Err(StudyError::ItemUnavailable(item)),
+    }
+    if let Some(expected) = expected {
+        match study.card_conflict(item) {
+            Some(current) if current.versions() == *expected => {}
+            _ => return Err(StudyError::ConflictVersionsChanged(item)),
+        }
     }
     let record = study
         .items()
@@ -396,7 +493,10 @@ pub fn prepare_resolve_card_conflict_edit(
         }
     }
 
-    let cards = cards_for_text(resolved_text, &base_cards, id);
+    let cards = match preferred_cards {
+        Some(kept) if keep_preferred => kept.to_vec(),
+        _ => cards_for_text(resolved_text, &base_cards, id),
+    };
     let edit = Edit {
         id,
         dependencies,

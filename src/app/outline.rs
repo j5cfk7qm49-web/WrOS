@@ -35,11 +35,14 @@ use crate::theme::Theme;
 mod cards;
 pub(super) mod commands;
 mod connections;
+mod export_bundle;
+mod export_markdown;
 mod placements;
 mod query_editor;
 mod schema;
 use commands::Command;
 pub use connections::ConnectionAction;
+pub(crate) use export_bundle::draw_export_wros_library;
 pub use placements::OutlineAction;
 use placements::{Confirm, DraftSeen, DraftWarning, Placing};
 
@@ -89,6 +92,10 @@ pub struct CommonplaceDesk {
     note_hits: Vec<(Rect, usize)>,
     /// A message from the last Outline action for the status line.
     notice: Option<String>,
+    bundle_export_job: Option<export_bundle::BundleExportJob>,
+    #[cfg(test)]
+    bundle_copies_dir_override: Option<PathBuf>,
+    markdown_export: Option<export_markdown::MarkdownExportState>,
 }
 
 struct Outline {
@@ -272,6 +279,19 @@ impl CommonplaceDesk {
             .unwrap_or_else(|error| panic!("open test Brain store: {error}"))
     }
 
+    pub(super) fn bundle_copies_dir(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = &self.bundle_copies_dir_override {
+            return dir.clone();
+        }
+        crate::home().join("Documents/Copies")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_bundle_copies_dir_for_test(&mut self, dir: PathBuf) {
+        self.bundle_copies_dir_override = Some(dir);
+    }
+
     pub(crate) fn commonplace_path(&self) -> PathBuf {
         self.paths
             .as_ref()
@@ -292,6 +312,12 @@ impl CommonplaceDesk {
 
     pub(super) fn next_copy_error(&self) -> Option<String> {
         self.store.as_ref().and_then(PagedBrain::readable_error)
+    }
+
+    pub(crate) fn is_markdown_export_running(&self) -> bool {
+        self.markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::is_running)
     }
 
     pub(crate) fn select_side(&mut self, active: bool) {
@@ -420,12 +446,15 @@ impl CommonplaceDesk {
 
     fn open_today(&mut self, date: NaiveDate) -> anyhow::Result<()> {
         if let Some(outline) = &mut self.outline
-            && (outline.date == date || outline.draft.is_some())
+            && (outline.date == date || outline.draft.is_some() || outline.card_draft.is_some())
         {
             if let Some(store) = &mut self.store {
                 // Another pane may have changed the graph. A draft or a box
                 // keeps its place; the list and a stale route catch up.
-                if outline.draft.is_none() && outline.prompt.is_none() && outline.confirm.is_none()
+                if outline.draft.is_none()
+                    && outline.card_draft.is_none()
+                    && outline.prompt.is_none()
+                    && outline.confirm.is_none()
                 {
                     self.notice = outline.revalidate(store)?;
                 }
@@ -537,7 +566,7 @@ impl CommonplaceDesk {
             && self
                 .outline
                 .as_ref()
-                .is_some_and(|outline| outline.draft.is_some())
+                .is_some_and(|outline| outline.draft.is_some() || outline.card_draft.is_some())
         {
             // A failed save let the store go; open it again from disk.
             self.open_store()?;
@@ -545,6 +574,30 @@ impl CommonplaceDesk {
         let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
             return Ok(false);
         };
+        if let Some(card_draft) = &mut outline.card_draft {
+            if card_draft.is_blank() {
+                outline.card_draft = None;
+                return Ok(false);
+            }
+            let date = outline.date;
+            let (node, _) = match card_draft.save(store, date) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    // The draft stays open. A store that failed to write wants
+                    // reopening, so the next try starts again from what's on disk.
+                    self.store = None;
+                    return Err(error);
+                }
+            };
+            outline.card_draft = None;
+            let location = outline.location.clone();
+            outline.load(store, location)?;
+            if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
+                outline.location.selected = index;
+            }
+            let _ = self.study.refresh(store);
+            return Ok(true);
+        }
         let Some(draft) = &mut outline.draft else {
             return Ok(false);
         };
@@ -814,6 +867,7 @@ impl CommonplaceDesk {
             return;
         };
         if outline.draft.is_none()
+            && outline.card_draft.is_none()
             && outline.details.is_none()
             && outline.prompt.is_none()
             && outline.confirm.is_none()
@@ -828,7 +882,10 @@ impl CommonplaceDesk {
 
     pub(super) fn scroll(&mut self, down: bool) -> anyhow::Result<()> {
         if self.outline.as_ref().is_some_and(|outline| {
-            outline.draft.is_none() && outline.prompt.is_none() && outline.confirm.is_none()
+            outline.draft.is_none()
+                && outline.card_draft.is_none()
+                && outline.prompt.is_none()
+                && outline.confirm.is_none()
         }) {
             self.browse(if down { KeyCode::Down } else { KeyCode::Up }, false)?;
         }
@@ -999,6 +1056,14 @@ impl App {
     }
 
     pub(super) fn has_active_desk_editor(&self) -> bool {
+        if self
+            .commonplace
+            .markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::has_editor)
+        {
+            return true;
+        }
         match self.desk_view {
             DeskView::Read => self.commonplace.read.has_input(),
             DeskView::Study => self.commonplace.study.has_input(),
@@ -1008,13 +1073,18 @@ impl App {
         }
     }
 
-    pub(super) fn has_active_outline_draft(&self) -> bool {
+    pub(crate) fn has_active_outline_draft(&self) -> bool {
         matches!(self.desk_view, DeskView::Outline | DeskView::Write)
             && self
                 .commonplace
                 .outline
                 .as_ref()
-                .is_some_and(|outline| outline.draft.is_some())
+                .is_some_and(|outline| outline.draft.is_some() || outline.card_draft.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_outline_for_date_for_test(&mut self, date: NaiveDate) -> anyhow::Result<()> {
+        self.commonplace.open_today(date)
     }
 
     pub fn toggle_outline_beside(&mut self) {
@@ -1146,7 +1216,7 @@ impl App {
                     .commonplace
                     .outline
                     .as_ref()
-                    .is_none_or(|outline| outline.draft.is_none())
+                    .is_none_or(|outline| outline.draft.is_none() && outline.card_draft.is_none())
                 {
                     self.prepare_project_outline()?;
                     self.commonplace.outline = self.commonplace.other_outline.take();
@@ -1290,6 +1360,11 @@ impl App {
 
     pub(crate) fn pair_modal(&self) -> bool {
         self.overlay != Overlay::None
+            || self
+                .commonplace
+                .markdown_export
+                .as_ref()
+                .is_some_and(export_markdown::MarkdownExportState::is_modal)
             || match self.desk_view {
                 DeskView::Read => self.commonplace.read.has_panel(),
                 DeskView::Outline | DeskView::Study => self.has_active_desk_editor(),
@@ -1367,6 +1442,7 @@ impl App {
     }
 
     pub(super) fn tick_read(&mut self) {
+        self.poll_brain_markdown_export();
         let show_preview = (self.desk_view == DeskView::Read
             || self.pair.mode == super::pair::Mode::Pair
                 && self
@@ -1388,6 +1464,14 @@ impl App {
     }
 
     pub fn paste_desk(&mut self, text: &str) {
+        if self
+            .commonplace
+            .markdown_export
+            .as_mut()
+            .is_some_and(|state| state.paste(text))
+        {
+            return;
+        }
         match self.desk_view {
             DeskView::Read => self.commonplace.read.paste(text),
             DeskView::Study => self.commonplace.study.paste(text),
@@ -1473,6 +1557,9 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if self.on_brain_markdown_export_key(key) {
+            return;
         }
         if self.desk_view == DeskView::Read {
             self.on_read_key(key);
@@ -1922,11 +2009,15 @@ pub(crate) fn info(app: &App) -> Option<String> {
     let outline = outline.as_ref()?;
     let title = outline.heading(app.linux_console);
     let dot = crate::ui::info_separator(app.linux_console);
-    Some(match outline.backlinks {
+    let mut text = match outline.backlinks {
         Some(1) => format!("{title}{dot}1 backlink"),
         Some(count) => format!("{title}{dot}{count} backlinks"),
         None => title,
-    })
+    };
+    if app.commonplace.is_markdown_export_running() {
+        text.push_str(&format!("{dot}Exporting Markdown…"));
+    }
+    Some(text)
 }
 
 pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side: bool) {
@@ -1954,6 +2045,21 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
             Line::styled(format!(" {}", outline.heading(app.linux_console)), accent),
             title,
         );
+    }
+    if focused
+        && let Some(state) = &mut app.commonplace.markdown_export
+        && export_markdown::draw_markdown_export(
+            f,
+            state,
+            body,
+            keys,
+            text,
+            dim,
+            accent,
+            app.overlay == Overlay::None,
+        )
+    {
+        return;
     }
     #[cfg(target_os = "linux")]
     if let Some(edit) = &mut outline.epub_edit {

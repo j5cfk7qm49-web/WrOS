@@ -45,6 +45,7 @@ mod window;
 #[cfg(target_os = "linux")]
 mod worker_pipe;
 mod wros_cli;
+mod wros_cli_bundle;
 
 #[cfg(test)]
 mod shots;
@@ -949,6 +950,7 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         app.tick_lexicon();
         app.tick_prose_dashboard();
         app.tick_pdf();
+        app.tick_wros_bundle_export();
         app.tick_import();
         app.tick_deck();
         app.tick_project_names();

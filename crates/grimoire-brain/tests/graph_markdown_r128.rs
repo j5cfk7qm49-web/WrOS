@@ -11,9 +11,9 @@ use grimoire_brain::graph::items::{
     Item, ItemStatus, OrderKey, Parent, Placement, PlacementId, Position,
 };
 use grimoire_brain::graph::markdown::{
-    EXPORT_MARKER, EXPORT_READERS_LOCK, ExportError, ExportOptions, ExportSink, ExportSupplement,
-    FsExportSink, INDEX_FILENAME, LATEST_FILENAME, export_markdown, export_markdown_with_sink,
-    latest_markdown_export, open_latest_markdown_export,
+    CreatedFileIdentity, EXPORT_MARKER, EXPORT_READERS_LOCK, ExportError, ExportOptions,
+    ExportSink, ExportSupplement, FsExportSink, INDEX_FILENAME, LATEST_FILENAME, export_markdown,
+    export_markdown_with_sink, latest_markdown_export, open_latest_markdown_export,
 };
 use grimoire_brain::graph::projection::{
     Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection, Revision,
@@ -218,13 +218,21 @@ struct CancelAfterFirstWrite {
 }
 
 impl ExportSink for CancelAfterFirstWrite {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
-        self.inner.write_file(dir, filename, contents)?;
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+        let (created, res) = self.inner.write_file(dir, filename, contents);
+        if let Err(err) = res {
+            return (created, Err(err));
+        }
         self.writes += 1;
         if self.writes == 1 {
             self.cancel.cancel();
         }
-        Ok(())
+        (created, Ok(()))
     }
 }
 
@@ -234,10 +242,18 @@ struct FailOnSecondWrite {
 }
 
 impl ExportSink for FailOnSecondWrite {
-    fn write_file(&mut self, dir: &Path, filename: &str, contents: &[u8]) -> io::Result<()> {
+    fn write_file(
+        &mut self,
+        dir: &Path,
+        filename: &str,
+        contents: &[u8],
+    ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
         self.writes += 1;
         if self.writes == 2 {
-            return Err(io::Error::other("injected write error during step 3"));
+            return (
+                None,
+                Err(io::Error::other("injected write error during step 3")),
+            );
         }
         self.inner.write_file(dir, filename, contents)
     }
@@ -296,10 +312,11 @@ fn r128_step3_cancel_and_write_failure_leave_chosen_folder_byte_identical() -> T
 }
 
 /// An old flat export (marker + top-level .md files, no LATEST.txt) migrates
-/// cleanly: after one export, LATEST.txt names a complete export-0001 folder
-/// and the old top-level files are removed.
+/// cleanly: after one export, LATEST.txt names a complete export-0001 folder.
+/// The old top-level files stay, because the same folder shape is left by a
+/// cancelled first export whose pages the writer saved there (4941105835).
 #[test]
-fn r128_old_flat_export_migrates_and_removes_legacy_files() -> TestResult {
+fn r128_old_flat_export_migrates_and_keeps_legacy_files() -> TestResult {
     let proj = projection("First Page\nNew.", "Second Page\nNew.");
     let read = proj.open_read()?;
     let cancel = CancelHandle::default();
@@ -323,9 +340,12 @@ fn r128_old_flat_export_migrates_and_removes_legacy_files() -> TestResult {
     assert!(latest.join("first-page.md").is_file());
     assert!(latest.join("second-page.md").is_file());
 
-    // Old top-level flat files are gone; marker, LATEST.txt, and export-0001 remain.
-    assert!(!out.join(INDEX_FILENAME).exists());
-    assert!(!out.join("old-flat-page.md").exists());
+    // Old top-level flat files stay beside the marker, LATEST.txt, and export-0001.
+    assert_eq!(fs::read(out.join(INDEX_FILENAME))?, b"# Old flat index\n");
+    assert_eq!(
+        fs::read(out.join("old-flat-page.md"))?,
+        b"# Old flat page\n"
+    );
     assert!(out.join(EXPORT_MARKER).is_file());
     assert!(out.join(LATEST_FILENAME).is_file());
     Ok(())
@@ -343,10 +363,25 @@ fn r128_leftovers_cleaned_and_numbering_widens_past_9999() -> TestResult {
     let out = tmp.path().join("export");
 
     export_markdown(&read, &out, &cancel)?;
-    // Plant leftovers simulating stopped exports, including export-9999.
+    // Plant leftovers simulating stopped exports, including export-9999. A
+    // folder the exporter made carries its own folder marker.
     fs::create_dir(out.join("export-9999"))?;
     fs::write(out.join("export-9999").join("orphan.md"), b"orphan")?;
+    fs::write(
+        out.join("export-9999").join(".wros-markdown-export-folder"),
+        b"marker",
+    )?;
     fs::create_dir(out.join(".staging-4294967294-1"))?;
+    fs::write(
+        out.join(".staging-4294967294-1")
+            .join(".wros-markdown-export-folder"),
+        b"marker",
+    )?;
+    fs::write(
+        out.join("export-9999")
+            .join(".wros-latest.tmp-4294967294-2"),
+        b"export-9999\n",
+    )?;
     fs::write(out.join("LATEST.txt.tmp-4294967294-2"), b"export-9999\n")?;
 
     let report = export_markdown(&read, &out, &cancel)?;
@@ -358,7 +393,7 @@ fn r128_leftovers_cleaned_and_numbering_widens_past_9999() -> TestResult {
     assert!(!out.join("export-0001").exists());
     assert!(!out.join("export-9999").exists());
     assert!(!out.join(".staging-4294967294-1").exists());
-    assert!(!out.join("LATEST.txt.tmp-4294967294-2").exists());
+    assert!(out.join("LATEST.txt.tmp-4294967294-2").is_file());
     Ok(())
 }
 

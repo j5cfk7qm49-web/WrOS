@@ -580,3 +580,231 @@ fn tag_study_reaches_cards_past_the_first_page() {
         .expect("bounded_study test");
     assert_eq!(session.due_count(), 121);
 }
+
+/// Finding 4941105781 on PR #253: a saved filter (such as a tag) matching more
+/// than 10,000 live notes must still start Study when a card is due, rather
+/// than capping matching notes at 10,000 and rejecting the truncated result.
+#[test]
+fn tag_study_handles_over_ten_thousand_matching_notes() {
+    use grimoire_brain::loro_store::PagedLoroStore;
+    use grimoire_brain::model::{Change, Edit};
+    use grimoire_brain::replica::Replica;
+
+    let (_dir, mut brain) = setup_brain(2);
+    let mut replica = PagedLoroStore::new(1).expect("replica");
+
+    let tag_op = OpId {
+        clock: 1,
+        device: 1,
+    };
+    let tag = NodeId::Note(tag_op);
+    replica
+        .append(Edit {
+            id: tag_op,
+            dependencies: BTreeSet::new(),
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: "BigTag".into(),
+                tag: None,
+            },
+        })
+        .expect("tag edit");
+
+    // Create 10,000 plain notes + 1 due card note = 10,001 notes tagged with `tag`.
+    for clock in 2..=10_001u64 {
+        replica
+            .append(Edit {
+                id: OpId { clock, device: 1 },
+                dependencies: BTreeSet::new(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: format!("Note {clock}"),
+                    tag: Some(tag),
+                },
+            })
+            .expect("plain note");
+    }
+    let card_op = OpId {
+        clock: 10_002,
+        device: 1,
+    };
+    replica
+        .append(Edit {
+            id: card_op,
+            dependencies: BTreeSet::new(),
+            change: Change::CreateWithText {
+                place: Place::default(),
+                text: "Deep sea :: Mariana".into(),
+                tag: Some(tag),
+            },
+        })
+        .expect("card note");
+
+    let checkpoint = replica.checkpoint().expect("checkpoint");
+    brain.import(&checkpoint.snapshot).expect("import");
+
+    let session = brain
+        .study_session_for_saved_query(1_700_000_000, Some(&SavedQuery::Tagged(tag)))
+        .expect("saved tag filter past 10,000 notes should start Study");
+    assert_eq!(session.due_count(), 1);
+    assert_eq!(session.next_due().expect("due card").prompt, "Deep sea");
+}
+
+#[test]
+fn saved_query_study_matching_zero_notes_is_empty() {
+    let (_dir, mut brain) = setup_brain(1);
+    let tag = brain
+        .create_note_with_text(Place::default(), "EmptyTag")
+        .expect("tag");
+    brain
+        .create_note_with_text(Place::default(), "Unrelated :: card")
+        .expect("card");
+
+    let session = brain
+        .study_session_for_saved_query(1_700_000_000, Some(&SavedQuery::Tagged(tag)))
+        .expect("zero-match tag filter should succeed");
+    assert_eq!(session.due_count(), 0);
+    assert!(session.conflicted().is_empty());
+
+    let text_session = brain
+        .study_session_for_saved_query(
+            1_700_000_000,
+            Some(&SavedQuery::Text("no_such_phrase_xyz".into())),
+        )
+        .expect("zero-match text filter should succeed");
+    assert_eq!(text_session.due_count(), 0);
+    assert!(text_session.conflicted().is_empty());
+}
+
+/// Finding 4941728259 on PR #253: conflict resolution must refuse to overwrite
+/// versions that arrived after the picker loaded (or after the conflict already
+/// resolved).
+#[test]
+fn resolve_and_pick_conflict_refuse_stale_versions() {
+    use grimoire_brain::graph::study::StudyError;
+    use grimoire_brain::model::{Change, Edit};
+
+    let (_d1, mut b1) = setup_brain(1);
+    let (_d2, mut b2) = setup_brain(2);
+    let (_d3, mut b3) = setup_brain(3);
+
+    let today = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 16).expect("date"));
+    let u_today = b1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 1,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today,
+                place: Place::default(),
+            },
+        })
+        .expect("today");
+    b2.import(&u_today).expect("import");
+    b3.import(&u_today).expect("import");
+
+    let token = OpId {
+        clock: 2,
+        device: 1,
+    };
+    let item = NodeId::Note(token);
+    let u_create = b1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 1,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                text: "Peak :: K2".into(),
+                tag: None,
+            },
+        })
+        .expect("create");
+    b2.import(&u_create).expect("import");
+    b3.import(&u_create).expect("import");
+
+    let u1 = b1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 1,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Peak :: Chogori".into(),
+            },
+        })
+        .expect("v1");
+    let u2 = b2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 2,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Peak :: Godwin-Austen".into(),
+            },
+        })
+        .expect("v2");
+    b1.import(&u2).expect("import");
+    let _ = u1;
+
+    let shown = b1.study_conflicts().expect("conflicts")[0].versions();
+
+    // A 3rd competing version arrives before save.
+    let u3 = b3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 3,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Peak :: Mount Godwin-Austen".into(),
+            },
+        })
+        .expect("v3");
+    b1.import(&u3).expect("import");
+
+    let err = b1
+        .resolve_card_conflict_for_versions(item, "Peak :: Chogori", None, &shown)
+        .expect_err("stale resolve must be refused");
+    assert!(matches!(
+        err.downcast_ref::<StudyError>(),
+        Some(StudyError::ConflictVersionsChanged(n)) if *n == item
+    ));
+
+    let err2 = b1
+        .pick_card_set_version_for_versions(item, "Peak :: Chogori", &[], &shown)
+        .expect_err("stale pick must be refused");
+    assert!(matches!(
+        err2.downcast_ref::<StudyError>(),
+        Some(StudyError::ConflictVersionsChanged(n)) if *n == item
+    ));
+
+    // With the fresh versions, saving succeeds.
+    let fresh = b1.study_conflicts().expect("fresh conflicts")[0].versions();
+    b1.resolve_card_conflict_for_versions(item, "Peak :: Mount Godwin-Austen", None, &fresh)
+        .expect("fresh resolve should succeed");
+    assert!(b1.study_conflicts().expect("resolved").is_empty());
+
+    // Saving again against the now-resolved conflict is also refused.
+    let err3 = b1
+        .resolve_card_conflict_for_versions(item, "Peak :: Chogori", None, &fresh)
+        .expect_err("resolved conflict must refuse stale save");
+    assert!(matches!(
+        err3.downcast_ref::<StudyError>(),
+        Some(StudyError::ConflictVersionsChanged(n)) if *n == item
+    ));
+}

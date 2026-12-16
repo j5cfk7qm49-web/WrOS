@@ -38,19 +38,47 @@ impl PagedLoroStore {
     /// Read and validate the full graph history without incrementing the test
     /// read counter (used by `graph_history` and debug-build cross-checks).
     pub(crate) fn read_graph_history_raw(&self) -> Result<History, StoreError> {
+        match self.read_graph_history_unless(&|| false)? {
+            Some(history) => Ok(history),
+            None => Err(StoreError::InvalidDocument),
+        }
+    }
+
+    /// As [`Self::read_graph_history_raw`], but stop and return `Ok(None)`
+    /// as soon as `stopped` says so, checked every few hundred records.
+    pub(crate) fn read_graph_history_unless(
+        &self,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<History>, StoreError> {
+        const CHECK_EVERY: usize = 256;
+        let mut seen = 0usize;
+        let mut was_stopped = false;
         let mut legacy = BTreeMap::new();
-        self.visit_edits(|edit| {
+        let visited = self.visit_edits(|edit| {
+            seen += 1;
+            if seen.is_multiple_of(CHECK_EVERY) && stopped() {
+                was_stopped = true;
+                // Ends the visit; reported below as a stop, not an error.
+                return Err(StoreError::InvalidDocument);
+            }
             edit.validate()?;
             if legacy.insert(edit.id, edit).is_some() {
                 return Err(StoreError::InvalidDocument);
             }
             Ok(())
-        })?;
+        });
+        if was_stopped || stopped() {
+            return Ok(None);
+        }
+        visited?;
         let LoroValue::Map(records) = self.doc.get_map(COMMANDS).get_value() else {
             return Err(StoreError::InvalidDocument);
         };
         let mut commands = BTreeMap::new();
-        for (key, value) in records.iter() {
+        for (index, (key, value)) in records.iter().enumerate() {
+            if index % CHECK_EVERY == CHECK_EVERY - 1 && stopped() {
+                return Ok(None);
+            }
             let LoroValue::String(record) = value else {
                 return Err(StoreError::InvalidDocument);
             };
@@ -74,7 +102,10 @@ impl PagedLoroStore {
                 return Err(GraphError::ReusedId(command.id).into());
             }
         }
-        Ok(History::new(legacy, commands)?)
+        if stopped() {
+            return Ok(None);
+        }
+        Ok(Some(History::new(legacy, commands)?))
     }
 
     pub(crate) fn prepare_graph(
