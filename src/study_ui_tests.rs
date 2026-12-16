@@ -1909,3 +1909,33 @@ fn rc36_cr253_039_conflict_versions_changed_preserves_editor_draft() {
         "writer's draft must be preserved when reopening editor after ConflictVersionsChanged"
     );
 }
+
+#[test]
+fn rc36_cr253_040_repeat_s_key_does_not_defer_or_restore_conflict() {
+    let (mut h, _, _, _) = card_set_conflict("rc36-cr253-040");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    let mut repeat_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+    repeat_s.kind = ratatui::crossterm::event::KeyEventKind::Repeat;
+    h.d.press(repeat_s);
+    h.d.draw();
+    assert!(
+        h.d.shows("Card conflict"),
+        "key-repeat 's' must not defer the conflict"
+    );
+
+    // Real press defers it.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(!h.d.shows("Card conflict"));
+
+    // Repeat 's' must not restore it.
+    h.d.press(repeat_s);
+    h.d.draw();
+    assert!(
+        !h.d.shows("Card conflict"),
+        "key-repeat 's' must not restore deferred conflicts"
+    );
+}

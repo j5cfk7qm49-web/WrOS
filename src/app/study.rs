@@ -527,7 +527,7 @@ impl StudyDesk {
                     conflict.editing = true;
                     return Ok(None);
                 }
-                KeyCode::Char('s') => {
+                KeyCode::Char('s') if key.kind == KeyEventKind::Press => {
                     let item = conflict.item;
                     let versions = conflict.versions.clone();
                     self.deferred_conflicts.insert(item, versions);
@@ -559,7 +559,9 @@ impl StudyDesk {
             return Ok(None);
         }
         match key.code {
-            KeyCode::Char('s') if !self.deferred_conflicts.is_empty() => {
+            KeyCode::Char('s')
+                if key.kind == KeyEventKind::Press && !self.deferred_conflicts.is_empty() =>
+            {
                 self.deferred_conflicts.clear();
                 self.revealed = false;
                 self.scroll = 0;
