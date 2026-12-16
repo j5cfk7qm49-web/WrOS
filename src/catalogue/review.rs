@@ -1152,7 +1152,19 @@ fn evaluate_candidate(
         .and_then(|(_, v)| v.as_deref())
         .and_then(query::isbn);
 
-    let (exact_id_match, conflicting_id) = match query_kind {
+    let form_doi = query::doi(&form.doi.value);
+    let form_isbn = query::isbn(&form.isbn.value);
+    let doi_conflict = form_doi.as_deref().is_some_and(|local| {
+        rec_doi
+            .as_deref()
+            .is_some_and(|found| !found.eq_ignore_ascii_case(local))
+    });
+    let isbn_conflict = form_isbn.as_deref().is_some_and(|local| {
+        rec_isbn
+            .as_deref()
+            .is_some_and(|found| !found.eq_ignore_ascii_case(local))
+    });
+    let (exact_id_match, queried_conflict) = match query_kind {
         LookupQueryKind::Doi(queried) => match rec_doi.as_deref() {
             Some(found) if found.eq_ignore_ascii_case(queried) => (true, false),
             Some(_) => (false, true),
@@ -1163,20 +1175,9 @@ fn evaluate_candidate(
             Some(_) => (false, true),
             None => (false, false),
         },
-        LookupQueryKind::TitleAuthor(_) => {
-            let doi_conflict = query::doi(&form.doi.value).is_some_and(|local| {
-                rec_doi
-                    .as_deref()
-                    .is_some_and(|found| !found.eq_ignore_ascii_case(&local))
-            });
-            let isbn_conflict = query::isbn(&form.isbn.value).is_some_and(|local| {
-                rec_isbn
-                    .as_deref()
-                    .is_some_and(|found| !found.eq_ignore_ascii_case(&local))
-            });
-            (false, doi_conflict || isbn_conflict)
-        }
+        LookupQueryKind::TitleAuthor(_) => (false, false),
     };
+    let conflicting_id = queried_conflict || doi_conflict || isbn_conflict;
 
     CandidateMatch {
         hit: hit.clone(),
@@ -1832,5 +1833,38 @@ mod tests {
             Some("Journal A")
         );
         assert!(edition.bibliography.get("publisher").is_none());
+    }
+
+    #[test]
+    fn rc36_cr249_061_matching_doi_with_conflicting_isbn_requires_choice() {
+        let mut form = ReviewForm::from_local("book.pdf", MediaKind::Pdf, None);
+        form.edit_field(FieldKind::Doi, "10.1000/book").unwrap();
+        form.edit_field(FieldKind::Isbn, "9780807083697").unwrap();
+
+        let body = json!({
+            "message": {
+                "DOI": "10.1000/book",
+                "ISBN": ["9780140328721"],
+                "type": "book",
+                "title": ["Different Edition"],
+                "publisher": "Other Press",
+                "issued": {"date-parts": [[1995]]}
+            }
+        })
+        .to_string();
+        let fetch = Arc::new(FixtureFetch::new().reply(
+            "https://api.crossref.org/works/10.1000%2Fbook",
+            200,
+            &body,
+        ));
+        let mut lookup = ReviewLookup::new(fetch, true, "sha".into());
+        let plan = LookupPlan::from_form(&form);
+        lookup.start(plan, Instant::now()).unwrap();
+        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(2));
+
+        assert_eq!(lookup.candidates().len(), 1);
+        assert!(lookup.candidates()[0].conflicting_id);
+        assert!(form.field(FieldKind::Publisher).value.is_empty());
+        assert!(form.field(FieldKind::Issued).value.is_empty());
     }
 }
