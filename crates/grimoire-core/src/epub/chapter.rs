@@ -707,19 +707,33 @@ fn parse_in_archive_measured(
                                 });
                             }
                         } else if active_figure.as_ref().is_none_or(|f| !f.in_caption) {
-                            flush_active_block(&mut active_block, &mut active_note, &mut blocks);
-                            let target = if blockquote_depth > 0 {
-                                InlineTarget::BlockQuote {
-                                    depth: blockquote_depth,
-                                }
-                            } else {
-                                InlineTarget::Paragraph
-                            };
-                            active_block = Some(ActiveBlock {
-                                anchor,
-                                target,
-                                runs: Vec::new(),
-                            });
+                            let keep_empty_list_item = matches!(
+                                active_block.as_ref(),
+                                Some(ActiveBlock {
+                                    target: InlineTarget::ListItem { .. },
+                                    runs,
+                                    ..
+                                }) if runs.is_empty()
+                            );
+                            if !keep_empty_list_item {
+                                flush_active_block(
+                                    &mut active_block,
+                                    &mut active_note,
+                                    &mut blocks,
+                                );
+                                let target = if blockquote_depth > 0 {
+                                    InlineTarget::BlockQuote {
+                                        depth: blockquote_depth,
+                                    }
+                                } else {
+                                    InlineTarget::Paragraph
+                                };
+                                active_block = Some(ActiveBlock {
+                                    anchor,
+                                    target,
+                                    runs: Vec::new(),
+                                });
+                            }
                         }
                     }
                     b"blockquote" => {
@@ -1819,4 +1833,39 @@ fn is_verse_container(epub_type: &str, role: &str) -> bool {
         .split_whitespace()
         .any(|t| matches!(t, "poem" | "verse" | "stanza"))
         || role.split_whitespace().any(|r| r == "doc-poem")
+}
+
+#[cfg(test)]
+mod rc36_chapter_tests {
+    use super::*;
+
+    fn parse_simple(body: &str) -> ChapterStream {
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>"#
+        );
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", &xhtml, false, &Default::default())
+            .expect("parse chapter")
+    }
+
+    #[test]
+    fn rc36_cr214_008_list_item_wrapping_paragraph_keeps_number() {
+        let ch = parse_simple(r#"<ol start="3"><li><p>First</p></li></ol>"#);
+        assert_eq!(ch.blocks.len(), 1);
+        match &ch.blocks[0].kind {
+            BlockKind::ListItem {
+                ordered,
+                number,
+                runs,
+                ..
+            } => {
+                assert!(*ordered);
+                assert_eq!(*number, Some(3));
+                assert_eq!(
+                    runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+                    "First"
+                );
+            }
+            other => panic!("expected ListItem, got {other:?}"),
+        }
+    }
 }
