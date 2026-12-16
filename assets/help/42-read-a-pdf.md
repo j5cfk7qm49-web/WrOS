@@ -20,12 +20,23 @@ filename or PDF. Press Tab to switch between conflicting PDF Info and XMP
 values. Press e to edit a field and Enter to finish editing. The date
 someone made the file may differ from the publication date.
 
+For PDFs, WrOS checks the first few pages for text right away and scans
+the rest in the background. If later pages have selectable text, the
+status switches to **PDF ready**. If the background check cannot finish,
+WrOS tells you instead of calling the file image-only. Audio files are
+checked against their format header and rejected if the header does not
+match.
+
 With online catalogues on, press l for **Look up details…**. Check the
 query and providers before you press Enter to send it. The file stays
-here. Press c to see candidates. Your own edits take priority.
+here. Press c to see candidates. Your own edits take priority, and
+automatic prefill keeps your current Type until you apply a candidate
+or edit Type yourself.
 
-Press Enter or s to save. Esc backs out. For a damaged or password-protected
-PDF, press k for **Keep file** first. You can keep it even if it won't open.
+Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, press k for **Keep file** first.
+You can keep it even if it won't open. If the PDF helper fails or times
+out while reading metadata, WrOS leaves metadata unavailable and lets
+you fill in details and save without pressing **Keep file**.
 If another edition already has the file, you can open that edition or
 attach a reference to the same copy. The original stays in the drop folder. Your copy stays in Commonplace,
 even offline. If you change an edition's title or author, you can check
