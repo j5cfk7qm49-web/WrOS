@@ -50,7 +50,7 @@ impl ConnectionAction {
     ];
 
     /// The rows the Edit menu has room for. The rest are in Ctrl-K.
-    pub const IN_MENU: [Self; 2] = [Self::Connections, Self::AddRelationship];
+    pub const IN_MENU: [Self; 1] = [Self::Connections];
 
     pub fn label(self) -> &'static str {
         match self {

@@ -55,3 +55,30 @@ If it changes again before you press `Enter`, the Outline asks again, so you
 never write over something you haven't seen.
 If the page you were on went away, you land on the closest page that's still
 there.
+
+## Study cards
+
+Write `front :: back` for a card, `front ::: back` for a card in both
+directions, or `{{words}}` to hide part of a sentence. For a multi-line
+answer, write `front ::` and put each answer line in a child note.
+
+- **Make card…** (`Shift-C`, **Edit › Make card…**, or `Ctrl-K`) starts a new
+  card linked to the selected note without changing that note. On a PDF or EPUB
+  capture, it pre-fills a clean prompt with the quote and shows a live card
+  count as you type. Saving places the new card right after the source note in
+  an outline, or under Today when you start from Unfiled or search.
+- Quotes captured from a PDF never turn into accidental cards, even if the
+  quoted text contains `::`, `:::` or `{{...}}`.
+- Open **Study** (`Super+4`) to review due cards. Press `Enter` or `Space` to
+  reveal the answer, `0` to `5` to grade it, `F` to filter by a `#tag` or saved
+  search, `↑` and `↓` to scroll, `R` to refresh, and `Esc` for the menu.
+- A card placed in more than one outline shows up once in Study and grades
+  once. Child-supplied answers follow the live child order. Deleted cards hide
+  from Study until you restore them, keeping their review history.
+- If two devices edited the same card, Study shows the competing versions
+  numbered `1`, `2`, and so on with their device and time. Press a number to
+  load a version into the draft, or `E` to edit freely, then `Enter` or
+  `Ctrl-S` to save. Grading waits until the conflict is resolved, and prior
+  reviews stay attached.
+- A cancelled, incomplete, truncated or stale search cannot start a Study
+  session. Finish a complete search first.
