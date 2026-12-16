@@ -2620,8 +2620,7 @@ impl<'a> ItemReplayStepper<'a> {
     ) {
         let state = self
             .translate_state
-            .as_mut()
-            .expect("translate_state initialized");
+            .get_or_insert_with(TranslateGoBackState::default);
         while index < self.v1.position_events.len() {
             if *units >= budget || cancel.is_cancelled() {
                 self.stage = ItemReplayStage::TranslatePrepNonTranslated { index };
@@ -2655,8 +2654,7 @@ impl<'a> ItemReplayStepper<'a> {
     ) {
         let state = self
             .translate_state
-            .as_mut()
-            .expect("translate_state initialized");
+            .get_or_insert_with(TranslateGoBackState::default);
         let range = match cursor {
             None => self.decoded_commands.range(..),
             Some(last) => self
@@ -2700,8 +2698,7 @@ impl<'a> ItemReplayStepper<'a> {
     ) {
         let state = self
             .translate_state
-            .as_mut()
-            .expect("translate_state initialized");
+            .get_or_insert_with(TranslateGoBackState::default);
         let range = match cursor {
             None => self.history.legacy.range(..),
             Some(last) => self
@@ -2741,8 +2738,7 @@ impl<'a> ItemReplayStepper<'a> {
         };
         let state = self
             .translate_state
-            .as_mut()
-            .expect("translate_state initialized");
+            .get_or_insert_with(TranslateGoBackState::default);
 
         while *units < budget && !cancel.is_cancelled() {
             let next_entry = match cursor {
