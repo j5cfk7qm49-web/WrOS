@@ -381,7 +381,7 @@ fn parse_in_archive_measured(
     let mut active_block: Option<ActiveBlock> = None;
     let mut active_pre: Option<ActivePre> = None;
     let mut active_table: Option<PendingTable> = None;
-    let mut active_figure: Option<PendingFigure> = None;
+    let mut figure_stack: Vec<PendingFigure> = Vec::new();
     let mut active_note: Option<PendingNote> = None;
 
     let mut figure_counter = 0usize;
@@ -614,7 +614,7 @@ fn parse_in_archive_measured(
                     flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
                     figure_counter += 1;
                     let figure_id = elem_id.unwrap_or_else(|| format!("fig-{figure_counter}"));
-                    active_figure = Some(PendingFigure {
+                    figure_stack.push(PendingFigure {
                         anchor,
                         figure_id,
                         image_path: None,
@@ -626,7 +626,7 @@ fn parse_in_archive_measured(
                     continue;
                 }
                 if name == b"figcaption"
-                    && let Some(fig) = active_figure.as_mut()
+                    && let Some(fig) = figure_stack.last_mut()
                 {
                     fig.in_caption = true;
                     continue;
@@ -649,7 +649,7 @@ fn parse_in_archive_measured(
                         archive_contains,
                         anchor,
                         &mut figure_counter,
-                        &mut active_figure,
+                        &mut figure_stack,
                         &mut active_block,
                         &mut active_pre,
                         &mut active_note,
@@ -706,7 +706,7 @@ fn parse_in_archive_measured(
                                     runs: std::mem::take(&mut pre.current_runs),
                                 });
                             }
-                        } else if active_figure.as_ref().is_none_or(|f| !f.in_caption) {
+                        } else if figure_stack.last().is_none_or(|f| !f.in_caption) {
                             let keep_empty_list_item = matches!(
                                 active_block.as_ref(),
                                 Some(ActiveBlock {
@@ -864,7 +864,7 @@ fn parse_in_archive_measured(
                         archive_contains,
                         anchor,
                         &mut figure_counter,
-                        &mut active_figure,
+                        &mut figure_stack,
                         &mut active_block,
                         &mut active_pre,
                         &mut active_note,
@@ -970,7 +970,7 @@ fn parse_in_archive_measured(
                     continue;
                 }
 
-                if let Some(fig) = active_figure.as_mut()
+                if let Some(fig) = figure_stack.last_mut()
                     && fig.in_caption
                 {
                     push_run(
@@ -1116,7 +1116,7 @@ fn parse_in_archive_measured(
                         in_body = false;
                     }
                     b"figure" => {
-                        if let Some(mut fig) = active_figure.take() {
+                        if let Some(mut fig) = figure_stack.pop() {
                             trim_edge_spaces(&mut fig.caption_runs);
                             push_block(
                                 Block {
@@ -1134,7 +1134,7 @@ fn parse_in_archive_measured(
                         }
                     }
                     b"figcaption" => {
-                        if let Some(fig) = active_figure.as_mut() {
+                        if let Some(fig) = figure_stack.last_mut() {
                             fig.in_caption = false;
                         }
                     }
@@ -1226,7 +1226,7 @@ fn handle_image_element(
     archive_contains: &dyn Fn(&str) -> bool,
     anchor: NodeAnchor,
     figure_counter: &mut usize,
-    active_figure: &mut Option<PendingFigure>,
+    figure_stack: &mut [PendingFigure],
     active_block: &mut Option<ActiveBlock>,
     active_pre: &mut Option<ActivePre>,
     active_note: &mut Option<PendingNote>,
@@ -1249,7 +1249,7 @@ fn handle_image_element(
             + local_image.as_ref().map_or(0, String::len),
     )?;
 
-    if let Some(fig) = active_figure.as_mut() {
+    if let Some(fig) = figure_stack.last_mut() {
         fig.pictures += 1;
         if fig.image_path.is_none() {
             fig.image_path = local_image;
@@ -1867,5 +1867,43 @@ mod rc36_chapter_tests {
             }
             other => panic!("expected ListItem, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rc36_cr214_017_nested_figure_preserves_outer_figure_and_caption() {
+        let ch = parse_simple(
+            r#"<figure><img src="a.png" alt="Outer"/><figure><img src="b.png" alt="Inner"/><figcaption>Inner cap</figcaption></figure><figcaption>Outer cap</figcaption></figure>"#,
+        );
+        let figs: Vec<&FigureBlock> = ch
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            figs.len(),
+            2,
+            "expected both inner and outer figures, got {figs:?}"
+        );
+        assert!(
+            figs.iter().any(|f| f.alt.as_deref() == Some("Outer")
+                && f.caption
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == "Outer cap"),
+            "outer figure lost its image or caption: {figs:?}"
+        );
+        assert!(
+            figs.iter().any(|f| f.alt.as_deref() == Some("Inner")
+                && f.caption
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == "Inner cap"),
+            "inner figure lost its image or caption: {figs:?}"
+        );
     }
 }
