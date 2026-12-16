@@ -810,14 +810,15 @@ fn compare_line_top(
     idx_a: usize,
     idx_b: usize,
 ) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(va), Some(vb)) => va
-            .top
-            .partial_cmp(&vb.top)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| idx_a.cmp(&idx_b)),
-        _ => idx_a.cmp(&idx_b),
-    }
+    let key = |visual: Option<VisualRect>| match visual {
+        Some(v) if v.top.is_finite() => (0u8, v.top),
+        _ => (1u8, 0.0f32),
+    };
+    let (ka, ta) = key(a);
+    let (kb, tb) = key(b);
+    ka.cmp(&kb)
+        .then_with(|| ta.total_cmp(&tb))
+        .then_with(|| idx_a.cmp(&idx_b))
 }
 
 fn apply_permutation(lines: &mut [SourceLine], order: &[usize]) {
@@ -1223,5 +1224,66 @@ mod tests {
         let two_col = FittedText::project(&two_column_layer());
         let l1_l2_len = "Left one.\nLeft two.".chars().count();
         assert_eq!(two_col.source_spans(0, l1_l2_len), vec![(0, 8), (21, 29)]);
+    }
+
+    #[test]
+    fn rc36_cr249_013() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32, newline: bool| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: (!ch.is_whitespace()).then_some(Rect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: ch.is_whitespace(),
+                });
+                offset += 1;
+            }
+            if newline {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        };
+        push_line("Left lower", 50.0, 708.0, true);
+        push_line("   ", 50.0, 740.0, true);
+        push_line("Left upper", 50.0, 778.0, true);
+        push_line("Right upper", 350.0, 778.0, true);
+        push_line("Right lower", 350.0, 708.0, false);
+
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert_eq!(fitted.order, LayoutOrder::Confident);
+        let upper_pos = fitted.text.find("Left upper").unwrap();
+        let lower_pos = fitted.text.find("Left lower").unwrap();
+        let right_pos = fitted.text.find("Right upper").unwrap();
+        assert!(upper_pos < lower_pos);
+        assert!(lower_pos < right_pos);
     }
 }
