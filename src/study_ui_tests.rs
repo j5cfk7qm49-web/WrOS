@@ -1726,3 +1726,33 @@ fn rc36_cr253_038_refresh_updates_attached_review_count_on_open_conflict() {
         "refresh must update attached_reviews on the open conflict"
     );
 }
+
+#[test]
+fn rc36_cr253_023_conflict_paste_preserves_newlines() {
+    let (mut h, note, _, _) = card_set_conflict("rc36-cr253-023");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Char('e'));
+    // Clear prefilled text and paste two card lines separated by a newline.
+    for _ in 0..80 {
+        h.d.key(KeyCode::Backspace);
+        h.d.key(KeyCode::Delete);
+    }
+    h.d.app
+        .paste_desk("First Q :: First A\nSecond Q :: Second A");
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    let cards: Vec<_> = session
+        .due_cards()
+        .iter()
+        .filter(|c| c.key.node == note)
+        .collect();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        cards[0].answer, "First A\nSecond Q :: Second A",
+        "pasted multiline text must preserve newlines"
+    );
+}

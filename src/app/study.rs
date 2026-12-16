@@ -305,12 +305,22 @@ impl StudyDesk {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(input) = &mut self.input {
+            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
             input.insert_str(&clean);
         } else if let Some(conflict) = &mut self.conflict
             && conflict.editing
         {
+            let clean: String = text
+                .replace("\r\n", "\n")
+                .chars()
+                .filter_map(|c| match c {
+                    '\n' | '\r' => Some('\n'),
+                    '\t' => Some(' '),
+                    c if c.is_control() => None,
+                    c => Some(c),
+                })
+                .collect();
             conflict.editor.insert_str(&clean);
         }
     }
