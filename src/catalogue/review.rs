@@ -1296,41 +1296,77 @@ pub fn apply_record(
         if value.trim().is_empty() {
             continue;
         }
-        let field = form.field_mut(kind);
-        if field.source == FieldSource::Edited {
+        if form.field(kind).source == FieldSource::Edited {
             continue;
         }
-        let may_fill = overwrite_untyped || field.is_blank();
-        if may_fill && !same_text(&field.value, &value) {
+        let is_blank = form.field(kind).is_blank();
+        let may_fill = overwrite_untyped || is_blank;
+        if !may_fill {
+            continue;
+        }
+        let new_publisher_role = (kind == FieldKind::Publisher).then(|| {
+            if record
+                .get("container-title")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                PublisherRole::Container
+            } else {
+                PublisherRole::Publisher
+            }
+        });
+        let new_author_structured = (kind == FieldKind::Author).then(|| {
+            record
+                .get("author")
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                .and_then(|v| serde_json::to_string(v).ok())
+        });
+        let text_differs = !same_text(&form.field(kind).value, &value);
+        let structured_differs = overwrite_untyped
+            && match kind {
+                FieldKind::Publisher => {
+                    new_publisher_role.is_some_and(|r| r != form.publisher_role)
+                }
+                FieldKind::Author => new_author_structured
+                    .as_ref()
+                    .is_some_and(|s| s != &form.author_structured_json),
+                _ => false,
+            };
+        if text_differs || structured_differs {
+            let prev_source = form.field(kind).source;
+            let prev_value = form.field(kind).value.clone();
             let mut pushed_prev = false;
-            if !field.is_blank() && field.source != FieldSource::Default {
-                let prev = (field.source, field.value.clone());
-                if !field.alternatives.contains(&prev) {
-                    field.alternatives.push(prev);
+            if !is_blank && prev_source != FieldSource::Default {
+                let prev = (prev_source, prev_value);
+                let already_present = match kind {
+                    FieldKind::Publisher => form
+                        .field(kind)
+                        .alternatives
+                        .iter()
+                        .zip(form.publisher_alt_roles.iter())
+                        .any(|(alt, &role)| alt == &prev && role == form.publisher_role),
+                    FieldKind::Author => form
+                        .field(kind)
+                        .alternatives
+                        .iter()
+                        .zip(form.author_alt_structured_json.iter())
+                        .any(|(alt, s)| alt == &prev && s == &form.author_structured_json),
+                    _ => form.field(kind).alternatives.contains(&prev),
+                };
+                if !already_present {
+                    form.field_mut(kind).alternatives.push(prev);
                     pushed_prev = true;
                 }
             }
+            let field = form.field_mut(kind);
             field.value = value;
             field.source = FieldSource::Catalogue(provider);
-            if kind == FieldKind::Publisher {
-                let new_role = if record
-                    .get("container-title")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty())
-                {
-                    PublisherRole::Container
-                } else {
-                    PublisherRole::Publisher
-                };
+            if let Some(new_role) = new_publisher_role {
                 if pushed_prev {
                     form.publisher_alt_roles.push(form.publisher_role);
                 }
                 form.publisher_role = new_role;
-            } else if kind == FieldKind::Author {
-                let new_structured = record
-                    .get("author")
-                    .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-                    .and_then(|v| serde_json::to_string(v).ok());
+            } else if let Some(new_structured) = new_author_structured {
                 if pushed_prev {
                     form.author_alt_structured_json
                         .push(form.author_structured_json.take());
@@ -2343,5 +2379,55 @@ mod tests {
             status.summary(),
             "PDF · 6 pages · text check did not finish"
         );
+    }
+
+    #[test]
+    fn rc36_cr256_4952765883_explicit_apply_updates_author_structure_and_publisher_role_when_text_matches()
+     {
+        let mut meta = ExtractedMetadata::default();
+        meta.title = Some("Republic".into());
+        meta.author = Some("Plato".into());
+        meta.publisher = Some("Classical Quarterly".into());
+        let mut form = ReviewForm::from_staged(StagedMedia::synthetic(
+            sample_media(),
+            FileStatus::Readable { pages: 10 },
+            Some(meta),
+        ));
+        assert_eq!(form.field(FieldKind::Author).value, "Plato");
+        assert_eq!(
+            form.field(FieldKind::Publisher).value,
+            "Classical Quarterly"
+        );
+        assert_eq!(form.publisher_role, PublisherRole::Publisher);
+
+        let record = json!({
+            "title": "Republic",
+            "author": [{"family": "Plato"}],
+            "container-title": "Classical Quarterly",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        // Auto-prefill (overwrite_untyped = false) leaves nonblank fields alone.
+        assert_eq!(apply_record(&mut form, &record, "Crossref", false), 0);
+        assert_eq!(form.publisher_role, PublisherRole::Publisher);
+        assert!(form.author_structured_json.is_none());
+
+        // Explicit apply updates structured author and publisher role even though text matches.
+        assert_eq!(apply_record(&mut form, &record, "Crossref", true), 2);
+        assert_eq!(form.publisher_role, PublisherRole::Container);
+        let edition = form.to_edition(1).unwrap();
+        assert_eq!(
+            edition.bibliography.get("author"),
+            Some(&json!([{"family": "Plato"}]))
+        );
+        assert_eq!(
+            edition.bibliography.get("container-title"),
+            Some(&json!("Classical Quarterly"))
+        );
+        assert!(edition.bibliography.get("publisher").is_none());
+        assert_eq!(form.field(FieldKind::Author).alternatives.len(), 1);
+        assert_eq!(form.field(FieldKind::Publisher).alternatives.len(), 1);
     }
 }
