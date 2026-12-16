@@ -402,7 +402,16 @@ impl StudyDesk {
             return Ok(String::new());
         };
         let text = conflict.editor.text();
-        if text.trim().is_empty() {
+        let exact_card_set_pick = matches!(
+            (&conflict.picked_text, &conflict.preferred_cards),
+            (Some(picked), Some(_)) if *picked == text
+        );
+        let matches_blank_option = text.trim().is_empty()
+            && conflict
+                .options
+                .iter()
+                .any(|opt| opt.text.trim().is_empty() && opt.text == text);
+        if text.trim().is_empty() && !exact_card_set_pick && !matches_blank_option {
             anyhow::bail!("Card text cannot be blank");
         }
         let outcome = match (&conflict.picked_text, &conflict.preferred_cards) {

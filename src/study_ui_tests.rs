@@ -1756,3 +1756,31 @@ fn rc36_cr253_023_conflict_paste_preserves_newlines() {
         "pasted multiline text must preserve newlines"
     );
 }
+
+#[test]
+fn rc36_cr252_007_conflict_allows_saving_blank_empty_card_set_option() {
+    let (mut h, note, _, _) = card_set_conflict_between("rc36-cr252-007", "", true, "Q :: A");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        !h.d.app.msg.contains("cannot be blank"),
+        "picking the blank no-cards option must not fail with blank error: {}",
+        h.d.app.msg
+    );
+    assert!(
+        !h.d.shows("Card conflict"),
+        "conflict must resolve when saving blank no-cards option"
+    );
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert!(
+        session.due_cards().iter().all(|c| c.key.node != note),
+        "blank no-cards option must leave 0 due cards for the note"
+    );
+}
