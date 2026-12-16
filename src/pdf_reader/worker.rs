@@ -591,23 +591,235 @@ fn clean_meta_string(raw: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+fn read_slice_at(source: Source<'_>, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+    if offset >= source.len {
+        return None;
+    }
+    let size = (source.len - offset).min(max_len as u64) as usize;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(size).ok()?;
+    buf.resize(size, 0);
+    source.file.read_exact_at(&mut buf, offset).ok()?;
+    Some(buf)
+}
+
+fn find_last_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+fn skip_pdf_ws(bytes: &[u8], mut idx: usize) -> usize {
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b' ' | b'\t' | b'\r' | b'\n' | 0x00 | 0x0c => idx += 1,
+            b'%' => {
+                while idx < bytes.len() && bytes[idx] != b'\n' && bytes[idx] != b'\r' {
+                    idx += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    idx
+}
+
+fn parse_u64_at(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
+    let mut idx = skip_pdf_ws(bytes, start);
+    let begin = idx;
+    let mut value: u64 = 0;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        value = value
+            .checked_mul(10)?
+            .checked_add(u64::from(bytes[idx] - b'0'))?;
+        idx += 1;
+    }
+    (idx > begin).then_some((value, idx))
+}
+
+fn parse_indirect_ref(dict: &[u8], key: &[u8]) -> Option<(u32, u16)> {
+    let mut search = dict;
+    while let Some(pos) = find_bytes(search, key) {
+        let after = pos + key.len();
+        let next = search.get(after).copied();
+        if next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            search = &search[after..];
+            continue;
+        }
+        if let Some((obj, i1)) = parse_u64_at(search, after)
+            && let Some((gen_num, i2)) = parse_u64_at(search, i1)
+        {
+            let i3 = skip_pdf_ws(search, i2);
+            if search.get(i3) == Some(&b'R') {
+                return Some((u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?));
+            }
+        }
+        search = &search[after..];
+    }
+    None
+}
+
+fn parse_prev_offset(dict: &[u8]) -> Option<u64> {
+    let pos = find_bytes(dict, b"/Prev")?;
+    let (offset, _) = parse_u64_at(dict, pos + 5)?;
+    Some(offset)
+}
+
+fn parse_last_startxref(source: Source<'_>) -> Option<u64> {
+    const TAIL: usize = 64 * 1024;
+    let start = source.len.saturating_sub(TAIL as u64);
+    let buf = read_slice_at(source, start, TAIL)?;
+    let pos = find_last_bytes(&buf, b"startxref")?;
+    let (offset, _) = parse_u64_at(&buf, pos + b"startxref".len())?;
+    (offset < source.len).then_some(offset)
+}
+
+fn collect_xref_chain(
+    source: Source<'_>,
+    start_offset: u64,
+) -> (
+    Option<(u32, u16)>,
+    std::collections::HashMap<(u32, u16), u64>,
+) {
+    const MAX_REVISIONS: usize = 16;
+    const MAX_XREF_READ: usize = 512 * 1024;
+    const MAX_ENTRIES: usize = 65_536;
+
+    let mut root: Option<(u32, u16)> = None;
+    let mut offsets = std::collections::HashMap::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut next_offset = Some(start_offset);
+
+    for _ in 0..MAX_REVISIONS {
+        let Some(offset) = next_offset.take() else {
+            break;
+        };
+        if !visited.insert(offset) {
+            break;
+        }
+        let Some(chunk) = read_slice_at(source, offset, MAX_XREF_READ) else {
+            break;
+        };
+        let i = skip_pdf_ws(&chunk, 0);
+        if chunk[i..].starts_with(b"xref") {
+            let mut pos = i + 4;
+            let trailer_pos = find_bytes(&chunk[pos..], b"trailer").map(|p| pos + p);
+            let table_end = trailer_pos.unwrap_or(chunk.len());
+            while pos < table_end && offsets.len() < MAX_ENTRIES {
+                pos = skip_pdf_ws(&chunk, pos);
+                if pos >= table_end || !chunk[pos].is_ascii_digit() {
+                    break;
+                }
+                let Some((first_obj, p1)) = parse_u64_at(&chunk, pos) else {
+                    break;
+                };
+                let Some((count, mut p2)) = parse_u64_at(&chunk, p1) else {
+                    break;
+                };
+                let count = count.min((MAX_ENTRIES - offsets.len()) as u64);
+                for k in 0..count {
+                    p2 = skip_pdf_ws(&chunk, p2);
+                    let Some((entry_off, q1)) = parse_u64_at(&chunk, p2) else {
+                        break;
+                    };
+                    let Some((entry_gen, q2)) = parse_u64_at(&chunk, q1) else {
+                        break;
+                    };
+                    let q3 = skip_pdf_ws(&chunk, q2);
+                    if q3 >= table_end {
+                        break;
+                    }
+                    let kind = chunk[q3];
+                    p2 = q3 + 1;
+                    if kind == b'n'
+                        && let Ok(obj) = u32::try_from(first_obj.saturating_add(k))
+                        && let Ok(gen_num) = u16::try_from(entry_gen)
+                    {
+                        offsets.entry((obj, gen_num)).or_insert(entry_off);
+                    }
+                }
+                pos = p2;
+            }
+            if let Some(tpos) = trailer_pos {
+                let trailer = &chunk[tpos..];
+                if root.is_none() {
+                    root = parse_indirect_ref(trailer, b"/Root");
+                }
+                next_offset = parse_prev_offset(trailer);
+            }
+        } else {
+            let header_end = find_bytes(&chunk, b"stream").unwrap_or(chunk.len().min(4096));
+            let dict = &chunk[..header_end];
+            if root.is_none() {
+                root = parse_indirect_ref(dict, b"/Root");
+            }
+            next_offset = parse_prev_offset(dict);
+        }
+    }
+
+    (root, offsets)
+}
+
+fn read_indirect_object(
+    source: Source<'_>,
+    offsets: &std::collections::HashMap<(u32, u16), u64>,
+    target: (u32, u16),
+    max_len: usize,
+) -> Option<Vec<u8>> {
+    if let Some(&offset) = offsets.get(&target) {
+        let buf = read_slice_at(source, offset, max_len)?;
+        let end = find_bytes(&buf, b"endobj").map_or(buf.len(), |p| p + b"endobj".len());
+        return Some(buf[..end].to_vec());
+    }
+    None
+}
+
+fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpMetadata> {
+    let startxref = parse_last_startxref(source)?;
+    let (root_ref, offsets) = collect_xref_chain(source, startxref);
+    let root_ref = root_ref?;
+    let catalog = read_indirect_object(source, &offsets, root_ref, 64 * 1024)?;
+    let Some(meta_ref) = parse_indirect_ref(&catalog, b"/Metadata") else {
+        return Some(XmpMetadata::default());
+    };
+    let meta_obj = read_indirect_object(source, &offsets, meta_ref, max_packet + 4096)?;
+    let stream_pos = find_bytes(&meta_obj, b"stream")?;
+    let dict = &meta_obj[..stream_pos];
+    if find_bytes(dict, b"/Filter").is_some() {
+        return Some(XmpMetadata::default());
+    }
+    let mut data_start = stream_pos + b"stream".len();
+    if meta_obj.get(data_start) == Some(&b'\r') && meta_obj.get(data_start + 1) == Some(&b'\n') {
+        data_start += 2;
+    } else if meta_obj.get(data_start) == Some(&b'\n') {
+        data_start += 1;
+    }
+    let rest = &meta_obj[data_start..];
+    let data_end = find_bytes(rest, b"endstream").unwrap_or(rest.len());
+    let stream_bytes = &rest[..data_end.min(max_packet)];
+    if let Some(packet) = extract_xmp_packet(stream_bytes, max_packet) {
+        Some(parse_xmp(packet))
+    } else {
+        Some(XmpMetadata::default())
+    }
+}
+
 fn read_xmp(source: Source<'_>) -> XmpMetadata {
     const WINDOW: u64 = 2 * 1024 * 1024;
     const MAX_PACKET: usize = 256 * 1024;
+    if let Some(xmp) = read_active_catalog_xmp(source, MAX_PACKET) {
+        return xmp;
+    }
     let ranges: Vec<(u64, usize)> = if source.len <= WINDOW * 2 {
         vec![(0, source.len as usize)]
     } else {
-        vec![(0, WINDOW as usize), (source.len - WINDOW, WINDOW as usize)]
+        vec![(source.len - WINDOW, WINDOW as usize), (0, WINDOW as usize)]
     };
     for (offset, size) in ranges {
-        let mut buf = Vec::new();
-        if buf.try_reserve_exact(size).is_err() {
+        let Some(buf) = read_slice_at(source, offset, size) else {
             continue;
-        }
-        buf.resize(size, 0);
-        if source.file.read_exact_at(&mut buf, offset).is_err() {
-            continue;
-        }
+        };
         if let Some(packet) = extract_xmp_packet(&buf, MAX_PACKET) {
             return parse_xmp(packet);
         }
@@ -816,5 +1028,60 @@ mod tests {
         assert!(decoded.valid());
         assert_eq!(decoded.info.title.as_deref(), Some("Readable Book"));
         assert!(!decoded.xmp.creators.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_017() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let xmp_old = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Old Title</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/old</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp_old}\nendstream\nendobj\n",
+                xmp_old.len()
+            )
+            .as_bytes(),
+        );
+        let xref1 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref1}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let off1_new = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 3 0 R >>\nendobj\n");
+        let xmp_new = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Updated Title</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/new</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off3 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "3 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp_new}\nendstream\nendobj\n",
+                xmp_new.len()
+            )
+            .as_bytes(),
+        );
+        let xref2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n1 1\n{off1_new:010} 00000 n \n3 1\n{off3:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R /Prev {xref1} >>\nstartxref\n{xref2}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let xmp = read_xmp(source);
+        assert_eq!(xmp.title.as_deref(), Some("Updated Title"));
+        assert_eq!(xmp.doi.as_deref(), Some("10.1000/new"));
     }
 }
