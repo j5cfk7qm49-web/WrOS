@@ -232,6 +232,7 @@ impl TaxonomyState {
             }
             Err(err) => {
                 *self = stepper.into_partial_state();
+                self.recompute_graphs();
                 Err(err)
             }
         }

@@ -749,3 +749,92 @@ fn resolved_graph_stepper_matches_reference_across_chunk_sizes_and_cancels() {
     let resumed = run_to_completion(2, &no_cancel, |b, c| stepper.step(b, c)).unwrap();
     assert_eq!(resumed, expected);
 }
+
+#[test]
+fn apply_history_commands_recomputes_graphs_before_returning_error() {
+    let library = LibraryId(77);
+    let type_parent = TypeId::Item(NodeId::Note(op(1, 1)));
+    let type_child = TypeId::Item(NodeId::Note(op(2, 1)));
+    let tag_parent: TagId = NodeId::Note(op(3, 1));
+    let tag_child: TagId = NodeId::Note(op(4, 1));
+    let type_rel = rel_id(1, 1, 4);
+    let tag_rel = rel_id(1, 1, 5);
+
+    let cmd1 = tax_cmd(
+        library,
+        gop(1, 1),
+        &[],
+        &[
+            TaxonomyCommand::AddAssignment {
+                id: type_rel,
+                relation: Relation::TypeExtension {
+                    child: type_child,
+                    parent: type_parent,
+                },
+                observed: BTreeSet::new(),
+            },
+            TaxonomyCommand::AddAssignment {
+                id: tag_rel,
+                relation: Relation::TagParentage {
+                    child: tag_child,
+                    parent: tag_parent,
+                },
+                observed: BTreeSet::new(),
+            },
+        ],
+    );
+    // Second command fails with MismatchedRelation on `type_rel`.
+    let cmd2 = tax_cmd(
+        library,
+        gop(2, 1),
+        &[OperationId::Graph(gop(1, 1))],
+        &[TaxonomyCommand::AddAssignment {
+            id: type_rel,
+            relation: Relation::TypeExtension {
+                child: type_parent,
+                parent: type_child,
+            },
+            observed: BTreeSet::new(),
+        }],
+    );
+
+    let mut commands = BTreeMap::new();
+    commands.insert(cmd1.id, cmd1);
+    commands.insert(cmd2.id, cmd2);
+    let history = History::new(BTreeMap::new(), commands).expect("build history");
+
+    let mut state = TaxonomyState::new();
+    let err = state
+        .apply_history_commands(&history)
+        .expect_err("second taxonomy command must fail");
+    assert!(
+        matches!(err, TaxonomyError::MismatchedRelation(_)),
+        "expected MismatchedRelation, got {err:?}"
+    );
+
+    // Partial state must keep the first command's assignments AND its resolved hierarchy graphs.
+    assert_eq!(
+        state.assignment(type_rel).map(|a| a.lifecycle),
+        Some(Lifecycle::Live)
+    );
+    assert_eq!(
+        state.assignment(tag_rel).map(|a| a.lifecycle),
+        Some(Lifecycle::Live)
+    );
+    assert_eq!(
+        state.direct_type_parents(type_child),
+        BTreeSet::from([type_parent])
+    );
+    assert_eq!(
+        state.type_ancestors(type_child),
+        BTreeSet::from([type_parent])
+    );
+    assert_eq!(
+        state.direct_tag_parents(tag_child),
+        BTreeSet::from([tag_parent])
+    );
+    assert_eq!(
+        state.tag_ancestors(tag_child),
+        BTreeSet::from([tag_parent])
+    );
+}
