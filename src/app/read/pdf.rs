@@ -573,10 +573,14 @@ impl App {
                 if let (Some(book), Some(store)) = (
                     &mut self.commonplace.read.pdf.book,
                     &mut self.commonplace.store,
-                ) && let Some(reattach) = book.reattach.take()
-                    && let Some(page) = book.current_page()
-                    && page.index == book.target
-                {
+                ) {
+                    let Some(page) = book.current_page().filter(|p| p.index == book.target) else {
+                        self.msg = "Wait for the PDF page to finish loading before confirming reattach.".into();
+                        return true;
+                    };
+                    let Some(reattach) = book.reattach.take() else {
+                        return true;
+                    };
                     let Ok(selection) = reattach_selection(book.selection.as_ref(), page) else {
                         book.reattach = Some(reattach);
                         self.msg = "This selection can't be saved as a highlight. Select a shorter passage, or press Esc to clear it and reattach to the page only.".into();
@@ -2533,6 +2537,57 @@ mod tests {
         let sent = jobs_rx.try_recv().expect("deferred page must be sent on poll");
         assert!(matches!(sent, Job::Page(p) if p == turns));
         assert_eq!(reader.pending_page, None);
+    }
+
+
+    #[test]
+    fn rc36_cr249_004_enter_while_loading_keeps_reattach_pending() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, _events_tx) = reader_with_mock_worker(dir.path(), edition);
+        reader.reattach = Some(capture::ReattachPending {
+            node: grimoire_brain::model::NodeId(99),
+            user_note: "Note".into(),
+            old_reference: PdfSourceReference {
+                version: grimoire_brain::pdf_reference::RECORD_VERSION,
+                target: grimoire_brain::pdf_reference::PdfSourceTarget {
+                    edition,
+                    media_sha256: "b".repeat(64),
+                    page_index: 0,
+                },
+                display: grimoire_brain::pdf_reference::PdfSourceDisplay {
+                    title: "Sample".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(1),
+                    quote: None,
+                },
+                anchor: None,
+            },
+        });
+        let mut app = App::for_test();
+        app.commonplace.store = Some(store);
+        app.commonplace.read.pdf.book = Some(reader);
+
+        // Press Enter while page 0 is not loaded yet.
+        assert!(app.on_read_pdf_key(KeyEvent::from(KeyCode::Enter)));
+        assert!(
+            app.commonplace
+                .read
+                .pdf
+                .book
+                .as_ref()
+                .is_some_and(|b| b.reattach.is_some()),
+            "reattach must stay pending while the destination page is still loading"
+        );
     }
 
     #[test]
