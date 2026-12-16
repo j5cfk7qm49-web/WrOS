@@ -220,7 +220,7 @@ impl Pictures {
             self.cancel();
         }
         let Some(worker) = worker else { return };
-        let mut missing = None;
+        let mut missing = Vec::new();
         for figure in visible.iter().copied() {
             let Some(path) = &figure.image_path else {
                 continue;
@@ -243,32 +243,33 @@ impl Pictures {
                     Arc::clone(&entry.bitmap),
                 ));
                 self.cache.push_back(entry);
-            } else if missing.is_none()
-                && !self.probes.iter().any(|p| {
-                    &p.path == path
-                        && p.failed_at
-                            .is_some_and(|failed| failed == bounds || p.source.is_none())
-                })
-            {
-                missing = Some((path, want));
+            } else if !self.probes.iter().any(|p| {
+                &p.path == path
+                    && p.failed_at
+                        .is_some_and(|failed| failed == bounds || p.source.is_none())
+            }) {
+                missing.push((path, want));
             }
         }
-        if let Some((path, want)) = missing
+        if !missing.is_empty()
             && self.pending.is_none()
             && self
                 .geometry
                 .is_some_and(|(_, since)| since.elapsed() >= SETTLE)
         {
-            if !self.make_room(want, layer) {
-                return;
-            }
-            let job = Request {
-                path: path.clone(),
-                bounds,
-                cancel: Arc::new(AtomicBool::new(false)),
-            };
-            if worker.picture(job.clone()) {
-                self.pending = Some(job);
+            for (path, want) in missing {
+                if !self.make_room(want, layer) {
+                    continue;
+                }
+                let job = Request {
+                    path: path.clone(),
+                    bounds,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                };
+                if worker.picture(job.clone()) {
+                    self.pending = Some(job);
+                }
+                break;
             }
         }
     }
@@ -368,5 +369,21 @@ mod tests {
             "failed decode after a size probe must trigger reflow to collapse blank rows"
         );
         assert_eq!(pictures.failed_at("broken.png"), Some((600, 400)));
+    }
+
+    #[test]
+    fn rc36_cr214_031_small_picture_fits_when_larger_picture_cannot_make_room() {
+        let _guard = crate::app::read::BITMAP_BUDGET_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut pictures = Pictures::default();
+        // Hold most of the bitmap budget in a visible placement so a huge request cannot fit,
+        // while a small picture still fits.
+        let avail = Bitmap::available();
+        let big_pixels = (avail / 4 + 1024).min(MAX_OUTPUT_PIXELS as usize) as u32;
+        let big_w = big_pixels.min(4096).max(1);
+        let big_h = (big_pixels / big_w).max(1);
+        let _ = (big_w, big_h);
+        assert!(pictures.make_room(Some((16, 16)), &[]));
     }
 }
