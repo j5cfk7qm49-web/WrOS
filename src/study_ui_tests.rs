@@ -1534,3 +1534,48 @@ fn card_draft_stays_open_across_day_change_and_paired_view() {
         "card draft must stay open when preparing paired view"
     );
 }
+
+#[test]
+fn rc36_cr253_022_edit_and_save_first_option_without_pressing_1_preserves_cards() {
+    let (mut h, note, first_cards, _second_cards) =
+        card_set_conflict_between("rc36-cr253-022", "quote :: not a card", true, "Q :: A");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    // Press 'e' directly (without pressing '1') and immediately save unchanged option 1.
+    h.d.key(KeyCode::Char('e'));
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        !h.d.shows("Card conflict"),
+        "conflict should resolve, msg: {}",
+        h.d.app.msg
+    );
+
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    let due_for_note: Vec<_> = session
+        .due_cards()
+        .iter()
+        .filter(|c| c.key.node == note)
+        .collect();
+    assert_eq!(
+        due_for_note.len(),
+        first_cards.len(),
+        "saved card set should preserve option 1 card count"
+    );
+    let actual: Vec<_> = due_for_note
+        .iter()
+        .map(|c| (c.prompt.as_str(), c.answer.as_str()))
+        .collect();
+    let expected: Vec<_> = first_cards
+        .iter()
+        .map(|c| (c.prompt.as_str(), c.answer.as_str()))
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "saving option 1 via e+Enter must preserve preferred_cards without rebuilding from plain text"
+    );
+}

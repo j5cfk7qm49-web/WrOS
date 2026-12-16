@@ -146,6 +146,10 @@ impl ConflictReview {
                 .unwrap_or_default(),
         );
         let preferred_cards = options.first().and_then(|opt| opt.preferred_cards.clone());
+        let picked_text = preferred_cards
+            .is_some()
+            .then(|| options.first().map(|opt| opt.text.clone()))
+            .flatten();
         Self {
             item: conflict.item,
             versions: conflict.versions(),
@@ -153,7 +157,7 @@ impl ConflictReview {
             attached_reviews: conflict.attached_events.len(),
             editor,
             preferred_cards,
-            picked_text: None,
+            picked_text,
             editing: false,
             multi_token: conflict.multi_token,
         }
