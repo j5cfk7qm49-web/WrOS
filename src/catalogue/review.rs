@@ -175,7 +175,10 @@ pub fn stage_local_media(
     let media = pending.media().clone();
     let kind = media.kind;
     let (status, metadata) = match kind {
-        MediaKind::Audio => (FileStatus::Audio, None),
+        MediaKind::Audio => {
+            validate_audio_header(pending.file(), &media.name)?;
+            (FileStatus::Audio, None)
+        }
         MediaKind::Pdf => inspect_staged_pdf(pending.file(), cancel)?,
         MediaKind::Epub => return Err("Use the EPUB flow for EPUB files".into()),
     };
@@ -186,6 +189,47 @@ pub fn stage_local_media(
         status,
         metadata,
     })
+}
+
+
+fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut header = [0u8; 16];
+    let n = file.read(&mut header).map_err(|e| e.to_string())?;
+    let _ = file.seek(SeekFrom::Start(0));
+    let buf = &header[..n];
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let valid = match ext.as_str() {
+        "mp3" => {
+            buf.starts_with(b"ID3")
+                || (buf.len() >= 2
+                    && buf[0] == 0xFF
+                    && (buf[1] & 0xE0) == 0xE0
+                    && (buf[1] & 0x18) != 0x08
+                    && (buf[1] & 0x06) != 0x00)
+        }
+        "m4a" | "m4b" => buf.len() >= 8 && &buf[4..8] == b"ftyp",
+        "aac" => {
+            buf.starts_with(b"ADIF")
+                || buf.starts_with(b"ID3")
+                || (buf.len() >= 2 && buf[0] == 0xFF && (buf[1] & 0xF6) == 0xF0)
+        }
+        "flac" => buf.starts_with(b"fLaC"),
+        "ogg" | "opus" => buf.starts_with(b"OggS"),
+        "wav" => buf.len() >= 12 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE",
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("File does not look like a supported audio format".into())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1986,5 +2030,26 @@ mod tests {
             edited.record.get("author"),
             Some(&json!([{"literal": "Aristotle"}]))
         );
+    }
+
+    #[test]
+    fn rc36_cr249_059_rejects_text_file_renamed_to_mp3() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("library");
+        let cancel = AtomicBool::new(false);
+
+        let fake_mp3 = tmp.path().join("notes.mp3");
+        fs::write(&fake_mp3, b"plain text pretending to be audio").unwrap();
+        let err = stage_local_media(&lib, &fake_mp3, &cancel).unwrap_err();
+        assert!(err.to_lowercase().contains("audio"), "unexpected err: {err}");
+
+        let fake_wav = tmp.path().join("notes.wav");
+        fs::write(&fake_wav, b"RIFF\x00\x00\x00\x00AVI ").unwrap();
+        assert!(stage_local_media(&lib, &fake_wav, &cancel).is_err());
+
+        let valid_wav = tmp.path().join("clip.wav");
+        fs::write(&valid_wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        let staged = stage_local_media(&lib, &valid_wav, &cancel).unwrap();
+        assert_eq!(staged.status, FileStatus::Audio);
     }
 }
