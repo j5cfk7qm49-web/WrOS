@@ -83,8 +83,9 @@ impl ConflictReview {
             }
         } else {
             // Only the card sets compete, so the note text is settled. Each
-            // version is shown by its cards but saves the settled text, which
-            // keeps reverse and cloze cards from turning into forward ones.
+            // version is shown by its cards and saves the text it was made
+            // from, so the picked reverse or cloze cards are the ones kept.
+            // A version saved without its text keeps the settled text.
             for version in &conflict.card_set_alternatives {
                 let display = version
                     .value
@@ -101,7 +102,11 @@ impl ConflictReview {
                 options.push(ConflictOption {
                     label: origin_label(version.origin),
                     display,
-                    text: conflict.body.clone(),
+                    text: conflict
+                        .card_set_texts
+                        .get(&version.origin)
+                        .cloned()
+                        .unwrap_or_else(|| conflict.body.clone()),
                     preferred_cards: Some(version.value.clone()),
                 });
             }

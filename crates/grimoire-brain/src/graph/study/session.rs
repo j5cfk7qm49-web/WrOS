@@ -1,7 +1,7 @@
 //! Pinned-revision Study sessions, query filter validation, and ReadRevision
 //! adaptation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::items::Parent;
 use crate::graph::projection::{ProjectionError, ReadRevision, Revision};
@@ -208,6 +208,7 @@ impl StudySession {
                         item: key.node,
                         text_alternatives,
                         card_set_alternatives: Vec::new(),
+                        card_set_texts: BTreeMap::new(),
                         body,
                         attached_events: study.item_review_events(key.node),
                     });

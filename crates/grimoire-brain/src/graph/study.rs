@@ -11,15 +11,15 @@ mod capture;
 mod replay;
 mod session;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
-use crate::graph::Version;
 use crate::graph::items::{ItemStatus, ItemsError};
 use crate::graph::projection::{ProjectionError, Revision};
 use crate::graph::publication::GraphError;
 use crate::graph::query::{Cell, ColumnKind};
+use crate::graph::{OperationId, Version};
 use crate::model::{ModelError, NodeId, OpId};
 use crate::review::{Card, CardKey, Review, ReviewError, Schedule};
 
@@ -112,6 +112,10 @@ pub struct CardConflict {
     /// Causally maximal `NoteCards` versions when >1 compete (or the current
     /// card set alongside a text conflict).
     pub card_set_alternatives: Vec<Version<Vec<Card>>>,
+    /// The note text each card set in `card_set_alternatives` was saved with,
+    /// keyed by its origin, where its edit carried one. Picking a card set
+    /// restores this text so the saved cards match it.
+    pub card_set_texts: BTreeMap<OperationId, String>,
     /// The item's current text. When `text_alternatives` is empty the text is
     /// settled, and every card set in `card_set_alternatives` belongs to it.
     pub body: String,

@@ -16,6 +16,7 @@ use grimoire_brain::pdf_reference::{
     ANCHOR_VERSION, CharSpan, PdfHighlightAnchor, PdfRect, PdfSourceDisplay, PdfSourceReference,
     PdfSourceTarget, RECORD_VERSION, TEXT_LAYER_VERSION,
 };
+use grimoire_brain::review::{Card, CardId};
 
 struct StudyHarness {
     d: Desk,
@@ -249,9 +250,11 @@ fn conflicted_card_blocked_from_grading_until_resolved_keeps_reviews() {
     assert_eq!(due.reviews, 1, "prior review count must be preserved");
 }
 
-#[test]
-fn picking_a_card_set_version_keeps_the_card_kinds() {
-    let mut h = harness("card-set-conflict");
+/// Two devices save different card sets for one note at the same time, and a
+/// plain text edit then settles the text but not the card sets. Returns the
+/// note and each version's cards, in the order the conflict list shows them.
+fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) {
+    let mut h = harness(tag);
     let peer1_dir = tempfile::tempdir().unwrap();
     let peer2_dir = tempfile::tempdir().unwrap();
     let mut peer1 = PagedBrain::open(peer1_dir.path(), 1).unwrap();
@@ -320,9 +323,7 @@ fn picking_a_card_set_version_keeps_the_card_kinds() {
         device: 2,
     };
     let u_a = peer1.append(card_edit(a, reverse)).unwrap();
-    let u_b = peer2
-        .append(card_edit(b, "{{mistletoe}} grows on oak"))
-        .unwrap();
+    let u_b = peer2.append(card_edit(b, CLOZE)).unwrap();
     // A plain text edit then settles the text, but not the card sets.
     let settle = OpId {
         clock: 20,
@@ -352,20 +353,58 @@ fn picking_a_card_set_version_keeps_the_card_kinds() {
             "only the card sets compete"
         );
     }
+    let reverse_cards = grimoire_brain::review::cards_for_text(reverse, &[], a);
+    let cloze_cards = grimoire_brain::review::cards_for_text(CLOZE, &[], b);
+    (h, note, reverse_cards, cloze_cards)
+}
 
+const CLOZE: &str = "{{mistletoe}} grows on oak";
+
+fn due_card_ids(h: &mut StudyHarness, note: NodeId) -> BTreeSet<CardId> {
+    store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap()
+        .due_cards()
+        .iter()
+        .filter(|card| card.key.node == note)
+        .map(|card| card.key.id)
+        .collect()
+}
+
+#[test]
+fn picking_a_card_set_version_keeps_the_card_kinds() {
+    let (mut h, note, reverse_cards, _) = card_set_conflict("card-set-conflict");
     h.d.app.switch_desk_view(DeskView::Study);
     h.d.draw();
     h.d.key(KeyCode::Char('1'));
     h.d.key(KeyCode::Enter);
 
     assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
-    let session = store(&mut h.d)
-        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
-        .unwrap();
     assert_eq!(
-        session.due_count(),
-        2,
-        "the reverse card text still makes two cards after the pick"
+        due_card_ids(&mut h, note),
+        reverse_cards.iter().map(|card| card.id).collect(),
+        "the reverse pair is kept, with its card identities"
+    );
+}
+
+#[test]
+fn picking_the_other_card_set_version_saves_that_card_set() {
+    let (mut h, note, _, cloze_cards) = card_set_conflict("card-set-conflict-other");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char('2'));
+    h.d.key(KeyCode::Enter);
+
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert_eq!(
+        due_card_ids(&mut h, note),
+        cloze_cards.iter().map(|card| card.id).collect(),
+        "the picked cloze card is saved, with its card identity"
+    );
+    assert_eq!(
+        store(&mut h.d).note(note).unwrap().unwrap(),
+        CLOZE,
+        "the note text matches the picked card set"
     );
 }
 

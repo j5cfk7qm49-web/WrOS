@@ -197,6 +197,8 @@ each answer line in a child note. Press `Shift-C` (**Make card…**) on any note
 capture to start a separate linked card draft without changing the note.
 When a card has conflicting versions from sync, Study lists them numbered
 with device and time so you can pick one or edit before grading.
+Picking a version keeps its cards, and puts back the note text they were
+made from.
 
 | Key | Does |
 |---|---|
