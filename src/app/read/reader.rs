@@ -872,6 +872,10 @@ impl Reader {
                 if self.move_window(Navigation::End) {
                     self.clear_selection();
                     self.gestures.clear();
+                } else if matches!(self.loading, Some(Pending::Window(_))) {
+                    self.pin_end = true;
+                    self.clear_selection();
+                    self.gestures.clear();
                 }
             }
             KeyCode::Char('[') => self.step_chapter(false),
@@ -2239,6 +2243,23 @@ mod tests {
         assert_eq!(
             combined.as_deref(),
             Some("That link target is missing or ambiguous. · Could not save reading place.")
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_030_end_during_width_reflow_pins_to_end() {
+        let temp = tempfile::tempdir().unwrap();
+        let text = "Line of prose for testing end key during reflow. ".repeat(80);
+        let mut reader = open_text(temp.path(), &text);
+        settle(&mut reader);
+        reader.rows = 10;
+        // Simulate an in-flight width reflow (Pending::Window).
+        reader.loading = Some(Pending::Window(60));
+        reader.chapter = None;
+        let _ = press(&mut reader, KeyCode::End, KeyModifiers::NONE);
+        assert!(
+            reader.pin_end,
+            "pressing End during width reflow must set pin_end"
         );
     }
 }
