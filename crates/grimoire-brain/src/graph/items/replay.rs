@@ -2,10 +2,13 @@
 //! restore and Undo over `publication::History`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Bound;
 
 use thiserror::Error;
 
 use crate::graph::publication::{Domain, GraphError, History, LegacyRole};
+use crate::graph::query::CancelHandle;
+use crate::graph::step::StepStatus;
 use crate::graph::{GraphOpId, Lifecycle, NotBuiltYet, OperationId, Version};
 use crate::model::{Change, ModelError, NodeId, OpId, Place};
 
@@ -2417,3 +2420,1863 @@ fn count_ways_down(
     memo.insert(node, total);
     total
 }
+
+type CandidateEntry = (OperationId, PlacementId, NodeId, Position);
+
+#[derive(Default)]
+struct TranslateGoBackState<'a> {
+    non_translated_keys: BTreeMap<OperationId, Vec<(NodeId, Parent, OrderKey)>>,
+    cmd_after_legacy: BTreeMap<OpId, Vec<GraphOpId>>,
+    legacy_free_cmds: Vec<GraphOpId>,
+    go_back_deletions: Vec<(OpId, &'a BTreeSet<NodeId>)>,
+    go_back: V1Replay,
+    graph_keys: BTreeMap<NodeId, (Parent, OrderKey)>,
+    free_idx: usize,
+}
+
+enum ItemReplayStage {
+    DecodeCommands {
+        cursor: Option<GraphOpId>,
+    },
+    PartitionLegacy {
+        cursor: Option<OpId>,
+    },
+    ResolveUndoRestore {
+        legacy_cursor: Option<OpId>,
+        cmd_cursor: Option<GraphOpId>,
+    },
+    ActiveDeletionsLegacy {
+        cursor: Option<OpId>,
+    },
+    ActiveDeletionsGraph {
+        cursor: Option<GraphOpId>,
+    },
+    GoBackUndoRestore {
+        cursor: Option<OpId>,
+    },
+    MirroredReorderCmds {
+        cursor: Option<OpId>,
+    },
+    MinimalReorders {
+        cursor: Option<GraphOpId>,
+    },
+    TranslatedEdits {
+        cursor: Option<OpId>,
+    },
+    ReplayV1 {
+        cursor: Option<OpId>,
+    },
+    TranslatePrepNonTranslated {
+        index: usize,
+    },
+    TranslatePrepCommands {
+        cursor: Option<GraphOpId>,
+    },
+    TranslatePrepDeletions {
+        cursor: Option<OpId>,
+    },
+    TranslateReplayGoBack {
+        cursor: Option<OpId>,
+    },
+    CollectV1Candidates {
+        index: usize,
+    },
+    CollectGraphCandidates {
+        cursor: Option<GraphOpId>,
+    },
+    BuildItems {
+        cursor: Option<NodeId>,
+    },
+    PartitionPlacements {
+        cursor: Option<PlacementId>,
+    },
+    AdmitPlacements,
+    BuildPlacements {
+        cursor: Option<PlacementId>,
+    },
+    SortChildren {
+        cursor: Option<Parent>,
+    },
+    SortItemPlacements {
+        cursor: Option<NodeId>,
+    },
+    ReachabilityBfs {
+        current: Option<(Parent, usize)>,
+    },
+    UnfiledRoots {
+        cursor: Option<NodeId>,
+    },
+    ItemConflicts {
+        cursor: Option<NodeId>,
+    },
+    Done,
+}
+
+/// Bounded, resumable stepper for replaying `publication::History` into an
+/// `ItemGraph`, including round-123 Go-back position translation.
+#[allow(dead_code)]
+pub(crate) struct ItemReplayStepper<'a> {
+    history: &'a History,
+    stage: ItemReplayStage,
+    decoded_commands: BTreeMap<GraphOpId, Vec<PlacementCommand>>,
+    canonical_overridden_placements: BTreeSet<(GraphOpId, PlacementId)>,
+    applicable_legacy: BTreeSet<OpId>,
+    canonical_members_by_cmd: BTreeMap<GraphOpId, Vec<OpId>>,
+    pending_items: BTreeSet<NodeId>,
+    undone: BTreeSet<OperationId>,
+    undone_by: BTreeMap<OperationId, OperationId>,
+    restored_v1_deletions: BTreeSet<OpId>,
+    restored_item_deletions: BTreeSet<(NodeId, OperationId)>,
+    restored_placement_removals: BTreeSet<(PlacementId, OperationId)>,
+    active_item_deletions: BTreeMap<NodeId, BTreeSet<OperationId>>,
+    go_back_undone: BTreeSet<OpId>,
+    go_back_restored: BTreeSet<OpId>,
+    mirrored_reorder_cmds: BTreeSet<GraphOpId>,
+    minimal_reorders: Vec<GraphOpId>,
+    translated_edits: BTreeSet<OpId>,
+    v1: V1Replay,
+    text_edits_per_item: BTreeMap<NodeId, Vec<OperationId>>,
+    translate_state: Option<TranslateGoBackState<'a>>,
+    translated_orders: BTreeMap<(OperationId, NodeId), OrderKey>,
+    placement_children: BTreeMap<PlacementId, NodeId>,
+    placement_created_by: BTreeMap<PlacementId, OperationId>,
+    position_candidates: BTreeMap<PlacementId, Vec<(OperationId, Position)>>,
+    active_placement_removals: BTreeMap<PlacementId, BTreeSet<OperationId>>,
+    undone_creations: BTreeMap<PlacementId, OperationId>,
+    items: BTreeMap<NodeId, Item>,
+    explicitly_removed: BTreeSet<PlacementId>,
+    eligible_candidates: VecDeque<CandidateEntry>,
+    latest_known_position: BTreeMap<PlacementId, Position>,
+    placement_conflicts: Vec<PlacementConflict>,
+    admitted: BTreeMap<PlacementId, Position>,
+    admitted_dag: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    placements: BTreeMap<PlacementId, Placement>,
+    children_by_parent: BTreeMap<Parent, Vec<PlacementId>>,
+    placements_by_item: BTreeMap<NodeId, Vec<PlacementId>>,
+    bfs_queue: VecDeque<Parent>,
+    reachable_from_root: BTreeSet<NodeId>,
+    unfiled_roots: Vec<NodeId>,
+    item_conflicts: Vec<ItemConflict>,
+}
+
+#[allow(dead_code)]
+impl<'a> ItemReplayStepper<'a> {
+    pub(crate) fn new(history: &'a History) -> Self {
+        Self {
+            history,
+            stage: ItemReplayStage::DecodeCommands { cursor: None },
+            decoded_commands: BTreeMap::new(),
+            canonical_overridden_placements: BTreeSet::new(),
+            applicable_legacy: BTreeSet::new(),
+            canonical_members_by_cmd: BTreeMap::new(),
+            pending_items: BTreeSet::new(),
+            undone: BTreeSet::new(),
+            undone_by: BTreeMap::new(),
+            restored_v1_deletions: BTreeSet::new(),
+            restored_item_deletions: BTreeSet::new(),
+            restored_placement_removals: BTreeSet::new(),
+            active_item_deletions: BTreeMap::new(),
+            go_back_undone: BTreeSet::new(),
+            go_back_restored: BTreeSet::new(),
+            mirrored_reorder_cmds: BTreeSet::new(),
+            minimal_reorders: Vec::new(),
+            translated_edits: BTreeSet::new(),
+            v1: V1Replay::default(),
+            text_edits_per_item: BTreeMap::new(),
+            translate_state: None,
+            translated_orders: BTreeMap::new(),
+            placement_children: BTreeMap::new(),
+            placement_created_by: BTreeMap::new(),
+            position_candidates: BTreeMap::new(),
+            active_placement_removals: BTreeMap::new(),
+            undone_creations: BTreeMap::new(),
+            items: BTreeMap::new(),
+            explicitly_removed: BTreeSet::new(),
+            eligible_candidates: VecDeque::new(),
+            latest_known_position: BTreeMap::new(),
+            placement_conflicts: Vec::new(),
+            admitted: BTreeMap::new(),
+            admitted_dag: BTreeMap::new(),
+            placements: BTreeMap::new(),
+            children_by_parent: BTreeMap::new(),
+            placements_by_item: BTreeMap::new(),
+            bfs_queue: VecDeque::new(),
+            reachable_from_root: BTreeSet::new(),
+            unfiled_roots: Vec::new(),
+            item_conflicts: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_name(&self) -> &'static str {
+        match &self.stage {
+            ItemReplayStage::DecodeCommands { .. } => "DecodeCommands",
+            ItemReplayStage::PartitionLegacy { .. } => "PartitionLegacy",
+            ItemReplayStage::ResolveUndoRestore { .. } => "ResolveUndoRestore",
+            ItemReplayStage::ActiveDeletionsLegacy { .. } => "ActiveDeletionsLegacy",
+            ItemReplayStage::ActiveDeletionsGraph { .. } => "ActiveDeletionsGraph",
+            ItemReplayStage::GoBackUndoRestore { .. } => "GoBackUndoRestore",
+            ItemReplayStage::MirroredReorderCmds { .. } => "MirroredReorderCmds",
+            ItemReplayStage::MinimalReorders { .. } => "MinimalReorders",
+            ItemReplayStage::TranslatedEdits { .. } => "TranslatedEdits",
+            ItemReplayStage::ReplayV1 { .. } => "ReplayV1",
+            ItemReplayStage::TranslatePrepNonTranslated { .. } => "TranslatePrepNonTranslated",
+            ItemReplayStage::TranslatePrepCommands { .. } => "TranslatePrepCommands",
+            ItemReplayStage::TranslatePrepDeletions { .. } => "TranslatePrepDeletions",
+            ItemReplayStage::TranslateReplayGoBack { .. } => "TranslateReplayGoBack",
+            ItemReplayStage::CollectV1Candidates { .. } => "CollectV1Candidates",
+            ItemReplayStage::CollectGraphCandidates { .. } => "CollectGraphCandidates",
+            ItemReplayStage::BuildItems { .. } => "BuildItems",
+            ItemReplayStage::PartitionPlacements { .. } => "PartitionPlacements",
+            ItemReplayStage::AdmitPlacements => "AdmitPlacements",
+            ItemReplayStage::BuildPlacements { .. } => "BuildPlacements",
+            ItemReplayStage::SortChildren { .. } => "SortChildren",
+            ItemReplayStage::SortItemPlacements { .. } => "SortItemPlacements",
+            ItemReplayStage::ReachabilityBfs { .. } => "ReachabilityBfs",
+            ItemReplayStage::UnfiledRoots { .. } => "UnfiledRoots",
+            ItemReplayStage::ItemConflicts { .. } => "ItemConflicts",
+            ItemReplayStage::Done => "Done",
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        budget: usize,
+        cancel: &CancelHandle,
+    ) -> Result<StepStatus<ItemGraph>, ItemsError> {
+        assert!(budget >= 1, "a step budget must be at least 1");
+        let mut units = 0usize;
+
+        while units < budget && !cancel.is_cancelled() {
+            match self.stage {
+                ItemReplayStage::DecodeCommands { cursor } => {
+                    self.step_decode_commands(cursor, budget, cancel, &mut units)?;
+                }
+                ItemReplayStage::PartitionLegacy { cursor } => {
+                    self.step_partition_legacy(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::ResolveUndoRestore {
+                    legacy_cursor,
+                    cmd_cursor,
+                } => {
+                    self.step_resolve_undo_restore(
+                        legacy_cursor,
+                        cmd_cursor,
+                        budget,
+                        cancel,
+                        &mut units,
+                    );
+                }
+                ItemReplayStage::ActiveDeletionsLegacy { cursor } => {
+                    self.step_active_deletions_legacy(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::ActiveDeletionsGraph { cursor } => {
+                    self.step_active_deletions_graph(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::GoBackUndoRestore { cursor } => {
+                    self.step_go_back_undo_restore(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::MirroredReorderCmds { cursor } => {
+                    self.step_mirrored_reorder_cmds(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::MinimalReorders { cursor } => {
+                    self.step_minimal_reorders(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::TranslatedEdits { cursor } => {
+                    self.step_translated_edits(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::ReplayV1 { cursor } => {
+                    self.step_replay_v1(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::TranslatePrepNonTranslated { index } => {
+                    self.step_translate_prep_non_translated(index, budget, cancel, &mut units);
+                }
+                ItemReplayStage::TranslatePrepCommands { cursor } => {
+                    self.step_translate_prep_commands(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::TranslatePrepDeletions { cursor } => {
+                    self.step_translate_prep_deletions(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::TranslateReplayGoBack { cursor } => {
+                    self.step_translate_replay_go_back(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::CollectV1Candidates { index } => {
+                    self.step_collect_v1_candidates(index, budget, cancel, &mut units);
+                }
+                ItemReplayStage::CollectGraphCandidates { cursor } => {
+                    self.step_collect_graph_candidates(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::BuildItems { cursor } => {
+                    self.step_build_items(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::PartitionPlacements { cursor } => {
+                    self.step_partition_placements(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::AdmitPlacements => {
+                    self.step_admit_placements(budget, cancel, &mut units);
+                }
+                ItemReplayStage::BuildPlacements { cursor } => {
+                    self.step_build_placements(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::SortChildren { cursor } => {
+                    self.step_sort_children(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::SortItemPlacements { cursor } => {
+                    self.step_sort_item_placements(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::ReachabilityBfs { current } => {
+                    self.step_reachability_bfs(current, budget, cancel, &mut units);
+                }
+                ItemReplayStage::UnfiledRoots { cursor } => {
+                    self.step_unfiled_roots(cursor, budget, cancel, &mut units);
+                }
+                ItemReplayStage::ItemConflicts { cursor } => {
+                    if self.step_item_conflicts(cursor, budget, cancel, &mut units) {
+                        let graph = self.finish();
+                        return Ok(StepStatus::Done {
+                            value: graph,
+                            units,
+                        });
+                    }
+                }
+                ItemReplayStage::Done => {
+                    panic!("ItemReplayStepper stepped after completion");
+                }
+            }
+        }
+
+        Ok(StepStatus::More { units })
+    }
+
+    fn is_live_item(&self, node: NodeId) -> bool {
+        self.items
+            .get(&node)
+            .is_some_and(|item| item.lifecycle == Lifecycle::Live)
+    }
+
+    fn step_decode_commands(
+        &mut self,
+        mut cursor: Option<GraphOpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) -> Result<(), ItemsError> {
+        let range = match cursor {
+            None => self.history.commands.range(..),
+            Some(last) => self
+                .history
+                .commands
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&cmd_id, command) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::DecodeCommands { cursor };
+                return Ok(());
+            }
+            cursor = Some(cmd_id);
+            *units += 1;
+            if self.history.graph_pending.contains(&cmd_id) {
+                continue;
+            }
+            let mut decoded = Vec::new();
+            for subchange in &command.changes {
+                if subchange.domain == Domain::Items {
+                    let placement_cmd =
+                        subchange.decode::<PlacementCommand>(Domain::Items, PAYLOAD_VERSION)?;
+                    match &placement_cmd {
+                        PlacementCommand::Place(placement) => {
+                            self.canonical_overridden_placements
+                                .insert((cmd_id, placement.id));
+                        }
+                        PlacementCommand::Move { id, .. } => {
+                            self.canonical_overridden_placements.insert((cmd_id, *id));
+                        }
+                        _ => {}
+                    }
+                    decoded.push(placement_cmd);
+                }
+            }
+            self.decoded_commands.insert(cmd_id, decoded);
+        }
+        self.stage = ItemReplayStage::PartitionLegacy { cursor: None };
+        Ok(())
+    }
+
+    fn step_partition_legacy(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.history.legacy.range(..),
+            Some(last) => self
+                .history
+                .legacy
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&edit_id, edit) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::PartitionLegacy { cursor };
+                return;
+            }
+            cursor = Some(edit_id);
+            *units += 1;
+            if self.history.legacy_pending.contains(&edit_id) {
+                collect_pending_items(edit_id, edit.content(), &mut self.pending_items);
+                continue;
+            }
+            match self.history.members.get(&edit_id) {
+                None => {
+                    self.applicable_legacy.insert(edit_id);
+                }
+                Some(&(cmd_id, LegacyRole::Canonical)) => {
+                    if self.history.graph_pending.contains(&cmd_id) {
+                        collect_pending_items(edit_id, edit.content(), &mut self.pending_items);
+                    } else {
+                        self.applicable_legacy.insert(edit_id);
+                        self.canonical_members_by_cmd
+                            .entry(cmd_id)
+                            .or_default()
+                            .push(edit_id);
+                    }
+                }
+                Some(&(_, LegacyRole::Mirror | LegacyRole::CompatibilityOnly)) => {}
+            }
+        }
+        self.stage = ItemReplayStage::ResolveUndoRestore {
+            legacy_cursor: None,
+            cmd_cursor: None,
+        };
+    }
+
+    fn step_resolve_undo_restore(
+        &mut self,
+        mut legacy_cursor: Option<OpId>,
+        mut cmd_cursor: Option<GraphOpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let causal = CausalGraph {
+            history: self.history,
+        };
+        while *units < budget && !cancel.is_cancelled() {
+            let next_legacy = match legacy_cursor {
+                None => self.applicable_legacy.iter().next_back().copied(),
+                Some(last) => self
+                    .applicable_legacy
+                    .range((Bound::Unbounded, Bound::Excluded(last)))
+                    .next_back()
+                    .copied(),
+            };
+            let next_cmd = match cmd_cursor {
+                None => self.decoded_commands.keys().next_back().copied(),
+                Some(last) => self
+                    .decoded_commands
+                    .range((Bound::Unbounded, Bound::Excluded(last)))
+                    .next_back()
+                    .map(|(&k, _)| k),
+            };
+            let op = match (next_legacy, next_cmd) {
+                (None, None) => {
+                    self.stage = ItemReplayStage::ActiveDeletionsLegacy { cursor: None };
+                    return;
+                }
+                (Some(l), None) => {
+                    legacy_cursor = Some(l);
+                    OperationId::Legacy(l)
+                }
+                (None, Some(g)) => {
+                    cmd_cursor = Some(g);
+                    OperationId::Graph(g)
+                }
+                (Some(l), Some(g)) => {
+                    let lop = OperationId::Legacy(l);
+                    let gop = OperationId::Graph(g);
+                    if lop >= gop {
+                        legacy_cursor = Some(l);
+                        lop
+                    } else {
+                        cmd_cursor = Some(g);
+                        gop
+                    }
+                }
+            };
+            *units += 1;
+
+            if self.undone.contains(&op) {
+                continue;
+            }
+            match op {
+                OperationId::Legacy(edit_id) => {
+                    if let Some(edit) = self.history.legacy.get(&edit_id) {
+                        match edit.change {
+                            Change::Undo { target } => {
+                                let target_op = OperationId::Legacy(target);
+                                if causal.depends_on(op, target_op)
+                                    && edit_id.device == target.device
+                                {
+                                    self.undone.insert(target_op);
+                                    self.undone_by.entry(target_op).or_insert(op);
+                                }
+                            }
+                            Change::Restore { deletion }
+                                if causal.depends_on(op, OperationId::Legacy(deletion)) =>
+                            {
+                                self.restored_v1_deletions.insert(deletion);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                OperationId::Graph(cmd_id) => {
+                    if let Some(commands) = self.decoded_commands.get(&cmd_id) {
+                        for command in commands {
+                            match command {
+                                PlacementCommand::Undo(target) => {
+                                    if causal.depends_on(op, *target)
+                                        && cmd_id.device == op_device(*target)
+                                    {
+                                        self.undone.insert(*target);
+                                        self.undone_by.entry(*target).or_insert(op);
+                                        if let OperationId::Graph(target_cmd) = *target
+                                            && let Some(members) =
+                                                self.canonical_members_by_cmd.get(&target_cmd)
+                                        {
+                                            for &member_id in members {
+                                                let member_op = OperationId::Legacy(member_id);
+                                                self.undone.insert(member_op);
+                                                self.undone_by.entry(member_op).or_insert(op);
+                                            }
+                                        }
+                                    }
+                                }
+                                PlacementCommand::RestoreItem { id, deletion }
+                                    if causal.depends_on(op, *deletion) =>
+                                {
+                                    self.restored_item_deletions.insert((*id, *deletion));
+                                }
+                                PlacementCommand::RestorePlacement { id, removal }
+                                    if causal.depends_on(op, *removal) =>
+                                {
+                                    self.restored_placement_removals.insert((*id, *removal));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.stage = ItemReplayStage::ResolveUndoRestore {
+            legacy_cursor,
+            cmd_cursor,
+        };
+    }
+
+    fn step_active_deletions_legacy(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.applicable_legacy.range(..),
+            Some(last) => self
+                .applicable_legacy
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for &edit_id in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::ActiveDeletionsLegacy { cursor };
+                return;
+            }
+            cursor = Some(edit_id);
+            *units += 1;
+            let op = OperationId::Legacy(edit_id);
+            if self.undone.contains(&op) || self.restored_v1_deletions.contains(&edit_id) {
+                continue;
+            }
+            if let Some(edit) = self.history.legacy.get(&edit_id)
+                && let Change::Delete { members } = &edit.change
+            {
+                for &member in members {
+                    if !self.restored_item_deletions.contains(&(member, op)) {
+                        self.active_item_deletions
+                            .entry(member)
+                            .or_default()
+                            .insert(op);
+                    }
+                }
+            }
+        }
+        self.stage = ItemReplayStage::ActiveDeletionsGraph { cursor: None };
+    }
+
+    fn step_active_deletions_graph(
+        &mut self,
+        mut cursor: Option<GraphOpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.decoded_commands.range(..),
+            Some(last) => self
+                .decoded_commands
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&cmd_id, commands) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::ActiveDeletionsGraph { cursor };
+                return;
+            }
+            cursor = Some(cmd_id);
+            *units += 1;
+            let op = OperationId::Graph(cmd_id);
+            if self.undone.contains(&op) {
+                continue;
+            }
+            for command in commands {
+                if let PlacementCommand::DeleteItem(node) = command
+                    && !self.restored_item_deletions.contains(&(*node, op))
+                {
+                    self.active_item_deletions
+                        .entry(*node)
+                        .or_default()
+                        .insert(op);
+                }
+            }
+        }
+        self.stage = ItemReplayStage::GoBackUndoRestore { cursor: None };
+    }
+
+    fn step_go_back_undo_restore(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let iter = match cursor {
+            None => self.history.legacy.range(..).rev(),
+            Some(last) => self
+                .history
+                .legacy
+                .range((Bound::Unbounded, Bound::Excluded(last)))
+                .rev(),
+        };
+        for (&edit_id, edit) in iter {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::GoBackUndoRestore { cursor };
+                return;
+            }
+            cursor = Some(edit_id);
+            *units += 1;
+            if self.history.legacy_pending.contains(&edit_id)
+                || self.go_back_undone.contains(&edit_id)
+            {
+                continue;
+            }
+            match edit.change {
+                Change::Undo { target } => {
+                    self.go_back_undone.insert(target);
+                }
+                Change::Restore { deletion } => {
+                    self.go_back_restored.insert(deletion);
+                }
+                _ => {}
+            }
+        }
+        self.stage = ItemReplayStage::MirroredReorderCmds { cursor: None };
+    }
+
+    fn step_mirrored_reorder_cmds(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.history.legacy.range(..),
+            Some(last) => self
+                .history
+                .legacy
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&edit_id, edit) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::MirroredReorderCmds { cursor };
+                return;
+            }
+            cursor = Some(edit_id);
+            *units += 1;
+            if self.history.legacy_pending.contains(&edit_id)
+                || self.go_back_undone.contains(&edit_id)
+                || !matches!(edit.content(), Change::Move { .. })
+            {
+                continue;
+            }
+            if let Some(&(cmd_id, LegacyRole::Mirror | LegacyRole::CompatibilityOnly)) =
+                self.history.members.get(&edit_id)
+                && !self.history.graph_pending.contains(&cmd_id)
+                && !self.undone.contains(&OperationId::Graph(cmd_id))
+            {
+                self.mirrored_reorder_cmds.insert(cmd_id);
+            }
+        }
+        self.stage = if self.mirrored_reorder_cmds.is_empty() {
+            ItemReplayStage::ReplayV1 { cursor: None }
+        } else {
+            ItemReplayStage::MinimalReorders { cursor: None }
+        };
+    }
+
+    fn step_minimal_reorders(
+        &mut self,
+        mut cursor: Option<GraphOpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let causal = CausalGraph {
+            history: self.history,
+        };
+        let range = match cursor {
+            None => self.mirrored_reorder_cmds.range(..),
+            Some(last) => self
+                .mirrored_reorder_cmds
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for &cmd_id in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::MinimalReorders { cursor };
+                return;
+            }
+            cursor = Some(cmd_id);
+            *units += 1;
+            let dominated = self.mirrored_reorder_cmds.iter().any(|&other| {
+                other != cmd_id
+                    && causal.depends_on(OperationId::Graph(cmd_id), OperationId::Graph(other))
+            });
+            if !dominated {
+                self.minimal_reorders.push(cmd_id);
+            }
+        }
+        self.stage = if self.minimal_reorders.is_empty() {
+            ItemReplayStage::ReplayV1 { cursor: None }
+        } else {
+            ItemReplayStage::TranslatedEdits { cursor: None }
+        };
+    }
+
+    fn step_translated_edits(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let causal = CausalGraph {
+            history: self.history,
+        };
+        let range = match cursor {
+            None => self.applicable_legacy.range(..),
+            Some(last) => self
+                .applicable_legacy
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for &edit_id in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::TranslatedEdits { cursor };
+                return;
+            }
+            cursor = Some(edit_id);
+            *units += 1;
+            if self.history.members.contains_key(&edit_id)
+                || self.undone.contains(&OperationId::Legacy(edit_id))
+            {
+                continue;
+            }
+            let Some(edit) = self.history.legacy.get(&edit_id) else {
+                continue;
+            };
+            let has_after_anchor = match edit.content() {
+                Change::Create { place, .. }
+                | Change::CreateWork { place, .. }
+                | Change::CreateWithText { place, .. }
+                | Change::Move { place, .. } => place.after.is_some(),
+                Change::Split { .. } => true,
+                _ => false,
+            };
+            if has_after_anchor
+                && !self.minimal_reorders.iter().any(|&cmd| {
+                    causal.depends_on(OperationId::Graph(cmd), OperationId::Legacy(edit_id))
+                })
+            {
+                self.translated_edits.insert(edit_id);
+            }
+        }
+        self.stage = ItemReplayStage::ReplayV1 { cursor: None };
+    }
+
+    fn step_replay_v1(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let causal = CausalGraph {
+            history: self.history,
+        };
+        let range = match cursor {
+            None => self.applicable_legacy.range(..),
+            Some(last) => self
+                .applicable_legacy
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for &edit_id in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::ReplayV1 { cursor };
+                return;
+            }
+            cursor = Some(edit_id);
+            *units += 1;
+            let Some(edit) = self.history.legacy.get(&edit_id) else {
+                continue;
+            };
+            let op = OperationId::Legacy(edit_id);
+            let active = !self.undone.contains(&op);
+            let skip_order = self.translated_edits.contains(&edit_id);
+            let owner_cmd = self
+                .history
+                .members
+                .get(&edit_id)
+                .filter(|(_, role)| *role == LegacyRole::Canonical)
+                .map(|(cmd_id, _)| *cmd_id);
+
+            let blocked = |node: NodeId| {
+                self.active_item_deletions
+                    .get(&node)
+                    .is_some_and(|dels| dels.iter().any(|&del_op| !causal.depends_on(del_op, op)))
+            };
+
+            let content = edit.content();
+            match content {
+                Change::Create { node, place } => {
+                    let suppress_position = owner_cmd.is_some_and(|cmd_id| {
+                        self.canonical_overridden_placements
+                            .contains(&(cmd_id, PlacementId::Legacy(*node)))
+                    });
+                    self.v1
+                        .create(op, *node, *place, active, suppress_position, skip_order);
+                }
+                Change::CreateWork { place, edition } => {
+                    let node = NodeId::Note(edit_id);
+                    let suppress_position = owner_cmd.is_some_and(|cmd_id| {
+                        self.canonical_overridden_placements
+                            .contains(&(cmd_id, PlacementId::Legacy(node)))
+                    });
+                    self.v1
+                        .create(op, node, *place, active, suppress_position, skip_order);
+                    self.v1
+                        .insert_text(edit_id, node, None, edition.title().to_owned(), active);
+                }
+                Change::CreateWithText { place, text, .. } => {
+                    let node = NodeId::Note(edit_id);
+                    let suppress_position = owner_cmd.is_some_and(|cmd_id| {
+                        self.canonical_overridden_placements
+                            .contains(&(cmd_id, PlacementId::Legacy(node)))
+                    });
+                    self.v1
+                        .create(op, node, *place, active, suppress_position, skip_order);
+                    self.v1
+                        .insert_text(edit_id, node, None, text.clone(), active);
+                }
+                Change::InsertText { node, after, text } => {
+                    let owner = self
+                        .v1
+                        .insert_text(edit_id, *node, *after, text.clone(), active);
+                    if active {
+                        self.text_edits_per_item.entry(owner).or_default().push(op);
+                    }
+                }
+                Change::Split { right, .. } if !active => {
+                    self.v1.nodes.entry(*right).or_default();
+                }
+                _ if !active => {}
+                Change::Move { node, place } => {
+                    self.v1.move_node_op(op, *node, *place, skip_order);
+                }
+                Change::Split { at, right } => {
+                    if let Some(owner) = self.v1.tokens.get(at).map(|token| token.owner)
+                        && !blocked(owner)
+                    {
+                        self.v1.split(op, owner, *at, *right, skip_order);
+                    } else {
+                        self.v1.nodes.entry(*right).or_default();
+                    }
+                }
+                Change::Join { left, right } => {
+                    let owner = self.v1.resolve(*left);
+                    if !blocked(owner) && !blocked(*right) {
+                        self.v1.join(op, owner, *right);
+                    }
+                }
+                Change::EditText { token, text } => {
+                    if let Some(tok) = self.v1.tokens.get_mut(token) {
+                        tok.assign(&causal, op, text.clone());
+                        self.text_edits_per_item
+                            .entry(tok.owner)
+                            .or_default()
+                            .push(op);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.translated_edits.is_empty() {
+            self.stage = ItemReplayStage::CollectV1Candidates { index: 0 };
+        } else {
+            self.translate_state = Some(TranslateGoBackState::default());
+            self.stage = ItemReplayStage::TranslatePrepNonTranslated { index: 0 };
+        }
+    }
+
+    fn step_translate_prep_non_translated(
+        &mut self,
+        mut index: usize,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let state = self
+            .translate_state
+            .as_mut()
+            .expect("translate_state initialized");
+        while index < self.v1.position_events.len() {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::TranslatePrepNonTranslated { index };
+                return;
+            }
+            let event = &self.v1.position_events[index];
+            index += 1;
+            *units += 1;
+            if let OperationId::Legacy(edit_id) = event.op
+                && self.translated_edits.contains(&edit_id)
+            {
+                continue;
+            }
+            let parent = event.parent.map_or(Parent::Root, Parent::Item);
+            let order = self.v1.order_key_for(event.parent, event.node, event.op);
+            state
+                .non_translated_keys
+                .entry(event.op)
+                .or_default()
+                .push((event.node, parent, order));
+        }
+        self.stage = ItemReplayStage::TranslatePrepCommands { cursor: None };
+    }
+
+    fn step_translate_prep_commands(
+        &mut self,
+        mut cursor: Option<GraphOpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let state = self
+            .translate_state
+            .as_mut()
+            .expect("translate_state initialized");
+        let range = match cursor {
+            None => self.decoded_commands.range(..),
+            Some(last) => self
+                .decoded_commands
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&cmd_id, _) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::TranslatePrepCommands { cursor };
+                return;
+            }
+            cursor = Some(cmd_id);
+            *units += 1;
+            if self.undone.contains(&OperationId::Graph(cmd_id)) {
+                continue;
+            }
+            if let Some(last_member) = self
+                .history
+                .commands
+                .get(&cmd_id)
+                .and_then(|cmd| cmd.legacy.last())
+            {
+                state
+                    .cmd_after_legacy
+                    .entry(last_member.id)
+                    .or_default()
+                    .push(cmd_id);
+            } else {
+                state.legacy_free_cmds.push(cmd_id);
+            }
+        }
+        self.stage = ItemReplayStage::TranslatePrepDeletions { cursor: None };
+    }
+
+    fn step_translate_prep_deletions(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let state = self
+            .translate_state
+            .as_mut()
+            .expect("translate_state initialized");
+        let range = match cursor {
+            None => self.history.legacy.range(..),
+            Some(last) => self
+                .history
+                .legacy
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&id, edit) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::TranslatePrepDeletions { cursor };
+                return;
+            }
+            cursor = Some(id);
+            *units += 1;
+            if self.history.legacy_pending.contains(&id)
+                || self.go_back_undone.contains(&id)
+                || self.go_back_restored.contains(&id)
+            {
+                continue;
+            }
+            if let Change::Delete { members } = &edit.change {
+                state.go_back_deletions.push((id, members));
+            }
+        }
+        self.stage = ItemReplayStage::TranslateReplayGoBack { cursor: None };
+    }
+
+    fn step_translate_replay_go_back(
+        &mut self,
+        mut cursor: Option<OpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let causal = CausalGraph {
+            history: self.history,
+        };
+        let state = self
+            .translate_state
+            .as_mut()
+            .expect("translate_state initialized");
+
+        while *units < budget && !cancel.is_cancelled() {
+            let next_entry = match cursor {
+                None => self.history.legacy.iter().next(),
+                Some(last) => self
+                    .history
+                    .legacy
+                    .range((Bound::Excluded(last), Bound::Unbounded))
+                    .next(),
+            };
+            let Some((&edit_id, edit)) = next_entry else {
+                self.translate_state = None;
+                self.stage = ItemReplayStage::CollectV1Candidates { index: 0 };
+                return;
+            };
+
+            if self.history.legacy_pending.contains(&edit_id) {
+                cursor = Some(edit_id);
+                *units += 1;
+                continue;
+            }
+
+            if state.free_idx < state.legacy_free_cmds.len()
+                && state.legacy_free_cmds[state.free_idx].clock < edit_id.clock
+            {
+                let cmd_id = state.legacy_free_cmds[state.free_idx];
+                apply_cmd_keys(&self.decoded_commands, cmd_id, &mut state.graph_keys);
+                state.free_idx += 1;
+                *units += 1;
+                continue;
+            }
+
+            cursor = Some(edit_id);
+            *units += 1;
+
+            let op = OperationId::Legacy(edit_id);
+            let active = !self.go_back_undone.contains(&edit_id);
+            let blocked = |node: NodeId| {
+                state.go_back_deletions.iter().any(|&(deletion, members)| {
+                    members.contains(&node) && !causal.depends_on(OperationId::Legacy(deletion), op)
+                })
+            };
+
+            let mut moved_or_created: Option<(NodeId, Option<NodeId>)> = None;
+            match edit.content() {
+                Change::Create { node, place } => {
+                    state
+                        .go_back
+                        .create(op, *node, *place, active, false, false);
+                    if active {
+                        moved_or_created = Some((*node, place.after));
+                    }
+                }
+                Change::CreateWork { place, edition } => {
+                    let node = NodeId::Note(edit_id);
+                    state.go_back.create(op, node, *place, active, false, false);
+                    state.go_back.insert_text(
+                        edit_id,
+                        node,
+                        None,
+                        edition.title().to_owned(),
+                        active,
+                    );
+                    if active {
+                        moved_or_created = Some((node, place.after));
+                    }
+                }
+                Change::CreateWithText { place, text, .. } => {
+                    let node = NodeId::Note(edit_id);
+                    state.go_back.create(op, node, *place, active, false, false);
+                    state
+                        .go_back
+                        .insert_text(edit_id, node, None, text.clone(), active);
+                    if active {
+                        moved_or_created = Some((node, place.after));
+                    }
+                }
+                Change::InsertText { node, after, text } => {
+                    state
+                        .go_back
+                        .insert_text(edit_id, *node, *after, text.clone(), active);
+                }
+                Change::Split { right, .. } if !active => {
+                    state.go_back.nodes.entry(*right).or_default();
+                }
+                _ if !active => {}
+                Change::Move { node, place } => {
+                    if state.go_back.move_node_v1_forest(*node, *place, false) {
+                        moved_or_created = Some((*node, place.after));
+                    }
+                }
+                Change::Split { at, right } => {
+                    if let Some(owner) = state.go_back.tokens.get(at).map(|token| token.owner)
+                        && !blocked(owner)
+                    {
+                        state.go_back.split(op, owner, *at, *right, false);
+                        moved_or_created = Some((*right, Some(owner)));
+                    } else {
+                        state.go_back.nodes.entry(*right).or_default();
+                    }
+                }
+                Change::Join { left, right } => {
+                    let owner = state.go_back.resolve(*left);
+                    if !blocked(owner) && !blocked(*right) {
+                        state.go_back.join(op, owner, *right);
+                    }
+                }
+                _ => {}
+            }
+
+            if let Some(cmds) = state.cmd_after_legacy.get(&edit_id) {
+                for &cmd_id in cmds {
+                    apply_cmd_keys(&self.decoded_commands, cmd_id, &mut state.graph_keys);
+                }
+            }
+
+            if self.translated_edits.contains(&edit_id) {
+                if let Some((node, raw_after)) = moved_or_created {
+                    let go_back_parent = state.go_back.parent(node);
+                    let target_parent = go_back_parent.map_or(Parent::Root, Parent::Item);
+                    if let Some(siblings) = state.go_back.order.get(&go_back_parent)
+                        && let Some(idx) = siblings.iter().position(|&id| id == node)
+                    {
+                        let left_key = if idx > 0 && Some(siblings[idx - 1]) == raw_after {
+                            state
+                                .graph_keys
+                                .get(&siblings[idx - 1])
+                                .filter(|(p, _)| *p == target_parent)
+                                .map(|(_, k)| k.clone())
+                        } else {
+                            None
+                        };
+                        let right_key = siblings[idx + 1..].iter().find_map(|sib| {
+                            let (p, k) = state.graph_keys.get(sib)?;
+                            if *p == target_parent && left_key.as_ref().is_none_or(|lk| k > lk) {
+                                Some(k.clone())
+                            } else {
+                                None
+                            }
+                        });
+                        let order = match (&left_key, &right_key) {
+                            (Some(left), Some(right)) => OrderKey::between(Some(left), Some(right)),
+                            (Some(left), None) => OrderKey::between(Some(left), None),
+                            (None, Some(right)) => OrderKey::between(None, Some(right)),
+                            (None, None) => {
+                                let max_key = state
+                                    .graph_keys
+                                    .values()
+                                    .filter(|(p, _)| *p == target_parent)
+                                    .map(|(_, k)| k)
+                                    .max();
+                                OrderKey::between(max_key, None)
+                            }
+                        };
+                        state
+                            .graph_keys
+                            .insert(node, (target_parent, order.clone()));
+                        self.translated_orders.insert((op, node), order);
+                    }
+                }
+            } else if let Some(entries) = state.non_translated_keys.get(&op) {
+                for (node, parent, order) in entries {
+                    state.graph_keys.insert(*node, (*parent, order.clone()));
+                }
+            }
+        }
+        self.stage = ItemReplayStage::TranslateReplayGoBack { cursor };
+    }
+
+    fn step_collect_v1_candidates(
+        &mut self,
+        mut index: usize,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        while index < self.v1.position_events.len() {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::CollectV1Candidates { index };
+                return;
+            }
+            let event = &self.v1.position_events[index];
+            index += 1;
+            *units += 1;
+            let placement_id = PlacementId::Legacy(event.node);
+            self.placement_children
+                .entry(placement_id)
+                .or_insert(event.node);
+            self.placement_created_by
+                .entry(placement_id)
+                .or_insert(event.op);
+            let order = self
+                .translated_orders
+                .get(&(event.op, event.node))
+                .cloned()
+                .unwrap_or_else(|| self.v1.order_key_for(event.parent, event.node, event.op));
+            let parent = event.parent.map_or(Parent::Root, Parent::Item);
+            let after = event.after.map(PlacementId::Legacy);
+            self.position_candidates
+                .entry(placement_id)
+                .or_default()
+                .push((
+                    event.op,
+                    Position {
+                        parent,
+                        after,
+                        order,
+                    },
+                ));
+        }
+        self.stage = ItemReplayStage::CollectGraphCandidates { cursor: None };
+    }
+
+    fn step_collect_graph_candidates(
+        &mut self,
+        mut cursor: Option<GraphOpId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.decoded_commands.range(..),
+            Some(last) => self
+                .decoded_commands
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&cmd_id, commands) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::CollectGraphCandidates { cursor };
+                return;
+            }
+            cursor = Some(cmd_id);
+            *units += 1;
+            let op = OperationId::Graph(cmd_id);
+            let is_undone = self.undone.contains(&op);
+            for command in commands {
+                match command {
+                    PlacementCommand::Place(placement) => {
+                        self.placement_children
+                            .entry(placement.id)
+                            .or_insert(placement.child);
+                        self.placement_created_by.entry(placement.id).or_insert(op);
+                        if is_undone {
+                            let undo_op = self.undone_by.get(&op).copied().unwrap_or(op);
+                            self.undone_creations.insert(placement.id, undo_op);
+                        } else {
+                            self.position_candidates
+                                .entry(placement.id)
+                                .or_default()
+                                .push((op, placement.position.clone()));
+                        }
+                    }
+                    PlacementCommand::Move { id, position } => {
+                        if !is_undone {
+                            if let PlacementId::Legacy(node) = *id {
+                                self.placement_children.entry(*id).or_insert(node);
+                            }
+                            self.position_candidates
+                                .entry(*id)
+                                .or_default()
+                                .push((op, position.clone()));
+                        }
+                    }
+                    PlacementCommand::Remove(id)
+                        if !is_undone && !self.restored_placement_removals.contains(&(*id, op)) =>
+                    {
+                        self.active_placement_removals
+                            .entry(*id)
+                            .or_default()
+                            .insert(op);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.stage = ItemReplayStage::BuildItems { cursor: None };
+    }
+
+    fn step_build_items(
+        &mut self,
+        mut cursor: Option<NodeId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.v1.nodes.range(..),
+            Some(last) => self
+                .v1
+                .nodes
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&id, note) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::BuildItems { cursor };
+                return;
+            }
+            cursor = Some(id);
+            *units += 1;
+            if note.created || !note.text.is_empty() {
+                let is_live = note.created
+                    && !self.active_item_deletions.contains_key(&id)
+                    && !self.v1.aliases.contains_key(&id);
+                let tokens: Vec<TextToken> = note
+                    .text
+                    .iter()
+                    .filter_map(|token_id| {
+                        let tok = self.v1.tokens.get(token_id)?;
+                        Some(TextToken {
+                            id: *token_id,
+                            present: tok.present,
+                            alternatives: tok
+                                .text
+                                .iter()
+                                .map(|(origin, value)| Version {
+                                    origin: *origin,
+                                    value: value.clone(),
+                                })
+                                .collect(),
+                        })
+                    })
+                    .collect();
+                let body: String = tokens
+                    .iter()
+                    .filter(|token| token.present)
+                    .filter_map(|token| token.alternatives.last().map(|v| v.value.as_str()))
+                    .collect();
+                self.items.insert(
+                    id,
+                    Item {
+                        id,
+                        lifecycle: if is_live {
+                            Lifecycle::Live
+                        } else {
+                            Lifecycle::Removed
+                        },
+                        body,
+                        tokens,
+                    },
+                );
+            }
+        }
+        self.stage = ItemReplayStage::PartitionPlacements { cursor: None };
+    }
+
+    fn step_partition_placements(
+        &mut self,
+        mut cursor: Option<PlacementId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let causal = CausalGraph {
+            history: self.history,
+        };
+        let range = match cursor {
+            None => self.placement_children.range(..),
+            Some(last) => self
+                .placement_children
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&placement_id, &child) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::PartitionPlacements { cursor };
+                return;
+            }
+            cursor = Some(placement_id);
+            *units += 1;
+
+            let candidates = self
+                .position_candidates
+                .get(&placement_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let maximal = maximal_candidates(&causal, candidates);
+            if let Some((_, last_pos)) = maximal.last().or_else(|| candidates.last()) {
+                self.latest_known_position
+                    .insert(placement_id, last_pos.clone());
+            }
+
+            let active_removals = self.active_placement_removals.get(&placement_id);
+            let undone_creation = self.undone_creations.get(&placement_id).copied();
+
+            if active_removals.is_some_and(|rems| !rems.is_empty()) || undone_creation.is_some() {
+                self.explicitly_removed.insert(placement_id);
+                let created_by = self.placement_created_by.get(&placement_id).copied();
+                for (cand_op, cand_pos) in maximal {
+                    if let Some(rems) = active_removals {
+                        for &rem_op in rems {
+                            if !causal.depends_on(rem_op, cand_op) && Some(cand_op) != created_by {
+                                self.placement_conflicts.push(PlacementConflict {
+                                    placement: placement_id,
+                                    child,
+                                    origin: cand_op,
+                                    destination: cand_pos.clone(),
+                                    reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
+                                        removal: rem_op,
+                                    },
+                                });
+                            }
+                        }
+                    } else if let Some(undo_op) = undone_creation
+                        && !causal.depends_on(undo_op, cand_op)
+                    {
+                        self.placement_conflicts.push(PlacementConflict {
+                            placement: placement_id,
+                            child,
+                            origin: cand_op,
+                            destination: cand_pos,
+                            reason: PlacementConflictReason::ConcurrentMoveWithRemoval {
+                                removal: undo_op,
+                            },
+                        });
+                    }
+                }
+                continue;
+            }
+
+            if let Some(dels) = self.active_item_deletions.get(&child) {
+                for (cand_op, cand_pos) in maximal {
+                    for &del_op in dels {
+                        if !causal.depends_on(del_op, cand_op) {
+                            self.placement_conflicts.push(PlacementConflict {
+                                placement: placement_id,
+                                child,
+                                origin: cand_op,
+                                destination: cand_pos.clone(),
+                                reason: PlacementConflictReason::DeletedItem { deletion: del_op },
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if !self.is_live_item(child) {
+                continue;
+            }
+
+            for (cand_op, cand_pos) in maximal {
+                self.eligible_candidates
+                    .push_back((cand_op, placement_id, child, cand_pos));
+            }
+        }
+
+        let mut sorted: Vec<CandidateEntry> = std::mem::take(&mut self.eligible_candidates).into();
+        sorted.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
+        self.eligible_candidates = sorted.into();
+        self.stage = ItemReplayStage::AdmitPlacements;
+    }
+
+    fn step_admit_placements(&mut self, budget: usize, cancel: &CancelHandle, units: &mut usize) {
+        while *units < budget && !cancel.is_cancelled() {
+            let Some((origin, placement_id, child, position)) =
+                self.eligible_candidates.pop_front()
+            else {
+                self.stage = ItemReplayStage::BuildPlacements { cursor: None };
+                return;
+            };
+            *units += 1;
+
+            if self.admitted.contains_key(&placement_id) {
+                self.placement_conflicts.push(PlacementConflict {
+                    placement: placement_id,
+                    child,
+                    origin,
+                    destination: position,
+                    reason: PlacementConflictReason::CompetingMove,
+                });
+                continue;
+            }
+            if let Parent::Item(parent_id) = position.parent {
+                if parent_id == child {
+                    self.placement_conflicts.push(PlacementConflict {
+                        placement: placement_id,
+                        child,
+                        origin,
+                        destination: position,
+                        reason: PlacementConflictReason::Cycle,
+                    });
+                    continue;
+                }
+                if self.active_item_deletions.contains_key(&parent_id) {
+                    self.placement_conflicts.push(PlacementConflict {
+                        placement: placement_id,
+                        child,
+                        origin,
+                        destination: position,
+                        reason: PlacementConflictReason::DeletedParent { parent: parent_id },
+                    });
+                    continue;
+                }
+                if !self.is_live_item(parent_id) {
+                    self.placement_conflicts.push(PlacementConflict {
+                        placement: placement_id,
+                        child,
+                        origin,
+                        destination: position,
+                        reason: PlacementConflictReason::MissingParent { parent: parent_id },
+                    });
+                    continue;
+                }
+                if dag_reaches(&self.admitted_dag, child, parent_id) {
+                    self.placement_conflicts.push(PlacementConflict {
+                        placement: placement_id,
+                        child,
+                        origin,
+                        destination: position,
+                        reason: PlacementConflictReason::Cycle,
+                    });
+                    continue;
+                }
+            }
+            if let Parent::Item(parent_id) = position.parent {
+                self.admitted_dag
+                    .entry(parent_id)
+                    .or_default()
+                    .insert(child);
+            }
+            self.admitted.insert(placement_id, position);
+        }
+    }
+
+    fn step_build_placements(
+        &mut self,
+        mut cursor: Option<PlacementId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.placement_children.range(..),
+            Some(last) => self
+                .placement_children
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&placement_id, &child) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::BuildPlacements { cursor };
+                return;
+            }
+            cursor = Some(placement_id);
+            *units += 1;
+            if let Some(pos) = self.admitted.get(&placement_id) {
+                self.placements.insert(
+                    placement_id,
+                    Placement {
+                        id: placement_id,
+                        child,
+                        position: pos.clone(),
+                        lifecycle: Lifecycle::Live,
+                    },
+                );
+                self.children_by_parent
+                    .entry(pos.parent)
+                    .or_default()
+                    .push(placement_id);
+                self.placements_by_item
+                    .entry(child)
+                    .or_default()
+                    .push(placement_id);
+            } else if let Some(pos) = self.latest_known_position.get(&placement_id) {
+                self.placements.insert(
+                    placement_id,
+                    Placement {
+                        id: placement_id,
+                        child,
+                        position: pos.clone(),
+                        lifecycle: Lifecycle::Removed,
+                    },
+                );
+            }
+        }
+        self.stage = ItemReplayStage::SortChildren { cursor: None };
+    }
+
+    fn step_sort_children(
+        &mut self,
+        mut cursor: Option<Parent>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.children_by_parent.range_mut(..),
+            Some(last) => self
+                .children_by_parent
+                .range_mut((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&parent, siblings) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::SortChildren { cursor };
+                return;
+            }
+            cursor = Some(parent);
+            *units += 1;
+            siblings.sort_by(|a, b| {
+                let pos_a = self.admitted.get(a);
+                let pos_b = self.admitted.get(b);
+                (pos_a.map(|p| &p.order), a).cmp(&(pos_b.map(|p| &p.order), b))
+            });
+        }
+        self.stage = ItemReplayStage::SortItemPlacements { cursor: None };
+    }
+
+    fn step_sort_item_placements(
+        &mut self,
+        mut cursor: Option<NodeId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.placements_by_item.range_mut(..),
+            Some(last) => self
+                .placements_by_item
+                .range_mut((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&item_id, list) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::SortItemPlacements { cursor };
+                return;
+            }
+            cursor = Some(item_id);
+            *units += 1;
+            list.sort();
+        }
+        self.bfs_queue.push_back(Parent::Root);
+        self.stage = ItemReplayStage::ReachabilityBfs { current: None };
+    }
+
+    fn step_reachability_bfs(
+        &mut self,
+        mut current: Option<(Parent, usize)>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        while *units < budget && !cancel.is_cancelled() {
+            if let Some((parent, idx)) = current {
+                if let Some(children) = self.children_by_parent.get(&parent)
+                    && idx < children.len()
+                {
+                    let placement_id = children[idx];
+                    current = Some((parent, idx + 1));
+                    *units += 1;
+                    if let Some(placement) = self.placements.get(&placement_id)
+                        && self.reachable_from_root.insert(placement.child)
+                    {
+                        self.bfs_queue.push_back(Parent::Item(placement.child));
+                    }
+                    continue;
+                }
+                current = None;
+            }
+            let Some(next_parent) = self.bfs_queue.pop_front() else {
+                self.stage = ItemReplayStage::UnfiledRoots { cursor: None };
+                return;
+            };
+            if self
+                .children_by_parent
+                .get(&next_parent)
+                .is_some_and(|c| !c.is_empty())
+            {
+                current = Some((next_parent, 0));
+            } else {
+                *units += 1;
+            }
+        }
+        self.stage = ItemReplayStage::ReachabilityBfs { current };
+    }
+
+    fn step_unfiled_roots(
+        &mut self,
+        mut cursor: Option<NodeId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) {
+        let range = match cursor {
+            None => self.items.range(..),
+            Some(last) => self.items.range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&item_id, item) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::UnfiledRoots { cursor };
+                return;
+            }
+            cursor = Some(item_id);
+            *units += 1;
+            if item.lifecycle == Lifecycle::Live
+                && self
+                    .placements_by_item
+                    .get(&item_id)
+                    .is_none_or(Vec::is_empty)
+            {
+                self.unfiled_roots.push(item_id);
+            }
+        }
+        self.stage = ItemReplayStage::ItemConflicts { cursor: None };
+    }
+
+    fn step_item_conflicts(
+        &mut self,
+        mut cursor: Option<NodeId>,
+        budget: usize,
+        cancel: &CancelHandle,
+        units: &mut usize,
+    ) -> bool {
+        let causal = CausalGraph {
+            history: self.history,
+        };
+        let range = match cursor {
+            None => self.active_item_deletions.range(..),
+            Some(last) => self
+                .active_item_deletions
+                .range((Bound::Excluded(last), Bound::Unbounded)),
+        };
+        for (&item_id, dels) in range {
+            if *units >= budget || cancel.is_cancelled() {
+                self.stage = ItemReplayStage::ItemConflicts { cursor };
+                return false;
+            }
+            cursor = Some(item_id);
+            *units += 1;
+            if let Some(edits) = self.text_edits_per_item.get(&item_id) {
+                for &edit_op in edits {
+                    for &del_op in dels {
+                        if !causal.depends_on(del_op, edit_op) {
+                            self.item_conflicts.push(ItemConflict {
+                                item: item_id,
+                                deletion: del_op,
+                                edit: edit_op,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn finish(&mut self) -> ItemGraph {
+        self.stage = ItemReplayStage::Done;
+        self.placement_conflicts.sort_by(|a, b| {
+            (a.placement, a.origin, &a.reason).cmp(&(b.placement, b.origin, &b.reason))
+        });
+        self.item_conflicts
+            .sort_by_key(|a| (a.item, a.deletion, a.edit));
+
+        ItemGraph {
+            items: std::mem::take(&mut self.items),
+            placements: std::mem::take(&mut self.placements),
+            admitted: std::mem::take(&mut self.admitted),
+            children_by_parent: std::mem::take(&mut self.children_by_parent),
+            placements_by_item: std::mem::take(&mut self.placements_by_item),
+            aliases: std::mem::take(&mut self.v1.aliases),
+            active_item_deletions: std::mem::take(&mut self.active_item_deletions),
+            active_placement_removals: std::mem::take(&mut self.active_placement_removals),
+            explicitly_removed: std::mem::take(&mut self.explicitly_removed),
+            reachable_from_root: std::mem::take(&mut self.reachable_from_root),
+            unfiled_roots: std::mem::take(&mut self.unfiled_roots),
+            pending_items: std::mem::take(&mut self.pending_items),
+            placement_conflicts: std::mem::take(&mut self.placement_conflicts),
+            item_conflicts: std::mem::take(&mut self.item_conflicts),
+            undone: std::mem::take(&mut self.undone),
+        }
+    }
+}
+
+fn apply_cmd_keys(
+    decoded_commands: &BTreeMap<GraphOpId, Vec<PlacementCommand>>,
+    cmd_id: GraphOpId,
+    keys: &mut BTreeMap<NodeId, (Parent, OrderKey)>,
+) {
+    if let Some(commands) = decoded_commands.get(&cmd_id) {
+        for command in commands {
+            match command {
+                PlacementCommand::Place(placement) => {
+                    if let PlacementId::Legacy(node) = placement.id {
+                        keys.insert(
+                            node,
+                            (placement.position.parent, placement.position.order.clone()),
+                        );
+                    }
+                }
+                PlacementCommand::Move {
+                    id: PlacementId::Legacy(node),
+                    position,
+                } => {
+                    keys.insert(*node, (position.parent, position.order.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod r124_tests;
