@@ -441,3 +441,53 @@ fn a_swapped_parent_folder_does_not_redirect_a_prepared_export() {
         report.published_dir.display()
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_made_in_place_of_a_missing_parent_does_not_redirect_a_prepared_export() {
+    let (dir, mut brain) = open_test_library();
+    brain
+        .create_note_with_text(Place::default(), "Stay where I was sent")
+        .expect("create page");
+
+    let copies = dir.path().join("Copies");
+    fs::create_dir(&copies).expect("create Copies");
+    let missing = copies.join("missing");
+    let dest = missing.join("out");
+    let prepared = brain
+        .prepare_markdown_export(&dest, &ExportOptions::default())
+        .expect("prepare export");
+
+    // After the check, another process makes the missing parent a link.
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).expect("create elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, &missing).expect("link the missing parent");
+
+    let result = prepared.run(&CancelHandle::default());
+    assert!(
+        !elsewhere.join("out").exists(),
+        "the export must not follow a link made after the check"
+    );
+    assert!(
+        matches!(result, Err(ExportError::InvalidDestination(_))),
+        "the export stops at the link, got {result:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_prepared_export_creates_missing_parent_folders() {
+    let (dir, mut brain) = open_test_library();
+    brain
+        .create_note_with_text(Place::default(), "New folders please")
+        .expect("create page");
+    let dest = dir.path().join("Copies").join("a").join("b").join("out");
+    let report = brain
+        .export_markdown(&dest, &ExportOptions::default(), &CancelHandle::default())
+        .expect("export");
+    let written = latest_markdown_export(&dest)
+        .expect("read LATEST.txt")
+        .expect("export written");
+    assert_eq!(report.published_dir, written);
+    assert!(written.join(INDEX_FILENAME).is_file());
+}

@@ -53,11 +53,16 @@ impl PreparedMarkdownExport {
         let read = projection.open_read().map_err(ExportError::Projection)?;
         #[cfg(target_os = "linux")]
         {
-            let bound = self.anchor.destination();
-            let mut report =
-                export_markdown_with_options(&read, &bound, &self.options, &supplement, cancel)
-                    .map_err(|err| self.anchor.describe_error(err))?;
-            report.published_dir = self.anchor.real_path(&report.published_dir);
+            let bound = self.anchor.descend()?;
+            let mut report = export_markdown_with_options(
+                &read,
+                &bound.destination(),
+                &self.options,
+                &supplement,
+                cancel,
+            )
+            .map_err(|err| bound.describe_error(err))?;
+            report.published_dir = bound.real_path(&report.published_dir);
             Ok(report)
         }
         #[cfg(not(target_os = "linux"))]
@@ -74,6 +79,7 @@ struct BoundFolder {
     /// The checked path of `folder`, shown in place of its descriptor path.
     folder_path: PathBuf,
     /// The destination's remaining components below `folder`, never empty.
+    /// After [`BoundFolder::descend`] it is just the destination's name.
     rest: PathBuf,
 }
 
@@ -83,8 +89,6 @@ impl BoundFolder {
     /// with links in its existing part already resolved), refusing any link
     /// on the way, and check that what was opened is still allowed.
     fn open(normalized: &Path, forbidden_roots: &[&Path]) -> Result<Self, ExportError> {
-        use std::os::unix::fs::OpenOptionsExt;
-
         let invalid = |reason: &str| {
             ExportError::InvalidDestination(format!(
                 "Export destination '{}' {reason}",
@@ -97,13 +101,7 @@ impl BoundFolder {
         let leaf = normalized
             .file_name()
             .ok_or_else(|| invalid("needs a valid folder name"))?;
-        let open_dir = |path: &Path| {
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                .open(path)
-        };
-        let mut folder = open_dir(Path::new("/"))?;
+        let mut folder = open_dir_no_follow(Path::new("/"))?;
         let mut folder_path = PathBuf::from("/");
         let mut rest = PathBuf::new();
         for component in parent.components() {
@@ -111,14 +109,14 @@ impl BoundFolder {
                 Component::RootDir => {}
                 Component::Normal(name) if rest.as_os_str().is_empty() => {
                     let next = fd_path(&folder).join(name);
-                    match open_dir(&next) {
+                    match open_dir_no_follow(&next) {
                         Ok(opened) => {
                             folder = opened;
                             folder_path.push(name);
                         }
                         Err(err) if err.kind() == io::ErrorKind::NotFound => rest.push(name),
-                        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
-                            return Err(invalid("has a linked folder in its path"));
+                        Err(err) if is_link_or_file(&err) => {
+                            return Err(invalid("has a link or a file where a folder should be"));
                         }
                         Err(err) => return Err(ExportError::Io(err)),
                     }
@@ -140,6 +138,49 @@ impl BoundFolder {
             folder_path,
             rest,
         })
+    }
+
+    /// Create and open each missing folder below the held one, again
+    /// without following links, and hold the destination's own parent.
+    fn descend(&self) -> Result<Self, ExportError> {
+        let mut folder = self.folder.try_clone()?;
+        let mut folder_path = self.folder_path.clone();
+        let mut components: Vec<_> = self.rest.components().collect();
+        let leaf = components.pop();
+        for component in components {
+            let Component::Normal(name) = component else {
+                return Err(self.invalid("is not a plain folder path"));
+            };
+            let next = fd_path(&folder).join(name);
+            match fs::create_dir(&next) {
+                Ok(()) => folder.sync_all()?,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(ExportError::Io(err)),
+            }
+            folder = match open_dir_no_follow(&next) {
+                Ok(opened) => opened,
+                Err(err) if is_link_or_file(&err) => {
+                    return Err(self.invalid("has a link or a file where a folder should be"));
+                }
+                Err(err) => return Err(ExportError::Io(err)),
+            };
+            folder_path.push(name);
+        }
+        let Some(Component::Normal(leaf)) = leaf else {
+            return Err(self.invalid("needs a valid folder name"));
+        };
+        Ok(Self {
+            folder,
+            folder_path,
+            rest: PathBuf::from(leaf),
+        })
+    }
+
+    fn invalid(&self, reason: &str) -> ExportError {
+        ExportError::InvalidDestination(format!(
+            "Export destination '{}' {reason}",
+            self.folder_path.join(&self.rest).display()
+        ))
     }
 
     /// The destination as a path through the held folder.
@@ -165,6 +206,22 @@ impl BoundFolder {
             other => other,
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn open_dir_no_follow(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Opening a link or a file with `O_DIRECTORY | O_NOFOLLOW` fails with one of
+/// these, depending on what is there.
+#[cfg(target_os = "linux")]
+fn is_link_or_file(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
 }
 
 #[cfg(target_os = "linux")]
