@@ -1252,7 +1252,8 @@ fn snapshot_stepper_searches_deletions_oldest_first_for_blocked_splits() {
 
     // History-backed SnapshotStepper path.
     let mut hist_stepper = SnapshotStepper::new();
-    let actual_hist = run_to_completion(7, &cancel, |b, c| hist_stepper.step(&history, b, c)).unwrap();
+    let actual_hist =
+        run_to_completion(7, &cancel, |b, c| hist_stepper.step(&history, b, c)).unwrap();
     assert_eq!(actual_hist, expected_hist);
     assert_eq!(
         hist_stepper.deletion_checks(),

@@ -833,8 +833,5 @@ fn apply_history_commands_recomputes_graphs_before_returning_error() {
         state.direct_tag_parents(tag_child),
         BTreeSet::from([tag_parent])
     );
-    assert_eq!(
-        state.tag_ancestors(tag_child),
-        BTreeSet::from([tag_parent])
-    );
+    assert_eq!(state.tag_ancestors(tag_child), BTreeSet::from([tag_parent]));
 }

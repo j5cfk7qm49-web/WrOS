@@ -16,8 +16,7 @@ use crate::model::{Change, Edit, NodeId, OpId, Place};
 
 use super::{
     CausalGraph, ItemReplayStepper, V1Replay, collect_pending_items, dag_reaches,
-    go_back_undo_and_restore, op_device,
-    translate_v1_positions_against_go_back,
+    go_back_undo_and_restore, op_device, translate_v1_positions_against_go_back,
 };
 
 const LIB: LibraryId = LibraryId(13201);
@@ -1837,7 +1836,6 @@ fn build_many_moves_one_placement_history(total_moves: usize) -> History {
     let devices = [DEV_A, DEV_B, DEV_C];
     let mut branch_tips = [OperationId::Legacy(create_op); 3];
     let mut commands = BTreeMap::new();
-    let mut clock = 2u64;
 
     for idx in 0..total_moves {
         let branch = idx % 3;
@@ -1853,8 +1851,10 @@ fn build_many_moves_one_placement_history(total_moves: usize) -> History {
             deps.insert(branch_tips[branch]);
         }
 
-        let cmd_id = GraphOpId { clock, device };
-        clock += 1;
+        let cmd_id = GraphOpId {
+            clock: 2 + idx as u64,
+            device,
+        };
         let move_cmd = PlacementCommand::Move {
             id: placement,
             position: Position {
