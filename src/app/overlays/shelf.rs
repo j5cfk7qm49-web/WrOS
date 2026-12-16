@@ -481,6 +481,8 @@ impl App {
             background: self.background,
         };
         let mut next = App::with(project, setup).map_err(cant)?;
+        #[cfg(target_os = "linux")]
+        let _ = self.commonplace.read.flush_pdf();
         next.books_home = self.books_home.clone();
         next.commonplace = std::mem::take(&mut self.commonplace);
         #[cfg(target_os = "linux")]
@@ -878,4 +880,55 @@ pub(super) fn draw_delete_book(f: &mut Frame, app: &App, area: Rect, t: &Theme) 
     let inner = block.inner(box_area);
     f.render_widget(block, box_area);
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr249_031_load_book_flushes_dirty_pdf_reading_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let book_a = dir.path().join("book-a");
+        let book_b = dir.path().join("book-b");
+        fs::create_dir_all(&book_a).unwrap();
+        fs::create_dir_all(&book_b).unwrap();
+        project::Template::Blank.scaffold(&book_a, None).unwrap();
+        project::Template::Blank.scaffold(&book_b, None).unwrap();
+
+        let proj_a = Project::load(&book_a).unwrap();
+        let mut app = App::with(proj_a, Setup::default()).unwrap();
+
+        // Prepare a PDF sidecar record in a temp data dir and simulate moving to a cached page (dirty = true).
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        let sha = "a".repeat(64);
+        let sidecar = pdf_data.join("pdf-places").join(format!("{sha}.json"));
+
+        // Use ReadPdf::flush via a real open_book/load_book path by seeding a PDF reader on cached page 3.
+        let lib_dir = dir.path().join("library");
+        let cache_dir = dir.path().join("cache");
+        let mut store = grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Sample PDF",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        app.commonplace.read.pdf.seed_dirty_page_for_test(edition, sha.clone(), 3, &pdf_data);
+        assert!(!sidecar.exists(), "cached page turn only marks dirty before switch");
+
+        app.load_book(&book_b).expect("switch project");
+        assert!(sidecar.is_file(), "load_book must flush dirty PDF reading place before switching");
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(saved["last"].as_u64(), Some(3));
+    }
 }

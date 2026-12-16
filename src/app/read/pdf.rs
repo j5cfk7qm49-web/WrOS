@@ -208,6 +208,70 @@ impl ReadPdf {
         }
     }
 
+    pub(super) fn flush(&mut self) -> Option<String> {
+        self.book.as_mut()?.flush()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn seed_dirty_page_for_test(
+        &mut self,
+        edition: EditionKey,
+        sha256: String,
+        page_index: u32,
+        data: &Path,
+    ) {
+        let (jobs_tx, _jobs_rx) = mpsc::sync_channel(worker::JOB_QUEUE_CAPACITY);
+        let (_events_tx, events_rx) = mpsc::sync_channel(4);
+        let media = Media {
+            kind: MediaKind::Pdf,
+            name: "Sample.pdf".into(),
+            sha256: sha256.clone(),
+            size: 1024,
+        };
+        let path = Record::path(data, &sha256).expect("valid sha");
+        let mut record = Record::load(&path, sha256);
+        record.last = Some(page_index);
+        self.book = Some(Reader {
+            edition,
+            media,
+            title: "Sample.pdf".into(),
+            worker: Some(Worker::from_channels(jobs_tx, events_rx)),
+            count: Some(10),
+            target: page_index,
+            cache: PageCache::default(),
+            search: SearchState::default(),
+            selection: None,
+            pending_scroll_to: None,
+            busy: false,
+            error: None,
+            panel: None,
+            capture: None,
+            marks: Vec::new(),
+            pending_restore: None,
+            reattach: None,
+            restored_notice: None,
+            restored_quote: None,
+            scan: None,
+            scan_id: 0,
+            top: 0,
+            max_top: 0,
+            rows: 20,
+            path,
+            record,
+            dirty: true,
+            page_view: PageView::default(),
+            graphical: false,
+            view_mode: ViewMode::Fitted,
+            marks_page: None,
+            resolved_marks: Vec::new(),
+            resolved_marks_page: None,
+            pending_page: None,
+            pending_tile: None,
+            pending_label: None,
+            pending_search: None,
+        });
+    }
+
     pub(in crate::app) fn clear(&mut self) {
         self.review = None;
         self.chooser = None;

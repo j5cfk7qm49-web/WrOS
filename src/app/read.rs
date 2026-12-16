@@ -205,6 +205,11 @@ impl ReadDesk {
         self.epub.book.as_mut()?.suspend()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) fn flush_pdf(&mut self) -> Option<String> {
+        self.pdf.flush()
+    }
+
     pub(super) fn has_input(&self) -> bool {
         #[cfg(target_os = "linux")]
         if self.pdf.editing() || self.epub.editing() {
