@@ -1194,6 +1194,12 @@ impl App {
                 .as_ref()
                 .is_some_and(|layout| layout.contains(view))
         {
+            if self.pair.mode == super::pair::Mode::Solo
+                && let Err(error) = self.prepare_paired_view(view)
+            {
+                self.msg = format!("Could not open {} · {error}", view.label());
+                return;
+            }
             if self.pair.switch(self.desk_view, view) {
                 self.activate_paired_view(view);
             } else {
@@ -2726,6 +2732,28 @@ mod tests {
         assert!(
             app.has_active_desk_editor(),
             "has_active_desk_editor must return true while outline.pdf_edit is open"
+        );
+    }
+
+    #[test]
+    fn rc36_cr242_011_switch_desk_view_prepares_paired_view_when_returning_from_solo() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Solo;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Write,
+            DeskView::Outline,
+        ));
+        app.pair.outline_ready = false;
+        app.desk_view = DeskView::Study;
+        assert!(app.commonplace.outline.is_none());
+
+        app.switch_desk_view(DeskView::Outline);
+        assert_eq!(app.desk_view, DeskView::Outline);
+        assert!(
+            app.commonplace.outline.is_some(),
+            "returning to a saved pair from Solo must prepare the paired Outline view"
         );
     }
 }
