@@ -82,6 +82,7 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
 #[derive(Clone, Debug)]
 pub struct ImageOnlyWatch {
     found_text: Arc<AtomicBool>,
+    incomplete: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -89,12 +90,17 @@ impl ImageOnlyWatch {
     fn new() -> Self {
         Self {
             found_text: Arc::new(AtomicBool::new(false)),
+            incomplete: Arc::new(AtomicBool::new(false)),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn is_readable(&self) -> bool {
         self.found_text.load(Ordering::Acquire)
+    }
+
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete.load(Ordering::Acquire)
     }
 
     pub fn cancel(&self) {
@@ -108,7 +114,7 @@ impl ImageOnlyWatch {
 
 impl PartialEq for ImageOnlyWatch {
     fn eq(&self, other: &Self) -> bool {
-        self.is_readable() == other.is_readable()
+        self.is_readable() == other.is_readable() && self.is_incomplete() == other.is_incomplete()
     }
 }
 
@@ -144,6 +150,8 @@ impl FileStatus {
                 let unit = if *pages == 1 { "page" } else { "pages" };
                 if watch.is_readable() {
                     format!("PDF ready · {pages} {unit}")
+                } else if watch.is_incomplete() {
+                    format!("PDF · {pages} {unit} · text check did not finish")
                 } else {
                     format!("Image-only PDF · {pages} {unit} · no selectable text")
                 }
@@ -328,13 +336,21 @@ fn status_for_open_error(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageTextProbe {
+    FoundText,
+    NoText,
+    PageError,
+    SessionLost,
+}
+
 fn spawn_image_only_scan<F>(
     start_page: u32,
     pages: u32,
     mut check_page: F,
 ) -> (FileStatus, Option<std::thread::JoinHandle<()>>)
 where
-    F: FnMut(u32, &ImageOnlyWatch) -> Result<bool, ()> + Send + 'static,
+    F: FnMut(u32, &ImageOnlyWatch) -> PageTextProbe + Send + 'static,
 {
     if start_page >= pages {
         return (FileStatus::ImageOnly { pages }, None);
@@ -344,20 +360,31 @@ where
     let handle = std::thread::Builder::new()
         .name("pdf-image-check".into())
         .spawn(move || {
+            let mut had_error = false;
             for page in start_page..pages {
                 if worker_watch.is_cancelled() {
                     break;
                 }
                 match check_page(page, &worker_watch) {
-                    Ok(true) => {
+                    PageTextProbe::FoundText => {
                         if !worker_watch.is_cancelled() {
+                            worker_watch.incomplete.store(false, Ordering::Release);
                             worker_watch.found_text.store(true, Ordering::Release);
                         }
+                        return;
+                    }
+                    PageTextProbe::NoText => {}
+                    PageTextProbe::PageError => {
+                        had_error = true;
+                    }
+                    PageTextProbe::SessionLost => {
+                        had_error = true;
                         break;
                     }
-                    Ok(false) => {}
-                    Err(()) => break,
                 }
+            }
+            if had_error && !worker_watch.is_cancelled() {
+                worker_watch.incomplete.store(true, Ordering::Release);
             }
         })
         .ok();
@@ -390,8 +417,12 @@ fn inspect_staged_pdf(file: &File, cancel: &AtomicBool) -> Result<StagedPdfInspe
                             spawn_image_only_scan(3, pages, move |page, watch| {
                                 let cancelled = || watch.is_cancelled();
                                 match session.request(Request::PageHasText(page), cancelled) {
-                                    Ok(Reply::PageHasText(has_text)) => Ok(has_text),
-                                    _ => Err(()),
+                                    Ok(Reply::PageHasText(true)) => PageTextProbe::FoundText,
+                                    Ok(Reply::PageHasText(false)) => PageTextProbe::NoText,
+                                    Err(Error::Pdf(
+                                        Failure::InvalidPage | Failure::Text | Failure::Render,
+                                    )) => PageTextProbe::PageError,
+                                    _ => PageTextProbe::SessionLost,
                                 }
                             });
                         Ok((status, Some(extracted), handle))
@@ -2226,14 +2257,20 @@ mod tests {
     #[test]
     fn rc36_cr249_016_background_image_only_scan_updates_or_cancels_cleanly() {
         // 1. First 3 pages image-only, 5th page (index 4) has text -> flips to readable.
-        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| Ok(page == 4));
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::FoundText
+            } else {
+                PageTextProbe::NoText
+            }
+        });
         if let Some(handle) = handle {
             handle.join().unwrap();
         }
         assert_eq!(status.summary(), "PDF ready · 6 pages");
 
         // 2. All-image PDF -> stays labelled image-only after scanning all remaining pages.
-        let (status, handle) = spawn_image_only_scan(3, 6, |_page, _watch| Ok(false));
+        let (status, handle) = spawn_image_only_scan(3, 6, |_page, _watch| PageTextProbe::NoText);
         if let Some(handle) = handle {
             handle.join().unwrap();
         }
@@ -2249,9 +2286,9 @@ mod tests {
             if page == 3 {
                 let _ = started_tx.send(());
                 let _ = release_rx.recv();
-                return Ok(true);
+                return PageTextProbe::FoundText;
             }
-            Ok(true)
+            PageTextProbe::FoundText
         });
         let _ = started_rx.recv();
         let FileStatus::CheckingImageOnly { ref watch, .. } = status else {
@@ -2265,6 +2302,46 @@ mod tests {
         assert_eq!(
             status.summary(),
             "Image-only PDF · 6 pages · no selectable text"
+        );
+    }
+
+    #[test]
+    fn rc36_cr256_4952765869_incomplete_background_scan_does_not_claim_no_selectable_text() {
+        // 1. Session loss on page 4 stops scan and reports incomplete rather than image-only.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::SessionLost
+            } else {
+                PageTextProbe::NoText
+            }
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
+        );
+
+        // 2. Local page error on page 4 continues to page 5 and flips to PDF ready if text is found.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| match page {
+            4 => PageTextProbe::PageError,
+            5 => PageTextProbe::FoundText,
+            _ => PageTextProbe::NoText,
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(status.summary(), "PDF ready · 6 pages");
+
+        // 3. Local page error with no text found on other pages reports incomplete, not no selectable text.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::PageError
+            } else {
+                PageTextProbe::NoText
+            }
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
         );
     }
 }
