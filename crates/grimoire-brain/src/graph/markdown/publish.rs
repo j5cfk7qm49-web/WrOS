@@ -448,8 +448,31 @@ impl StagingDir {
 impl Drop for StagingDir {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = fs::remove_dir_all(&self.path);
+            self.held.remove_from(&self.path);
         }
+    }
+}
+
+impl HeldFolder {
+    /// Best-effort removal of this folder from `name`. Its contents are
+    /// removed through the open handle where the system offers one, and the
+    /// name is then removed only as an empty folder, so a folder someone else
+    /// put under the name keeps its contents.
+    fn remove_from(&self, name: &Path) {
+        let inside = self.path_or(name);
+        if matches!(inside, Cow::Borrowed(_)) && !self.is_at(name).unwrap_or(false) {
+            return;
+        }
+        if let Ok(entries) = fs::read_dir(&inside) {
+            for entry in entries.flatten() {
+                let path = inside.join(entry.file_name());
+                let _ = match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+                    _ => fs::remove_file(&path),
+                };
+            }
+        }
+        let _ = fs::remove_dir(name);
     }
 }
 
@@ -849,6 +872,44 @@ mod tests {
             "a swapped staging folder is not published"
         );
         assert_eq!(latest_markdown_export(&out)?, None);
+        Ok(())
+    }
+
+    /// Move a new staging folder away and put a folder of someone else's,
+    /// holding `keep.txt`, under its name.
+    fn swap_in_a_full_folder(staging: &StagingDir, moved: &Path) -> io::Result<()> {
+        fs::rename(&staging.path, moved)?;
+        fs::create_dir(&staging.path)?;
+        fs::write(staging.path.join("keep.txt"), b"keep")
+    }
+
+    #[test]
+    fn a_failed_promotion_leaves_a_swapped_in_folder_alone() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let staging = StagingDir::create_for(&out)?;
+        stage_file(&staging, "INDEX.md", b"new")?;
+        let name = staging.path.clone();
+        swap_in_a_full_folder(&staging, &tmp.path().join("staging-moved"))?;
+
+        assert!(staging.publish(&CancelHandle::default()).is_err());
+        assert_eq!(fs::read(name.join("keep.txt"))?, b"keep");
+        assert_eq!(latest_markdown_export(&out)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_export_leaves_a_swapped_in_folder_alone() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let moved = tmp.path().join("staging-moved");
+        let staging = StagingDir::create_for(&out)?;
+        stage_file(&staging, "INDEX.md", b"new")?;
+        let name = staging.path.clone();
+        swap_in_a_full_folder(&staging, &moved)?;
+
+        drop(staging);
+        assert_eq!(fs::read(name.join("keep.txt"))?, b"keep");
         Ok(())
     }
 
