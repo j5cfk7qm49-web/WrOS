@@ -1085,7 +1085,7 @@ fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
 }
 
 fn decode_xml_entities(input: &str) -> String {
-    const MAX_ENTITY_LEN: usize = 12;
+    const MAX_NAMED_ENTITY_LEN: usize = 12;
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -1094,35 +1094,69 @@ fn decode_xml_entities(input: &str) -> String {
             out.push_str(&input[i..]);
             break;
         };
-        out.push_str(&input[i..i + rel]);
-        let start = i + rel + 1;
-        let max_end = (start + MAX_ENTITY_LEN).min(bytes.len());
+        let amp = i + rel;
+        out.push_str(&input[i..amp]);
+        let start = amp + 1;
+        if bytes.get(start) == Some(&b'#') {
+            let (radix, mut j) = match bytes.get(start + 1) {
+                Some(b'x' | b'X') => (16u32, start + 2),
+                _ => (10u32, start + 1),
+            };
+            let mut value: u32 = 0;
+            let mut saw_digit = false;
+            let mut overflow = false;
+            while j < bytes.len() {
+                let digit = match bytes[j] {
+                    b'0'..=b'9' => Some(u32::from(bytes[j] - b'0')),
+                    b'a'..=b'f' if radix == 16 => Some(u32::from(bytes[j] - b'a' + 10)),
+                    b'A'..=b'F' if radix == 16 => Some(u32::from(bytes[j] - b'A' + 10)),
+                    _ => None,
+                };
+                let Some(d) = digit else {
+                    break;
+                };
+                saw_digit = true;
+                if !overflow {
+                    match value.checked_mul(radix).and_then(|v| v.checked_add(d)) {
+                        Some(next) => value = next,
+                        None => overflow = true,
+                    }
+                }
+                j += 1;
+            }
+            if saw_digit && bytes.get(j) == Some(&b';') {
+                if !overflow && let Some(ch) = char::from_u32(value) {
+                    out.push(ch);
+                    i = j + 1;
+                    continue;
+                }
+                out.push_str(&input[amp..=j]);
+                i = j + 1;
+                continue;
+            }
+            // Malformed numeric reference: copy scanned non-'&' prefix in one pass.
+            out.push_str(&input[amp..j]);
+            i = j;
+            continue;
+        }
+        let max_end = (start + MAX_NAMED_ENTITY_LEN).min(bytes.len());
         let mut semi = None;
         for (offset, &b) in bytes[start..max_end].iter().enumerate() {
             if b == b';' {
                 semi = Some(start + offset);
                 break;
             }
-            if !(b.is_ascii_alphanumeric() || b == b'#') {
+            if !b.is_ascii_alphanumeric() {
                 break;
             }
         }
         if let Some(end) = semi {
-            let entity = &input[start..end];
-            let decoded = match entity {
+            let decoded = match &input[start..end] {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
                 "gt" => Some('>'),
                 "quot" => Some('"'),
                 "apos" => Some('\''),
-                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                }
-                _ if entity.starts_with('#') => {
-                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-                }
                 _ => None,
             };
             if let Some(ch) = decoded {
@@ -1291,5 +1325,23 @@ mod tests {
         };
         let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
         assert_eq!(parsed.title.as_deref(), Some("Escaped Name Title"));
+    }
+
+    #[test]
+    fn rc36_cr256_4952765967_decodes_numeric_xml_refs_with_leading_zeros_linearly() {
+        assert_eq!(decode_xml_entities("&#00000000065;"), "A");
+        assert_eq!(decode_xml_entities("&#x0000000000000042;"), "B");
+        assert_eq!(
+            decode_xml_entities("&#99999999999999999999;"),
+            "&#99999999999999999999;"
+        );
+        assert_eq!(
+            decode_xml_entities("&#; &#x; &#123&amp;"),
+            "&#; &#x; &#123&"
+        );
+        let long_zeros = format!("&#{}65;", "0".repeat(100_000));
+        let started = std::time::Instant::now();
+        assert_eq!(decode_xml_entities(&long_zeros), "A");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }
