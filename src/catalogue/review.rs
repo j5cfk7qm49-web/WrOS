@@ -363,6 +363,10 @@ pub struct ReviewForm {
     pub source_type: ReviewField,
     pub title: ReviewField,
     pub author: ReviewField,
+    // Keep the original structured CSL author array from a catalogue record
+    // alongside the flattened display text (and alternatives) until edited.
+    author_structured_json: Option<String>,
+    author_alt_structured_json: Vec<Option<String>>,
     pub issued: ReviewField,
     pub publisher: ReviewField,
     // The form shares one row for a publisher or a journal title. Keep the
@@ -384,6 +388,8 @@ impl ReviewForm {
             source_type: ReviewField::with_value("book".into(), FieldSource::Default),
             title: ReviewField::blank(),
             author: ReviewField::blank(),
+            author_structured_json: None,
+            author_alt_structured_json: Vec::new(),
             issued: ReviewField::blank(),
             publisher: ReviewField::blank(),
             publisher_role: PublisherRole::Publisher,
@@ -399,6 +405,7 @@ impl ReviewForm {
             form.title = merge_pair(meta.info.title.as_deref(), meta.xmp.title.as_deref());
             let xmp_authors = (!meta.xmp.creators.is_empty()).then(|| meta.xmp.creators.join("; "));
             form.author = merge_pair(meta.info.author.as_deref(), xmp_authors.as_deref());
+            form.author_alt_structured_json = vec![None; form.author.alternatives.len()];
 
             // Publication date ONLY from publication evidence (XMP dc:date).
             // Info CreationDate / ModDate and XMP CreateDate describe the file, never publication.
@@ -550,6 +557,9 @@ impl ReviewForm {
         let field = self.field_mut(kind);
         field.value = normalized;
         field.source = FieldSource::Edited;
+        if kind == FieldKind::Author {
+            self.author_structured_json = None;
+        }
         Ok(())
     }
 
@@ -572,6 +582,12 @@ impl ReviewForm {
             if had_old {
                 self.publisher_alt_roles.push(old_role);
             }
+        } else if kind == FieldKind::Author && !self.author_alt_structured_json.is_empty() {
+            let alt_structured = self.author_alt_structured_json.remove(0);
+            let old_structured = std::mem::replace(&mut self.author_structured_json, alt_structured);
+            if had_old {
+                self.author_alt_structured_json.push(old_structured);
+            }
         }
         true
     }
@@ -591,24 +607,32 @@ impl ReviewForm {
         record.insert("title".into(), json!(title));
 
         if !self.author.value.trim().is_empty() {
-            let names: Vec<Value> = self
-                .author
-                .value
-                .split(';')
-                .filter_map(|name| {
-                    let name = name.trim();
-                    if name.is_empty() {
-                        return None;
-                    }
-                    Some(if let Some((family, given)) = name.split_once(',') {
-                        json!({"family": family.trim(), "given": given.trim()})
-                    } else {
-                        json!({"literal": name})
+            if self.author.source != FieldSource::Edited
+                && let Some(raw) = self.author_structured_json.as_deref()
+                && let Ok(Value::Array(names)) = serde_json::from_str::<Value>(raw)
+                && !names.is_empty()
+            {
+                record.insert("author".into(), Value::Array(names));
+            } else {
+                let names: Vec<Value> = self
+                    .author
+                    .value
+                    .split(';')
+                    .filter_map(|name| {
+                        let name = name.trim();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        Some(if let Some((family, given)) = name.split_once(',') {
+                            json!({"family": family.trim(), "given": given.trim()})
+                        } else {
+                            json!({"literal": name})
+                        })
                     })
-                })
-                .collect();
-            if !names.is_empty() {
-                record.insert("author".into(), json!(names));
+                    .collect();
+                if !names.is_empty() {
+                    record.insert("author".into(), json!(names));
+                }
             }
         }
 
@@ -1091,6 +1115,16 @@ pub fn apply_record(
                     form.publisher_alt_roles.push(form.publisher_role);
                 }
                 form.publisher_role = new_role;
+            } else if kind == FieldKind::Author {
+                let new_structured = record
+                    .get("author")
+                    .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                    .and_then(|v| serde_json::to_string(v).ok());
+                if pushed_prev {
+                    form.author_alt_structured_json
+                        .push(form.author_structured_json.take());
+                }
+                form.author_structured_json = new_structured;
             }
             updated += 1;
         }
@@ -1922,5 +1956,35 @@ mod tests {
         assert_eq!(lookup2.candidates().len(), 1);
         assert!(!lookup2.candidates()[0].exact_id_match);
         assert!(form2.field(FieldKind::Author).value.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_062_catalogue_family_only_author_is_preserved_when_unchanged() {
+        let mut form = ReviewForm::from_local("dialogues.pdf", MediaKind::Pdf, None);
+        let record: sources::Record = json!({
+            "type": "article-journal",
+            "title": "On Forms",
+            "author": [{"family": "Plato"}],
+            "DOI": "10.1000/plato",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        apply_record(&mut form, &record, "Crossref", true);
+        assert_eq!(form.field(FieldKind::Author).value, "Plato");
+        let edition = form.to_edition(1).unwrap();
+        assert_eq!(
+            edition.record.get("author"),
+            Some(&json!([{"family": "Plato"}]))
+        );
+
+        // Once the writer edits Author, to_edition uses the edited text instead.
+        form.edit_field(FieldKind::Author, "Aristotle").unwrap();
+        let edited = form.to_edition(2).unwrap();
+        assert_eq!(
+            edited.record.get("author"),
+            Some(&json!([{"literal": "Aristotle"}]))
+        );
     }
 }
