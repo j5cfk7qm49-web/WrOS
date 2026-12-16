@@ -867,13 +867,20 @@ impl App {
                 };
                 Some(dialog)
             }
-            (Dialog::Destination(staged, mut editor, _), key) => {
+            (Dialog::Destination(staged, mut editor, old_editions), key) => {
                 edit(&mut editor, key);
                 read.epub.selected = 0;
-                let editions = store
-                    .find_editions(&editor.text(), 120)
-                    .map_err(anyhow::Error::msg)?;
-                Some(Dialog::Destination(staged, editor, editions))
+                match store.find_editions(&editor.text(), 120) {
+                    Ok(editions) => {
+                        read.epub.refresh = false;
+                        Some(Dialog::Destination(staged, editor, editions))
+                    }
+                    Err(error) => {
+                        msg = error.to_string();
+                        read.epub.refresh = true;
+                        Some(Dialog::Destination(staged, editor, old_editions))
+                    }
+                }
             }
             (Dialog::Review(staged, destination, Some(mut editor)), key) => {
                 edit(&mut editor, key);
@@ -1265,6 +1272,29 @@ mod tests {
         assert!(
             receipt_file.exists(),
             "opening existing edition from Duplicate dialog should record drop inbox receipt"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_029_destination_search_error_keeps_staged_epub_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let lib_root = store.library_root().unwrap().to_path_buf();
+        app.commonplace.read.epub.show(Dialog::Destination(
+            staged,
+            Editor::from_text(""),
+            Vec::new(),
+        ));
+        std::fs::write(lib_root.join("log.jsonl"), "{corrupt json\n").unwrap();
+        let _ = app.epub_dialog_key(KeyCode::Char('a'));
+        assert!(
+            matches!(
+                app.commonplace.read.epub.dialog,
+                Some(Dialog::Destination(..))
+            ),
+            "staged EPUB destination dialog must stay open when find_editions fails"
         );
     }
 }
