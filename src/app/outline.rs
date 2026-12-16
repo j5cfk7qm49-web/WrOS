@@ -1260,7 +1260,10 @@ impl App {
             self.pair.queue_screen_edit(command, self.desk_view);
             return;
         }
+        let prev = self.desk_view;
         self.apply_pair_command(command);
+        self.pair
+            .cancel_openings_on_view_change(prev, self.desk_view);
     }
 
     #[cfg(target_os = "linux")]
@@ -2369,6 +2372,42 @@ mod tests {
         assert_eq!(
             DeskView::ALL.map(DeskView::label),
             ["Write", "read", "Outline", "Study"]
+        );
+    }
+
+    fn test_app(dir: &std::path::Path) -> App {
+        grimoire_core::project::scaffold(dir).unwrap();
+        let project = grimoire_core::project::Project::load(dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.join("Commonplace"), dir.join("cache"));
+        app
+    }
+
+    #[test]
+    fn rc36_cr242_012_pair_command_cancels_pending_openings_on_view_change() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Pair;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Write,
+            DeskView::Outline,
+        ));
+        app.desk_view = DeskView::Write;
+        app.pair.queue_screen_edit(
+            super::super::pair::Command::OpenBeside(DeskView::Read),
+            DeskView::Write,
+        );
+        assert_eq!(app.pair.edits_waiting_for_screens.len(), 1);
+
+        // Switching focus to Outline via pair_command changes self.desk_view
+        // and must cancel stale pending openings queued from Write.
+        app.pair_command(super::super::pair::Command::ReplaceWith(DeskView::Study));
+        assert_eq!(app.desk_view, DeskView::Study);
+        assert!(
+            app.pair.edits_waiting_for_screens.is_empty(),
+            "pair_command must cancel pending openings when the active view changes"
         );
     }
 }
