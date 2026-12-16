@@ -254,6 +254,18 @@ fn conflicted_card_blocked_from_grading_until_resolved_keeps_reviews() {
 /// plain text edit then settles the text but not the card sets. Returns the
 /// note and each version's cards, in the order the conflict list shows them.
 fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) {
+    card_set_conflict_between(tag, REVERSE, false, CLOZE)
+}
+
+/// Like [`card_set_conflict`], with each version's text chosen by the test.
+/// `first_empty` saves the first version with no cards, as a reader capture
+/// does, whatever its text says. The text settles on the first version's.
+fn card_set_conflict_between(
+    tag: &str,
+    first: &str,
+    first_empty: bool,
+    second: &str,
+) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) {
     let mut h = harness(tag);
     let peer1_dir = tempfile::tempdir().unwrap();
     let peer2_dir = tempfile::tempdir().unwrap();
@@ -270,7 +282,6 @@ fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) 
         device: 1,
     };
     let note = NodeId::Note(token);
-    let reverse = "mistletoe ::: gui";
 
     let u1 = peer1
         .append(Edit {
@@ -301,7 +312,7 @@ fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) 
 
     // Two devices save different card text at the same time, each with its
     // own card set.
-    let card_edit = |id: OpId, text: &str| Edit {
+    let card_edit = |id: OpId, text: &str, cards: Vec<Card>| Edit {
         id,
         dependencies: BTreeSet::from([token]),
         change: Change::NoteCards {
@@ -310,7 +321,7 @@ fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) 
                 token,
                 text: text.into(),
             }),
-            cards: grimoire_brain::review::cards_for_text(text, &[], id),
+            cards,
             added_links: BTreeSet::new(),
         },
     };
@@ -322,8 +333,18 @@ fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) 
         clock: 10,
         device: 2,
     };
-    let u_a = peer1.append(card_edit(a, reverse)).unwrap();
-    let u_b = peer2.append(card_edit(b, CLOZE)).unwrap();
+    let first_cards = if first_empty {
+        Vec::new()
+    } else {
+        grimoire_brain::review::cards_for_text(first, &[], a)
+    };
+    let second_cards = grimoire_brain::review::cards_for_text(second, &[], b);
+    let u_a = peer1
+        .append(card_edit(a, first, first_cards.clone()))
+        .unwrap();
+    let u_b = peer2
+        .append(card_edit(b, second, second_cards.clone()))
+        .unwrap();
     // A plain text edit then settles the text, but not the card sets.
     let settle = OpId {
         clock: 20,
@@ -336,7 +357,7 @@ fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) 
             dependencies: BTreeSet::from([a, b]),
             change: Change::EditText {
                 token,
-                text: reverse.into(),
+                text: first.into(),
             },
         })
         .unwrap();
@@ -353,11 +374,10 @@ fn card_set_conflict(tag: &str) -> (StudyHarness, NodeId, Vec<Card>, Vec<Card>) 
             "only the card sets compete"
         );
     }
-    let reverse_cards = grimoire_brain::review::cards_for_text(reverse, &[], a);
-    let cloze_cards = grimoire_brain::review::cards_for_text(CLOZE, &[], b);
-    (h, note, reverse_cards, cloze_cards)
+    (h, note, first_cards, second_cards)
 }
 
+const REVERSE: &str = "mistletoe ::: gui";
 const CLOZE: &str = "{{mistletoe}} grows on oak";
 
 fn due_card_ids(h: &mut StudyHarness, note: NodeId) -> BTreeSet<CardId> {
@@ -406,6 +426,26 @@ fn picking_the_other_card_set_version_saves_that_card_set() {
         CLOZE,
         "the note text matches the picked card set"
     );
+}
+
+#[test]
+fn picking_a_capture_version_saved_without_cards_keeps_it_without_cards() {
+    // A reader capture keeps its quote as text but saves no cards, even when
+    // the quote happens to contain card syntax.
+    let quote = "Estuary :: tidal {{mouth}}";
+    let (mut h, note, _, _) =
+        card_set_conflict_between("card-set-conflict-capture", quote, true, CLOZE);
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert!(
+        due_card_ids(&mut h, note).is_empty(),
+        "the capture version had no cards, so picking it makes none"
+    );
+    assert_eq!(store(&mut h.d).note(note).unwrap().unwrap(), quote);
 }
 
 #[test]

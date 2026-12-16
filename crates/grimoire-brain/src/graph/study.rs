@@ -26,7 +26,7 @@ use crate::review::{Card, CardKey, Review, ReviewError, Schedule};
 pub use capture::{
     CardDraft, prepare_capture_note_edit, prepare_create_card_note_edit,
     prepare_edit_capture_note_edit, prepare_edit_card_note_edit, prepare_grade_edit,
-    prepare_resolve_card_conflict_edit,
+    prepare_pick_card_set_edit, prepare_resolve_card_conflict_edit,
 };
 pub use replay::{StudyState, initial_identity};
 pub use session::{

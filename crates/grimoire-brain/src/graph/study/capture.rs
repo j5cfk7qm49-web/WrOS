@@ -319,6 +319,45 @@ pub fn prepare_resolve_card_conflict_edit(
     resolved_text: &str,
     preferred_cards: Option<&[Card]>,
 ) -> Result<(Edit, Vec<Card>), StudyError> {
+    prepare_card_conflict_edit(
+        history,
+        study,
+        device,
+        item,
+        resolved_text,
+        preferred_cards,
+        false,
+    )
+}
+
+/// Resolve a card conflict by picking one competing `NoteCards` version
+/// unchanged: save `text` with exactly `cards`, which must be one of the
+/// item's saved card sets, even an empty one or one the text alone would not
+/// produce. Cards that are not one of the saved sets are derived from `text`
+/// as [`prepare_resolve_card_conflict_edit`] does.
+pub fn prepare_pick_card_set_edit(
+    history: &History,
+    study: &StudyState,
+    device: u64,
+    item: NodeId,
+    text: &str,
+    cards: &[Card],
+) -> Result<(Edit, Vec<Card>), StudyError> {
+    let saved = study
+        .saved_card_versions(item)
+        .is_some_and(|versions| versions.iter().any(|(_, set)| set.as_slice() == cards));
+    prepare_card_conflict_edit(history, study, device, item, text, Some(cards), saved)
+}
+
+fn prepare_card_conflict_edit(
+    history: &History,
+    study: &StudyState,
+    device: u64,
+    item: NodeId,
+    resolved_text: &str,
+    preferred_cards: Option<&[Card]>,
+    keep_preferred: bool,
+) -> Result<(Edit, Vec<Card>), StudyError> {
     study.ensure_replayed_from(history)?;
     match study.items().status(item) {
         ItemStatus::Live | ItemStatus::Unfiled => {}
@@ -396,7 +435,10 @@ pub fn prepare_resolve_card_conflict_edit(
         }
     }
 
-    let cards = cards_for_text(resolved_text, &base_cards, id);
+    let cards = match preferred_cards {
+        Some(kept) if keep_preferred => kept.to_vec(),
+        _ => cards_for_text(resolved_text, &base_cards, id),
+    };
     let edit = Edit {
         id,
         dependencies,

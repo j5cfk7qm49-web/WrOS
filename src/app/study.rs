@@ -61,6 +61,10 @@ struct ConflictReview {
     attached_reviews: usize,
     editor: Editor,
     preferred_cards: Option<Vec<Card>>,
+    /// The text of the version picked with a number key, when that version
+    /// carries a card set. Saving that text unchanged keeps its cards as
+    /// they are.
+    picked_text: Option<String>,
     editing: bool,
 }
 
@@ -124,6 +128,7 @@ impl ConflictReview {
             attached_reviews: conflict.attached_events.len(),
             editor,
             preferred_cards,
+            picked_text: None,
             editing: false,
         }
     }
@@ -330,9 +335,17 @@ impl StudyDesk {
         if text.trim().is_empty() {
             anyhow::bail!("Card text cannot be blank");
         }
-        store
-            .resolve_card_conflict(conflict.item, &text, conflict.preferred_cards.as_deref())
-            .map_err(anyhow::Error::msg)?;
+        match (&conflict.picked_text, &conflict.preferred_cards) {
+            (Some(picked), Some(cards)) if *picked == text => {
+                store.pick_card_set_version(conflict.item, &text, cards)
+            }
+            _ => store.resolve_card_conflict(
+                conflict.item,
+                &text,
+                conflict.preferred_cards.as_deref(),
+            ),
+        }
+        .map_err(anyhow::Error::msg)?;
         self.conflict = None;
         self.revealed = false;
         self.scroll = 0;
@@ -391,6 +404,10 @@ impl StudyDesk {
                     let idx = (u32::from(c) - u32::from('1')) as usize;
                     if let Some(option) = conflict.options.get(idx).cloned() {
                         conflict.editor = Editor::from_text(&option.text);
+                        conflict.picked_text = option
+                            .preferred_cards
+                            .is_some()
+                            .then(|| option.text.clone());
                         conflict.preferred_cards = option.preferred_cards;
                         conflict.editing = true;
                         return Ok(Some(format!(

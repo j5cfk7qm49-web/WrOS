@@ -10,6 +10,10 @@
 
 mod filenames;
 mod publish;
+#[cfg(feature = "runtime")]
+pub(crate) use publish::recover_interrupted_swap;
+#[cfg(test)]
+pub(crate) use publish::test_hooks as publish_test_hooks;
 mod render;
 
 use std::collections::BTreeMap;
