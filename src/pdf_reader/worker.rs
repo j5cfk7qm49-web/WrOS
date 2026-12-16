@@ -664,24 +664,71 @@ fn parse_u64_at(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
     (idx > begin).then_some((value, idx))
 }
 
-fn parse_indirect_ref(dict: &[u8], key: &[u8]) -> Option<(u32, u16)> {
-    let mut search = dict;
-    while let Some(pos) = find_bytes(search, key) {
-        let after = pos + key.len();
-        let next = search.get(after).copied();
-        if next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            search = &search[after..];
+fn is_pdf_delimiter(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decode a PDF name token starting at `slash_pos` (handling `#XX` hex escapes).
+/// Returns `(decoded_name_including_leading_slash, next_index)`.
+fn decode_pdf_name_at(bytes: &[u8], slash_pos: usize) -> (Vec<u8>, usize) {
+    let mut out = vec![b'/'];
+    let mut idx = slash_pos + 1;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b) {
+            break;
+        }
+        if b == b'#'
+            && idx + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[idx + 1]), hex_val(bytes[idx + 2]))
+        {
+            out.push((hi << 4) | lo);
+            idx += 3;
             continue;
         }
-        if let Some((obj, i1)) = parse_u64_at(search, after)
-            && let Some((gen_num, i2)) = parse_u64_at(search, i1)
+        out.push(b);
+        idx += 1;
+    }
+    (out, idx)
+}
+
+fn find_pdf_name_value_start(dict: &[u8], key: &[u8], mut start: usize) -> Option<usize> {
+    while start < dict.len() {
+        let rel = dict[start..].iter().position(|&b| b == b'/')?;
+        let slash = start + rel;
+        let (decoded, after) = decode_pdf_name_at(dict, slash);
+        if decoded == key {
+            return Some(after);
+        }
+        start = after.max(slash + 1);
+    }
+    None
+}
+
+fn parse_indirect_ref(dict: &[u8], key: &[u8]) -> Option<(u32, u16)> {
+    let mut cursor = 0;
+    while let Some(after) = find_pdf_name_value_start(dict, key, cursor) {
+        if let Some((obj, i1)) = parse_u64_at(dict, after)
+            && let Some((gen_num, i2)) = parse_u64_at(dict, i1)
         {
-            let i3 = skip_pdf_ws(search, i2);
-            if search.get(i3) == Some(&b'R') {
+            let i3 = skip_pdf_ws(dict, i2);
+            if dict.get(i3) == Some(&b'R') {
                 return Some((u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?));
             }
         }
-        search = &search[after..];
+        cursor = after;
     }
     None
 }
@@ -1211,5 +1258,38 @@ mod tests {
         let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
         assert_eq!(parsed.title.as_deref(), Some("About endstream and endobj"));
         assert_eq!(parsed.doi.as_deref(), Some("10.1000/len"));
+    }
+
+    #[test]
+    fn rc36_cr256_4952765957_reads_active_xmp_when_catalog_uses_escaped_metadata_name() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Meta#64ata 2 0 R >>\nendobj\n");
+        let xmp = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Escaped Name Title</rdf:li></rdf:Alt></dc:title></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        assert_eq!(parsed.title.as_deref(), Some("Escaped Name Title"));
     }
 }
