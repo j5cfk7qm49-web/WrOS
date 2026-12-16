@@ -461,7 +461,9 @@ impl Reader {
                                 self.fit_window();
                                 self.save_place();
                                 notice = rendered.notice.or(notice);
-                                if let Some(found) = rendered.source {
+                                if let Some(found) = rendered.source
+                                    && self.source.is_some()
+                                {
                                     notice = self.show_source(found).or(notice);
                                 }
                             }
@@ -2192,6 +2194,30 @@ mod tests {
             reader.find_href(&first_path),
             Some(0),
             "repeated spine path should resolve to its first occurrence"
+        );
+    }
+
+    #[test]
+    fn rc36_cr251_008_esc_during_pending_retarget_ignores_late_source_reply() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let source = super::capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            note_title: "Note".into(),
+        };
+        reader.begin_retarget(source);
+        // Cancel retarget with Esc before the worker reply arrives.
+        let msg = press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(msg.contains("Kept the saved source"));
+        assert!(!reader.retarget);
+        assert!(reader.source.is_none());
+        settle(&mut reader);
+        assert!(
+            reader.selection.is_none() && reader.caret.is_none(),
+            "late source reply after Esc must not select the old passage"
         );
     }
 }
