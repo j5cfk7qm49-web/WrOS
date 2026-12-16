@@ -259,10 +259,23 @@ pub(super) fn describe(store: &mut PagedBrain, node: NodeId) -> anyhow::Result<V
                             .iter()
                             .any(|f| f.sha256 == reference.target.media_sha256)
                         {
-                            let file_ok = store.library_root().ok().is_some_and(|root| {
+                            let root = store.library_root().ok().map(std::path::Path::to_path_buf);
+                            let file_ok = root.as_deref().is_some_and(|root| {
                                 root.join("files")
                                     .join(&reference.target.media_sha256)
                                     .is_file()
+                                    || store
+                                        .media_attachments(reference.target.edition)
+                                        .ok()
+                                        .into_iter()
+                                        .flatten()
+                                        .any(|attachment| {
+                                            attachment.media.sha256 == reference.target.media_sha256
+                                                && attachment
+                                                    .filed_path
+                                                    .as_deref()
+                                                    .is_some_and(|filed| root.join(filed).is_file())
+                                        })
                             });
                             if file_ok {
                                 "Shift-O Open source · Shift-E Edit source".to_owned()
@@ -327,5 +340,85 @@ pub(super) fn label(store: &mut PagedBrain, node: NodeId) -> anyhow::Result<Stri
             .map_err(anyhow::Error::msg)?
             .map(|text| super::note_title(&text).to_owned())
             .unwrap_or_else(|| node.external_id())),
+    }
+}
+
+#[cfg(test)]
+mod r142_tests {
+    use super::*;
+    use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+    use grimoire_brain::library::filing::stage_local_media;
+    use grimoire_brain::library::{Edition, bibliography_for_work};
+    use grimoire_brain::model::Place;
+    use grimoire_brain::pdf_reference::{
+        PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION, compose_note_body,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn rc36_cr249_029_describe_recognizes_recoverable_filed_pdf_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let pdf_src = temp.path().join("sample.pdf");
+        std::fs::write(&pdf_src, b"%PDF-1.4\n% recoverable test\n").unwrap();
+
+        let mut store = PagedBrain::open_library(&library, &cache).unwrap();
+        let staged = stage_local_media(
+            &library,
+            temp.path(),
+            &pdf_src,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let edition = Edition::new(
+            bibliography_for_work(grimoire_brain::model::Builtin::Book, "Field Guide", &[]),
+            0,
+        );
+        let MediaImport::Saved { key, media, .. } = store
+            .import_media_staged(MediaDestination::New(edition), &staged, false)
+            .unwrap()
+        else {
+            panic!("expected saved PDF");
+        };
+        drop(staged);
+
+        // Delete files/<hash> while leaving the filed readable copy in place.
+        let backup = library.join("files").join(&media.sha256);
+        assert!(backup.is_file());
+        std::fs::remove_file(&backup).unwrap();
+
+        let reference = PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition: key,
+                media_sha256: media.sha256.clone(),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Field Guide".into(),
+                credits: "Mira Rao".into(),
+                page_label: Some("1".into()),
+                page_count: Some(1),
+                quote: Some("Recoverable quote".into()),
+            },
+            anchor: None,
+        };
+        let body = compose_note_body("My note", &reference).unwrap();
+        let node = store
+            .create_note_with_text(Place::default(), &body)
+            .unwrap();
+
+        let lines = describe(&mut store, node).unwrap();
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("Shift-O Open source"),
+            "recoverable filed PDF copy should show open-source hint, got:\n{joined}"
+        );
+        assert!(
+            !joined.contains("Stored PDF file missing"),
+            "recoverable filed PDF copy must not be reported as missing, got:\n{joined}"
+        );
     }
 }
