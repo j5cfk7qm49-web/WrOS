@@ -16,7 +16,8 @@ If read is part of the saved arrangement on screen, close the book with Esc
 or close the read view to take the book out of that arrangement. Your place
 in the book stays on this laptop.
 If the screens change while a reader box is open, such as **Add
-bookmark…** or **Find in book…**, WrOS waits for you to finish or cancel.
+bookmark…**, **Find in book…** or **Quote into draft…**, WrOS waits for you to
+finish or cancel.
 It also waits during **Choose an EPUB**, **Find the EPUB again…**, an EPUB
 import review or **Correct EPUB**. It then checks which screens are connected
 and restores their arrangement. If you unplugged the extra screen before

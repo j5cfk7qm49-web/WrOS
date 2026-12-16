@@ -433,6 +433,7 @@ impl App {
                 .book
                 .as_ref()
                 .is_some_and(super::reader::Reader::has_panel)
+            || matches!(&self.overlay, crate::app::Overlay::ProjectSources(dialog) if dialog.is_quote())
     }
 
     pub(crate) fn restore_paired_epub(&mut self, hash: Option<&str>) {
@@ -1075,6 +1076,141 @@ mod tests {
         assert_eq!(
             review_fields(full.as_object().unwrap()),
             ["Mira Rao".to_owned(), "2019".to_owned(), "Press".to_owned()]
+        );
+    }
+
+    fn build_minimal_test_epub_bytes() -> Vec<u8> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut cursor);
+            w.start_file(
+                "mimetype",
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+            w.write_all(b"application/epub+zip").unwrap();
+            w.start_file("META-INF/container.xml", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#).unwrap();
+            w.start_file("OEBPS/content.opf", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">urn:uuid:test</dc:identifier><dc:title>Test Tide</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#).unwrap();
+            w.start_file("OEBPS/ch1.xhtml", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello tide world.</p></body></html>"#).unwrap();
+            w.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn make_test_app(dir: &std::path::Path) -> App {
+        use crate::app::Setup;
+        use grimoire_core::project::Project;
+        let mut app = App::with(
+            Project::load(dir).unwrap(),
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.commonplace
+            .set_paths(dir.join("library"), dir.join("cache"));
+        app.commonplace.set_epub_data_dir(dir.join("profile"));
+        app.pair.set_record_dir(dir.join("profile"));
+        app.commonplace.open_if_needed();
+        app
+    }
+
+    fn stage_test_epub(dir: &std::path::Path, store: &mut PagedBrain) -> StagedEpub {
+        let epub_path = dir.join("test.epub");
+        std::fs::write(&epub_path, build_minimal_test_epub_bytes()).unwrap();
+        grimoire_brain::library::epub::stage_local(
+            &epub_path,
+            store.library_root().unwrap(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rc36_cr242_014_setup_restore_waits_for_epub_quote_confirmation() {
+        use crate::app::{layout::Layout, outline::DeskView};
+        use crate::display::desk::Desk;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("manuscript/01-Part/01-Chapter")).unwrap();
+        std::fs::write(
+            dir.path().join("novel.toml"),
+            "title = \"Test\"\nauthor = \"A\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("manuscript/01-Part/01-Chapter/01-Scene.md"),
+            "Draft text.\n",
+        )
+        .unwrap();
+        let mut app = make_test_app(dir.path());
+        app.pair
+            .use_project(&app.project.root, "laptop:1280x800".into());
+        app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Write));
+
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
+        let key = match store
+            .import_epub(EpubDestination::New(ed), &staged, false)
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            other => panic!("expected Saved, got {other:?}"),
+        };
+        let file = store
+            .epub_attachments(key)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        app.commonplace
+            .read
+            .select_epub_edition(store, key)
+            .unwrap();
+        app.commonplace.read.open_attached_epub(store, key, &file);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Some(book) = &mut app.commonplace.read.epub.book {
+                book.tick();
+                if book.can_request_quote() {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(book) = &mut app.commonplace.read.epub.book {
+            let mut msg = String::new();
+            book.key(
+                KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+                &mut msg,
+            );
+            book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
+            book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
+        }
+        app.open_quote_into_draft();
+        assert!(
+            matches!(&app.overlay, crate::app::Overlay::ProjectSources(d) if d.is_quote()),
+            "expected ProjectSources quote overlay, got msg={:?}",
+            app.msg
+        );
+
+        let mut desk = Desk::default();
+        assert!(
+            !desk
+                .load_project(&mut app, "dock:1920x1080".into())
+                .unwrap(),
+            "setup restore must wait while EPUB quote confirmation overlay is open"
         );
     }
 }
