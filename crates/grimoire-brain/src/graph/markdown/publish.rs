@@ -720,9 +720,9 @@ impl StagingDir {
         // this check and step 5. Verify any existing LATEST.txt is one WrOS
         // made (Invariant 1) and matches the writer's recorded consent
         // (Invariant 2) before promoting.
-        inspect_owned_latest(&self.destination)?;
-        self.check_consent_unchanged()?;
-        self.check_latest_unchanged()?;
+        let inspected_before_promote = inspect_owned_latest(&self.destination)?;
+        self.check_consent_unchanged_with(inspected_before_promote.as_ref())?;
+        self.check_latest_unchanged_with(inspected_before_promote.as_ref())?;
 
         // Step 4: rename staging directory to the next free export-NNNN folder.
         let (version_name, version_path) = self.promote_to_versioned_dir()?;
@@ -746,25 +746,30 @@ impl StagingDir {
         }
 
         // Re-verify ownership (Invariant 1) and consent (Invariant 2)
-        // immediately before overwriting LATEST.txt at the commit point.
-        if let Err(err) = inspect_owned_latest(&self.destination)
-            .and_then(|_| self.check_consent_unchanged())
-            .and_then(|()| self.check_latest_unchanged())
-        {
-            self.remove_created_entries_from(&version_path);
-            let _ = storage::sync_directory(&self.destination);
-            return Err(err);
-        }
-        // Step 5: atomically replace LATEST.txt to point at the new folder.
+        // immediately before updating LATEST.txt at the commit point.
+        let inspected_latest = match inspect_owned_latest(&self.destination).and_then(|inspected| {
+            self.check_consent_unchanged_with(inspected.as_ref())?;
+            self.check_latest_unchanged_with(inspected.as_ref())?;
+            Ok(inspected)
+        }) {
+            Ok(inspected) => inspected,
+            Err(err) => {
+                self.remove_created_entries_from(&version_path);
+                let _ = storage::sync_directory(&self.destination);
+                return Err(err);
+            }
+        };
+        // Step 5: atomically update LATEST.txt to point at the new folder.
         if let Err(err) = commit_latest_pointer(
             &self.destination,
             &self.held,
             &version_path,
             &version_name,
+            inspected_latest.as_ref(),
             cancel,
             committing,
         ) {
-            if matches!(err, ExportError::Cancelled) {
+            if matches!(err, ExportError::Cancelled) || err.is_replaced_after_choice() {
                 self.remove_created_entries_from(&version_path);
                 let _ = storage::sync_directory(&self.destination);
             }
@@ -842,7 +847,10 @@ impl StagingDir {
     /// Fail when the destination folder identity, `LATEST.txt` pointer, or the
     /// identity of the `export-NNNN` folder it names no longer matches the
     /// consent recorded when the writer chose the folder (Invariant 2).
-    fn check_consent_unchanged(&self) -> Result<(), ExportError> {
+    fn check_consent_unchanged_with(
+        &self,
+        current_latest: Option<&InspectedLatest>,
+    ) -> Result<(), ExportError> {
         let Some(consent) = &self.consent else {
             return Ok(());
         };
@@ -859,7 +867,6 @@ impl StagingDir {
             ExpectedFolder::Identity(expected_id) if current_folder == expected_id => {}
             _ => return Err(replaced_after_choice_error(&self.destination)),
         }
-        let current_latest = inspect_owned_latest(&self.destination)?;
         let matches = match (&consent.latest, current_latest) {
             (ExpectedLatest::Missing, None) => true,
             (
@@ -867,8 +874,8 @@ impl StagingDir {
                     name: expected_name,
                     identity: expected_id,
                 },
-                Some((current_name, current_id)),
-            ) => current_name == *expected_name && current_id == *expected_id,
+                Some(current),
+            ) => current.name == *expected_name && current.folder_identity == *expected_id,
             _ => false,
         };
         if matches {
@@ -878,14 +885,17 @@ impl StagingDir {
         }
     }
 
-    fn check_latest_unchanged(&self) -> Result<(), ExportError> {
+    fn check_latest_unchanged_with(
+        &self,
+        current_latest: Option<&InspectedLatest>,
+    ) -> Result<(), ExportError> {
         let expected = match &self.expected_latest {
             LatestBeforeExport::Unchecked => return Ok(()),
             LatestBeforeExport::Missing => None,
             LatestBeforeExport::Names(name) => Some(name.as_str()),
         };
-        let current = inspect_owned_latest(&self.destination)?.map(|(name, _)| name);
-        if current.as_deref() == expected {
+        let current = current_latest.map(|latest| latest.name.as_str());
+        if current == expected {
             return Ok(());
         }
         Err(replaced_after_choice_error(&self.destination))
@@ -987,6 +997,7 @@ pub(crate) mod test_hooks {
         static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static AFTER_STAGING_MKDIR: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static BEFORE_SINK_WRITE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static BEFORE_LATEST_RENAME: RefCell<Option<Hook>> = const { RefCell::new(None) };
     }
 
     pub(super) fn set_before_sink_write(hook: impl FnOnce(&Path) + 'static) {
@@ -995,6 +1006,15 @@ pub(crate) mod test_hooks {
 
     pub(super) fn take_before_sink_write() -> Option<Hook> {
         BEFORE_SINK_WRITE.with(|slot| slot.borrow_mut().take())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(super) fn set_before_latest_rename(hook: impl FnOnce(&Path) + 'static) {
+        BEFORE_LATEST_RENAME.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn take_before_latest_rename() -> Option<Hook> {
+        BEFORE_LATEST_RENAME.with(|slot| slot.borrow_mut().take())
     }
 
     pub(super) fn set_after_staging_mkdir(hook: impl FnOnce(&Path) + 'static) {
@@ -1160,6 +1180,7 @@ fn commit_latest_pointer(
     version_held: &HeldFolder,
     version_path: &Path,
     version_name: &str,
+    inspected_latest: Option<&InspectedLatest>,
     cancel: &CancelHandle,
     committing: Option<&AtomicBool>,
 ) -> Result<(), ExportError> {
@@ -1251,14 +1272,170 @@ fn commit_latest_pointer(
             return Err(ExportError::Cancelled);
         }
     }
-    if let Err(err) = fs::rename(&rename_src, destination.join(LATEST_FILENAME)) {
+    #[cfg(test)]
+    if let Some(hook) = test_hooks::take_before_latest_rename() {
+        hook(destination);
+    }
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    let rename_result = commit_latest_renameat2(
+        destination,
+        version_held,
+        &tmp_name,
+        &tmp_in_held,
+        inspected_latest,
+    );
+    #[cfg(not(all(target_os = "linux", feature = "runtime")))]
+    let rename_result = {
+        let _ = inspected_latest;
+        fs::rename(&rename_src, destination.join(LATEST_FILENAME)).map_err(ExportError::Io)
+    };
+    if let Err(err) = rename_result {
         if let Some(flag) = committing {
             flag.store(false, Ordering::SeqCst);
         }
         remove_if_ours(&tmp_in_held);
-        return Err(ExportError::Io(err));
+        return Err(err);
     }
     Ok(())
+}
+
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+fn renameat2(
+    old_dir_fd: std::os::fd::RawFd,
+    old_name: &std::ffi::CStr,
+    new_dir_fd: std::os::fd::RawFd,
+    new_name: &std::ffi::CStr,
+    flags: libc::c_uint,
+) -> io::Result<()> {
+    // SAFETY: `old_name` and `new_name` are valid NUL-terminated C strings and
+    // both directory file descriptors are open for the duration of the syscall.
+    if unsafe {
+        libc::renameat2(
+            old_dir_fd,
+            old_name.as_ptr(),
+            new_dir_fd,
+            new_name.as_ptr(),
+            flags,
+        )
+    } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+fn is_renameat2_unsupported(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS))
+}
+
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+fn renameat2_unsupported_error(destination: &Path, err: &io::Error) -> ExportError {
+    ExportError::Io(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "Cannot safely update '{}' because this filesystem does not support atomic renameat2: {err}",
+            destination.join(LATEST_FILENAME).display()
+        ),
+    ))
+}
+
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+fn exchanged_file_matches(path: &Path, expected: &InspectedLatest) -> bool {
+    let Ok(file) = open_regular_no_follow(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if identity(&meta) != expected.file_identity {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_LATEST_POINTER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return false;
+    }
+    bytes == expected.raw_bytes
+}
+
+/// Commit `tmp_name` (inside `version_held`) to `LATEST.txt` (inside
+/// `destination`) without ever overwriting a newcomer created or substituted
+/// after `inspect_owned_latest`.
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+fn commit_latest_renameat2(
+    destination: &Path,
+    version_held: &HeldFolder,
+    tmp_name: &str,
+    tmp_in_held: &Path,
+    inspected_latest: Option<&InspectedLatest>,
+) -> Result<(), ExportError> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dest_dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(destination)?;
+    let c_tmp = CString::new(tmp_name.as_bytes())
+        .map_err(|err| ExportError::Io(io::Error::new(io::ErrorKind::InvalidInput, err)))?;
+    let c_latest = CString::new(LATEST_FILENAME.as_bytes())
+        .map_err(|err| ExportError::Io(io::Error::new(io::ErrorKind::InvalidInput, err)))?;
+    let src_fd = version_held.folder.as_raw_fd();
+    let dst_fd = dest_dir.as_raw_fd();
+
+    match inspected_latest {
+        None => match renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                Err(replaced_after_choice_error(destination))
+            }
+            Err(err) if is_renameat2_unsupported(&err) => {
+                Err(renameat2_unsupported_error(destination, &err))
+            }
+            Err(err) => Err(ExportError::Io(err)),
+        },
+        Some(expected) => {
+            match renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return Err(replaced_after_choice_error(destination));
+                }
+                Err(err) if is_renameat2_unsupported(&err) => {
+                    return Err(renameat2_unsupported_error(destination, &err));
+                }
+                Err(err) => return Err(ExportError::Io(err)),
+            }
+
+            if exchanged_file_matches(tmp_in_held, expected) {
+                // Confirmed: the exchanged file now at `tmp_in_held` is the
+                // exact old `LATEST.txt` pointer consent expected, inside our
+                // owned `export-NNNN` folder.
+                if tmp_in_held
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_file() && identity(&meta) == expected.file_identity)
+                {
+                    let _ = fs::remove_file(tmp_in_held);
+                }
+                return Ok(());
+            }
+
+            // Another program replaced or modified `LATEST.txt` after
+            // validation: exchange back at once so the newcomer returns to
+            // `LATEST.txt` untouched.
+            if let Err(rollback_err) =
+                renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_EXCHANGE)
+                && rollback_err.kind() == io::ErrorKind::NotFound
+            {
+                let _ = renameat2(src_fd, &c_tmp, dst_fd, &c_latest, libc::RENAME_NOREPLACE);
+            }
+            Err(replaced_after_choice_error(destination))
+        }
+    }
 }
 
 /// Best-effort cleanup after `LATEST.txt` points to `keep_version`.
@@ -1408,7 +1585,17 @@ fn pid_may_be_in_use(pid: u32) -> bool {
 ///   `Ok(Some((name, FolderIdentity)))`.
 /// - Anything else -> `Err(ExportError::InvalidDestination(...))`, leaving the
 ///   file intact.
-fn inspect_owned_latest(chosen: &Path) -> Result<Option<(String, FolderIdentity)>, ExportError> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InspectedLatest {
+    name: String,
+    folder_identity: FolderIdentity,
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    file_identity: (u64, u64),
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    raw_bytes: Vec<u8>,
+}
+
+fn inspect_owned_latest(chosen: &Path) -> Result<Option<InspectedLatest>, ExportError> {
     let latest_path = chosen.join(LATEST_FILENAME);
     let file = match open_regular_no_follow(&latest_path) {
         Ok(file) => file,
@@ -1418,6 +1605,8 @@ fn inspect_owned_latest(chosen: &Path) -> Result<Option<(String, FolderIdentity)
         }
         Err(err) => return Err(ExportError::Io(err)),
     };
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    let file_identity = identity(&file.metadata()?);
     let mut bytes = Vec::new();
     file.take(MAX_LATEST_POINTER_BYTES + 1)
         .read_to_end(&mut bytes)?;
@@ -1431,7 +1620,8 @@ fn inspect_owned_latest(chosen: &Path) -> Result<Option<(String, FolderIdentity)
     if !is_valid_export_dir_name(name) {
         return Err(foreign_latest_error(chosen));
     }
-    let target = chosen.join(name);
+    let name = name.to_owned();
+    let target = chosen.join(&name);
     let target_meta = match target.symlink_metadata() {
         Ok(meta) if meta.is_dir() => meta,
         Ok(_) => return Err(foreign_latest_error(chosen)),
@@ -1443,10 +1633,14 @@ fn inspect_owned_latest(chosen: &Path) -> Result<Option<(String, FolderIdentity)
     if !is_exporter_folder(&target) {
         return Err(foreign_latest_error(chosen));
     }
-    Ok(Some((
-        name.to_owned(),
-        FolderIdentity::from_metadata(&target_meta),
-    )))
+    Ok(Some(InspectedLatest {
+        name,
+        folder_identity: FolderIdentity::from_metadata(&target_meta),
+        #[cfg(all(target_os = "linux", feature = "runtime"))]
+        file_identity,
+        #[cfg(all(target_os = "linux", feature = "runtime"))]
+        raw_bytes: bytes,
+    }))
 }
 
 fn foreign_latest_error(destination: &Path) -> ExportError {
@@ -1576,7 +1770,7 @@ pub fn earlier_export_latest(destination: &Path) -> io::Result<LatestBeforeExpor
     };
     let latest = match source {
         Some(folder) => match inspect_owned_latest(&folder) {
-            Ok(found) => found.map(|(name, _)| name),
+            Ok(found) => found.map(|latest| latest.name),
             Err(ExportError::Io(err)) => return Err(err),
             Err(ExportError::InvalidDestination(msg)) => {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
@@ -1611,9 +1805,9 @@ pub fn inspect_export_destination(destination: &Path) -> Result<DestinationCheck
                 let view = held.path_or(&backup);
                 let latest = match inspect_owned_latest(&view)? {
                     None => ExpectedLatest::Missing,
-                    Some((latest_name, identity)) => ExpectedLatest::Export {
-                        name: latest_name,
-                        identity,
+                    Some(inspected) => ExpectedLatest::Export {
+                        name: inspected.name,
+                        identity: inspected.folder_identity,
                     },
                 };
                 return Ok(DestinationCheck::NeedsConfirm(ExportConsent {
@@ -1651,9 +1845,9 @@ pub fn inspect_export_destination(destination: &Path) -> Result<DestinationCheck
             }
             let latest = match inspect_owned_latest(&view)? {
                 None => ExpectedLatest::Missing,
-                Some((latest_name, identity)) => ExpectedLatest::Export {
-                    name: latest_name,
-                    identity,
+                Some(inspected) => ExpectedLatest::Export {
+                    name: inspected.name,
+                    identity: inspected.folder_identity,
                 },
             };
             Ok(DestinationCheck::NeedsConfirm(ExportConsent {
@@ -2852,6 +3046,90 @@ mod tests {
         assert!(
             !staging_path.exists(),
             "partial file WrOS created and its staging folder must be cleaned up on drop"
+        );
+        Ok(())
+    }
+
+    /// Round 136 B (thread 4943793356): when `LATEST.txt` was absent at
+    /// validation time and another program creates it right before commit,
+    /// `RENAME_NOREPLACE` refuses the export and leaves the newcomer untouched.
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[test]
+    fn r136_b_latest_created_after_validation_is_kept() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+        let mut staging = StagingDir::create_for(&out)?;
+        stage_file(&mut staging, "INDEX.md", b"v1")?;
+
+        let newcomer_id = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let cap = newcomer_id.clone();
+        test_hooks::set_before_latest_rename(move |dest: &Path| {
+            let latest = dest.join(LATEST_FILENAME);
+            fs::write(&latest, b"writer's own notes\n").unwrap();
+            *cap.borrow_mut() = Some(identity(&latest.symlink_metadata().unwrap()));
+        });
+
+        let err = staging
+            .publish(&cancel)
+            .expect_err("newcomer LATEST.txt created before rename must be refused");
+        assert!(err.is_replaced_after_choice(), "got {err}");
+        let latest = out.join(LATEST_FILENAME);
+        assert_eq!(fs::read(&latest)?, b"writer's own notes\n");
+        assert_eq!(
+            Some(identity(&latest.symlink_metadata()?)),
+            *newcomer_id.borrow(),
+            "newcomer LATEST.txt inode must be completely untouched"
+        );
+        assert!(
+            !out.join("export-0001").exists(),
+            "unreferenced promoted folder is cleaned up on refusal"
+        );
+        Ok(())
+    }
+
+    /// Round 136 B (thread 4943793356): when `LATEST.txt` existed at
+    /// validation time and another program replaces it right before commit,
+    /// `RENAME_EXCHANGE` detects the identity/content mismatch, exchanges it
+    /// back untouched, and refuses the export.
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[test]
+    fn r136_b_latest_replaced_after_validation_is_restored() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        let cancel = CancelHandle::default();
+
+        let mut s1 = StagingDir::create_for(&out)?;
+        stage_file(&mut s1, "INDEX.md", b"v1")?;
+        s1.publish(&cancel)?;
+
+        let mut s2 = StagingDir::create_for(&out)?;
+        stage_file(&mut s2, "INDEX.md", b"v2")?;
+
+        let newcomer_id = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let cap = newcomer_id.clone();
+        test_hooks::set_before_latest_rename(move |dest: &Path| {
+            let newcomer = dest.join(".writer-newcomer");
+            fs::write(&newcomer, b"writer replaced LATEST.txt\n").unwrap();
+            let latest = dest.join(LATEST_FILENAME);
+            fs::rename(&newcomer, &latest).unwrap();
+            *cap.borrow_mut() = Some(identity(&latest.symlink_metadata().unwrap()));
+        });
+
+        let err = s2
+            .publish(&cancel)
+            .expect_err("replaced LATEST.txt before rename must be refused");
+        assert!(err.is_replaced_after_choice(), "got {err}");
+        let latest = out.join(LATEST_FILENAME);
+        assert_eq!(fs::read(&latest)?, b"writer replaced LATEST.txt\n");
+        assert_eq!(
+            Some(identity(&latest.symlink_metadata()?)),
+            *newcomer_id.borrow(),
+            "newcomer LATEST.txt must be restored with its exact inode"
+        );
+        assert!(
+            !out.join("export-0002").exists(),
+            "unreferenced promoted folder is cleaned up on refusal"
         );
         Ok(())
     }
