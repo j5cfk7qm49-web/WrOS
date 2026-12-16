@@ -7,6 +7,10 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "runtime")]
+use std::sync::Arc;
+#[cfg(feature = "runtime")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,6 +78,8 @@ pub struct Journal<S: Replica> {
     journal_tail: u64,
     recovery: RecoveryReport,
     failed: bool,
+    #[cfg(feature = "runtime")]
+    active_pins: Arc<AtomicUsize>,
 }
 
 struct PublishGuard<'a>(&'a File);
@@ -182,6 +188,8 @@ impl<S: Replica> Journal<S> {
             journal_tail,
             recovery,
             failed: false,
+            #[cfg(feature = "runtime")]
+            active_pins: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -280,7 +288,13 @@ impl<S: Replica> Journal<S> {
         }
         self.generation = generation;
         self.selected = Some(active);
-        prune_before(&self.root, previous)?;
+        #[cfg(feature = "runtime")]
+        let skip_prune = self.active_pins.load(Ordering::Acquire) > 0;
+        #[cfg(not(feature = "runtime"))]
+        let skip_prune = false;
+        if !skip_prune {
+            prune_before(&self.root, previous)?;
+        }
         Ok(())
     }
 
@@ -329,13 +343,18 @@ impl Journal<PagedLoroStore> {
         Ok(self.store.graph_history()?)
     }
 
-    /// Pin the current graph revision for a later read on another thread.
+    /// Pin the current committed graph revision on disk for a later read on
+    /// another thread, without touching or locking the live LoroDoc.
     #[cfg(feature = "runtime")]
-    pub(crate) fn pin_graph_history(
-        &self,
-    ) -> Result<crate::loro_store::GraphHistoryPin, StorageError> {
+    pub(crate) fn pin_graph_history(&self) -> Result<GraphHistoryPin, StorageError> {
         self.require_healthy()?;
-        Ok(self.store.pin_graph_history())
+        self.active_pins.fetch_add(1, Ordering::AcqRel);
+        Ok(GraphHistoryPin {
+            root: self.root.clone(),
+            selected: self.selected,
+            journal_tail: self.journal_tail,
+            active_pins: Arc::clone(&self.active_pins),
+        })
     }
 
     /// A whole graph command and any v1 counterparts share one checked
@@ -612,4 +631,179 @@ pub(crate) fn sync_directory(_path: &Path) -> io::Result<()> {
     // The Stage 0 durability gate runs on WrOS. Rust does not provide a
     // portable directory synchronization operation on the other targets.
     Ok(())
+}
+
+/// A pinned committed revision of a Brain journal on disk. Reading it builds a
+/// fresh `PagedLoroStore` from the checkpoint and journal updates up to
+/// `journal_tail`, so it never acquires the live `LoroDoc` transaction lock.
+#[cfg(feature = "runtime")]
+pub(crate) struct GraphHistoryPin {
+    root: PathBuf,
+    selected: Option<Slot>,
+    journal_tail: u64,
+    active_pins: Arc<AtomicUsize>,
+}
+
+#[cfg(feature = "runtime")]
+impl Drop for GraphHistoryPin {
+    fn drop(&mut self) {
+        self.active_pins.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(feature = "runtime")]
+impl GraphHistoryPin {
+    /// Read and validate the pinned revision's graph history from disk, on
+    /// whatever thread calls this. Returns `Ok(None)` once `stopped` says so.
+    pub(crate) fn read(&self, stopped: &dyn Fn() -> bool) -> Result<Option<History>, StorageError> {
+        if stopped() {
+            return Ok(None);
+        }
+        let mut store = match self.selected {
+            Some(slot) => open_slot::<PagedLoroStore>(&self.root, slot, 0)?,
+            None => PagedLoroStore::new(0)?,
+        };
+        if stopped() {
+            return Ok(None);
+        }
+        let covered = self.selected.map_or(0, |slot| slot.covered_through);
+        if self.journal_tail > covered {
+            let journal = self.root.join(JOURNAL);
+            for (number, path) in numbered_files(&journal, "", ".update")? {
+                if number <= covered {
+                    continue;
+                }
+                if number > self.journal_tail {
+                    break;
+                }
+                if stopped() {
+                    return Ok(None);
+                }
+                let bytes = read_checked(&path)?;
+                store.import(&bytes)?;
+            }
+        }
+        if stopped() {
+            return Ok(None);
+        }
+        Ok(store.read_graph_history_unless(stopped)?)
+    }
+}
+
+#[cfg(all(test, feature = "runtime"))]
+mod r129_f8_tests {
+    use super::*;
+    use crate::model::{Change, Edit, OpId, Place};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn r129_f8_pinned_graph_history_read_does_not_block_on_live_loro_txn_lock() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        journal
+            .append(Edit {
+                id: OpId {
+                    clock: 1,
+                    device: 1,
+                },
+                dependencies: Default::default(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: "Pinned note".into(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+        let pin = journal.pin_graph_history().unwrap();
+
+        // Hold the live LoroDoc's transaction barrier via a root subscriber during import.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        let _sub = journal
+            .replica()
+            .doc_for_test()
+            .subscribe_root(Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }));
+
+        let other = loro::LoroDoc::new();
+        other.set_peer_id(2).unwrap();
+        other.get_map("barrier-trigger").insert("k", "v").unwrap();
+        other.commit();
+        let update = other.export(loro::ExportMode::all_updates()).unwrap();
+
+        let live_doc = journal.replica().doc_for_test().clone();
+        let writer = std::thread::spawn(move || {
+            live_doc.import(&update).unwrap();
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("subscriber entered Loro with_barrier");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let res = pin.read(&|| false);
+            let _ = done_tx.send(res.is_ok());
+        });
+
+        let finished_without_blocking = done_rx.recv_timeout(Duration::from_millis(500));
+        let _ = release_tx.send(());
+        let _ = writer.join();
+        let _ = reader.join();
+
+        assert_eq!(
+            finished_without_blocking.ok(),
+            Some(true),
+            "pin.read() blocked on the live LoroDoc transaction lock"
+        );
+    }
+
+    #[test]
+    fn r129_f8_pin_survives_multiple_checkpoints_and_exports_exact_pinned_revision() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut journal = Journal::<PagedLoroStore>::open(dir.path(), 1).unwrap();
+        journal
+            .append(Edit {
+                id: OpId {
+                    clock: 1,
+                    device: 1,
+                },
+                dependencies: Default::default(),
+                change: Change::CreateWithText {
+                    place: Place::default(),
+                    text: "Pinned note".into(),
+                    tag: None,
+                },
+            })
+            .unwrap();
+        let pin = journal.pin_graph_history().unwrap();
+
+        // Advance the live journal through multiple edits and checkpoints while pin is held.
+        for clock in 2..=4 {
+            journal
+                .append(Edit {
+                    id: OpId { clock, device: 1 },
+                    dependencies: Default::default(),
+                    change: Change::CreateWithText {
+                        place: Place::default(),
+                        text: format!("Later note {clock}"),
+                        tag: None,
+                    },
+                })
+                .unwrap();
+            journal.checkpoint().unwrap();
+        }
+
+        let history = pin.read(&|| false).unwrap().expect("not stopped");
+        assert_eq!(history.legacy.len(), 1, "only the pinned edit is visible");
+        drop(pin);
+        // Subsequent checkpoint prunes normally once the pin is dropped.
+        journal.checkpoint().unwrap();
+    }
 }

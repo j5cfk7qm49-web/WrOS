@@ -23,10 +23,10 @@ use crate::graph::query::CancelHandle;
 use crate::graph::taxonomy::{Relation, TagId, TaxonomyState, TypeId};
 use crate::graph::{LibraryId, Lifecycle, OperationId};
 use crate::library::{Edition, EditionKey};
-use crate::loro_store::GraphHistoryPin;
 use crate::model::{NodeId, OpId};
 use crate::pdf_reference::{ParsedNote, PdfSourceReference, parse_note_body};
 use crate::review::{CardKey, cards_for_text};
+use crate::storage::GraphHistoryPin;
 
 use super::PagedBrain;
 

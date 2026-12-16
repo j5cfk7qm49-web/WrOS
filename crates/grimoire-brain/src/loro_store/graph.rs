@@ -15,31 +15,6 @@ thread_local! {
     static GRAPH_HISTORY_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// A revision of a store's graph history, pinned without reading it. The
-/// store's document is shared, not copied, until [`GraphHistoryPin::read`]
-/// copies just the pinned revision.
-#[cfg(feature = "runtime")]
-pub(crate) struct GraphHistoryPin {
-    doc: LoroDoc,
-    frontiers: loro::Frontiers,
-}
-
-#[cfg(feature = "runtime")]
-impl GraphHistoryPin {
-    /// Read and validate the pinned revision's graph history, on whatever
-    /// thread calls this. Returns `Ok(None)` once `stopped` says so.
-    pub(crate) fn read(&self, stopped: &dyn Fn() -> bool) -> Result<Option<History>, StoreError> {
-        if stopped() {
-            return Ok(None);
-        }
-        let doc = self.doc.fork_at(&self.frontiers)?;
-        if stopped() {
-            return Ok(None);
-        }
-        PagedLoroStore { doc }.read_graph_history_unless(stopped)
-    }
-}
-
 impl PagedLoroStore {
     /// How many full `graph_history` reads this thread has run. Tests use it
     /// to verify that placement edits reuse the cached history.
@@ -60,17 +35,6 @@ impl PagedLoroStore {
         self.read_graph_history_raw()
     }
 
-    /// Pin the current revision of the graph history without reading it, so
-    /// a background thread can read exactly this revision later while this
-    /// store keeps taking edits.
-    #[cfg(feature = "runtime")]
-    pub(crate) fn pin_graph_history(&self) -> GraphHistoryPin {
-        GraphHistoryPin {
-            doc: self.doc.clone(),
-            frontiers: self.doc.state_frontiers(),
-        }
-    }
-
     /// Read and validate the full graph history without incrementing the test
     /// read counter (used by `graph_history` and debug-build cross-checks).
     pub(crate) fn read_graph_history_raw(&self) -> Result<History, StoreError> {
@@ -82,7 +46,7 @@ impl PagedLoroStore {
 
     /// As [`Self::read_graph_history_raw`], but stop and return `Ok(None)`
     /// as soon as `stopped` says so, checked every few hundred records.
-    fn read_graph_history_unless(
+    pub(crate) fn read_graph_history_unless(
         &self,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Option<History>, StoreError> {
