@@ -157,9 +157,18 @@ fn suggest_chapter_number(
     let mut markers: BTreeMap<Vec<u32>, Option<String>> = BTreeMap::new();
 
     for nav in &package.toc {
-        if nav.depth > 0 || nav.path.as_deref() != Some(chapter.path.as_str()) {
+        if nav.path.as_deref() != Some(chapter.path.as_str()) {
             continue;
         }
+        let number = if nav.depth == 0 {
+            extract_chapter_number(&nav.label)
+        } else {
+            let explicit = extract_explicit_chapter_number(&nav.label);
+            if explicit.is_none() {
+                continue;
+            }
+            explicit
+        };
         let element_path = match nav.fragment.as_deref() {
             Some(id) => match chapter.ids.get(id) {
                 Some(anchor) => element_order(&anchor.element_path),
@@ -167,7 +176,6 @@ fn suggest_chapter_number(
             },
             None => Vec::new(),
         };
-        let number = extract_chapter_number(&nav.label);
         if number.is_some() {
             markers.insert(element_path, number);
         } else {
@@ -214,16 +222,8 @@ pub(crate) fn extract_chapter_number(label: &str) -> Option<String> {
     }
 
     // Form 1: explicit "Chapter <num>" or "Ch. <num>" / "Ch <num>" (case-insensitive).
-    let lower = trimmed.to_ascii_lowercase();
-    for prefix in ["chapter ", "ch. ", "ch "] {
-        if let Some(rest_lower) = lower.strip_prefix(prefix) {
-            let offset = trimmed.len() - rest_lower.len();
-            let rest = trimmed[offset..].trim_start();
-            let token = take_number_token(rest);
-            if is_arabic_or_roman(token) {
-                return Some(token.to_owned());
-            }
-        }
+    if let Some(num) = extract_explicit_chapter_number(trimmed) {
+        return Some(num);
     }
 
     // Form 2: leading "<num>. <Title>", "<num>: <Title>", "<num> - <Title>", or bare "<num>".
@@ -241,6 +241,22 @@ pub(crate) fn extract_chapter_number(label: &str) -> Option<String> {
         }
     }
 
+    None
+}
+
+fn extract_explicit_chapter_number(label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["chapter ", "ch. ", "ch "] {
+        if let Some(rest_lower) = lower.strip_prefix(prefix) {
+            let offset = trimmed.len() - rest_lower.len();
+            let rest = trimmed[offset..].trim_start();
+            let token = take_number_token(rest);
+            if is_arabic_or_roman(token) {
+                return Some(token.to_owned());
+            }
+        }
+    }
     None
 }
 
@@ -577,5 +593,40 @@ mod tests {
 
         // Ensure unused HashMap import isn't needed if not used.
         let _ = HashMap::<String, NodeAnchor>::new();
+    }
+
+    #[test]
+    fn rc36_cr214_022_nested_toc_chapter_entry_suggests_chapter_number() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <h1 id="h1">The Journey</h1>
+  <p id="p1">Opening sentence.</p>
+</body>
+</html>"#;
+        let ch = parse_ch("OEBPS/ch2.xhtml", xhtml);
+        let pkg = make_pkg(
+            &["OEBPS/ch2.xhtml"],
+            vec![
+                NavPoint {
+                    label: "Part I".into(),
+                    path: None,
+                    fragment: None,
+                    depth: 0,
+                },
+                NavPoint {
+                    label: "Chapter 2: The Journey".into(),
+                    path: Some("OEBPS/ch2.xhtml".into()),
+                    fragment: Some("h1".into()),
+                    depth: 1,
+                },
+            ],
+            Vec::new(),
+        );
+        let p1 = ch.ids.get("p1").unwrap();
+        assert_eq!(
+            suggest_locator(&pkg, &ch, p1, p1),
+            SuggestedLocator::Chapter("2".into())
+        );
     }
 }
