@@ -670,7 +670,12 @@ impl App {
             self.msg = "Open Outline first (Super+3 or the O tile).".into();
             return;
         };
-        if outline.draft.is_some() || outline.prompt.is_some() || outline.confirm.is_some() {
+        if outline.draft.is_some()
+            || outline.card_draft.is_some()
+            || outline.prompt.is_some()
+            || outline.confirm.is_some()
+            || outline.has_source_edit()
+        {
             self.msg = "Save or cancel what's open first.".into();
             return;
         }
@@ -867,5 +872,58 @@ impl App {
         {
             self.msg = notice;
         }
+    }
+}
+
+#[cfg(test)]
+mod r142_tests {
+    use super::*;
+    use crate::app::outline::OutlineAction;
+    use grimoire_brain::model::Place;
+
+    #[test]
+    fn rc36_n142_001_connection_action_blocked_while_card_draft_is_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.path().join("Commonplace"), dir.path().join("cache"));
+        app.switch_desk_view(DeskView::Outline);
+        let date = chrono::Local::now().date_naive();
+        let today = NodeId::Today(date);
+        {
+            let store = app.commonplace.store.as_mut().unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Source note",
+                )
+                .unwrap();
+        }
+        app.commonplace.open_today(date).unwrap();
+        app.run_outline_action(OutlineAction::MakeCard);
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .card_draft
+                .is_some()
+        );
+
+        app.run_connection_action(ConnectionAction::Connections);
+        assert!(
+            app.commonplace.outline.as_ref().unwrap().panel.is_none(),
+            "run_connection_action must not open panel while card_draft is open"
+        );
+        assert!(
+            app.msg.contains("Save or cancel"),
+            "expected busy-guard message, got: {}",
+            app.msg
+        );
     }
 }
