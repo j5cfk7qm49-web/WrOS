@@ -195,7 +195,7 @@ one with the arrows or page keys and press Enter to go there. Press **e** to
 cancels. If a bookmark's passage cannot be found, you can still keep the
 bookmark and return to the chapter from Contents.
 If WrOS can't save a reading place, it shows a message and tries again.
-If Esc can't save it, the book stays open so you can try again.
+If Esc can't save it, the book stays open so you can try again. While a reading place can't be saved, WrOS also refuses to switch projects or open a copy. If the saved record file is unreadable, WrOS tells you so.
 
 Last place and bookmarks stay on this laptop. They follow the EPUB's bytes
 when you correct its Commonplace filename. On the graphical desk, use

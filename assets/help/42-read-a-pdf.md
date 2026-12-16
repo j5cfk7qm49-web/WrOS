@@ -98,8 +98,10 @@ to remove it. Enter confirms removal. Esc backs out of a box or leaves
 the PDF. F1 opens this help from the reader and its boxes.
 
 Your place and bookmarks follow the same PDF bytes, even if the
-attachment has a different name. See *On disk* for where WrOS keeps
-them.
+attachment has a different name. If WrOS can't save your reading place,
+it refuses to switch projects or open a copy until the save works. If
+the saved record file is unreadable, WrOS tells you so. See *On disk*
+for where WrOS keeps them.
 
 ## Save highlights and notes to Brain
 
@@ -118,8 +120,13 @@ link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
 
-While you reattach, select text with v to link the note to that passage, or
-select nothing to link it to the page alone. Press Enter to confirm. If the
+If a selection crosses too many separate text pieces, WrOS shows the
+highlight limit and asks for a shorter passage.
+
+While you reattach, wait for the destination page to finish loading.
+Select text with v to link the note to that passage, or select nothing
+to link it to the page alone. Press Enter to confirm. If the page could
+not be opened, WrOS says so and keeps the old source. If the
 selection can't be saved as a highlight, WrOS says so and keeps the old
 source. Select a shorter passage, or press Esc to clear the selection and
 press Enter again to reattach to the page only. Esc with nothing selected
