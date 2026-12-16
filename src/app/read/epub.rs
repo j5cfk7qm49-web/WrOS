@@ -69,13 +69,16 @@ impl ReadEpub {
         if self.capture.is_some() {
             return true;
         }
+        if self.dialog.is_some() {
+            return matches!(
+                self.dialog,
+                Some(Dialog::Destination(..) | Dialog::Review(_, _, Some(_)))
+            );
+        }
         if let Some(book) = &self.book {
             return book.editing();
         }
-        matches!(
-            self.dialog,
-            Some(Dialog::Destination(..) | Dialog::Review(_, _, Some(_)))
-        )
+        false
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
@@ -83,21 +86,23 @@ impl ReadEpub {
             form.paste(text);
             return true;
         }
+        if self.dialog.is_some() {
+            if let Some(editor) = self.editor() {
+                let text: String = text
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(4096)
+                    .collect();
+                editor.insert_str(&text);
+                self.refresh |= matches!(self.dialog, Some(Dialog::Destination(..)));
+            }
+            return true;
+        }
         if let Some(book) = &mut self.book {
             book.edit_field(KeyCode::Null, Some(text));
             return true;
         }
-        if let Some(editor) = self.editor() {
-            let text: String = text
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .take(4096)
-                .collect();
-            editor.insert_str(&text);
-            self.refresh |= matches!(self.dialog, Some(Dialog::Destination(..)));
-            return true;
-        }
-        self.active()
+        false
     }
 
     /// Search the editions again for the destination filter after paste, undo
@@ -129,21 +134,23 @@ impl ReadEpub {
             }
             return true;
         }
+        if self.dialog.is_some() {
+            let destination = matches!(self.dialog, Some(Dialog::Destination(..)));
+            if let Some(editor) = self.editor() {
+                if redo {
+                    editor.redo();
+                } else {
+                    editor.undo();
+                }
+                self.refresh |= destination;
+            }
+            return true;
+        }
         if let Some(book) = &mut self.book {
             book.field_history(redo);
             return true;
         }
-        let destination = matches!(self.dialog, Some(Dialog::Destination(..)));
-        if let Some(editor) = self.editor() {
-            if redo {
-                editor.redo();
-            } else {
-                editor.undo();
-            }
-            self.refresh |= destination;
-            return true;
-        }
-        self.active()
+        false
     }
 
     pub(super) fn close_dialog(&mut self) {
@@ -167,9 +174,15 @@ impl ReadEpub {
             form.draw(frame, area, theme);
             return true;
         }
+        if self.dialog.is_none() {
+            if let Some(book) = &mut self.book {
+                book.draw(frame, area, theme, pictures, visible);
+                return true;
+            }
+            return false;
+        }
         if let Some(book) = &mut self.book {
-            book.draw(frame, area, theme, pictures, visible);
-            return true;
+            book.retire_pictures();
         }
         let Some(dialog) = &self.dialog else {
             return false;
@@ -479,7 +492,6 @@ impl App {
             return;
         }
         self.commonplace.read.epub.dialog = None;
-        self.commonplace.read.epub.book = None;
         let read = &self.commonplace.read;
         let key = read.editions.get(read.edition).map(|(key, _)| *key);
         self.pick_epub(self.epub_target_for(Purpose::Add(key)));
@@ -629,6 +641,15 @@ impl App {
             self.on_epub_capture_key(key);
             return true;
         }
+        if self.commonplace.read.epub.active() {
+            if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+                return false;
+            }
+            self.msg = self
+                .epub_dialog_key(key.code)
+                .unwrap_or_else(|error| error.to_string());
+            return true;
+        }
         if let Some(book) = &self.commonplace.read.epub.book
             && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
             && key.code == KeyCode::Char('q')
@@ -663,12 +684,6 @@ impl App {
         }
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return false;
-        }
-        if self.commonplace.read.epub.active() {
-            self.msg = self
-                .epub_dialog_key(key.code)
-                .unwrap_or_else(|error| error.to_string());
-            return true;
         }
         let read = &mut self.commonplace.read;
         if key.code == KeyCode::Enter && matches!(read.prompt, Some((Input::Edit(_), _))) {
@@ -803,6 +818,7 @@ impl App {
                 Some(Editor::from_text("")),
             )),
             (Dialog::Duplicate(staged, _, id, _), KeyCode::Enter) if selected == 0 => {
+                read.epub.book = None;
                 read.select_epub_edition(store, id)?;
                 if let Some(entry) = read.epub.drop_entry.take() {
                     entry.record_saved(store, &staged.media().sha256);
@@ -827,6 +843,7 @@ impl App {
                         if let Some(entry) = read.epub.drop_entry.take() {
                             entry.record_saved(store, &media.sha256);
                         }
+                        read.epub.book = None;
                         read.select_epub_edition(store, key)?;
                         if already_attached {
                             let file = store
@@ -1353,6 +1370,43 @@ mod tests {
                 Some(Dialog::Destination(..))
             ),
             "stale destination row must not be accepted after failed refresh"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_041_add_an_epub_preserves_open_book_until_import_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let key = match store
+            .import_epub(
+                EpubDestination::New(suggest_edition(&staged)),
+                &staged,
+                false,
+            )
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            other => panic!("expected Saved, got {other:?}"),
+        };
+        let file = store
+            .epub_attachments(key)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        app.commonplace
+            .read
+            .select_epub_edition(store, key)
+            .unwrap();
+        app.commonplace.read.open_attached_epub(store, key, &file);
+        assert!(app.commonplace.read.epub.book.is_some());
+
+        app.add_an_epub();
+        assert!(
+            app.commonplace.read.epub.book.is_some(),
+            "add_an_epub must keep the currently open book intact while picking/staging another EPUB"
         );
     }
 }
