@@ -888,7 +888,12 @@ impl Reader {
         }
         if let Some(job) = self.pending_label.take() {
             let cancelled = matches!(&job, Job::Label(_, _, skip) if skip.load(Ordering::Relaxed));
-            if !cancelled && (!self.send(job) || self.pending_label.is_some()) {
+            if cancelled {
+                self.scan = None;
+                if self.cache.get(self.target).is_some() {
+                    self.busy = false;
+                }
+            } else if !self.send(job) || self.pending_label.is_some() {
                 return;
             }
         }
@@ -2677,6 +2682,55 @@ mod tests {
             .expect("read")
             .expect("exists");
         assert_eq!(after, before, "saved note must remain unchanged");
+    }
+
+
+    #[test]
+    fn rc36_cr249_070_esc_cancelling_unsent_pending_label_releases_busy_and_scan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(5)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+        while jobs_rx.try_recv().is_ok() {}
+
+        // Fill the worker queue with search submissions without setting reader.busy.
+        for i in 0..JOB_QUEUE_CAPACITY {
+            reader.start_search(format!("q{i}"));
+        }
+        assert!(!reader.busy);
+
+        // Start a label lookup while the channel is full -> enters pending_label, sets busy & scan.
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('g')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('i')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Enter), &mut notice);
+        assert!(reader.pending_label.is_some());
+        assert!(reader.busy);
+        assert!(reader.scan.is_some());
+
+        // Press Esc to cancel the unsent label lookup, then flush_pending_jobs.
+        let _ = reader.key(KeyEvent::from(KeyCode::Esc), &mut notice);
+        while jobs_rx.try_recv().is_ok() {}
+        let _ = reader.poll(&mut store);
+
+        assert!(reader.pending_label.is_none());
+        assert!(reader.scan.is_none());
+        assert!(
+            !reader.busy,
+            "busy must be cleared after cancelling an unsent label lookup"
+        );
     }
 
     #[test]
