@@ -78,10 +78,53 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
     }
 }
 
+/// Shared state for the background page-by-page text check after the quick 3-page scan.
+#[derive(Clone, Debug)]
+pub struct ImageOnlyWatch {
+    found_text: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
+
+impl ImageOnlyWatch {
+    fn new() -> Self {
+        Self {
+            found_text: Arc::new(AtomicBool::new(false)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            finished: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn is_readable(&self) -> bool {
+        self.found_text.load(Ordering::Acquire)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for ImageOnlyWatch {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_readable() == other.is_readable()
+    }
+}
+
+impl Eq for ImageOnlyWatch {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileStatus {
     Readable { pages: u32 },
     ImageOnly { pages: u32 },
+    CheckingImageOnly { pages: u32, watch: ImageOnlyWatch },
     PasswordProtected,
     Damaged(String),
     MetadataUnavailable(String),
@@ -103,6 +146,14 @@ impl FileStatus {
                 let unit = if *pages == 1 { "page" } else { "pages" };
                 format!("Image-only PDF · {pages} {unit} · no selectable text")
             }
+            Self::CheckingImageOnly { pages, watch } => {
+                let unit = if *pages == 1 { "page" } else { "pages" };
+                if watch.is_readable() {
+                    format!("PDF ready · {pages} {unit}")
+                } else {
+                    format!("Image-only PDF · {pages} {unit} · no selectable text")
+                }
+            }
             Self::PasswordProtected => {
                 "Password-protected PDF · reading is blocked until unlocked".into()
             }
@@ -121,6 +172,7 @@ pub struct StagedMedia {
     pub media: Media,
     pub status: FileStatus,
     pub metadata: Option<ExtractedMetadata>,
+    background_check: Option<std::thread::JoinHandle<()>>,
 }
 
 impl StagedMedia {
@@ -135,7 +187,23 @@ impl StagedMedia {
             media,
             status,
             metadata,
+            background_check: None,
         }
+    }
+
+    pub fn cancel_background_check(&mut self) {
+        if let FileStatus::CheckingImageOnly { watch, .. } = &self.status {
+            watch.cancel();
+        }
+        if let Some(handle) = self.background_check.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for StagedMedia {
+    fn drop(&mut self) {
+        self.cancel_background_check();
     }
 }
 
@@ -174,10 +242,10 @@ pub fn stage_local_media(
     .map_err(|e| e.to_string())?;
     let media = pending.media().clone();
     let kind = media.kind;
-    let (status, metadata) = match kind {
+    let (status, metadata, background_check) = match kind {
         MediaKind::Audio => {
             validate_audio_header(pending.file(), &media.name)?;
-            (FileStatus::Audio, None)
+            (FileStatus::Audio, None, None)
         }
         MediaKind::Pdf => inspect_staged_pdf(pending.file(), cancel)?,
         MediaKind::Epub => return Err("Use the EPUB flow for EPUB files".into()),
@@ -188,6 +256,7 @@ pub fn stage_local_media(
         media,
         status,
         metadata,
+        background_check,
     })
 }
 
@@ -266,11 +335,58 @@ fn status_for_open_error(
     }
 }
 
+fn spawn_image_only_scan<F>(
+    start_page: u32,
+    pages: u32,
+    mut check_page: F,
+) -> (FileStatus, Option<std::thread::JoinHandle<()>>)
+where
+    F: FnMut(u32, &ImageOnlyWatch) -> Result<bool, ()> + Send + 'static,
+{
+    if start_page >= pages {
+        return (FileStatus::ImageOnly { pages }, None);
+    }
+    let watch = ImageOnlyWatch::new();
+    let worker_watch = watch.clone();
+    let handle = std::thread::Builder::new()
+        .name("pdf-image-check".into())
+        .spawn(move || {
+            for page in start_page..pages {
+                if worker_watch.is_cancelled() {
+                    break;
+                }
+                match check_page(page, &worker_watch) {
+                    Ok(true) => {
+                        if !worker_watch.is_cancelled() {
+                            worker_watch.found_text.store(true, Ordering::Release);
+                        }
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(()) => break,
+                }
+            }
+            worker_watch.finished.store(true, Ordering::Release);
+        })
+        .ok();
+    match handle {
+        Some(handle) => (FileStatus::CheckingImageOnly { pages, watch }, Some(handle)),
+        None => (FileStatus::ImageOnly { pages }, None),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn inspect_staged_pdf(
     file: &File,
     cancel: &AtomicBool,
-) -> Result<(FileStatus, Option<ExtractedMetadata>), String> {
+) -> Result<
+    (
+        FileStatus,
+        Option<ExtractedMetadata>,
+        Option<std::thread::JoinHandle<()>>,
+    ),
+    String,
+> {
     use crate::pdf_reader::{Error, Failure, Reply, Request, Session};
 
     let cancelled = || cancel.load(Ordering::Relaxed);
@@ -280,27 +396,37 @@ fn inspect_staged_pdf(
             match session.request(Request::Metadata, cancelled) {
                 Ok(Reply::Metadata(meta)) => {
                     let extracted = ExtractedMetadata::from(*meta);
-                    let status = if extracted.image_only {
-                        FileStatus::ImageOnly { pages }
+                    if extracted.image_only && pages > 3 {
+                        let (status, handle) = spawn_image_only_scan(3, pages, move |page, watch| {
+                            let cancelled = || watch.is_cancelled();
+                            match session.request(Request::PageHasText(page), cancelled) {
+                                Ok(Reply::PageHasText(has_text)) => Ok(has_text),
+                                _ => Err(()),
+                            }
+                        });
+                        Ok((status, Some(extracted), handle))
+                    } else if extracted.image_only {
+                        Ok((FileStatus::ImageOnly { pages }, Some(extracted), None))
                     } else {
-                        FileStatus::Readable { pages }
-                    };
-                    Ok((status, Some(extracted)))
+                        Ok((FileStatus::Readable { pages }, Some(extracted), None))
+                    }
                 }
                 Err(Error::Cancelled) => Err("Import cancelled".into()),
                 Err(Error::Pdf(Failure::Limit)) => Err("This PDF exceeds a reader limit.".into()),
                 Err(Error::TimedOut) => Ok((
                     FileStatus::MetadataUnavailable("PDF helper timed out".into()),
                     None,
+                    None,
                 )),
                 Err(Error::Exited | Error::InvalidReply) => Ok((
                     FileStatus::MetadataUnavailable("PDF helper stopped while reading".into()),
                     None,
+                    None,
                 )),
-                Err(_) | Ok(_) => Ok((FileStatus::Readable { pages }, None)),
+                Err(_) | Ok(_) => Ok((FileStatus::Readable { pages }, None, None)),
             }
         }
-        Err(err) => status_for_open_error(err),
+        Err(err) => status_for_open_error(err).map(|(s, m)| (s, m, None)),
     }
 }
 
@@ -308,9 +434,17 @@ fn inspect_staged_pdf(
 fn inspect_staged_pdf(
     _file: &File,
     _cancel: &AtomicBool,
-) -> Result<(FileStatus, Option<ExtractedMetadata>), String> {
+) -> Result<
+    (
+        FileStatus,
+        Option<ExtractedMetadata>,
+        Option<std::thread::JoinHandle<()>>,
+    ),
+    String,
+> {
     Ok((
         FileStatus::MetadataUnavailable("PDF inspection is Linux-only".into()),
+        None,
         None,
     ))
 }
@@ -2090,5 +2224,50 @@ mod tests {
         let (invalid, _) = status_for_open_error(Error::Pdf(Failure::InvalidFile)).unwrap();
         assert!(matches!(invalid, FileStatus::Damaged(_)));
         assert!(invalid.requires_keep_confirmation());
+    }
+
+    #[test]
+    fn rc36_cr249_016_background_image_only_scan_updates_or_cancels_cleanly() {
+        // 1. First 3 pages image-only, 5th page (index 4) has text -> flips to readable.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| Ok(page == 4));
+        if let Some(handle) = handle {
+            handle.join().unwrap();
+        }
+        assert_eq!(status.summary(), "PDF ready · 6 pages");
+
+        // 2. All-image PDF -> stays labelled image-only after scanning all remaining pages.
+        let (status, handle) = spawn_image_only_scan(3, 6, |_page, _watch| Ok(false));
+        if let Some(handle) = handle {
+            handle.join().unwrap();
+        }
+        assert_eq!(
+            status.summary(),
+            "Image-only PDF · 6 pages · no selectable text"
+        );
+
+        // 3. Cancel stops the background check with no label change after cancel.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (status, handle) = spawn_image_only_scan(3, 6, move |page, _watch| {
+            if page == 3 {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                return Ok(true);
+            }
+            Ok(true)
+        });
+        let _ = started_rx.recv();
+        let FileStatus::CheckingImageOnly { ref watch, .. } = status else {
+            panic!("expected CheckingImageOnly");
+        };
+        watch.cancel();
+        let _ = release_tx.send(());
+        if let Some(handle) = handle {
+            handle.join().unwrap();
+        }
+        assert_eq!(
+            status.summary(),
+            "Image-only PDF · 6 pages · no selectable text"
+        );
     }
 }

@@ -12,6 +12,7 @@ pub const PAGE: u32 = 1;
 pub const TEXT: u32 = 2;
 pub const TILE: u32 = 3;
 pub const METADATA: u32 = 4;
+pub const PAGE_HAS_TEXT: u32 = 5;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_PAGES: u32 = u16::MAX as u32;
 pub const MAX_LABEL_BYTES: usize = 1024;
@@ -204,6 +205,7 @@ pub enum Request {
     Text(u32),
     Tile(u32, Tile),
     Metadata,
+    PageHasText(u32),
 }
 
 impl Request {
@@ -223,6 +225,7 @@ impl Request {
                 tile.height,
             ],
             Self::Metadata => [VERSION, METADATA, 0, 0, 0, 0, 0, 0, 0],
+            Self::PageHasText(index) => [VERSION, PAGE_HAS_TEXT, index, 0, 0, 0, 0, 0, 0],
         }
     }
 
@@ -252,6 +255,7 @@ impl Request {
                 },
             ),
             [VERSION, METADATA, 0, 0, 0, 0, 0, 0, 0] => Self::Metadata,
+            [VERSION, PAGE_HAS_TEXT, index, 0, 0, 0, 0, 0, 0] => Self::PageHasText(index),
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
     }
