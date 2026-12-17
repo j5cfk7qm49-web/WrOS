@@ -120,6 +120,11 @@ pub fn preview_schema(
             clock: u64::MAX,
             device: index as u64,
         });
+        if let FactChange::Entry(entry_id, None) = change
+            && let Some(existing) = proposed.entry(*entry_id)
+        {
+            touched_fields.insert(existing.field);
+        }
         proposed.apply_fact_change(preview_op, change);
         match change {
             FactChange::Field(field, _) => {
@@ -468,5 +473,112 @@ mod rc36_tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn rc36_cr250_016() {
+        use crate::graph::fields::{EntryId, FieldEntry, StoredValue, Value};
+        use crate::graph::{Creation, Version};
+
+        let mut store = FieldStore::default();
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let query_node = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let field = FieldId::Custom(OpId {
+            clock: 3,
+            device: 1,
+        });
+        let entry_id = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 4,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let unknown_entry = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 99,
+                device: 1,
+            },
+            slot: 0,
+        });
+
+        let setup_op = OperationId::Graph(GraphOpId {
+            clock: 4,
+            device: 1,
+        });
+        store.apply_fact_change(
+            setup_op,
+            &FactChange::Field(
+                field,
+                Some(FieldDefinition {
+                    id: field,
+                    name: "Status".into(),
+                    kind: ValueKind::Text,
+                    restrictions: Restrictions::default(),
+                    choices: Vec::new(),
+                    lifecycle: Lifecycle::Live,
+                }),
+            ),
+        );
+        store.apply_fact_change(
+            setup_op,
+            &FactChange::Entry(
+                entry_id,
+                Some(FieldEntry {
+                    id: entry_id,
+                    item,
+                    field,
+                    versions: vec![Version {
+                        origin: setup_op,
+                        value: Some(StoredValue {
+                            typed: Some(Value::Text("open".into())),
+                            original: Some("open".into()),
+                        }),
+                    }],
+                }),
+            ),
+        );
+        store.set_saved_query(
+            query_node,
+            Some(SavedDefinition::from(SavedQuery::Field {
+                field,
+                value: "open".into(),
+            })),
+        );
+
+        let taxonomy = StaticTaxonomy::default();
+        let cancel = CancelHandle::default();
+
+        // Deleting the entry must report the saved field query as dependent.
+        let result = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &[FactChange::Entry(entry_id, None)],
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview entry deletion");
+        assert_eq!(result.preview.dependent_queries, vec![query_node]);
+
+        // Deleting an unknown entry must NOT add a dependency.
+        let unknown_result = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &[FactChange::Entry(unknown_entry, None)],
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview unknown entry deletion");
+        assert!(unknown_result.preview.dependent_queries.is_empty());
     }
 }
