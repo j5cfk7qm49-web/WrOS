@@ -194,15 +194,18 @@ fn direct_points(chapter: &ChapterStream, place: &EpubPlace) -> Vec<SpanPoint> {
         let rest = text.get(byte..)?;
         (text[..byte].ends_with(&place.before) && rest.starts_with(&place.excerpt)).then_some(byte)
     };
+    let text = block_text(block);
+    if let Some(byte) = matches(&text) {
+        out.push((index, true, byte));
+        // When a figure's caption repeats its generated description, resolve
+        // to the caption without changing the saved highlight format.
+        return out;
+    }
     if let BlockKind::Figure(fig) = &block.kind
         && let Some(desc) = figure_description(fig)
         && let Some(byte) = matches(&desc)
     {
         out.push((index, false, byte));
-    }
-    let text = block_text(block);
-    if let Some(byte) = matches(&text) {
-        out.push((index, true, byte));
     }
     out
 }
@@ -263,7 +266,11 @@ fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, 
             else {
                 continue;
             };
-            if found.is_some() {
+            if let Some(((f_idx, f_is_caption, _), _)) = found {
+                // Skip description matches on the same figure whose caption already matched.
+                if f_is_caption && f_idx == index {
+                    continue;
+                }
                 return None;
             }
             found = Some(((index, false, byte), (index, false, last_byte)));
@@ -1250,5 +1257,54 @@ mod tests {
         assert_eq!(resaved.start.excerpt, "Shared caption");
         assert!(resaved.start.after.is_empty());
         assert!(matches!(resolve(&book, &resaved), Resolution::Exact { .. }));
+    }
+
+    #[test]
+    fn cr260_4965546437_caption_matching_description_resolves_to_caption() {
+        let book = chapter(
+            r#"<figure id="f1"><img src="map.png" alt="Map"/><figcaption>[Image: Map]</figcaption></figure>"#,
+        );
+        let fig = match &book.blocks[0].kind {
+            grimoire_core::epub::BlockKind::Figure(fig) => fig,
+            other => panic!("expected figure block, got {other:?}"),
+        };
+        let caption_anchor = fig.caption[0].anchor.clone();
+        let start = LogicalPosition {
+            block_index: 0,
+            anchor: caption_anchor.clone(),
+            byte_offset: "[Image: ".len(),
+        };
+        let end = LogicalPosition {
+            block_index: 0,
+            anchor: caption_anchor.clone(),
+            byte_offset: "[Image: Map".len() - 1,
+        };
+        let (locator, quote) = capture_span(&book, &start, &end).expect("capture caption");
+        assert_eq!(quote, "Map");
+
+        // Exact path must resolve to the caption (not Lost / Unresolved).
+        match resolve(&book, &locator) {
+            Resolution::Exact {
+                start: resolved_start,
+                end: Some(resolved_end),
+            } => {
+                assert_eq!(resolved_start.anchor, caption_anchor);
+                assert_eq!(resolved_end.anchor, caption_anchor);
+            }
+            other => panic!("expected exact caption resolution, got {other:?}"),
+        }
+
+        // Recovery path (after a version bump) must also resolve to the caption.
+        let mut moved = book.clone();
+        moved.version = moved.version.saturating_add(1);
+        match resolve(&moved, &locator) {
+            Resolution::Recovered {
+                start: resolved_start,
+                ..
+            } => {
+                assert_eq!(resolved_start.anchor, caption_anchor);
+            }
+            other => panic!("expected recovered caption resolution, got {other:?}"),
+        }
     }
 }
