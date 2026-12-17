@@ -690,9 +690,7 @@ impl Project {
                 continue;
             }
             let stat_err = match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    anyhow::bail!("won't open linked folder {}", path.display());
-                }
+                Ok(meta) if meta.file_type().is_symlink() => continue,
                 Ok(meta) if meta.is_dir() => None,
                 Ok(_) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -818,8 +816,9 @@ impl Project {
             if name.to_string_lossy().starts_with('.') {
                 continue;
             }
-            if e.file_type().is_ok_and(|t| t.is_symlink()) {
-                anyhow::bail!("won't open linked entry {}", path.display());
+            if e.file_type().is_ok_and(|t| t.is_symlink()) && !allowed_symlink_md(&path, &self.root)
+            {
+                continue;
             }
             entries.push((name, path, false));
         }
@@ -870,8 +869,9 @@ impl Project {
                 let kids = self.scan(idx, &path, depth + 1, area)?;
                 self.nodes[idx].children = kids;
                 out.push(idx);
-            } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-                && path.extension().and_then(|s| s.to_str()) == Some("md")
+            } else if path.extension().and_then(|s| s.to_str()) == Some("md")
+                && (fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                    || allowed_symlink_md(&path, &self.root))
             {
                 let copy = path
                     .file_stem()
@@ -1342,7 +1342,7 @@ impl Project {
             }
             if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
                 on_disk.insert(path.clone());
-                list_tree(&path, &mut on_disk);
+                list_tree(&path, &self.root, &mut on_disk);
             }
         }
         let in_tree: std::collections::BTreeSet<PathBuf> =
@@ -1357,7 +1357,26 @@ impl Project {
 
 /// Every folder and `.md` file under `dir`, as [`Project::load`] would read
 /// them (hidden names skipped).
-fn list_tree(dir: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
+/// True if `path` is a symlink resolving to a regular file inside `root`.
+/// Linked folders and unresolvable or out-of-project targets return false.
+fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
+    if path.extension().and_then(|s| s.to_str()) != Some("md") {
+        return false;
+    }
+    let (Ok(canon_root), Ok(canon_target)) = (fs::canonicalize(root), fs::canonicalize(path))
+    else {
+        return false;
+    };
+    canon_target.starts_with(&canon_root) && fs::metadata(&canon_target).is_ok_and(|m| m.is_file())
+}
+
+fn project_root_of(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|a| {
+        a.join("book.toml").is_file() || a.join("manuscript").is_dir() || a.join("notes").is_dir()
+    })
+}
+
+fn list_tree(dir: &Path, root: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         if let Some(real) = icloud_stub_for(&e.path()) {
@@ -1373,8 +1392,10 @@ fn list_tree(dir: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
             out.insert(path.clone());
-            list_tree(&path, out);
-        } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
+            list_tree(&path, root, out);
+        } else if (ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md"))
+            || (ft.is_symlink() && allowed_symlink_md(&path, root))
+        {
             out.insert(path);
         }
     }
@@ -2645,6 +2666,7 @@ pub struct Moved {
 /// hidden — and no conflict copies, which aren't places in the book but
 /// versions of one, and travel with their original (see [`with_copies`]).
 fn tree_entries(dir: &Path) -> Vec<PathBuf> {
+    let root = project_root_of(dir);
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
@@ -2654,6 +2676,8 @@ fn tree_entries(dir: &Path) -> Vec<PathBuf> {
                         ft.is_dir()
                             || (ft.is_file()
                                 && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+                            || (ft.is_symlink()
+                                && root.is_some_and(|r| allowed_symlink_md(&e.path(), r)))
                     })
                 })
                 .map(|e| e.path())
@@ -5491,27 +5515,27 @@ sections = [\"nested-keep\"]
     fn linked_chapter_is_never_followed() {
         use std::os::unix::fs::symlink;
 
-        // Case 1: self-link inside manuscript must be refused promptly without looping.
+        // Case 1: self-linked folder is skipped promptly and the project still opens.
         let root_self = temp_dir("linked-chapter-self");
         let ms_self = root_self.join("manuscript");
         fs::create_dir_all(&ms_self).unwrap();
         let self_link = ms_self.join("02-Self");
         symlink(&ms_self, &self_link).unwrap();
 
-        let err = Project::load(&root_self)
-            .err()
-            .expect("self-linked folder must be refused");
+        let proj_self = Project::load(&root_self).unwrap();
         assert!(
-            err.to_string().contains("linked"),
-            "unexpected error: {err}"
+            !proj_self
+                .nodes
+                .iter()
+                .any(|n| n.path == self_link || n.path.starts_with(&self_link))
         );
         let mut listed = std::collections::BTreeSet::new();
-        list_tree(&ms_self, &mut listed);
+        list_tree(&ms_self, &root_self, &mut listed);
         assert!(!listed.contains(&self_link));
         assert!(tree_entries(&ms_self).is_empty());
         fs::remove_dir_all(&root_self).unwrap();
 
-        // Case 2: linked outside Markdown scene must be refused and left untouched.
+        // Case 2: outside linked Markdown file is skipped and left untouched.
         let root_ext = temp_dir("linked-scene-root");
         let outside = temp_dir("linked-scene-outside");
         let ch = root_ext.join("manuscript/01-Chapter");
@@ -5521,22 +5545,36 @@ sections = [\"nested-keep\"]
         let scene_link = ch.join("01-Ext.md");
         symlink(&outside_file, &scene_link).unwrap();
 
-        let err = Project::load(&root_ext)
-            .err()
-            .expect("linked outside scene must be refused");
-        assert!(
-            err.to_string().contains("linked"),
-            "unexpected error: {err}"
-        );
+        let proj_ext = Project::load(&root_ext).unwrap();
+        assert!(!proj_ext.nodes.iter().any(|n| n.path == scene_link));
         assert_eq!(
             fs::read_to_string(&outside_file).unwrap(),
             "Outside prose.\n"
         );
         let mut listed = std::collections::BTreeSet::new();
-        list_tree(&ch, &mut listed);
+        list_tree(&ch, &root_ext, &mut listed);
         assert!(!listed.contains(&scene_link));
         assert!(tree_entries(&ch).is_empty());
         fs::remove_dir_all(&root_ext).unwrap();
         fs::remove_dir_all(&outside).unwrap();
+
+        // Case 3: in-project symlink from notes/ to manuscript/ still loads as before.
+        let root_in = temp_dir("linked-scene-in-project");
+        let ch_in = root_in.join("manuscript/01-Chapter");
+        let notes_in = root_in.join("notes");
+        fs::create_dir_all(&ch_in).unwrap();
+        fs::create_dir_all(&notes_in).unwrap();
+        let scene = ch_in.join("01-Scene.md");
+        fs::write(&scene, "Inside prose.\n").unwrap();
+        let alias = notes_in.join("primary-symbolic-alias.md");
+        symlink(&scene, &alias).unwrap();
+
+        let proj_in = Project::load(&root_in).unwrap();
+        assert!(proj_in.nodes.iter().any(|n| n.path == alias));
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&notes_in, &root_in, &mut listed);
+        assert!(listed.contains(&alias));
+        assert!(tree_entries(&notes_in).contains(&alias));
+        fs::remove_dir_all(&root_in).unwrap();
     }
 }
