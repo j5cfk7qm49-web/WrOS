@@ -1573,4 +1573,64 @@ mod tests {
             "open EPUB and its pending bookmarks must not be discarded on failed switch"
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_002() {
+        let dir = tempfile::tempdir().unwrap();
+        let book_dir = dir.path().join("book");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        grimoire_core::project::Template::Blank
+            .scaffold(&book_dir, None)
+            .unwrap();
+        let proj = grimoire_core::project::Project::load(&book_dir).unwrap();
+        let mut app = App::with(
+            proj,
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        let lib_dir = dir.path().join("library");
+        let cache_dir = dir.path().join("cache");
+        let mut store =
+            grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Sample PDF",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        app.commonplace.store = Some(store);
+        let sha = "b".repeat(64);
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(edition, sha, 2, &pdf_data);
+        assert!(app.pdf_book_open());
+
+        app.add_an_epub();
+        assert_eq!(app.msg, "Return to Library before adding an EPUB.");
+        assert!(
+            app.pdf_book_open(),
+            "refusing Add an EPUB must keep the open PDF intact"
+        );
+        assert!(
+            matches!(app.overlay, crate::app::Overlay::None),
+            "Add an EPUB must not open a picker behind an open PDF"
+        );
+    }
 }
