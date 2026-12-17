@@ -684,6 +684,15 @@ impl App {
             self.msg = "Save or cancel what's open first.".into();
             return;
         }
+        if action != ConnectionAction::ShowPlacements
+            && outline
+                .panel
+                .as_ref()
+                .is_some_and(|panel| panel.ask.is_some() || matches!(panel.view, View::Query(_)))
+        {
+            self.msg = "Save or cancel what's open first.".into();
+            return;
+        }
         let selected = outline.selected().map(|row| row.id);
         let need = |selected: Option<NodeId>| {
             selected.ok_or_else(|| anyhow::anyhow!("Choose a note first"))
