@@ -311,10 +311,9 @@ impl EdgeState {
         dependencies: BTreeSet<OperationId>,
         command: &EdgeCommand,
     ) -> Result<(), EdgeError> {
-        if dependencies
-            .iter()
-            .any(|dependency| dependency.clock() >= operation.clock())
-        {
+        if dependencies.iter().any(|dependency| {
+            dependency.clock() >= operation.clock() || !self.causal.deps.contains_key(dependency)
+        }) {
             return Err(EdgeError::InvalidDependency(operation));
         }
         let previous_deps = self.causal.deps.insert(operation, dependencies.clone());
@@ -1753,5 +1752,95 @@ mod rc36_tests {
             .map(|e| e.record.edge.id)
             .collect();
         assert_eq!(ids, vec![edge_low, edge_high]);
+    }
+
+    #[test]
+    fn rc36_cr250_003() {
+        let mut state = EdgeState::default();
+        let a = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let b = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let create_op = OperationId::Graph(GraphOpId {
+            clock: 1,
+            device: 1,
+        });
+        let missing_op = OperationId::Graph(GraphOpId {
+            clock: 2,
+            device: 2,
+        });
+        let delete_op = OperationId::Graph(GraphOpId {
+            clock: 3,
+            device: 1,
+        });
+        let edge_id = EdgeId::Created(Creation {
+            operation: GraphOpId {
+                clock: 1,
+                device: 1,
+            },
+            slot: 0,
+        });
+        state
+            .apply_edge_with_dependencies(
+                create_op,
+                BTreeSet::new(),
+                &EdgeCommand::CreateEdge {
+                    id: edge_id,
+                    from: a,
+                    to: b,
+                    kind: EdgeKind::Plain,
+                    details: None,
+                },
+            )
+            .expect("create edge");
+
+        let delete_cmd = EdgeCommand::DeleteEdge {
+            id: edge_id,
+            observed: BTreeSet::new(),
+        };
+        let err = state.apply_edge_with_dependencies(
+            delete_op,
+            BTreeSet::from([create_op, missing_op]),
+            &delete_cmd,
+        );
+        assert!(
+            matches!(err, Err(EdgeError::InvalidDependency(op)) if op == delete_op),
+            "delete with missing dependency must be rejected, got {err:?}"
+        );
+        assert!(
+            state.edge(edge_id).expect("edge exists").is_live(),
+            "edge must stay live when delete is rejected for missing dependency"
+        );
+
+        // Once the missing operation arrives, retrying the same delete succeeds.
+        let kind_id = Creation {
+            operation: GraphOpId {
+                clock: 2,
+                device: 2,
+            },
+            slot: 0,
+        };
+        state
+            .apply_edge_with_dependencies(
+                missing_op,
+                BTreeSet::new(),
+                &EdgeCommand::CreateKind {
+                    id: kind_id,
+                    label: "note".into(),
+                },
+            )
+            .expect("apply missing op");
+        state
+            .apply_edge_with_dependencies(
+                delete_op,
+                BTreeSet::from([create_op, missing_op]),
+                &delete_cmd,
+            )
+            .expect("retry delete once dependency is ready");
+        assert!(!state.edge(edge_id).expect("edge exists").is_live());
     }
 }
