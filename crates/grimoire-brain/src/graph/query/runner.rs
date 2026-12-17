@@ -386,6 +386,12 @@ impl PinnedSqliteQueryDb {
         store: &ReferenceStore,
         stamp: ReadStamp,
     ) -> Result<Self, ProjectionError> {
+        if db_path.exists() {
+            return Err(ProjectionError::Index(format!(
+                "Seeded query database path already exists: {}",
+                db_path.display()
+            )));
+        }
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1462,5 +1468,34 @@ mod tests {
 
         assert!(make_run(0, None).is_authoritative_full_set());
         assert!(!make_run(2, None).is_authoritative_full_set());
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn rc36_cr250_048() {
+        let path = std::env::temp_dir().join(format!(
+            "wros-rc36-cr250-048-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let stamp = ReadStamp {
+            revision: Revision {
+                library: crate::graph::LibraryId(1),
+                frontier: std::collections::BTreeSet::new(),
+                schema: 1,
+            },
+            status: IndexStatus::Current,
+        };
+        let store = ReferenceStore::default();
+        if let Err(err) = PinnedSqliteQueryDb::create_from_reference(&path, &store, stamp.clone()) {
+            panic!("first seed should succeed: {err:?}");
+        }
+        assert!(
+            PinnedSqliteQueryDb::create_from_reference(&path, &store, stamp).is_err(),
+            "reusing seeded db path must fail"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
     }
 }
