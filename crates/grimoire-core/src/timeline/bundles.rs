@@ -952,6 +952,104 @@ mod tests {
     }
 
     #[test]
+    fn restored_session_divider_is_visible() {
+        let Some(dir) = book("timeline-restored-divider") else {
+            return;
+        };
+        let other_dir = book("timeline-restored-divider-other").unwrap();
+        let root = dir.join("book");
+        let other = other_dir.join("book");
+        let out = dir.join("bundles");
+        let other_out = other_dir.join("bundles");
+
+        // Machine 1 marks a session and uploads.
+        save(
+            &root,
+            "Second draft on laptop one.
+",
+        );
+        let tag1 = mark_session(&root, date(16)).unwrap().unwrap();
+        let before = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        let expected_diary = before[0]
+            .session
+            .clone()
+            .expect("session divider before rebuild");
+        let bundle1 = upload(&root, &out, &[], 16);
+
+        // Machine 2 creates a session with the exact same tag name at the same timestamp.
+        save(
+            &other,
+            "Second draft on laptop two.
+",
+        );
+        let tag2 = mark_session(&other, date(16)).unwrap().unwrap();
+        assert_eq!(
+            tag1, tag2,
+            "same timestamp produces same tag name on both machines"
+        );
+        let bundle2 = upload(&other, &other_out, &[], 16);
+
+        // Rebuild machine 1 from both machines' bundles with matching files.
+        let rebuilt = rebuild(
+            &root,
+            &[
+                ("left".into(), bundle1.path.clone()),
+                ("right".into(), bundle2.path.clone()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rebuilt, Some(bundle1.tip.clone()));
+
+        // scene_versions must retain the diary divider text after rebuild.
+        let after = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        assert_eq!(
+            after[0].session.as_deref(),
+            Some(expected_diary.as_str()),
+            "restored session divider must be visible in scene_versions"
+        );
+        // Marking unchanged HEAD must be a no-op.
+        assert_eq!(
+            mark_session(&root, date(16)).unwrap(),
+            None,
+            "unchanged HEAD with restored session tag must not be marked twice"
+        );
+
+        // New edit at the same timestamp uses only local tag names for suffix allocation.
+        save(
+            &root,
+            "Third draft after rebuild.
+",
+        );
+        let local_tag = mark_session(&root, date(16)).unwrap().unwrap();
+        assert_eq!(
+            local_tag, tag1,
+            "local tag suffix allocation must ignore restored machine tag names"
+        );
+
+        // Repeated rebuild: upload again and rebuild a second time; divider remains visible.
+        let bundle3 = upload(&root, &out, &[], 17);
+        let damaged1 = damaged_copy(&root);
+        let rebuilt2 = rebuild(&root, &[("left".into(), bundle3.path)]).unwrap();
+        assert_eq!(rebuilt2, Some(bundle3.tip));
+        let after2 = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        assert!(
+            after2[0].session.is_some(),
+            "newest session divider must survive repeated rebuild"
+        );
+        assert_eq!(
+            after2[1].session.as_deref(),
+            Some(expected_diary.as_str()),
+            "earlier restored session divider must survive repeated rebuild"
+        );
+        assert_eq!(mark_session(&root, date(17)).unwrap(), None);
+
+        let damaged2 = damaged_copy(&root);
+        cleanup(&[&damaged1, &damaged2]);
+        clean_book(&root, &dir);
+        clean_book(&other, &other_dir);
+    }
+
+    #[test]
     fn machine_name_is_made_once() {
         let dir = temp_dir("timeline-machine-name");
         let path = paths::data_dir().join("machine-id");
