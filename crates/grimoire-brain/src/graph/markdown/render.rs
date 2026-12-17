@@ -226,36 +226,37 @@ fn discover_descendants<R: ReadRevision>(
     canonical: &mut BTreeMap<NodeId, CanonicalLocation>,
     cancel: &CancelHandle,
 ) -> Result<(), ExportError> {
-    let mut stack = vec![root];
-    while let Some(parent_id) = stack.pop() {
+    // Push placements in reverse order and claim canonical ownership only when
+    // popping, so DFS visits match rendered document order.
+    let mut stack: Vec<Placement> = Vec::new();
+    let root_children = all_children(read, Parent::Item(root), page_size, cancel)?;
+    for placement in root_children.into_iter().rev() {
+        stack.push(placement);
+    }
+    while let Some(placement) = stack.pop() {
         check_cancel(cancel)?;
-        let children = all_children(read, Parent::Item(parent_id), page_size, cancel)?;
-        // Push in reverse so DFS visits children in placement order, guaranteeing
-        // the earliest placement in document order wins canonical ownership.
-        let mut newly_discovered = Vec::new();
-        for placement in children {
-            check_cancel(cancel)?;
-            if canonical.contains_key(&placement.child) {
-                continue;
-            }
-            let item_read = read.item(placement.child)?;
-            let Some(item) = live_item(item_read.status, item_read.item) else {
-                continue;
-            };
-            let title = item_heading(placement.child, &item.body);
-            canonical.insert(
-                placement.child,
-                CanonicalLocation {
-                    filename: filename.to_owned(),
-                    anchor: anchor_id(placement.child),
-                    title,
-                    canonical_placement: Some(placement.id),
-                },
-            );
-            newly_discovered.push(placement.child);
+        if canonical.contains_key(&placement.child) {
+            continue;
         }
-        for child in newly_discovered.into_iter().rev() {
-            stack.push(child);
+        let item_read = read.item(placement.child)?;
+        let Some(item) = live_item(item_read.status, item_read.item) else {
+            continue;
+        };
+        let title = item_heading(placement.child, &item.body);
+        canonical.insert(
+            placement.child,
+            CanonicalLocation {
+                filename: filename.to_owned(),
+                anchor: anchor_id(placement.child),
+                title,
+                canonical_placement: Some(placement.id),
+            },
+        );
+        let children = all_children(read, Parent::Item(placement.child), page_size, cancel)?;
+        for child_placement in children.into_iter().rev() {
+            if !canonical.contains_key(&child_placement.child) {
+                stack.push(child_placement);
+            }
         }
     }
     Ok(())
@@ -1046,5 +1047,123 @@ impl From<ProjectionError> for ExportError {
             ProjectionError::Cancelled => Self::Cancelled,
             other => Self::Projection(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::items::{OrderKey, Position};
+    use crate::graph::projection::{
+        Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection,
+        Revision,
+    };
+    use crate::graph::{Creation, GraphOpId, LibraryId, OperationId};
+    use crate::model::OpId;
+
+    fn note(clock: u64) -> NodeId {
+        NodeId::Note(OpId { clock, device: 1 })
+    }
+
+    fn creation(clock: u64, slot: u32) -> Creation {
+        Creation {
+            operation: GraphOpId { clock, device: 1 },
+            slot,
+        }
+    }
+
+    fn revision(library: u64, clock: u64) -> Revision {
+        let mut frontier = BTreeSet::new();
+        if clock > 0 {
+            frontier.insert(OperationId::Graph(GraphOpId { clock, device: 1 }));
+        }
+        Revision {
+            library: LibraryId(library),
+            frontier,
+            schema: GRAPH_PROJECTION_SCHEMA,
+        }
+    }
+
+    fn live_item_change(id: NodeId, body: &str) -> FactChange {
+        FactChange::Item(
+            id,
+            Some(ItemRead {
+                status: ItemStatus::Live,
+                item: Some(Item {
+                    id,
+                    lifecycle: Lifecycle::Live,
+                    body: body.to_owned(),
+                    tokens: Vec::new(),
+                }),
+            }),
+        )
+    }
+
+    fn placement_change(id_clock: u64, child: NodeId, parent: Parent, rank: u64) -> FactChange {
+        let id = PlacementId::Created(creation(id_clock, 0));
+        FactChange::Placement(
+            id,
+            Some(Placement {
+                id,
+                child,
+                position: Position {
+                    parent,
+                    after: None,
+                    order: OrderKey(vec![rank]),
+                },
+                lifecycle: Lifecycle::Live,
+            }),
+        )
+    }
+
+    #[test]
+    fn rc36_cr250_070() {
+        let root = note(1);
+        let a = note(2);
+        let b = note(3);
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, "Root"),
+                live_item_change(a, "Alpha"),
+                live_item_change(b, "Beta"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, a, Parent::Item(root), 1),
+                placement_change(12, b, Parent::Item(root), 2),
+                placement_change(13, b, Parent::Item(a), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        let beta_anchor = format!("<a id=\"{}\"></a>Beta", anchor_id(b));
+        let alpha_pos = root_file.contents.find("Alpha").expect("Alpha in output");
+        let beta_canon_pos = root_file
+            .contents
+            .find(&beta_anchor)
+            .expect("canonical Beta in output");
+        let shared_pos = root_file
+            .contents
+            .find("shared block")
+            .expect("shared block link for Beta");
+        assert!(
+            alpha_pos < beta_canon_pos && beta_canon_pos < shared_pos,
+            "Beta must be canonical under Alpha before the later sibling link:\n{}",
+            root_file.contents
+        );
     }
 }
