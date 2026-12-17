@@ -71,6 +71,8 @@ fn status(store: &mut PagedBrain, reference: &EpubSourceReference) -> anyhow::Re
 #[cfg(target_os = "linux")]
 pub(in crate::app) struct EpubEdit {
     node: grimoire_brain::model::NodeId,
+    original_note: String,
+    original_reference: EpubSourceReference,
     form: super::reader::capture::EpubCaptureForm,
 }
 
@@ -322,6 +324,8 @@ mod desk {
                     if let Some(slot) = self.commonplace.epub_edit() {
                         *slot = Some(EpubEdit {
                             node,
+                            original_note: user_note.clone(),
+                            original_reference: (*reference).clone(),
                             form: EpubCaptureForm::for_existing(&user_note, &reference),
                         });
                         self.msg.clear();
@@ -349,6 +353,8 @@ mod desk {
                 return;
             }
             let node = edit.node;
+            let original_note = edit.original_note.clone();
+            let original_reference = edit.original_reference.clone();
             let (note, reference) = edit.form.reference();
             let result = self
                 .commonplace
@@ -356,8 +362,54 @@ mod desk {
                 .as_mut()
                 .context("Commonplace is unavailable.")
                 .and_then(|store| {
+                    let current = store
+                        .note(node)
+                        .map_err(anyhow::Error::msg)?
+                        .context("That Brain note is gone, so there is nothing to update.")?;
+                    let ParsedEpubNote::Valid {
+                        user_note: now_note,
+                        reference: now,
+                        ..
+                    } = parse_note_body(&current)
+                    else {
+                        anyhow::bail!(
+                            "That Brain note changed while you edited it. Your draft is still open."
+                        );
+                    };
+                    if now.capture != original_reference.capture {
+                        anyhow::bail!(
+                            "That Brain note changed while you edited it. Your draft is still open."
+                        );
+                    }
+                    if now_note != original_note && note != original_note && note != now_note {
+                        anyhow::bail!(
+                            "That Brain note changed while you edited it. Your draft is still open."
+                        );
+                    }
+                    let mut merged = *now;
+                    if reference.display.title != original_reference.display.title {
+                        merged.display.title = reference.display.title;
+                    }
+                    if reference.display.credits != original_reference.display.credits {
+                        merged.display.credits = reference.display.credits;
+                    }
+                    if reference.display.section != original_reference.display.section
+                        && merged.display.section == original_reference.display.section
+                    {
+                        merged.display.section = reference.display.section;
+                    }
+                    if reference.display.quote != original_reference.display.quote
+                        && merged.display.quote == original_reference.display.quote
+                    {
+                        merged.display.quote = reference.display.quote;
+                    }
+                    let final_note = if note != original_note {
+                        &note
+                    } else {
+                        &now_note
+                    };
                     store
-                        .update_epub_capture(node, &note, &reference)
+                        .update_epub_capture(node, final_note, &merged)
                         .map_err(anyhow::Error::msg)
                 });
             match result {

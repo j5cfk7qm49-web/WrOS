@@ -712,6 +712,45 @@ fn saving_a_new_target_keeps_note_edits_made_while_choosing_it() {
 }
 
 #[test]
+fn nrev_143_002_saving_note_edit_preserves_new_target_saved_while_open() {
+    let (shelf, mut desk) = open_estuary("epub-edit-keeps-retarget", (100, 30));
+    let saved = save_tide_highlight(&mut desk, &shelf);
+    open_in_outline(&mut desk, "Tide note");
+    shift(&mut desk, KeyCode::Char('R'));
+    wait_for_epub_text(&mut desk, "The tide turned");
+    settle(&mut desk);
+
+    // Switch back to Outline and open Shift-E while retarget is pending.
+    desk.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+    shift(&mut desk, KeyCode::Char('E'));
+    desk.typed(", revised");
+
+    // Switch to Read, save a new point target with v then Enter.
+    desk.app
+        .switch_desk_view(crate::app::outline::DeskView::Read);
+    desk.key(KeyCode::Char('v'));
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.msg, "Saved the Brain note's new target.");
+
+    // Return to Outline and save the edited wording.
+    desk.app
+        .switch_desk_view(crate::app::outline::DeskView::Outline);
+    desk.key(KeyCode::Enter);
+    assert_eq!(desk.app.msg, "EPUB source note updated.");
+
+    let (user_note, reference) = saved_reference(&mut desk, saved.node);
+    assert!(
+        user_note.contains("revised"),
+        "expected edited note wording to persist, got: {user_note:?}"
+    );
+    assert!(
+        !reference.is_highlight(),
+        "expected the newly saved point target to survive saving Shift-E"
+    );
+}
+
+#[test]
 fn add_note_never_replaces_a_note_being_typed() {
     let (_shelf, mut desk) = open_estuary("epub-capture-no-replace", (100, 30));
     select_words(&mut desk, 7);
