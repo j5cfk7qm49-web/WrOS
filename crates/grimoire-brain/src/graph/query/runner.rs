@@ -538,6 +538,33 @@ pub fn run_sqlite_query(
     configure_connection_budgets(conn, config)?;
 
     let abort_flag = Arc::new(AtomicU8::new(ABORT_NONE));
+    let progress_ops = config.progress_interval_ops.max(1);
+    let progress_cancel = cancel.clone();
+    let progress_abort = Arc::clone(&abort_flag);
+    conn.progress_handler(
+        progress_ops,
+        Some(move || {
+            if progress_cancel.is_cancelled() {
+                let _ = progress_abort.compare_exchange(
+                    ABORT_NONE,
+                    ABORT_CANCELLED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                true
+            } else if Instant::now() >= deadline {
+                let _ = progress_abort.compare_exchange(
+                    ABORT_NONE,
+                    ABORT_WALL_TIME,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                true
+            } else {
+                false
+            }
+        }),
+    );
     let watchdog = SqliteInterruptWatchdog::start(
         conn.get_interrupt_handle(),
         cancel.clone(),
@@ -565,6 +592,7 @@ pub fn run_sqlite_query(
     // Always stop the interrupt watchdog and drop all private temp tables before
     // returning, even on cancellation, timeout, or budget exhaustion.
     watchdog.stop();
+    conn.progress_handler(0, None::<fn() -> bool>);
     for drop_sql in cleanup_ddls.iter().rev() {
         let _ = conn.execute_batch(drop_sql);
     }
@@ -1430,6 +1458,50 @@ impl QueryCoordinator {
                 Err(_) => return None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rc36_r158b_tests {
+    use super::*;
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn rc36_cr250_049() {
+        let conn = Connection::open_in_memory().expect("open sqlite");
+        let saved = crate::graph::query::SavedDefinition::from_legacy(
+            crate::schema::SavedQuery::Text("alpha".to_string()),
+        );
+        let checked = crate::graph::query::check_definition(&saved, Limits::default())
+            .expect("check legacy");
+        let stamp = ReadStamp {
+            revision: Revision {
+                library: crate::graph::LibraryId(1),
+                frontier: std::collections::BTreeSet::new(),
+                schema: 1,
+            },
+            status: crate::graph::projection::IndexStatus::Current,
+        };
+        let cancel = CancelHandle::new();
+        let config = RunnerConfig {
+            progress_interval_ops: 1,
+            ..RunnerConfig::default()
+        };
+        conn.execute_batch(QUERY_SCHEMA_SQL).expect("schema");
+        let outcome = run_sqlite_query(
+            &conn,
+            &stamp,
+            RunRequest {
+                request_id: RequestId(1),
+                saved: &saved,
+                checked: &checked,
+                config,
+                cursor: None,
+                cancel: &cancel,
+            },
+        )
+        .expect("run sqlite query");
+        assert!(matches!(outcome, RunOutcome::Complete(_)));
     }
 }
 
