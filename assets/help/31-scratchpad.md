@@ -14,7 +14,7 @@ Scratchpad is a collection of ordinary original Notes, not a parallel manuscript
 | Tab | Active / archived / trashed references |
 | a / Delete | Archive or restore / Trash reference; never delete its original |
 | PgUp / PgDn, Home / End | Scroll this preview only |
-| r | Explicitly reload metadata/source references |
+| r | Explicitly reload metadata/source references (if the selected note is hidden in this view, selects the first visible note or clears selection) |
 | Esc | Leave reader |
 
 Save genuine prose and link a scene before promotion. Promotion keeps every byte of the original note, retains Markdown/unknown YAML in the new scene and explicitly enables compile only in that new scene. This is an intentional independent snapshot: later edits do not synchronize. Repeated p does not duplicate or overwrite a ready scene. A moved/deleted ready target is not recreated.
