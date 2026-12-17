@@ -10,7 +10,9 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::project;
@@ -139,6 +141,17 @@ fn snapshot_at(
     gap: Option<Duration>,
     now: DateTime<Local>,
 ) -> Result<bool> {
+    snapshot_at_with_hook(root, scene, text, gap, now, &|_| {})
+}
+
+fn snapshot_at_with_hook(
+    root: &Path,
+    scene: &Path,
+    text: &str,
+    gap: Option<Duration>,
+    now: DateTime<Local>,
+    before_first_publish: &dyn Fn(&Path),
+) -> Result<bool> {
     // Every keystroke-pause lands here: read only the newest copy, not the
     // whole history.
     let newest = newest_not_after(root, scene, now);
@@ -159,14 +172,68 @@ fn snapshot_at(
     let dir = dir_for(root, scene);
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let stamp = now.format(STAMP).to_string();
-    let mut file = dir.join(format!("{stamp}.md"));
-    let mut n = 2;
-    while file.exists() {
-        file = dir.join(format!("{stamp}-{n}.md"));
-        n += 1;
-    }
-    project::write_atomic(&file, text)?;
+    publish_no_clobber(&dir, &stamp, text, before_first_publish)?;
     Ok(true)
+}
+
+/// Write `text` to a synced hidden sibling in `dir`, then publish it at
+/// `{stamp}.md` (or `{stamp}-2.md`, ...) without replacing any existing file.
+fn publish_no_clobber(
+    dir: &Path,
+    stamp: &str,
+    text: &str,
+    before_first_publish: &dyn Fn(&Path),
+) -> Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let (tmp, mut f) = loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".~lock.{stamp}.{pid}.{seq}.tmp"));
+        match fs::File::create_new(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("staging snapshot in {}", dir.display()));
+            }
+        }
+    };
+    let written = (|| -> io::Result<()> {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    })();
+    drop(f);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing snapshot in {}", dir.display()));
+    }
+
+    let mut n = 1u64;
+    let published = loop {
+        let file = if n == 1 {
+            dir.join(format!("{stamp}.md"))
+        } else {
+            dir.join(format!("{stamp}-{n}.md"))
+        };
+        if n == 1 {
+            before_first_publish(&file);
+        }
+        match fs::hard_link(&tmp, &file) {
+            Ok(()) => break file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                n += 1;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e).with_context(|| format!("publishing {}", file.display()));
+            }
+        }
+    };
+    let _ = fs::remove_file(&tmp);
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(published)
 }
 
 /// Scenes or folders moved or were renamed: their history goes with them.
@@ -559,6 +626,83 @@ mod tests {
         assert!(!snapshot_at(&d, &scene, "kept", None, t + Span::minutes(3)).unwrap());
         assert_eq!(stamped(&d, &scene).len(), 3, "listed without reading");
         assert_eq!(versions(&d, &scene).len(), 2);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_snapshots_survive() {
+        use std::collections::BTreeSet;
+        use std::sync::Barrier;
+
+        let d = root("maj-c-026");
+        let scene = d.join("manuscript/01-Gravel.md");
+        let t = Local.with_ymd_and_hms(2026, 9, 16, 21, 0, 0).unwrap();
+
+        // 1. Two forced writes racing on the bare timestamp candidate.
+        let barrier = Barrier::new(2);
+        let (r1, r2) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                snapshot_at_with_hook(&d, &scene, "draft alpha", None, t, &|_| {
+                    barrier.wait();
+                })
+            });
+            let h2 = s.spawn(|| {
+                snapshot_at_with_hook(&d, &scene, "draft beta", None, t, &|_| {
+                    barrier.wait();
+                })
+            });
+            (h1.join().unwrap(), h2.join().unwrap())
+        });
+        assert!(r1.unwrap());
+        assert!(r2.unwrap());
+
+        let kept: BTreeSet<String> = versions(&d, &scene).into_iter().map(|v| v.text).collect();
+        assert_eq!(
+            kept,
+            BTreeSet::from(["draft alpha".to_string(), "draft beta".to_string()]),
+            "both simultaneous forced snapshots must survive"
+        );
+        let dir = dir_for(&d, &scene);
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries.len(), 2, "no leaked staging files: {entries:?}");
+
+        // 2. Repeat when the bare timestamp and -2 suffix already exist.
+        let barrier2 = Barrier::new(2);
+        let (r3, r4) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                snapshot_at_with_hook(&d, &scene, "draft gamma", None, t, &|_| {
+                    barrier2.wait();
+                })
+            });
+            let h2 = s.spawn(|| {
+                snapshot_at_with_hook(&d, &scene, "draft delta", None, t, &|_| {
+                    barrier2.wait();
+                })
+            });
+            (h1.join().unwrap(), h2.join().unwrap())
+        });
+        assert!(r3.unwrap());
+        assert!(r4.unwrap());
+
+        let kept2: BTreeSet<String> = versions(&d, &scene).into_iter().map(|v| v.text).collect();
+        assert_eq!(
+            kept2,
+            BTreeSet::from([
+                "draft alpha".to_string(),
+                "draft beta".to_string(),
+                "draft gamma".to_string(),
+                "draft delta".to_string(),
+            ]),
+            "both simultaneous snapshots with existing suffixes must survive"
+        );
+        let entries2: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries2.len(), 4, "no leaked staging files: {entries2:?}");
         fs::remove_dir_all(&d).unwrap();
     }
 
