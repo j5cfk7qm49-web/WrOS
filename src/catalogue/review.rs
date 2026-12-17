@@ -280,11 +280,76 @@ pub fn stage_local_media(
     })
 }
 
+fn is_adts_sync(buf: &[u8]) -> bool {
+    buf.len() >= 2 && buf[0] == 0xFF && (buf[1] & 0xF6) == 0xF0
+}
+
+fn id3v2_payload_prefix(mut file: &File, buf: &[u8]) -> Option<[u8; 4]> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if buf.len() < 10 || &buf[0..3] != b"ID3" || buf[6..10].iter().any(|&b| b >= 0x80) {
+        return None;
+    }
+    let tag_size = ((buf[6] as u64) << 21)
+        | ((buf[7] as u64) << 14)
+        | ((buf[8] as u64) << 7)
+        | (buf[9] as u64);
+    let footer = if (buf[5] & 0x10) != 0 { 10 } else { 0 };
+    let offset = 10u64.saturating_add(tag_size).saturating_add(footer);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut out = [0u8; 4];
+    let n = file.read(&mut out).ok()?;
+    let _ = file.seek(SeekFrom::Start(0));
+    (n >= 2).then_some(out)
+}
+
+fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
+    if buf.len() < 12 || &buf[4..8] != b"ftyp" {
+        return false;
+    }
+    let major = &buf[8..12];
+    let non_audio_major = matches!(
+        major,
+        b"heic" | b"heix" | b"hevc" | b"avif" | b"avis" | b"mif1" | b"msf1" | b"jp2 " | b"M4V " | b"qt  "
+    );
+    if non_audio_major {
+        return false;
+    }
+    if matches!(major, b"M4A " | b"M4B " | b"M4P ") {
+        return true;
+    }
+    let box_size = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+    let end = if box_size >= 16 {
+        box_size.min(buf.len())
+    } else {
+        buf.len()
+    };
+    let mut has_audio_brand = false;
+    if end >= 20 {
+        for brand in buf[16..end].chunks_exact(4) {
+            if matches!(brand, b"M4A " | b"M4B " | b"M4P ") {
+                has_audio_brand = true;
+                break;
+            }
+        }
+    }
+    has_audio_brand
+}
+
+fn ogg_first_page_payload(buf: &[u8]) -> Option<&[u8]> {
+    if buf.len() < 28 || !buf.starts_with(b"OggS") {
+        return None;
+    }
+    let segs = buf[26] as usize;
+    let start = 27usize.checked_add(segs)?;
+    (start < buf.len()).then(|| &buf[start..])
+}
+
 fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> {
     use std::io::{Read, Seek, SeekFrom};
 
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    let mut header = [0u8; 16];
+    let mut header = [0u8; 64];
     let n = file.read(&mut header).map_err(|e| e.to_string())?;
     let _ = file.seek(SeekFrom::Start(0));
     let buf = &header[..n];
@@ -302,14 +367,21 @@ fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> 
                     && (buf[1] & 0x18) != 0x08
                     && (buf[1] & 0x06) != 0x00)
         }
-        "m4a" | "m4b" => buf.len() >= 8 && &buf[4..8] == b"ftyp",
+        "m4a" | "m4b" => is_audio_mp4_ftyp(buf),
         "aac" => {
             buf.starts_with(b"ADIF")
-                || buf.starts_with(b"ID3")
-                || (buf.len() >= 2 && buf[0] == 0xFF && (buf[1] & 0xF6) == 0xF0)
+                || is_adts_sync(buf)
+                || id3v2_payload_prefix(file, buf)
+                    .is_some_and(|p| p.starts_with(b"ADIF") || is_adts_sync(&p))
         }
         "flac" => buf.starts_with(b"fLaC"),
-        "ogg" | "opus" => buf.starts_with(b"OggS"),
+        "opus" => ogg_first_page_payload(buf).is_some_and(|p| p.starts_with(b"OpusHead")),
+        "ogg" => ogg_first_page_payload(buf).is_some_and(|p| {
+            p.starts_with(b"\x01vorbis")
+                || p.starts_with(b"OpusHead")
+                || p.starts_with(b"\x7fFLAC")
+                || p.starts_with(b"Speex   ")
+        }),
         "wav" => buf.len() >= 12 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE",
         _ => false,
     };
@@ -2867,5 +2939,51 @@ mod tests {
             unverified_open: false,
         };
         assert!(!post_open.requires_keep_confirmation());
+    }
+
+    #[test]
+    fn cr258_4964284261_validate_audio_header_rejects_mismatched_containers() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let heic_as_m4a = dir.path().join("photo.m4a");
+        std::fs::write(&heic_as_m4a, b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic").unwrap();
+        assert!(validate_audio_header(&File::open(&heic_as_m4a).unwrap(), "photo.m4a").is_err());
+
+        let valid_m4a = dir.path().join("book.m4b");
+        std::fs::write(&valid_m4a, b"\x00\x00\x00\x18ftypM4B \x00\x00\x00\x00M4B isom").unwrap();
+        assert!(validate_audio_header(&File::open(&valid_m4a).unwrap(), "book.m4b").is_ok());
+
+        let mut ogg_vorbis = vec![0u8; 36];
+        ogg_vorbis[0..4].copy_from_slice(b"OggS");
+        ogg_vorbis[26] = 1;
+        ogg_vorbis[27] = 8;
+        ogg_vorbis[28..35].copy_from_slice(b"\x01vorbis");
+        let vorbis_as_opus = dir.path().join("track.opus");
+        std::fs::write(&vorbis_as_opus, &ogg_vorbis).unwrap();
+        assert!(validate_audio_header(&File::open(&vorbis_as_opus).unwrap(), "track.opus").is_err());
+        assert!(validate_audio_header(&File::open(&vorbis_as_opus).unwrap(), "track.ogg").is_ok());
+
+        let mut ogg_opus = vec![0u8; 36];
+        ogg_opus[0..4].copy_from_slice(b"OggS");
+        ogg_opus[26] = 1;
+        ogg_opus[27] = 8;
+        ogg_opus[28..36].copy_from_slice(b"OpusHead");
+        let valid_opus = dir.path().join("valid.opus");
+        std::fs::write(&valid_opus, &ogg_opus).unwrap();
+        assert!(validate_audio_header(&File::open(&valid_opus).unwrap(), "valid.opus").is_ok());
+
+        let mut id3_mp3 = Vec::new();
+        id3_mp3.extend_from_slice(b"ID3\x03\x00\x00\x00\x00\x00\x00");
+        id3_mp3.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        let mp3_as_aac = dir.path().join("song.aac");
+        std::fs::write(&mp3_as_aac, &id3_mp3).unwrap();
+        assert!(validate_audio_header(&File::open(&mp3_as_aac).unwrap(), "song.aac").is_err());
+
+        let mut id3_aac = Vec::new();
+        id3_aac.extend_from_slice(b"ID3\x03\x00\x00\x00\x00\x00\x00");
+        id3_aac.extend_from_slice(&[0xFF, 0xF1, 0x50, 0x80]);
+        let valid_aac = dir.path().join("valid.aac");
+        std::fs::write(&valid_aac, &id3_aac).unwrap();
+        assert!(validate_audio_header(&File::open(&valid_aac).unwrap(), "valid.aac").is_ok());
     }
 }
