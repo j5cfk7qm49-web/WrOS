@@ -12,7 +12,7 @@ Hold an editing key to repeat it.
 |---|---|
 | `Esc` | the menu, or first, closes a note or scene beside, or lets go of a selection |
 | `F1` | this help, on the topic for where you are |
-| `?` | this help too, wherever you aren't typing; on the page it's a question mark |
+| `?` | this help too, wherever you aren't typing; on the page and in Settings pages that take text, press `F1` instead |
 | `Ctrl-K` | find anything: actions, scenes, notes, themes |
 | `Super` tap | open Find anything beneath the menu bar |
 | `Super+1` | switch to Write |
