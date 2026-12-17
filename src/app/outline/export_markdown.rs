@@ -241,6 +241,14 @@ impl App {
                 if key.modifiers == KeyModifiers::CONTROL {
                     match key.code {
                         KeyCode::Char('a') => editor.select_all(),
+                        KeyCode::Char('z') => {
+                            editor.undo();
+                            error = None;
+                        }
+                        KeyCode::Char('y') => {
+                            editor.redo();
+                            error = None;
+                        }
                         KeyCode::Char('v') => {
                             let clip = self.clipboard_text().replace(['\r', '\n'], "");
                             if !clip.is_empty() {
@@ -726,5 +734,66 @@ mod r129_tests {
             state.paste("should-not-leak"),
             "ConfirmReplace must consume paste events so they do not fall through"
         );
+    }
+
+    #[test]
+    fn nrev_142_003_export_modal_owns_undo_and_redo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            crate::app::App::new(grimoire_core::project::Project::load(dir.path()).unwrap())
+                .unwrap();
+        let target = dir.path().join("export_out");
+        std::fs::create_dir_all(&target).unwrap();
+        app.commonplace.markdown_export = Some(MarkdownExportState::Prompt {
+            editor: Editor::from_text("initial"),
+            error: None,
+        });
+        // Type extra text into the prompt, then send Ctrl-Z through on_desk_key.
+        app.on_desk_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        app.on_desk_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        app.on_desk_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        match &app.commonplace.markdown_export {
+            Some(MarkdownExportState::Prompt { editor, .. }) => {
+                assert_eq!(
+                    editor.text(),
+                    "initial",
+                    "Ctrl-Z must undo inside export prompt"
+                );
+            }
+            _ => panic!("expected Prompt state"),
+        }
+        // Ctrl-Y redoes inside the export prompt.
+        app.on_desk_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        match &app.commonplace.markdown_export {
+            Some(MarkdownExportState::Prompt { editor, .. }) => {
+                assert_eq!(
+                    editor.text(),
+                    "initialx",
+                    "Ctrl-Y must redo inside export prompt"
+                );
+            }
+            _ => panic!("expected Prompt state"),
+        }
+        // ConfirmReplace must consume Ctrl-Z and menu undo without changing state.
+        let consent = inspect_export_destination(&target)
+            .ok()
+            .map(|check| match check {
+                DestinationCheck::Ready(c) | DestinationCheck::NeedsConfirm(c) => c,
+            })
+            .unwrap();
+        app.commonplace.markdown_export = Some(MarkdownExportState::ConfirmReplace {
+            destination: target.clone(),
+            consent,
+        });
+        app.on_desk_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            app.commonplace.markdown_export,
+            Some(MarkdownExportState::ConfirmReplace { .. })
+        ));
+        app.undo_desk_input(false);
+        assert!(matches!(
+            app.commonplace.markdown_export,
+            Some(MarkdownExportState::ConfirmReplace { .. })
+        ));
     }
 }

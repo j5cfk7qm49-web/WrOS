@@ -1603,6 +1603,21 @@ impl App {
     }
 
     pub(super) fn undo_desk_input(&mut self, redo: bool) {
+        match &mut self.commonplace.markdown_export {
+            Some(export_markdown::MarkdownExportState::Prompt { editor, error }) => {
+                if redo {
+                    editor.redo();
+                } else {
+                    editor.undo();
+                }
+                *error = None;
+                return;
+            }
+            Some(export_markdown::MarkdownExportState::ConfirmReplace { .. }) => {
+                return;
+            }
+            Some(export_markdown::MarkdownExportState::Running { .. }) | None => {}
+        }
         match self.desk_view {
             DeskView::Read => self.commonplace.read.edit_history(redo),
             DeskView::Study => self.commonplace.study.edit_history(redo),
@@ -1668,6 +1683,9 @@ impl App {
             .outline
             .as_ref()
             .is_some_and(|outline| outline.confirm.is_some());
+        if self.on_brain_markdown_export_key(key) {
+            return;
+        }
         if key.modifiers == KeyModifiers::CONTROL && !confirming {
             match key.code {
                 KeyCode::Char('v') => {
@@ -1680,9 +1698,6 @@ impl App {
                 }
                 _ => {}
             }
-        }
-        if self.on_brain_markdown_export_key(key) {
-            return;
         }
         if self.desk_view == DeskView::Read {
             self.on_read_key(key);
