@@ -12,7 +12,9 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static TEST_WORKER: Mutex<()> = Mutex::new(());
+// The helper permit is one process-wide flag, so these tests share the module's own lock: a test
+// holding a different lock could take the permit while the module's tests expect it free.
+static TEST_WORKER: &Mutex<()> = &pdf_reader::PDF_TEST_LOCK;
 const SHORT: Duration = Duration::from_millis(350);
 const NORMAL: Duration = Duration::from_secs(5);
 
