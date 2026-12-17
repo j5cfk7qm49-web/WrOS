@@ -2,6 +2,8 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- Productivity settings (`productivity.json`) now allow up to 64 MiB and no longer cap sprint history at 128 or prior calendars at 120. WrOS rc35 cannot open `productivity.json` once it grows past rc35's 1 MiB, 128-sprint, or 120-calendar limits.
+
 - Scene variants (`variants.json`) now allow up to 64 MiB instead of 1 MiB so restores stay available as versions accumulate. WrOS rc35 cannot open `variants.json` once it grows past rc35's 1 MiB limit.
 
 - Read PDFs offline, zoom in on the original page or fit the words beside

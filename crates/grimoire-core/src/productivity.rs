@@ -697,8 +697,6 @@ impl Validate for Settings {
             || self.next_id == 0
             || self.goals.len() > 64
             || self.awards.len() > 512
-            || self.sprint_history.len() > 128
-            || self.schedule_history.len() > 120
         {
             bail!("unknown/invalid productivity settings; preserved");
         }
@@ -770,7 +768,17 @@ impl Validate for Settings {
         Ok(())
     }
 }
+pub const SETTINGS_MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
+
 impl Settings {
+    pub fn load(root: &std::path::Path) -> Result<crate::statefile::Store<Self>> {
+        crate::statefile::Store::load_with_limit(
+            root,
+            std::path::Path::new(".grimoire/writingdeck/productivity.json"),
+            Self::default(),
+            SETTINGS_MAX_BYTES,
+        )
+    }
     pub fn allocate(&mut self) -> Result<u64> {
         let id = self.next_id;
         self.next_id = self
@@ -1300,5 +1308,65 @@ mod tests {
         }
         s.awards[0].source = Some("manuscript/chapter/scene.md".into());
         s.validate().unwrap();
+    }
+    #[test]
+    fn settings_allow_past_128_sprints_and_120_calendars_up_to_64_mib() {
+        let root = std::env::temp_dir().join(format!(
+            "grimoire-prod-settings-64mib-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut store = Settings::load(&root).unwrap();
+        store
+            .update(|s| {
+                for _ in 0..129 {
+                    let id = s.allocate()?;
+                    let mut sp = Sprint::new(id, SprintKind::Timed, 5, &now(0), Some(0), false)?;
+                    sp.status = SprintStatus::Completed;
+                    s.sprint_history.push(sp);
+                }
+                for _ in 0..121 {
+                    s.schedule_history.push(Schedule::november(2026)?);
+                }
+                Ok(())
+            })
+            .expect("settings should accept more than 128 sprints and 120 calendars");
+
+        // Grow past 1 MiB and verify another save still works.
+        store
+            .update(|s| {
+                for _ in 0..2_500 {
+                    let id = s.allocate()?;
+                    let mut sp = Sprint::new(id, SprintKind::Timed, 5, &now(0), Some(0), false)?;
+                    sp.status = SprintStatus::Completed;
+                    s.sprint_history.push(sp);
+                }
+                Ok(())
+            })
+            .expect("settings store should accept saves past 1 MiB");
+
+        let path = root.join(".grimoire/writingdeck/productivity.json");
+        assert!(std::fs::metadata(&path).unwrap().len() as usize > crate::statefile::MAX_BYTES);
+        let reloaded = Settings::load(&root).unwrap();
+        assert_eq!(reloaded.value.sprint_history.len(), 2_629);
+        assert_eq!(reloaded.value.schedule_history.len(), 121);
+
+        let oversize = vec![b'x'; SETTINGS_MAX_BYTES + 1];
+        std::fs::write(&path, &oversize).unwrap();
+        let err = Settings::load(&root)
+            .err()
+            .expect("settings file over 64 MiB must be refused");
+        assert!(
+            err.to_string().contains("64 MiB"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len() as usize,
+            oversize.len()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
