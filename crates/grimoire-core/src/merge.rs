@@ -144,20 +144,20 @@ fn segments(text: &str) -> Vec<String> {
     let mut pending_eol = String::new();
     if let Some(&first) = lines.first() {
         let (first_body, first_eol) = split_eol(first);
-        if first_body == "---" {
-            if let Some(close) = lines[1..].iter().position(|l| split_eol(l).0 == "---") {
-                let end = close + 1;
-                let mut front = String::from(first_body);
-                front.push_str(first_eol);
-                for &line in &lines[1..end] {
-                    front.push_str(line);
-                }
-                let (close_body, close_eol) = split_eol(lines[end]);
-                front.push_str(close_body);
-                out.push(front);
-                pending_eol.push_str(close_eol);
-                i = end + 1;
+        if first_body == "---"
+            && let Some(close) = lines[1..].iter().position(|l| split_eol(l).0 == "---")
+        {
+            let end = close + 1;
+            let mut front = String::from(first_body);
+            front.push_str(first_eol);
+            for &line in &lines[1..end] {
+                front.push_str(line);
             }
+            let (close_body, close_eol) = split_eol(lines[end]);
+            front.push_str(close_body);
+            out.push(front);
+            pending_eol.push_str(close_eol);
+            i = end + 1;
         }
     }
 
