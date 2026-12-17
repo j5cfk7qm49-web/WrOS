@@ -242,14 +242,22 @@ fn preflight_central_directory<R: Read + Seek>(
         .map_err(|e| EpubError::Damaged(format!("failed to read ZIP tail: {e}")))?;
 
     let mut first_error = None;
+    let mut budget = EocdScanBudget {
+        cd_bytes_remaining: MAX_CENTRAL_DIR_BYTES.saturating_mul(2),
+        entries_remaining: MAX_ZIP_ENTRIES.saturating_mul(2),
+        cd_reads_remaining: 8,
+    };
     let max_idx = tail.len() - EOCD_MIN_LEN;
     for i in (0..=max_idx).rev() {
         if u32_le(&tail[i..i + 4]) == EOCD_SIG {
             let comment_len = usize::from(u16_le(&tail[i + 20..i + 22]));
             if i + EOCD_MIN_LEN + comment_len == tail.len() {
-                match parse_central_directory_at(reader, &tail, scan_start, i) {
+                match parse_central_directory_at(reader, &tail, scan_start, i, &mut budget) {
                     Ok(entries) => return Ok(entries),
                     Err(err) => {
+                        if budget.exhausted() {
+                            return Err(err);
+                        }
                         if first_error.is_none() {
                             first_error = Some(err);
                         }
@@ -263,11 +271,24 @@ fn preflight_central_directory<R: Read + Seek>(
     }))
 }
 
+struct EocdScanBudget {
+    cd_bytes_remaining: u64,
+    entries_remaining: usize,
+    cd_reads_remaining: usize,
+}
+
+impl EocdScanBudget {
+    fn exhausted(&self) -> bool {
+        self.cd_bytes_remaining == 0 || self.entries_remaining == 0 || self.cd_reads_remaining == 0
+    }
+}
+
 fn parse_central_directory_at<R: Read + Seek>(
     reader: &mut R,
     tail: &[u8],
     scan_start: u64,
     eocd_rel: usize,
+    budget: &mut EocdScanBudget,
 ) -> Result<HashMap<String, Entry>, EpubError> {
     let eocd_pos = scan_start + eocd_rel as u64;
     let eocd = &tail[eocd_rel..eocd_rel + EOCD_MIN_LEN];
@@ -325,6 +346,18 @@ fn parse_central_directory_at<R: Read + Seek>(
             "truncated central directory header".into(),
         ));
     }
+
+    if budget.cd_reads_remaining == 0 || u64::from(cd_size) > budget.cd_bytes_remaining {
+        budget.cd_bytes_remaining = 0;
+        return Err(EpubError::LimitExceeded(LimitKind::CentralDirectoryBytes));
+    }
+    if usize::from(total_entries) > budget.entries_remaining {
+        budget.entries_remaining = 0;
+        return Err(EpubError::LimitExceeded(LimitKind::ZipEntries));
+    }
+    budget.cd_reads_remaining -= 1;
+    budget.cd_bytes_remaining -= u64::from(cd_size);
+    budget.entries_remaining -= usize::from(total_entries);
 
     // Read the bounded central directory (guaranteed <= 4 MiB).
     reader
@@ -896,5 +929,59 @@ mod tests {
             "classic ZIP whose last CD entry comment starts with ZIP64 locator sig should open",
         );
         assert!(archive.contains("mimetype"));
+    }
+
+    #[test]
+    fn cr259_4955345395_eocd_fallback_bounds_aggregate_cd_reads() {
+        struct CountingCursor {
+            inner: Cursor<Vec<u8>>,
+            bytes_read: u64,
+        }
+        impl Read for CountingCursor {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.bytes_read += n as u64;
+                Ok(n)
+            }
+        }
+        impl Seek for CountingCursor {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+
+        // Build a 3 MiB buffer followed by 4 fake EOCD candidates, each claiming
+        // a valid cd_offset=0 and cd_size=eocd_pos (<= 4 MiB individually, > 8 MiB aggregate).
+        let payload_len = 3 * 1024 * 1024;
+        let candidates = 4usize;
+        let mut buf = vec![0_u8; payload_len + candidates * EOCD_MIN_LEN];
+        for idx in 0..candidates {
+            let eocd_pos = payload_len + idx * EOCD_MIN_LEN;
+            let comment_len = (candidates - 1 - idx) * EOCD_MIN_LEN;
+            let rec = &mut buf[eocd_pos..eocd_pos + EOCD_MIN_LEN];
+            rec[0..4].copy_from_slice(&EOCD_SIG.to_le_bytes());
+            rec[8..10].copy_from_slice(&1_u16.to_le_bytes());
+            rec[10..12].copy_from_slice(&1_u16.to_le_bytes());
+            rec[12..16].copy_from_slice(&(eocd_pos as u32).to_le_bytes());
+            rec[16..20].copy_from_slice(&0_u32.to_le_bytes());
+            rec[20..22].copy_from_slice(&(comment_len as u16).to_le_bytes());
+        }
+
+        let mut cursor = CountingCursor {
+            inner: Cursor::new(buf),
+            bytes_read: 0,
+        };
+        let err = SafeArchive::open(&mut cursor)
+            .err()
+            .expect("expected central directory limit error");
+        assert_eq!(
+            err,
+            EpubError::LimitExceeded(LimitKind::CentralDirectoryBytes)
+        );
+        assert!(
+            cursor.bytes_read <= MAX_CENTRAL_DIR_BYTES * 2 + 128 * 1024,
+            "aggregate EOCD scan read {} bytes, exceeding bounded budget",
+            cursor.bytes_read
+        );
     }
 }
