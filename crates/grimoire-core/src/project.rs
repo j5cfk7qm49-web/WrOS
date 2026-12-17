@@ -690,6 +690,9 @@ impl Project {
                 continue;
             }
             let stat_err = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    anyhow::bail!("won't open linked folder {}", path.display());
+                }
                 Ok(meta) if meta.is_dir() => None,
                 Ok(_) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -723,7 +726,7 @@ impl Project {
                 },
             });
             if p.nodes[idx].disk.unavailable.is_none() {
-                let kids = p.scan(idx, &path, 1, area);
+                let kids = p.scan(idx, &path, 1, area)?;
                 p.nodes[idx].children = kids;
             }
             p.roots.push(idx);
@@ -784,12 +787,12 @@ impl Project {
     /// that can't be read becomes a row that says so rather than stopping the
     /// book opening: an online-only file with no connection is a normal thing
     /// to have in a synced book.
-    fn scan(&mut self, at: usize, dir: &Path, depth: usize, area: Area) -> Vec<usize> {
+    fn scan(&mut self, at: usize, dir: &Path, depth: usize, area: Area) -> Result<Vec<usize>> {
         let rd = match fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) => {
                 self.nodes[at].disk.unavailable = Some(Unavailable::from_io(&e));
-                return Vec::new();
+                return Ok(Vec::new());
             }
         };
         // Sorted by the name each entry stands for: an iCloud stub
@@ -815,6 +818,9 @@ impl Project {
             if name.to_string_lossy().starts_with('.') {
                 continue;
             }
+            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+                anyhow::bail!("won't open linked entry {}", path.display());
+            }
             entries.push((name, path, false));
         }
         entries.sort_by(|a, b| order_names(&a.0.to_string_lossy(), &b.0.to_string_lossy()));
@@ -832,7 +838,7 @@ impl Project {
         for (_, path, stub) in entries {
             if stub {
                 out.push(self.placeholder(&path, depth, area, Unavailable::icloud(), None));
-            } else if path.is_dir() {
+            } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
                 let idx = self.push(Node {
                     kind: Kind::Container,
                     area,
@@ -861,10 +867,12 @@ impl Project {
                     copy_of: None,
                     disk: DiskState::default(),
                 });
-                let kids = self.scan(idx, &path, depth + 1, area);
+                let kids = self.scan(idx, &path, depth + 1, area)?;
                 self.nodes[idx].children = kids;
                 out.push(idx);
-            } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+            } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                && path.extension().and_then(|s| s.to_str()) == Some("md")
+            {
                 let copy = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -872,7 +880,7 @@ impl Project {
                 out.push(self.load_file(&path, depth, area, copy));
             }
         }
-        self.copies_after_originals(out)
+        Ok(self.copies_after_originals(out))
     }
 
     /// Each conflict copy right after the scene it's a copy of, however its
@@ -1330,7 +1338,7 @@ impl Project {
                 }
                 continue;
             }
-            if path.is_dir() {
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
                 on_disk.insert(path.clone());
                 list_tree(&path, &mut on_disk);
             }
@@ -1360,10 +1368,11 @@ fn list_tree(dir: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
             continue;
         }
         let path = e.path();
-        if path.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
             out.insert(path.clone());
             list_tree(&path, out);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+        } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
             out.insert(path);
         }
     }
@@ -2638,15 +2647,21 @@ fn tree_entries(dir: &Path) -> Vec<PathBuf> {
         .map(|rd| {
             rd.flatten()
                 .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter(|e| {
+                    e.file_type().is_ok_and(|ft| {
+                        ft.is_dir()
+                            || (ft.is_file()
+                                && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+                    })
+                })
                 .map(|e| e.path())
-                .filter(|p| p.is_dir() || p.extension().and_then(|s| s.to_str()) == Some("md"))
                 .collect()
         })
         .unwrap_or_default();
     let stems = sync::md_stems(dir);
     let hint = sync::provider_of(dir);
     v.retain(|p| {
-        p.is_dir()
+        fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
             || p.file_stem().is_none_or(|s| {
                 sync::copy_of(&s.to_string_lossy(), &|x| stems.contains(x), hint).is_none()
             })
@@ -5448,5 +5463,46 @@ sections = [\"nested-keep\"]
         assert!(p.ensure_whole().is_err());
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_chapter_is_never_followed() {
+        use std::os::unix::fs::symlink;
+
+        // Case 1: self-link inside manuscript must be refused promptly without looping.
+        let root_self = temp_dir("linked-chapter-self");
+        let ms_self = root_self.join("manuscript");
+        fs::create_dir_all(&ms_self).unwrap();
+        let self_link = ms_self.join("02-Self");
+        symlink(&ms_self, &self_link).unwrap();
+
+        let err = Project::load(&root_self).unwrap_err();
+        assert!(err.to_string().contains("linked"), "unexpected error: {err}");
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&ms_self, &mut listed);
+        assert!(!listed.contains(&self_link));
+        assert!(tree_entries(&ms_self).is_empty());
+        fs::remove_dir_all(&root_self).unwrap();
+
+        // Case 2: linked outside Markdown scene must be refused and left untouched.
+        let root_ext = temp_dir("linked-scene-root");
+        let outside = temp_dir("linked-scene-outside");
+        let ch = root_ext.join("manuscript/01-Chapter");
+        fs::create_dir_all(&ch).unwrap();
+        let outside_file = outside.join("secret.md");
+        fs::write(&outside_file, "Outside prose.\n").unwrap();
+        let scene_link = ch.join("01-Ext.md");
+        symlink(&outside_file, &scene_link).unwrap();
+
+        let err = Project::load(&root_ext).unwrap_err();
+        assert!(err.to_string().contains("linked"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "Outside prose.\n");
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&ch, &mut listed);
+        assert!(!listed.contains(&scene_link));
+        assert!(tree_entries(&ch).is_empty());
+        fs::remove_dir_all(&root_ext).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 }
