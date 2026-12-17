@@ -4961,8 +4961,22 @@ mod tests {
             fs::read_to_string(&outside_file_note).unwrap(),
             "Outside file sees [[01-X]].\n"
         );
-        assert!(notes.join("ext-dir").symlink_metadata().unwrap().file_type().is_symlink());
-        assert!(notes.join("ext-file.md").symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(
+            notes
+                .join("ext-dir")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            notes
+                .join("ext-file.md")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
 
         fs::remove_dir_all(&root).unwrap();
         fs::remove_dir_all(&outside).unwrap();
@@ -4988,10 +5002,18 @@ mod tests {
         fs::remove_dir_all(&ch).unwrap();
         symlink(other.join("manuscript"), &ch).unwrap();
         let err = restore(&root, &trashed).unwrap_err();
-        assert!(err.to_string().contains("linked folder"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("linked folder"),
+            "unexpected error: {err}"
+        );
         assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
         assert_eq!(fs::read_to_string(&origins_path).unwrap(), orig_origins);
-        assert!(fs::read_dir(other.join("manuscript")).unwrap().next().is_none());
+        assert!(
+            fs::read_dir(other.join("manuscript"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
 
         // Clean symlink before testing record escapes.
         fs::remove_file(&ch).unwrap();
@@ -5007,7 +5029,10 @@ mod tests {
         assert_eq!(fs::read_to_string(&origins_path).unwrap(), abs_origins);
 
         // Case 3: parent-relative ../ path in .origins.
-        let rel_origins = format!("{trash_name}\t../{}/escaped/01-One.md\n", other.file_name().unwrap().to_string_lossy());
+        let rel_origins = format!(
+            "{trash_name}\t../{}/escaped/01-One.md\n",
+            other.file_name().unwrap().to_string_lossy()
+        );
         fs::write(&origins_path, &rel_origins).unwrap();
         assert!(restore(&root, &trashed).is_err());
         assert!(!other.join("escaped").exists());
@@ -5037,23 +5062,36 @@ mod tests {
         fs::write(&note, orig_note).unwrap();
 
         let err = move_item(&root, &s1, false).unwrap_err();
-        assert!(err.to_string().contains("would move to"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("would move to"),
+            "unexpected error: {err}"
+        );
         assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
         assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
         assert_eq!(fs::read_to_string(&note).unwrap(), orig_note);
         let mut stranded = Vec::new();
         find_stranded(&root, &mut stranded);
-        assert!(stranded.is_empty(), "expected no staged files, got {stranded:?}");
+        assert!(
+            stranded.is_empty(),
+            "expected no staged files, got {stranded:?}"
+        );
 
         // Two distinct sources targeting the same destination must also be refused.
         let dup_dest = ch2.join("01-Same.md");
-        let err = rename_all(&[(s1.clone(), dup_dest.clone()), (s2.clone(), dup_dest)]).unwrap_err();
-        assert!(err.to_string().contains("would move to"), "unexpected error: {err}");
+        let err =
+            rename_all(&[(s1.clone(), dup_dest.clone()), (s2.clone(), dup_dest)]).unwrap_err();
+        assert!(
+            err.to_string().contains("would move to"),
+            "unexpected error: {err}"
+        );
         assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
         assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
         stranded.clear();
         find_stranded(&root, &mut stranded);
-        assert!(stranded.is_empty(), "expected no staged files, got {stranded:?}");
+        assert!(
+            stranded.is_empty(),
+            "expected no staged files, got {stranded:?}"
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }
