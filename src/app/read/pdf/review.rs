@@ -925,10 +925,15 @@ impl App {
                         &mut review.staged,
                         &destination,
                     ) {
-                        Ok(notice) => {
+                        Ok(CommitOutcome::Saved(notice)) => {
                             if let Some(entry) = review.drop_entry {
                                 entry.record_saved(store, &review.staged.media.sha256);
                             }
+                            review.lookup.close();
+                            self.msg = notice;
+                            return Ok(());
+                        }
+                        Ok(CommitOutcome::PendingDuplicate(notice)) => {
                             review.lookup.close();
                             self.msg = notice;
                             return Ok(());
@@ -1082,12 +1087,17 @@ impl App {
     }
 }
 
+enum CommitOutcome {
+    Saved(String),
+    PendingDuplicate(String),
+}
+
 fn commit_staged_media(
     store: &mut PagedBrain,
     read: &mut ReadDesk,
     staged: &mut StagedMedia,
     destination: &MediaDestination,
-) -> Result<String, String> {
+) -> Result<CommitOutcome, String> {
     let pending = staged
         .staged
         .as_ref()
@@ -1110,18 +1120,18 @@ fn commit_staged_media(
                     key,
                     title,
                 );
-                return Ok("This file is already in Commonplace".into());
+                return Ok(CommitOutcome::PendingDuplicate("This file is already in Commonplace".into()));
             }
             read.select_filed_edition(store, key)
                 .map_err(|e| e.to_string())?;
-            return Ok(format!("Already in Library · {title}"));
+            return Ok(CommitOutcome::Saved(format!("Already in Library · {title}")));
         }
         MediaImport::Saved { key, .. } => key,
     };
     read.select_filed_edition(store, key)
         .map_err(|e| e.to_string())?;
     let kind = media_word(staged.media.kind);
-    Ok(format!("{kind} saved · {}", staged.media.name))
+    Ok(CommitOutcome::Saved(format!("{kind} saved · {}", staged.media.name)))
 }
 
 /// Check whether `path` is an absolute path to a reviewable PDF or audio file.
@@ -1154,5 +1164,75 @@ impl App {
             .as_mut()
             .map(|r| r.lookup.wait_retired_resolves(timeout))
             .unwrap_or(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod rc36_cr249_035_tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr249_035_duplicate_dialog_returns_pending_outcome() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("library");
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let mut store = PagedBrain::open_library(&lib, &cache).unwrap();
+        let make_edition = |title: &str, ts: i64| {
+            let rec = serde_json::json!({ "id": title, "type": "book", "title": title })
+                .as_object()
+                .cloned()
+                .unwrap();
+            grimoire_brain::library::Edition::new(rec, ts)
+        };
+        let key_a = store
+            .create_work(
+                grimoire_brain::library::Place::default(),
+                make_edition("Edition A", 1),
+            )
+            .unwrap();
+        let key_b = store
+            .create_work(
+                grimoire_brain::library::Place::default(),
+                make_edition("Edition B", 2),
+            )
+            .unwrap();
+        let pdf = dir.path().join("same.pdf");
+        fs::write(&pdf, b"%PDF-1.4
+1 0 obj<<>>endobj
+trailer<<>>
+%%EOF
+").unwrap();
+        let first = crate::catalogue::review::stage_local_media(
+            &lib,
+            &pdf,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        store
+            .import_media_staged(
+                FilingDestination::Existing(key_a),
+                first.staged.as_ref().unwrap(),
+                false,
+            )
+            .unwrap();
+        let mut second = crate::catalogue::review::stage_local_media(
+            &lib,
+            &pdf,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut read = ReadDesk::default();
+        let dest = MediaDestination::Existing(
+            key_b,
+            Box::new(make_edition("Edition B", 2)),
+            false,
+        );
+        let outcome = commit_staged_media(&mut store, &mut read, &mut second, &dest).unwrap();
+        assert!(
+            matches!(outcome, CommitOutcome::PendingDuplicate(_)),
+            "attaching a duplicate PDF to a different edition must return PendingDuplicate, not Saved"
+        );
     }
 }
