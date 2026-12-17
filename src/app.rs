@@ -7542,7 +7542,7 @@ mod today_tests {
             let root = book(tag);
             let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
             let copy =
-                root.join("manuscript/01-Chapter-One/01-Scene (Dropbox conflict 2026-06-01).md");
+                root.join("manuscript/01-Chapter-One/01-Scene (Ada's conflicted copy 2026-06-01).md");
             fs::write(
                 &scene,
                 "Original scene words.
@@ -7654,6 +7654,8 @@ mod today_tests {
 synopsis: Original synopsis
 ---
 ";
+        let initial_inner = "synopsis: Original synopsis
+";
         let initial_body = "Original body.
 ";
         fs::write(&scene, format!("{initial_front}{initial_body}")).unwrap();
@@ -7693,7 +7695,7 @@ synopsis: Original synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (Some(initial_front.into()), initial_body.into())
+            (Some(initial_inner.into()), initial_body.into())
         );
 
         app.redo();
@@ -7713,12 +7715,14 @@ synopsis: Original synopsis
 synopsis: Restored synopsis
 ---
 ";
+        let alt_inner = "synopsis: Restored synopsis
+";
         app.restore_version(&scene, &format!("{alt_front}{initial_body}"));
         assert!(app.commit_saves());
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (Some(alt_front.into()), initial_body.into())
+            (Some(alt_inner.into()), initial_body.into())
         );
 
         // Switch away and back so history round-trips through undo_stash.
@@ -7737,7 +7741,7 @@ synopsis: Restored synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (Some(alt_front.into()), initial_body.into())
+            (Some(alt_inner.into()), initial_body.into())
         );
 
         // Second undo reverts the metadata-only restore and marks the scene dirty so save persists it.
@@ -7750,7 +7754,7 @@ synopsis: Restored synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (Some(initial_front.into()), initial_body.into())
+            (Some(initial_inner.into()), initial_body.into())
         );
 
         // Redo restores the metadata-only change again.
@@ -7763,7 +7767,7 @@ synopsis: Restored synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (Some(alt_front.into()), initial_body.into())
+            (Some(alt_inner.into()), initial_body.into())
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -7983,8 +7987,19 @@ synopsis: Restored synopsis
 ",
         )
         .unwrap();
+        // The first tick notes the change on disk and the second adopts it.
         app.last_disk_check = None;
         app.sync_tick();
+        app.last_disk_check = None;
+        app.sync_tick();
+        assert_eq!(
+            app.project
+                .nodes
+                .iter()
+                .filter(|n| n.body.contains("lantern"))
+                .count(),
+            2
+        );
 
         // Confirming 'y' must NOT replace either file; it refreshes the list and clears confirm.
         app.on_overlay_key(Key::Char('y'));
@@ -8040,6 +8055,11 @@ synopsis: Restored synopsis
         app.project.nodes[idx].body = "harbour glows.
 "
         .into();
+        // The open scene's editor is copied over its body on flush, so change both.
+        if app.open == Some(idx) {
+            app.editor.set_text("harbour glows.
+");
+        }
         app.mark_changed(idx);
         app.replace_hit(&hit, "lantern", "beacon");
         assert_eq!(
@@ -8132,6 +8152,10 @@ synopsis: Scene A
 synopsis: Scene B
 ---
 ";
+        let inner_a = "synopsis: Scene A
+";
+        let inner_b = "synopsis: Scene B
+";
         fs::write(
             &a,
             format!(
@@ -8183,8 +8207,8 @@ synopsis: Scene B
             "lantern two.
 "
         );
-        assert_eq!(app.project.nodes[a_idx].front.as_deref(), Some(front_a));
-        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(front_b));
+        assert_eq!(app.project.nodes[a_idx].front.as_deref(), Some(inner_a));
+        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(inner_b));
         assert_eq!(app.tree_undo.len(), undo_before);
 
         // 2. Restore on the blocked scene must also cancel and retain its body and header.
@@ -8204,7 +8228,7 @@ synopsis: Scene B
             "lantern two.
 "
         );
-        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(front_b));
+        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(inner_b));
         assert_eq!(
             app.editor.text(),
             "lantern two.
