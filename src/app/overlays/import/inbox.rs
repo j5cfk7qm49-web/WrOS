@@ -2057,8 +2057,16 @@ mod tests {
         fs::rename(&replacement, &original).unwrap();
 
         let progress = service::Shared::default();
-        let err =
-            stage_local_epub(&library, &entry, &AtomicBool::new(false), &progress).unwrap_err();
+        let err = stage_drop_entry_with_reserve(
+            &library,
+            entry,
+            temp.path().join("backup-state"),
+            None,
+            &AtomicBool::new(false),
+            progress.clone(),
+            0,
+        )
+        .unwrap_err();
         assert!(
             err.contains("changed since the list was loaded"),
             "expected pin mismatch error, got: {err}"
