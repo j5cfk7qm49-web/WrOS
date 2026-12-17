@@ -6,8 +6,7 @@ use chrono::Local;
 use grimoire_brain::library::{Media, MediaKind};
 use grimoire_brain::model::Place;
 use grimoire_brain::pdf_reference::{
-    ANCHOR_VERSION, AnchorResolution, IndexedPdfReference, PdfHighlightAnchor, PdfSourceReference,
-    TEXT_LAYER_VERSION, resolve_anchor,
+    AnchorResolution, IndexedPdfReference, PdfSourceReference, TEXT_LAYER_VERSION, resolve_anchor,
 };
 
 use super::epub::edit;
@@ -42,6 +41,16 @@ struct Attachments {
 }
 
 impl ReadPdf {
+    pub(in crate::app) fn has_review(&self) -> bool {
+        self.review.is_some()
+    }
+
+    pub(in crate::app) fn has_capture(&self) -> bool {
+        self.book
+            .as_ref()
+            .is_some_and(|book| book.capture.is_some())
+    }
+
     pub(super) fn active(&self) -> bool {
         self.review.is_some() || self.book.is_some() || self.chooser.is_some()
     }
@@ -171,7 +180,7 @@ impl ReadPdf {
         if page.index != book.target {
             return None;
         }
-        let selection = book.snapshot(page);
+        let selection = book.snapshot(page).ok().flatten();
         if require_selection && selection.is_none() {
             return None;
         }
@@ -206,6 +215,134 @@ impl ReadPdf {
         if let Some(book) = &mut self.book {
             book.page_view.retire();
         }
+    }
+
+    /// An empty reader to open into, so the open one stays until the new one opens.
+    pub(in crate::app) fn empty_like(&self) -> Self {
+        Self {
+            #[cfg(test)]
+            data: self.data.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn flush(&mut self) -> Option<String> {
+        self.book.as_mut()?.flush()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn seed_test_capture(
+        &mut self,
+        edition: EditionKey,
+        sha256: String,
+        page: u32,
+        text: &str,
+    ) {
+        let mut form = capture::CaptureForm::for_new_capture(
+            grimoire_brain::pdf_reference::PdfSourceTarget {
+                edition,
+                media_sha256: sha256,
+                page_index: page,
+            },
+            None,
+            "Same PDF",
+            Some(5),
+            None,
+            None,
+            false,
+        );
+        form.note = grimoire_core::editor::Editor::from_text(text);
+        self.book.as_mut().expect("open pdf").capture = Some(form);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn test_capture_text(&self) -> Option<String> {
+        self.book
+            .as_ref()
+            .and_then(|b| b.capture.as_ref())
+            .map(|c| c.note.text())
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn push_test_dirty_bookmark(&mut self, page: u32, name: &str) {
+        let book = self.book.as_mut().expect("open pdf");
+        book.record.bookmarks.push(state::Bookmark {
+            name: name.into(),
+            page,
+        });
+        book.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn test_has_bookmark(&self, name: &str) -> bool {
+        self.book
+            .as_ref()
+            .is_some_and(|b| b.record.bookmarks.iter().any(|m| m.name == name))
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn test_open_sha256(&self) -> Option<&str> {
+        self.book.as_ref().map(|b| b.media.sha256.as_str())
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn seed_dirty_page_for_test(
+        &mut self,
+        edition: EditionKey,
+        sha256: String,
+        page_index: u32,
+        data: &Path,
+    ) {
+        let (jobs_tx, _jobs_rx) = mpsc::sync_channel(worker::JOB_QUEUE_CAPACITY);
+        let (_events_tx, events_rx) = mpsc::sync_channel(4);
+        let media = Media {
+            kind: MediaKind::Pdf,
+            name: "Sample.pdf".into(),
+            sha256: sha256.clone(),
+            size: 1024,
+        };
+        let path = Record::path(data, &sha256).expect("valid sha");
+        let mut record = Record::load(&path, sha256);
+        record.last = Some(page_index);
+        self.book = Some(Reader {
+            edition,
+            media,
+            title: "Sample.pdf".into(),
+            worker: Some(Worker::from_channels(jobs_tx, events_rx)),
+            count: Some(10),
+            target: page_index,
+            cache: PageCache::default(),
+            search: SearchState::default(),
+            selection: None,
+            pending_scroll_to: None,
+            busy: false,
+            error: None,
+            panel: None,
+            capture: None,
+            marks: Vec::new(),
+            pending_restore: None,
+            reattach: None,
+            restored_notice: None,
+            restored_quote: None,
+            scan: None,
+            scan_id: 0,
+            top: 0,
+            max_top: 0,
+            rows: 20,
+            path,
+            record,
+            dirty: true,
+            page_view: PageView::default(),
+            graphical: false,
+            view_mode: ViewMode::Fitted,
+            marks_page: None,
+            resolved_marks: Vec::new(),
+            resolved_marks_page: None,
+            pending_page: None,
+            pending_tile: None,
+            pending_label: None,
+            pending_search: None,
+        });
     }
 
     pub(in crate::app) fn clear(&mut self) {
@@ -397,6 +534,15 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn pdf_evict_all_pages_and_reload(&mut self) {
+        if let Some(book) = &mut self.commonplace.read.pdf.book {
+            book.cache.clear();
+            let target = book.target;
+            book.go(target);
+        }
+    }
+
     pub(in crate::app) fn pdf_book_open(&self) -> bool {
         self.commonplace.read.pdf.book.is_some()
     }
@@ -539,7 +685,16 @@ impl App {
                 ) && let Some(page) = book.current_page()
                     && page.index == book.target
                 {
-                    let selection = book.snapshot(page);
+                    let selection = match book.snapshot(page) {
+                        Ok(selection) => selection,
+                        Err(capture::SnapshotError::TooManySpans { limit, .. }) => {
+                            self.msg = format!(
+                                "This selection spans too many separate runs to save as a highlight (limit {limit}). Select a shorter passage."
+                            );
+                            return true;
+                        }
+                        Err(capture::SnapshotError::Empty) => None,
+                    };
                     if highlight_only && selection.is_none() {
                         self.msg = "Select words on this page first (v, then Shift+arrows).".into();
                     } else {
@@ -573,42 +728,47 @@ impl App {
                 if let (Some(book), Some(store)) = (
                     &mut self.commonplace.read.pdf.book,
                     &mut self.commonplace.store,
-                ) && let Some(reattach) = book.reattach.take()
-                    && let Some(page) = book.current_page()
-                    && page.index == book.target
-                {
+                ) {
+                    let Some(page) = book.current_page().filter(|p| p.index == book.target) else {
+                        self.msg =
+                            "Wait for the PDF page to finish loading before confirming reattach."
+                                .into();
+                        return true;
+                    };
+                    if page.facts.is_none() {
+                        self.msg =
+                            "This PDF page could not be opened, so the note was not reattached."
+                                .into();
+                        return true;
+                    }
+                    if book.reattach.is_none() {
+                        return true;
+                    }
+                    let page_index = page.index;
+                    let page_label = page.label.clone();
                     let Ok(selection) = reattach_selection(book.selection.as_ref(), page) else {
-                        book.reattach = Some(reattach);
                         self.msg = "This selection can't be saved as a highlight. Select a shorter passage, or press Esc to clear it and reattach to the page only.".into();
                         return true;
                     };
-                    let mut updated = reattach.old_reference.clone();
-                    updated.target.media_sha256 = book.media.sha256.clone();
-                    updated.target.page_index = page.index;
-                    updated.display.page_label = page.label.clone();
-                    updated.display.page_count = book.count;
-                    if let Some(snap) = selection {
-                        updated.display.quote = Some(snap.raw_quote);
-                        updated.anchor = Some(PdfHighlightAnchor {
-                            anchor_version: ANCHOR_VERSION,
-                            text_layer_version: TEXT_LAYER_VERSION,
-                            crop: snap.crop,
-                            rotation: snap.rotation,
-                            rects: snap.rects,
-                            char_span: snap.char_span,
-                            char_spans: snap.char_spans,
-                            exact_quote: snap.exact_quote,
-                            prefix: snap.prefix,
-                            suffix: snap.suffix,
-                        });
-                    } else {
-                        updated.anchor = None;
-                    }
-                    match store.update_pdf_capture(reattach.node, &reattach.user_note, &updated) {
-                        Ok(_) => {
+                    let Some(reattach) = book.reattach.take() else {
+                        return true;
+                    };
+                    match commit_pdf_reattach(
+                        store,
+                        &reattach,
+                        &book.media.sha256,
+                        page_index,
+                        page_label,
+                        book.count,
+                        selection,
+                    ) {
+                        Ok(ReattachOutcome::Saved(notice)) => {
                             book.selection = None;
                             book.refresh_marks(store);
-                            self.msg = "Reattached Brain note to this PDF.".into();
+                            self.msg = notice;
+                        }
+                        Ok(ReattachOutcome::Refused(notice)) => {
+                            self.msg = notice;
                         }
                         Err(error) => {
                             book.reattach = Some(reattach);
@@ -719,6 +879,7 @@ struct Reader {
     restored_notice: Option<String>,
     restored_quote: Option<String>,
     scan: Option<Arc<AtomicBool>>,
+    scan_id: u64,
     top: usize,
     max_top: usize,
     rows: usize,
@@ -729,6 +890,8 @@ struct Reader {
     graphical: bool,
     view_mode: ViewMode,
     marks_page: Option<u32>,
+    resolved_marks: Vec<(usize, usize)>,
+    resolved_marks_page: Option<u32>,
     pending_page: Option<u32>,
     pending_tile: Option<Job>,
     pending_label: Option<Job>,
@@ -772,6 +935,7 @@ impl Reader {
             restored_notice: None,
             restored_quote: None,
             scan: None,
+            scan_id: 0,
             top: 0,
             max_top: 0,
             rows: 1,
@@ -782,6 +946,8 @@ impl Reader {
             graphical: false,
             view_mode,
             marks_page: None,
+            resolved_marks: Vec::new(),
+            resolved_marks_page: None,
             pending_page: None,
             pending_tile: None,
             pending_label: None,
@@ -795,6 +961,8 @@ impl Reader {
         self.marks = store
             .pdf_references_for_page(&self.media.sha256, page_index)
             .unwrap_or_default();
+        self.resolved_marks.clear();
+        self.resolved_marks_page = None;
     }
 
     fn current_page(&self) -> Option<&CachedPage> {
@@ -871,8 +1039,13 @@ impl Reader {
             }
         }
         if let Some(job) = self.pending_label.take() {
-            let cancelled = matches!(&job, Job::Label(_, skip) if skip.load(Ordering::Relaxed));
-            if !cancelled && (!self.send(job) || self.pending_label.is_some()) {
+            let cancelled = matches!(&job, Job::Label(_, _, skip) if skip.load(Ordering::Relaxed));
+            if cancelled {
+                self.scan = None;
+                if self.cache.get(self.target).is_some() {
+                    self.busy = false;
+                }
+            } else if !self.send(job) || self.pending_label.is_some() {
                 return;
             }
         }
@@ -893,7 +1066,10 @@ impl Reader {
         self.graphical && self.view_mode == ViewMode::Original
     }
 
-    fn snapshot(&self, page: &CachedPage) -> Option<capture::SelectionSnapshot> {
+    fn snapshot(
+        &self,
+        page: &CachedPage,
+    ) -> Result<Option<capture::SelectionSnapshot>, capture::SnapshotError> {
         selection_snapshot(self.selection.as_ref(), page)
     }
     fn go(&mut self, index: u32) {
@@ -902,6 +1078,13 @@ impl Reader {
             self.page_view.on_page_change();
             self.restored_notice = None;
             self.selection = None;
+            if self
+                .pending_restore
+                .as_ref()
+                .is_some_and(|p| p.reference.target.page_index != index)
+            {
+                self.pending_restore = None;
+            }
         }
         self.target = index;
         self.top = 0;
@@ -1032,10 +1215,11 @@ impl Reader {
                         Ok((facts, text)) => CachedPage::from_result(index, facts, text),
                         Err(error) => CachedPage::from_error(index, error),
                     };
-                    if self
-                        .pending_restore
-                        .as_ref()
-                        .is_some_and(|p| p.reference.target.page_index == index)
+                    if index == self.target
+                        && self
+                            .pending_restore
+                            .as_ref()
+                            .is_some_and(|p| p.reference.target.page_index == index)
                         && let Some(mapped) = page.mapped()
                         && let Some(pending) = self.pending_restore.take()
                         && pending.reference.target.page_index == index
@@ -1080,6 +1264,10 @@ impl Reader {
                     if index == self.target {
                         self.refresh_marks(store);
                     }
+                    if self.resolved_marks_page == Some(index) {
+                        self.resolved_marks.clear();
+                        self.resolved_marks_page = None;
+                    }
                     self.cache
                         .insert(page, self.target, self.search.approx_bytes());
                     if index != self.target {
@@ -1103,7 +1291,10 @@ impl Reader {
                         }
                     }
                 }
-                Event::Labels(result) => {
+                Event::Labels(id, result) => {
+                    if id != self.scan_id {
+                        continue;
+                    }
                     self.busy = false;
                     self.scan = None;
                     if let Some(Panel::Finding(label)) = &self.panel {
@@ -1127,7 +1318,7 @@ impl Reader {
                     skipped_no_text,
                     failed_pages,
                 } => {
-                    if id != self.search.id {
+                    if id != self.search.id || !self.search.is_running() {
                         continue;
                     }
                     let room = MAX_SEARCH_HITS.saturating_sub(self.search.hits.len());
@@ -1453,8 +1644,12 @@ impl Reader {
         };
         self.panel = match (panel, key) {
             (Panel::Finding(_), KeyCode::Esc) => {
-                if let Some(scan) = &self.scan {
+                if let Some(scan) = self.scan.take() {
                     scan.store(true, Ordering::Relaxed);
+                }
+                self.scan_id = self.scan_id.wrapping_add(1);
+                if self.cache.get(self.target).is_some() {
+                    self.busy = false;
                 }
                 None
             }
@@ -1521,8 +1716,10 @@ impl Reader {
                         Some(Panel::Jump(editor))
                     } else {
                         let stop = Arc::new(AtomicBool::new(false));
+                        self.scan_id = self.scan_id.wrapping_add(1);
+                        let id = self.scan_id;
                         self.busy = true;
-                        if self.send(Job::Label(label.into(), Arc::clone(&stop))) {
+                        if self.send(Job::Label(id, label.into(), Arc::clone(&stop))) {
                             self.scan = Some(stop);
                             Some(Panel::Finding(label.into()))
                         } else {
@@ -1678,17 +1875,22 @@ impl Reader {
         } else if let Some(page) = self.cache.get_mut(self.target) {
             page.ensure_wrapped(body.width);
 
-            let marks = if self.marks.is_empty() || self.marks_page != Some(page.index) {
-                Vec::new()
-            } else {
-                page.mapped()
-                    .map(|m| capture::mark_ranges_for_page(&m, &page.fitted, &self.marks))
-                    .unwrap_or_default()
-            };
+            if self.resolved_marks_page != Some(page.index) {
+                self.resolved_marks =
+                    if self.marks.is_empty() || self.marks_page != Some(page.index) {
+                        Vec::new()
+                    } else {
+                        page.mapped()
+                            .map(|m| capture::mark_ranges_for_page(&m, &page.fitted, &self.marks))
+                            .unwrap_or_default()
+                    };
+                self.resolved_marks_page = Some(page.index);
+            }
+            let marks = &self.resolved_marks;
             let overlays = if show_original {
                 original_page_overlays(
                     page,
-                    &marks,
+                    marks,
                     self.search.active_highlight,
                     self.selection.as_ref(),
                 )
@@ -1696,6 +1898,20 @@ impl Reader {
                 Vec::new()
             };
             if show_original && let (Some(facts), Some(layer)) = (&page.facts, pictures) {
+                if let Some((scroll_page, unit_idx)) = self.pending_scroll_to
+                    && scroll_page == page.index
+                {
+                    let (lo, hi) = self
+                        .search
+                        .active_highlight
+                        .filter(|h| h.0 == page.index)
+                        .map(|(_, s, e)| (s, e))
+                        .unwrap_or((unit_idx, unit_idx.saturating_add(1)));
+                    if let Some(rect) = page.fitted.unit_bounds(&page.layer, lo, hi).next() {
+                        let _ = self.page_view.pan_to_pdf_rect(rect, facts, body);
+                    }
+                    self.pending_scroll_to = None;
+                }
                 tile_to_send = self.page_view.frame(
                     page.index,
                     facts,
@@ -1736,7 +1952,7 @@ impl Reader {
                     page,
                     self.selection.as_ref(),
                     self.search.active_highlight,
-                    &marks,
+                    marks,
                     theme,
                 );
                 frame.render_widget(Paragraph::new(lines).scroll((to_u16(self.top), 0)), body);
@@ -1921,29 +2137,61 @@ fn original_page_overlays(
     active_highlight: Option<(u32, usize, usize)>,
     selection: Option<&SelectionState>,
 ) -> Vec<PageOverlay> {
-    let mut overlays = Vec::new();
-    for (lo, hi, kind) in marks
-        .iter()
-        .map(|&(i, j)| (i, j, page::OverlayKind::SavedMark))
-        .chain(
-            active_highlight
-                .filter(|h| h.0 == page.index)
-                .map(|(_, i, j)| (i, j, page::OverlayKind::SearchHit)),
-        )
-        .chain(
-            selection
-                .filter(|s| s.page == page.index)
-                .and_then(SelectionState::range)
-                .map(|(i, j)| (i, j, page::OverlayKind::Selection)),
-        )
-    {
+    const LIMIT: usize = 4096;
+
+    // Reserve capacity for the active selection first, then the active search hit,
+    // then spend the remaining allowance on saved marks so dense marks never hide
+    // the writer's live selection.
+    let sel_overlays: Vec<PageOverlay> = selection
+        .filter(|s| s.page == page.index)
+        .and_then(SelectionState::range)
+        .map(|(lo, hi)| {
+            page.fitted
+                .unit_bounds(&page.layer, lo, hi)
+                .take(LIMIT)
+                .map(|rect| PageOverlay {
+                    rect,
+                    kind: page::OverlayKind::Selection,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let hit_room = LIMIT.saturating_sub(sel_overlays.len());
+    let hit_overlays: Vec<PageOverlay> = active_highlight
+        .filter(|h| h.0 == page.index)
+        .map(|(_, lo, hi)| {
+            page.fitted
+                .unit_bounds(&page.layer, lo, hi)
+                .take(hit_room)
+                .map(|rect| PageOverlay {
+                    rect,
+                    kind: page::OverlayKind::SearchHit,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mark_room = LIMIT.saturating_sub(sel_overlays.len() + hit_overlays.len());
+    let mut overlays =
+        Vec::with_capacity((sel_overlays.len() + hit_overlays.len() + mark_room).min(LIMIT));
+    for &(lo, hi) in marks {
+        let rem = mark_room.saturating_sub(overlays.len());
+        if rem == 0 {
+            break;
+        }
         overlays.extend(
             page.fitted
                 .unit_bounds(&page.layer, lo, hi)
-                .map(|rect| PageOverlay { rect, kind })
-                .take(4096usize.saturating_sub(overlays.len())),
+                .take(rem)
+                .map(|rect| PageOverlay {
+                    rect,
+                    kind: page::OverlayKind::SavedMark,
+                }),
         );
     }
+    overlays.extend(hit_overlays);
+    overlays.extend(sel_overlays);
     overlays
 }
 
@@ -1987,12 +2235,20 @@ fn selection_from_pointer(page: &CachedPage, sel: Selection) -> Option<Selection
 fn selection_snapshot(
     selection: Option<&SelectionState>,
     page: &CachedPage,
-) -> Option<capture::SelectionSnapshot> {
-    let sel = selection.filter(|sel| sel.page == page.index)?;
-    let (anchor, focus) = sel.range()?;
+) -> Result<Option<capture::SelectionSnapshot>, capture::SnapshotError> {
+    let Some(sel) = selection.filter(|sel| sel.page == page.index) else {
+        return Ok(None);
+    };
+    let Some((anchor, focus)) = sel.range() else {
+        return Ok(None);
+    };
     let spans = page.fitted.source_spans(anchor, focus);
-    let mapped = page.mapped()?;
-    mapped.selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
+    let Some(mapped) = page.mapped() else {
+        return Ok(None);
+    };
+    mapped
+        .selection_snapshot(capture::TextSelection { anchor, focus }, &spans)
+        .map(Some)
 }
 
 /// The highlight a reattach would save. `Ok(None)` means nothing is selected
@@ -2005,10 +2261,70 @@ fn reattach_selection(
 ) -> Result<Option<capture::SelectionSnapshot>, ()> {
     let selected = selection.is_some_and(|sel| sel.page == page.index && sel.range().is_some());
     match selection_snapshot(selection, page) {
-        Some(snapshot) => Ok(Some(snapshot)),
-        None if selected => Err(()),
-        None => Ok(None),
+        Ok(Some(snapshot)) => Ok(Some(snapshot)),
+        Ok(None) if selected => Err(()),
+        Ok(None) => Ok(None),
+        Err(_) => Err(()),
     }
+}
+
+enum ReattachOutcome {
+    Saved(String),
+    Refused(String),
+}
+
+fn commit_pdf_reattach(
+    store: &mut PagedBrain,
+    reattach: &capture::ReattachPending,
+    new_media_sha256: &str,
+    page_index: u32,
+    page_label: Option<String>,
+    page_count: Option<u32>,
+    selection: Option<capture::SelectionSnapshot>,
+) -> anyhow::Result<ReattachOutcome> {
+    let Some(body) = store.note(reattach.node).map_err(anyhow::Error::msg)? else {
+        return Ok(ReattachOutcome::Refused(
+            "That Brain note is gone, so there is no source to reattach.".into(),
+        ));
+    };
+    let grimoire_brain::pdf_reference::ParsedNote::Valid {
+        user_note,
+        reference: current,
+        ..
+    } = grimoire_brain::pdf_reference::parse_note_body(&body)
+    else {
+        return Ok(ReattachOutcome::Refused(
+            "That Brain note changed while you were choosing, so it was left alone.".into(),
+        ));
+    };
+    if current.target != reattach.old_reference.target
+        || current.anchor != reattach.old_reference.anchor
+    {
+        return Ok(ReattachOutcome::Refused(
+            "That Brain note's PDF link changed while you were choosing, so it was left alone."
+                .into(),
+        ));
+    }
+    let mut updated = *current;
+    updated.target.media_sha256 = new_media_sha256.to_owned();
+    updated.target.page_index = page_index;
+    updated.display.page_label = page_label;
+    updated.display.page_count = page_count;
+    let quote_shortened = if let Some(snap) = selection {
+        capture::fit_reattach_highlight(&mut updated, snap)
+    } else {
+        updated.anchor = None;
+        false
+    };
+    store
+        .update_pdf_capture(reattach.node, &user_note, &updated)
+        .map_err(anyhow::Error::msg)?;
+    let notice = if quote_shortened {
+        "Reattached Brain note to this PDF (quote shortened to fit the record limit).".into()
+    } else {
+        "Reattached Brain note to this PDF.".into()
+    };
+    Ok(ReattachOutcome::Saved(notice))
 }
 
 #[cfg(test)]
@@ -2074,6 +2390,7 @@ mod tests {
             restored_notice: None,
             restored_quote: None,
             scan: None,
+            scan_id: 0,
             top: 0,
             max_top: 0,
             rows: 20,
@@ -2084,12 +2401,704 @@ mod tests {
             graphical: false,
             view_mode: ViewMode::Fitted,
             marks_page: None,
+            resolved_marks: Vec::new(),
+            resolved_marks_page: None,
             pending_page: None,
             pending_tile: None,
             pending_label: None,
             pending_search: None,
         };
         (reader, jobs_rx, events_tx)
+    }
+
+    #[test]
+    fn rc36_cr249_039_cancelled_label_lookup_does_not_complete_next_lookup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(5)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+        while jobs_rx.try_recv().is_ok() {}
+
+        let mut notice = String::new();
+        // Start label lookup A.
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('g')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('i')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Enter), &mut notice);
+        let id_a = match jobs_rx.try_recv().expect("job A") {
+            Job::Label(id, _, _) => id,
+            _ => panic!("expected label job A"),
+        };
+
+        // Cancel A with Esc, then start label lookup B.
+        let _ = reader.key(KeyEvent::from(KeyCode::Esc), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('g')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('v')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Enter), &mut notice);
+        let id_b = match jobs_rx.try_recv().expect("job B") {
+            Job::Label(id, _, _) => id,
+            _ => panic!("expected label job B"),
+        };
+        assert_ne!(id_a, id_b);
+
+        // Stale reply from cancelled lookup A must not close lookup B.
+        events_tx
+            .send(Event::Labels(id_a, Ok(Vec::new())))
+            .expect("stale A");
+        let poll_notice = reader.poll(&mut store);
+        assert!(poll_notice.is_none());
+        assert!(matches!(reader.panel, Some(Panel::Finding(ref l)) if l == "v"));
+
+        // Reply from lookup B completes it.
+        events_tx
+            .send(Event::Labels(id_b, Ok(vec![3])))
+            .expect("reply B");
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.target, 3);
+    }
+
+    #[test]
+    fn rc36_cr249_041_cancelled_search_ignores_in_flight_hits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(5)).expect("open");
+        let _ = reader.poll(&mut store);
+
+        reader.start_search("needle".into());
+        let search_id = reader.search.id;
+        assert!(reader.search.is_running());
+
+        // Writer presses Esc to cancel the running search.
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::Esc), &mut notice);
+        assert!(!reader.search.is_running());
+
+        // In-flight hits with the same search ID must be ignored after cancel.
+        events_tx
+            .send(Event::SearchHits {
+                id: search_id,
+                hits: vec![super::text::SearchHit {
+                    page: 0,
+                    label: None,
+                    fitted_start: 0,
+                    fitted_end: 6,
+                    source_start: 0,
+                    source_end: 5,
+                    snippet: "needle".into(),
+                }],
+                skipped_no_text: 0,
+                failed_pages: 0,
+            })
+            .expect("send hits");
+        let _ = reader.poll(&mut store);
+        assert!(
+            reader.search.hits.is_empty(),
+            "hits from a cancelled search must not be added"
+        );
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn rc36_cr249_006_late_source_page_reply_does_not_restore_selection_after_page_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        let facts = dummy_facts();
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "Hello world"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 10.0 + (i as f32) * 8.0,
+                    bottom: 300.0,
+                    right: 17.0 + (i as f32) * 8.0,
+                    top: 312.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        reader.pending_restore = Some(capture::PendingRestore {
+            reference: PdfSourceReference {
+                version: grimoire_brain::pdf_reference::RECORD_VERSION,
+                target: grimoire_brain::pdf_reference::PdfSourceTarget {
+                    edition,
+                    media_sha256: reader.media.sha256.clone(),
+                    page_index: 0,
+                },
+                display: grimoire_brain::pdf_reference::PdfSourceDisplay {
+                    title: "Sample".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(5),
+                    quote: Some("Hello".into()),
+                },
+                anchor: Some(grimoire_brain::pdf_reference::PdfHighlightAnchor {
+                    anchor_version: grimoire_brain::pdf_reference::ANCHOR_VERSION,
+                    text_layer_version: TEXT_LAYER_VERSION,
+                    crop: grimoire_brain::pdf_reference::PdfRect {
+                        left: 0.0,
+                        bottom: 0.0,
+                        right: 300.0,
+                        top: 400.0,
+                    },
+                    rotation: 0,
+                    rects: Vec::new(),
+                    char_span: Some(grimoire_brain::pdf_reference::CharSpan { start: 0, end: 5 }),
+                    char_spans: Vec::new(),
+                    exact_quote: "Hello".into(),
+                    prefix: String::new(),
+                    suffix: " world".into(),
+                }),
+            },
+        });
+        events_tx.send(Event::Opened(5)).expect("open");
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.target, 0);
+
+        // Writer turns to page 1 before page 0's reply arrives.
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        assert_eq!(reader.target, 1);
+        assert!(reader.pending_restore.is_none());
+
+        // Late reply for page 0 arrives; selection must NOT be restored.
+        events_tx
+            .send(Event::Page(0, Ok((facts, Ok(glyphs)))))
+            .expect("late page 0");
+        let _ = reader.poll(&mut store);
+        assert!(
+            reader.selection.is_none(),
+            "late page 0 reply must not install selection after writer turned to page 1"
+        );
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn rc36_cr249_007_resolved_brain_marks_are_cached_across_redraws() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        let facts = dummy_facts();
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "Cached mark text"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 10.0 + (i as f32) * 8.0,
+                    bottom: 300.0,
+                    right: 17.0 + (i as f32) * 8.0,
+                    top: 312.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((facts, Ok(glyphs)))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        let theme = crate::theme::default_theme();
+        assert_eq!(reader.resolved_marks_page, None);
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, None, true))
+            .expect("draw 1");
+        assert_eq!(reader.resolved_marks_page, Some(0));
+
+        // Seed a sentinel in the cache to verify the second draw reuses it without recomputing.
+        reader.resolved_marks.push((0, 6));
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, None, true))
+            .expect("draw 2");
+        assert_eq!(reader.resolved_marks, vec![(0, 6)]);
+
+        // Refreshing marks invalidates the cached resolution.
+        reader.refresh_marks(&mut store);
+        assert_eq!(reader.resolved_marks_page, None);
+        assert!(reader.resolved_marks.is_empty());
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn rc36_cr249_008_original_view_pans_to_offscreen_search_hit_at_high_zoom() {
+        // Draws real page tiles, so hold the shared bitmap budget like the page tests do.
+        let _guard = crate::app::read::BITMAP_BUDGET_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        reader.view_mode = ViewMode::Original;
+        let facts = dummy_facts();
+        // Place a hit near the bottom of the 400pt page (low PDF y = 20..32).
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "needle"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 200.0 + (i as f32) * 8.0,
+                    bottom: 20.0,
+                    right: 207.0 + (i as f32) * 8.0,
+                    top: 32.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((facts.clone(), Ok(glyphs)))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        let theme = crate::theme::default_theme();
+        let mut pics = crate::display::FramePictures::default();
+        // Initial draw establishes viewport_area, then zoom in to 3x so the bottom is offscreen.
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, Some(&mut pics), true))
+            .expect("draw 1");
+        reader.page_view.zoom_in(&facts);
+        reader.page_view.zoom_in(&facts);
+        reader.page_view.zoom_in(&facts);
+        reader.page_view.zoom_in(&facts);
+        // Zoom keeps the centre; go back to the top of the page so the hit is offscreen.
+        reader.page_view.pan_by(-100_000, -100_000, &facts);
+        assert_eq!(reader.page_view.pan_offset(), (0, 0));
+
+        // Jump to the search hit at the bottom of the page.
+        reader.search.hits.push(super::text::SearchHit {
+            page: 0,
+            label: None,
+            fitted_start: 0,
+            fitted_end: 6,
+            source_start: 0,
+            source_end: 5,
+            snippet: "needle".into(),
+        });
+        reader.jump_to_hit(0);
+        assert!(reader.pending_scroll_to.is_some());
+
+        terminal
+            .draw(|frame| reader.draw(frame, frame.area(), &theme, Some(&mut pics), true))
+            .expect("draw 2");
+        assert!(reader.pending_scroll_to.is_none());
+        let (_, pan_y) = reader.page_view.pan_offset();
+        assert!(
+            pan_y > 0,
+            "Original view must pan vertically to reveal an offscreen search hit"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_073_deferred_page_dispatches_on_poll_without_stale_page_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+
+        events_tx.send(Event::Opened(20)).expect("open");
+        let _ = reader.poll(&mut store);
+
+        let turns = u32::try_from(JOB_QUEUE_CAPACITY + 4).expect("turns");
+        let mut notice = String::new();
+        for _ in 0..turns {
+            let _ = reader.key(KeyEvent::from(KeyCode::Char(']')), &mut notice);
+        }
+        assert_eq!(reader.target, turns);
+        assert_eq!(reader.pending_page, Some(turns));
+
+        // Drain the channel without sending any Event::Page(0) reply.
+        while jobs_rx.try_recv().is_ok() {}
+
+        // A single poll with no incoming worker events must dispatch the deferred target.
+        let _ = reader.poll(&mut store);
+        let sent = jobs_rx
+            .try_recv()
+            .expect("deferred page must be sent on poll");
+        assert!(matches!(sent, Job::Page(p) if p == turns));
+        assert_eq!(reader.pending_page, None);
+    }
+
+    #[test]
+    fn rc36_cr249_004_enter_while_loading_keeps_reattach_pending() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, _events_tx) = reader_with_mock_worker(dir.path(), edition);
+        reader.reattach = Some(capture::ReattachPending {
+            node: grimoire_brain::model::NodeId::Note(grimoire_brain::model::OpId {
+                clock: 99,
+                device: 1,
+            }),
+            user_note: "Note".into(),
+            old_reference: PdfSourceReference {
+                version: grimoire_brain::pdf_reference::RECORD_VERSION,
+                target: grimoire_brain::pdf_reference::PdfSourceTarget {
+                    edition,
+                    media_sha256: "b".repeat(64),
+                    page_index: 0,
+                },
+                display: grimoire_brain::pdf_reference::PdfSourceDisplay {
+                    title: "Sample".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(1),
+                    quote: None,
+                },
+                anchor: None,
+            },
+        });
+        let _app_dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::with(
+            grimoire_core::project::Project::load(_app_dir.path()).expect("project"),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .expect("app");
+        app.commonplace.store = Some(store);
+        app.commonplace.read.pdf.book = Some(reader);
+
+        // Press Enter while page 0 is not loaded yet.
+        assert!(app.on_read_pdf_key(KeyEvent::from(KeyCode::Enter)));
+        assert!(
+            app.commonplace
+                .read
+                .pdf
+                .book
+                .as_ref()
+                .is_some_and(|b| b.reattach.is_some()),
+            "reattach must stay pending while the destination page is still loading"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_005_reattach_rejects_cached_error_page_without_changing_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let today = store
+            .ensure_today(chrono::NaiveDate::from_ymd_opt(2026, 12, 11).expect("date"))
+            .expect("today");
+        let old_ref = PdfSourceReference {
+            version: grimoire_brain::pdf_reference::RECORD_VERSION,
+            target: grimoire_brain::pdf_reference::PdfSourceTarget {
+                edition,
+                media_sha256: "b".repeat(64),
+                page_index: 0,
+            },
+            display: grimoire_brain::pdf_reference::PdfSourceDisplay {
+                title: "Sample".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: Some(1),
+                quote: None,
+            },
+            anchor: None,
+        };
+        let node = store
+            .save_pdf_capture(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Keep this note",
+                &old_ref,
+            )
+            .expect("save note");
+        let before = store.note(node).expect("read").expect("exists");
+
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        reader.reattach = Some(capture::ReattachPending {
+            node,
+            user_note: "Keep this note".into(),
+            old_reference: old_ref,
+        });
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(
+                0,
+                Err(Error::Pdf(crate::pdf_reader::Failure::InvalidPage)),
+            ))
+            .expect("page error");
+        let _ = reader.poll(&mut store);
+        assert!(reader.current_page().is_some_and(|p| p.facts.is_none()));
+
+        let _app_dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::with(
+            grimoire_core::project::Project::load(_app_dir.path()).expect("project"),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .expect("app");
+        app.commonplace.store = Some(store);
+        app.commonplace.read.pdf.book = Some(reader);
+
+        assert!(app.on_read_pdf_key(KeyEvent::from(KeyCode::Enter)));
+        assert!(
+            app.commonplace
+                .read
+                .pdf
+                .book
+                .as_ref()
+                .is_some_and(|b| b.reattach.is_some()),
+            "reattach must stay pending when destination page is an error entry"
+        );
+        let after = app
+            .commonplace
+            .store
+            .as_mut()
+            .expect("store")
+            .note(node)
+            .expect("read")
+            .expect("exists");
+        assert_eq!(after, before, "saved note must remain unchanged");
+    }
+
+    #[test]
+    fn rc36_cr249_070_esc_cancelling_unsent_pending_label_releases_busy_and_scan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(5)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+        while jobs_rx.try_recv().is_ok() {}
+
+        // Fill the worker queue with search submissions without setting reader.busy.
+        for i in 0..JOB_QUEUE_CAPACITY {
+            reader.start_search(format!("q{i}"));
+        }
+        assert!(!reader.busy);
+
+        // Start a label lookup while the channel is full -> enters pending_label, sets busy & scan.
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('g')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Char('i')), &mut notice);
+        let _ = reader.key(KeyEvent::from(KeyCode::Enter), &mut notice);
+        assert!(reader.pending_label.is_some());
+        assert!(reader.busy);
+        assert!(reader.scan.is_some());
+
+        // Press Esc to cancel the unsent label lookup, then flush_pending_jobs.
+        let _ = reader.key(KeyEvent::from(KeyCode::Esc), &mut notice);
+        while jobs_rx.try_recv().is_ok() {}
+        let _ = reader.poll(&mut store);
+
+        assert!(reader.pending_label.is_none());
+        assert!(reader.scan.is_none());
+        assert!(
+            !reader.busy,
+            "busy must be cleared after cancelling an unsent label lookup"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_071_highlight_reports_span_limit_for_65_interleaved_column_runs() {
+        let crop = PdfRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 2000.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 2000.0,
+            crop,
+            rotation: 0,
+            label: Some("1".into()),
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(crate::pdf_reader::Glyph {
+                    offset,
+                    value: ch,
+                    bounds: Some(PdfRect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 10.0,
+                    }),
+                    generated: false,
+                });
+                offset += 1;
+            }
+            glyphs.push(crate::pdf_reader::Glyph {
+                offset,
+                value: '\n',
+                bounds: None,
+                generated: true,
+            });
+            offset += 1;
+        };
+        for row in 0..65usize {
+            let y = 1950.0 - (row as f32) * 20.0;
+            push_line(&format!("L{row:02}."), 50.0, y);
+            push_line(&format!("R{row:02}."), 350.0, y);
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(1)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((facts, Ok(glyphs)))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+
+        let page = reader.current_page().expect("page 0");
+        let left_end = page
+            .fitted
+            .text
+            .find("\n\nR00.")
+            .expect("two-column separation");
+        let left_units = page.fitted.text[..left_end].chars().count();
+        let mut sel = SelectionState::enter(page, 0).expect("sel");
+        sel.anchor = Some(0);
+        sel.caret = left_units;
+        sel.refresh_cached(page);
+        assert!(matches!(
+            selection_snapshot(Some(&sel), page),
+            Err(capture::SnapshotError::TooManySpans {
+                count: 65,
+                limit: 64
+            })
+        ));
+
+        reader.selection = Some(sel);
+        let _app_dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::with(
+            grimoire_core::project::Project::load(_app_dir.path()).expect("project"),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .expect("app");
+        app.commonplace.store = Some(store);
+        app.commonplace.read.pdf.book = Some(reader);
+
+        assert!(app.on_read_pdf_key(KeyEvent::from(KeyCode::Char('h'))));
+        assert!(
+            app.msg.contains("limit 64"),
+            "expected highlight limit message, got: {}",
+            app.msg
+        );
+        assert!(
+            app.commonplace
+                .read
+                .pdf
+                .book
+                .as_ref()
+                .is_some_and(|b| b.capture.is_none()),
+            "capture form must not open when selection exceeds span limit"
+        );
     }
 
     #[test]
@@ -2188,6 +3197,7 @@ mod tests {
 mod overlay_tests {
     use super::*;
     use crate::pdf_reader::{Glyph, PageFacts, Rect as PdfRect};
+    use grimoire_brain::pdf_reference::{PdfSourceDisplay, PdfSourceTarget, RECORD_VERSION};
 
     fn two_column_page() -> CachedPage {
         let crop = PdfRect {
@@ -2358,6 +3368,267 @@ mod overlay_tests {
         assert!(
             overlays.iter().all(|o| o.rect.right < 200.0),
             "right-column glyphs must never be highlighted in Original view: {overlays:?}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_072_active_selection_remains_visible_when_saved_marks_fill_overlay_limit() {
+        let page = two_column_page();
+        let l1_len = "Left one.".chars().count();
+        let mut sel = SelectionState::enter(&page, 0).expect("usable page");
+        sel.anchor = Some(0);
+        sel.caret = l1_len;
+        sel.refresh_cached(&page);
+
+        // Repeat saved marks enough times to exceed 4,096 glyph rectangles on their own.
+        let dense_marks = vec![(0usize, l1_len); 600];
+        let overlays = original_page_overlays(&page, &dense_marks, None, Some(&sel));
+        assert_eq!(overlays.len(), 4096);
+        let sel_count = overlays
+            .iter()
+            .filter(|o| o.kind == page::OverlayKind::Selection)
+            .count();
+        assert_eq!(
+            sel_count, l1_len,
+            "all active selection glyph rects must be preserved even when saved marks fill the cap"
+        );
+    }
+
+    #[test]
+    fn nrev_141_001_reattach_preserves_concurrent_edits_and_refuses_link_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Original Title",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        let old_ref = PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: "1".repeat(64),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Original Title".into(),
+                credits: "Author".into(),
+                page_label: Some("1".into()),
+                page_count: Some(5),
+                quote: Some("Old quote".into()),
+            },
+            anchor: None,
+        };
+        let today = store.ensure_today(Local::now().date_naive()).unwrap();
+        let node = store
+            .save_pdf_capture(
+                grimoire_brain::model::Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Original note",
+                &old_ref,
+            )
+            .unwrap();
+        let pending = capture::ReattachPending {
+            node,
+            user_note: "Original note".into(),
+            old_reference: old_ref.clone(),
+        };
+
+        // Simulate Shift-E in Outline updating both user_note and display.title before confirm.
+        let mut edited_ref = old_ref.clone();
+        edited_ref.display.title = "Edited Title".into();
+        store
+            .update_pdf_capture(node, "Updated note wording", &edited_ref)
+            .unwrap();
+
+        let new_sha = "2".repeat(64);
+        let outcome = commit_pdf_reattach(
+            &mut store,
+            &pending,
+            &new_sha,
+            3,
+            Some("4".into()),
+            Some(10),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(outcome, ReattachOutcome::Saved(_)));
+
+        let body = store.note(node).unwrap().unwrap();
+        let grimoire_brain::pdf_reference::ParsedNote::Valid {
+            user_note,
+            reference,
+            ..
+        } = grimoire_brain::pdf_reference::parse_note_body(&body)
+        else {
+            panic!("expected valid PDF note");
+        };
+        assert_eq!(user_note, "Updated note wording");
+        assert_eq!(reference.display.title, "Edited Title");
+        assert_eq!(reference.target.media_sha256, new_sha);
+        assert_eq!(reference.target.page_index, 3);
+
+        // Now confirm with a stale pending whose target no longer matches: must refuse and keep saved link.
+        let conflict = commit_pdf_reattach(
+            &mut store,
+            &pending,
+            &"3".repeat(64),
+            7,
+            Some("8".into()),
+            Some(10),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(conflict, ReattachOutcome::Refused(_)));
+        let body_after = store.note(node).unwrap().unwrap();
+        let grimoire_brain::pdf_reference::ParsedNote::Valid {
+            reference: after, ..
+        } = grimoire_brain::pdf_reference::parse_note_body(&body_after)
+        else {
+            panic!("expected valid PDF note");
+        };
+        assert_eq!(after.target.media_sha256, new_sha);
+        assert_eq!(after.target.page_index, 3);
+    }
+
+    #[test]
+    fn nrev_141_003_reattach_applies_capture_budget_to_overlong_cjk_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "CJK Book",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        let old_ref = PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: "1".repeat(64),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "CJK Book".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: Some(5),
+                quote: None,
+            },
+            anchor: None,
+        };
+        let today = store.ensure_today(Local::now().date_naive()).unwrap();
+        let node = store
+            .save_pdf_capture(
+                grimoire_brain::model::Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "My note",
+                &old_ref,
+            )
+            .unwrap();
+        let pending = capture::ReattachPending {
+            node,
+            user_note: "My note".into(),
+            old_reference: old_ref,
+        };
+
+        // 1,400 Chinese characters = 4,200 UTF-8 bytes (> MAX_QUOTE_BYTES = 4,096).
+        let crop = grimoire_brain::pdf_reference::PdfRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 612.0,
+            top: 792.0,
+        };
+        let chars: Vec<capture::MappedChar> = (0..1400u32)
+            .map(|i| {
+                let row = i / 40;
+                let col = i % 40;
+                let y = 760.0 - (row as f32) * 14.0;
+                capture::MappedChar {
+                    ch: '中',
+                    offset: i,
+                    bounds: Some(grimoire_brain::pdf_reference::PdfRect {
+                        left: 40.0 + (col as f32) * 12.0,
+                        bottom: y,
+                        right: 51.0 + (col as f32) * 12.0,
+                        top: y + 12.0,
+                    }),
+                    discretionary_hyphen: false,
+                }
+            })
+            .collect();
+        let mapped = capture::MappedPage {
+            crop,
+            rotation: 0,
+            chars,
+        };
+        let snap = mapped
+            .selection_snapshot(
+                capture::TextSelection {
+                    anchor: 0,
+                    focus: 1400,
+                },
+                &[(0, 1399)],
+            )
+            .expect("snapshot succeeds");
+        assert_eq!(snap.raw_quote.len(), 4200);
+
+        let new_sha = "4".repeat(64);
+        let outcome = commit_pdf_reattach(
+            &mut store,
+            &pending,
+            &new_sha,
+            1,
+            Some("2".into()),
+            Some(5),
+            Some(snap),
+        )
+        .expect("reattach must fit budget and save");
+        let ReattachOutcome::Saved(notice) = outcome else {
+            panic!("expected Saved outcome");
+        };
+        assert!(
+            notice.contains("shortened"),
+            "notice should mention quote shortening: {notice}"
+        );
+
+        let body = store.note(node).unwrap().unwrap();
+        let grimoire_brain::pdf_reference::ParsedNote::Valid { reference, .. } =
+            grimoire_brain::pdf_reference::parse_note_body(&body)
+        else {
+            panic!("stored reference must parse cleanly");
+        };
+        let quote = reference.display.quote.as_deref().expect("shortened quote");
+        assert!(!quote.is_empty());
+        assert!(quote.len() <= grimoire_brain::pdf_reference::MAX_QUOTE_BYTES);
+        assert!(quote.chars().all(|c| c == '中'));
+        assert_eq!(
+            mapped.resolve_mark_spans(&reference),
+            Some(vec![(0, 1399)]),
+            "whole highlight span must still resolve"
         );
     }
 }

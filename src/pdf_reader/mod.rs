@@ -66,6 +66,7 @@ pub enum Reply {
     Text(Vec<Glyph>),
     Tile(#[allow(dead_code)] Vec<u8>),
     Metadata(Box<DocumentMetadata>),
+    PageHasText(#[allow(dead_code)] bool),
 }
 
 pub struct Session {
@@ -177,6 +178,15 @@ impl Session {
                 Request::Metadata => read_metadata(&mut pipe, len)
                     .map(Box::new)
                     .map(Reply::Metadata),
+                Request::PageHasText(_) if len == 1 => {
+                    let data = read_data(&mut pipe, 1)?;
+                    match data[0] {
+                        0 => Ok(Reply::PageHasText(false)),
+                        1 => Ok(Reply::PageHasText(true)),
+                        _ => Err(Error::InvalidReply),
+                    }
+                }
+                Request::PageHasText(_) => Err(Error::InvalidReply),
             }
         })();
         worker.check_alive(&check)?;
@@ -313,7 +323,7 @@ fn read_page(pipe: &mut impl Read, len: usize) -> Result<PageFacts, Error> {
     }
     let label =
         String::from_utf8(read_data(pipe, len - FIXED)?).map_err(|_| Error::InvalidReply)?;
-    if label.chars().any(char::is_control) {
+    if label.chars().any(is_forbidden_metadata_char) {
         return Err(Error::InvalidReply);
     }
     Ok(PageFacts {

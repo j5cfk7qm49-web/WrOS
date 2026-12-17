@@ -509,12 +509,26 @@ fn make_card_from_capture_links_without_mutating_and_shows_due_in_study() {
         "new card note must link back to capture"
     );
 
-    // Study shows the new card as due (and 0 accidental cards from the capture).
+    // Study shows only the new card as due (and 0 accidental cards from the capture).
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert_eq!(
+        session.due_cards().len(),
+        1,
+        "expected exactly 1 due card from the sibling card note, got {:?}",
+        session.due_cards()
+    );
+    assert_eq!(
+        session.due_cards()[0].key.node,
+        card_node,
+        "due card must belong to the new card note, not the capture"
+    );
     h.d.app.switch_desk_view(DeskView::Study);
     h.d.draw();
     assert!(
-        h.d.info().contains("due") && !h.d.info().contains("0 due"),
-        "expected new card due in Study, got info: {}",
+        h.d.info().contains("1 due"),
+        "expected 1 due card in Study, got info: {}",
         h.d.info()
     );
 }
@@ -1518,5 +1532,836 @@ fn card_draft_stays_open_across_day_change_and_paired_view() {
     assert!(
         h.d.shows("Make card") && h.d.shows("Keep me :: Across day and pair"),
         "card draft must stay open when preparing paired view"
+    );
+}
+
+#[test]
+fn rc36_cr253_022_edit_and_save_first_option_without_pressing_1_preserves_cards() {
+    let (mut h, note, first_cards, _second_cards) =
+        card_set_conflict_between("rc36-cr253-022", "quote :: not a card", true, "Q :: A");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    // Press 'e' directly (without pressing '1') and immediately save unchanged option 1.
+    h.d.key(KeyCode::Char('e'));
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        !h.d.shows("Card conflict"),
+        "conflict should resolve, msg: {}",
+        h.d.app.msg
+    );
+
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    let due_for_note: Vec<_> = session
+        .due_cards()
+        .iter()
+        .filter(|c| c.key.node == note)
+        .collect();
+    assert_eq!(
+        due_for_note.len(),
+        first_cards.len(),
+        "saved card set should preserve option 1 card count"
+    );
+    let actual: Vec<_> = due_for_note
+        .iter()
+        .map(|c| (c.prompt.as_str(), c.answer.as_str()))
+        .collect();
+    let expected: Vec<_> = first_cards
+        .iter()
+        .map(|c| (c.prompt.as_str(), c.answer.as_str()))
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "saving option 1 via e+Enter must preserve preferred_cards without rebuilding from plain text"
+    );
+}
+
+#[test]
+fn rc36_cr253_029_refresh_hides_answer_when_same_card_key_text_changes() {
+    let mut h = harness("rc36-cr253-029");
+    h.d.key(KeyCode::Char('n'));
+    h.d.typed("Front A :: Back A");
+    h.d.key(KeyCode::Enter);
+    let node = store(&mut h.d)
+        .outline_children(Some(today()), 0, 16)
+        .unwrap()[0]
+        .row
+        .id;
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Char(' '));
+    h.d.draw();
+    assert!(h.d.shows("Back A"), "answer should be revealed after Space");
+
+    // Edit the same note in place so CardKey stays identical while prompt/answer change.
+    store(&mut h.d).set_note(node, "Front B :: Back B").unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Front B"),
+        "refreshed prompt should show updated text"
+    );
+    assert!(
+        !h.d.shows("Back B"),
+        "updated answer must start hidden after card text changes"
+    );
+}
+
+#[test]
+fn rc36_cr253_038_refresh_updates_attached_review_count_on_open_conflict() {
+    let mut h = harness("rc36-cr253-038");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 11).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 22).unwrap();
+
+    let today_id = today();
+    let base = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 11,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base).unwrap();
+    store(&mut h.d).import(&base).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 11,
+    };
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 11,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "Capital :: Paris".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&create).unwrap();
+    store(&mut h.d).import(&create).unwrap();
+
+    let v1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 11,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Capital :: Paris, France".into(),
+            },
+        })
+        .unwrap();
+    let v2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 22,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "Capital :: City of Paris".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&v1).unwrap();
+    store(&mut h.d).import(&v2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(!h.d.shows("1 prior review kept"));
+
+    // Import a review event for this conflicted item without changing conflict versions.
+    let key = peer1
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap()
+        .next_due()
+        .unwrap()
+        .key;
+    let past = chrono::DateTime::from_timestamp(1_600_000_000, 0)
+        .unwrap()
+        .fixed_offset();
+    let review = grimoire_brain::review::Review::capture(key, 4, past, None).unwrap();
+    let u_rev = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 4,
+                device: 11,
+            },
+            dependencies: BTreeSet::from([OpId {
+                clock: 3,
+                device: 11,
+            }]),
+            change: Change::ReviewCard { review },
+        })
+        .unwrap();
+    store(&mut h.d).import(&u_rev).unwrap();
+    h.d.key(KeyCode::Char('r'));
+    h.d.draw();
+    assert!(
+        h.d.shows("1 prior review kept"),
+        "refresh must update attached_reviews on the open conflict"
+    );
+}
+
+#[test]
+fn rc36_cr253_023_conflict_paste_preserves_newlines() {
+    let (mut h, note, _, _) = card_set_conflict("rc36-cr253-023");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Char('e'));
+    // Clear prefilled text and paste two card lines separated by a newline.
+    for _ in 0..80 {
+        h.d.key(KeyCode::Backspace);
+        h.d.key(KeyCode::Delete);
+    }
+    h.d.app
+        .paste_desk("First Q :: First A\nSecond Q :: Second A");
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    let cards: Vec<_> = session
+        .due_cards()
+        .iter()
+        .filter(|c| c.key.node == note)
+        .collect();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        cards[0].answer, "First A\nSecond Q :: Second A",
+        "pasted multiline text must preserve newlines"
+    );
+}
+
+#[test]
+fn rc36_cr252_007_conflict_allows_saving_blank_empty_card_set_option() {
+    let (mut h, note, _, _) = card_set_conflict_between("rc36-cr252-007", "", true, "Q :: A");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    h.d.key(KeyCode::Char('1'));
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        !h.d.app.msg.contains("cannot be blank"),
+        "picking the blank no-cards option must not fail with blank error: {}",
+        h.d.app.msg
+    );
+    assert!(
+        !h.d.shows("Card conflict"),
+        "conflict must resolve when saving blank no-cards option"
+    );
+    let session = store(&mut h.d)
+        .study_session(chrono::Local::now().timestamp(), StudyFilter::All)
+        .unwrap();
+    assert!(
+        session.due_cards().iter().all(|c| c.key.node != note),
+        "blank no-cards option must leave 0 due cards for the note"
+    );
+}
+
+#[test]
+fn rc36_cr253_039_conflict_versions_changed_preserves_editor_draft() {
+    let mut h = harness("rc36-cr253-039");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+
+    let today_id = today();
+    let base = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base).unwrap();
+    }
+    store(&mut h.d).import(&base).unwrap();
+
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "River :: Thames".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&create).unwrap();
+    }
+    store(&mut h.d).import(&create).unwrap();
+
+    let v1 = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 101,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: The Thames".into(),
+            },
+        })
+        .unwrap();
+    let v2 = peer2
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 202,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: River Thames".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&v1).unwrap();
+    store(&mut h.d).import(&v2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.key(KeyCode::Char('e'));
+    for _ in 0..40 {
+        h.d.key(KeyCode::Backspace);
+        h.d.key(KeyCode::Delete);
+    }
+    h.d.typed("My careful draft :: Kept");
+
+    // A third peer's edit arrives before Enter.
+    let v3 = peer3
+        .append(Edit {
+            id: OpId {
+                clock: 3,
+                device: 303,
+            },
+            dependencies: BTreeSet::from([token]),
+            change: Change::EditText {
+                token,
+                text: "River :: Thames Estuary".into(),
+            },
+        })
+        .unwrap();
+    store(&mut h.d).import(&v3).unwrap();
+
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        h.d.app.msg.contains("Newer versions arrived"),
+        "expected newer versions error, got: {}",
+        h.d.app.msg
+    );
+    // Picker shows the new version; pressing 'e' returns to the preserved draft.
+    assert!(h.d.shows("Thames Estuary"));
+    h.d.key(KeyCode::Char('e'));
+    h.d.draw();
+    assert!(
+        h.d.shows("My careful draft :: Kept"),
+        "writer's draft must be preserved when reopening editor after ConflictVersionsChanged"
+    );
+}
+
+#[test]
+fn rc36_cr253_040_repeat_s_key_does_not_defer_or_restore_conflict() {
+    let (mut h, _, _, _) = card_set_conflict("rc36-cr253-040");
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+
+    let mut repeat_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+    repeat_s.kind = ratatui::crossterm::event::KeyEventKind::Repeat;
+    h.d.press(repeat_s);
+    h.d.draw();
+    assert!(
+        h.d.shows("Card conflict"),
+        "key-repeat 's' must not defer the conflict"
+    );
+
+    // Real press defers it.
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(!h.d.shows("Card conflict"));
+
+    // Repeat 's' must not restore it.
+    h.d.press(repeat_s);
+    h.d.draw();
+    assert!(
+        !h.d.shows("Card conflict"),
+        "key-repeat 's' must not restore deferred conflicts"
+    );
+}
+
+#[test]
+fn rc36_cr253_041_restore_s_only_restores_conflicts_in_current_filter() {
+    let mut h = harness("rc36-cr253-041");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+
+    let today_id = today();
+    let base = peer1
+        .append(Edit {
+            id: OpId {
+                clock: 1,
+                device: 101,
+            },
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: today_id,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base).unwrap();
+    store(&mut h.d).import(&base).unwrap();
+
+    // Create a tag note #alpha.
+    let tag_op = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let tag_node = NodeId::Note(tag_op);
+    let u_tag = peer1
+        .append(Edit {
+            id: tag_op,
+            dependencies: BTreeSet::from([OpId {
+                clock: 1,
+                device: 101,
+            }]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "alpha".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    peer2.import(&u_tag).unwrap();
+    store(&mut h.d).import(&u_tag).unwrap();
+
+    // Conflict A (tagged #alpha) and Conflict B (untagged).
+    let tok_a = OpId {
+        clock: 3,
+        device: 101,
+    };
+    let u_a = peer1
+        .append(Edit {
+            id: tok_a,
+            dependencies: BTreeSet::from([tag_op]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "AlphaQ :: A".into(),
+                tag: Some(tag_node),
+            },
+        })
+        .unwrap();
+    let tok_b = OpId {
+        clock: 4,
+        device: 101,
+    };
+    let u_b = peer1
+        .append(Edit {
+            id: tok_b,
+            dependencies: BTreeSet::from([tok_a]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(today_id),
+                    after: None,
+                },
+                text: "BetaQ :: B".into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for u in [&u_a, &u_b] {
+        peer2.import(u).unwrap();
+        store(&mut h.d).import(u).unwrap();
+    }
+
+    for (clock, tok, t1, t2) in [
+        (5, tok_a, "AlphaQ :: A1", "AlphaQ :: A2"),
+        (6, tok_b, "BetaQ :: B1", "BetaQ :: B2"),
+    ] {
+        let e1 = peer1
+            .append(Edit {
+                id: OpId { clock, device: 101 },
+                dependencies: BTreeSet::from([tok]),
+                change: Change::EditText {
+                    token: tok,
+                    text: t1.into(),
+                },
+            })
+            .unwrap();
+        let e2 = peer2
+            .append(Edit {
+                id: OpId { clock, device: 202 },
+                dependencies: BTreeSet::from([tok]),
+                change: Change::EditText {
+                    token: tok,
+                    text: t2.into(),
+                },
+            })
+            .unwrap();
+        store(&mut h.d).import(&e1).unwrap();
+        store(&mut h.d).import(&e2).unwrap();
+    }
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    // Defer both conflicts.
+    h.d.key(KeyCode::Char('s'));
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(!h.d.shows("Card conflict"));
+
+    // Filter to #alpha and press 's' to restore only the #alpha conflict.
+    h.d.key(KeyCode::Char('f'));
+    h.d.typed("#alpha");
+    h.d.key(KeyCode::Enter);
+    h.d.key(KeyCode::Char('s'));
+    h.d.draw();
+    assert!(h.d.shows("AlphaQ"), "alpha conflict should be restored");
+
+    // Defer #alpha again, then clear filter: Beta must STILL be deferred.
+    h.d.key(KeyCode::Char('s'));
+    h.d.key(KeyCode::Char('f'));
+    h.d.key(KeyCode::End);
+    for _ in 0..10 {
+        h.d.key(KeyCode::Backspace);
+    }
+    h.d.key(KeyCode::Enter);
+    h.d.draw();
+    assert!(
+        !h.d.shows("BetaQ"),
+        "restoring inside #alpha filter must not clear deferred conflicts outside that filter"
+    );
+}
+
+#[test]
+fn rc36_cr258_4954421360_conflict_reload_preserves_empty_card_set_on_unchanged_draft() {
+    let mut h = harness("rc36-cr258-4954421360");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 101,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+
+    let base = peer1
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base).unwrap();
+    }
+    store(&mut h.d).import(&base).unwrap();
+
+    let quote = "Quote with :: separator";
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+                text: quote.into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&create).unwrap();
+    }
+    store(&mut h.d).import(&create).unwrap();
+
+    let card_edit = |id: OpId, text: &str, cards: Vec<Card>| Edit {
+        id,
+        dependencies: BTreeSet::from([token]),
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards,
+            added_links: BTreeSet::new(),
+        },
+    };
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let c = OpId {
+        clock: 10,
+        device: 303,
+    };
+    // Peer 1 saves an explicitly empty card set for the quote containing `::`.
+    let e1 = peer1.append(card_edit(a, quote, Vec::new())).unwrap();
+    // Peer 2 concurrently saves a parsed card on the same note, creating a conflict.
+    let e2 = peer2
+        .append(card_edit(
+            b,
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(h.d.shows("Quote with :: separator (no cards)"));
+    // Option 1 is peer 1's empty card set ("Quote with :: separator (no cards)").
+    h.d.key(KeyCode::Char('1'));
+
+    // Before saving, peer 3 adds a third competing version so saving hits ConflictVersionsChanged.
+    let third = "Other :: Version";
+    let e3 = peer3
+        .append(card_edit(
+            c,
+            third,
+            grimoire_brain::review::cards_for_text(third, &[], c),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e3).unwrap();
+
+    // First save fails with ConflictVersionsChanged and reloads while retaining draft.
+    h.d.key(KeyCode::Enter);
+    assert!(
+        h.d.app.msg.contains("Newer versions arrived"),
+        "expected ConflictVersionsChanged notice, got: {}",
+        h.d.app.msg
+    );
+
+    // Re-enter edit mode with the retained draft and save: it must keep the empty
+    // card set instead of reparsing "Quote with :: separator" into a card.
+    h.d.key(KeyCode::Char('e'));
+    h.d.key(KeyCode::Enter);
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+
+    assert!(
+        due_card_ids(&mut h, note).is_empty(),
+        "retrying an unchanged no-cards option after ConflictVersionsChanged must keep the empty card set"
+    );
+    assert_eq!(store(&mut h.d).note(note).unwrap().unwrap(), quote);
+}
+
+#[test]
+fn rc36_nrev_142_002_refresh_preserves_conflict_draft_across_view_switch() {
+    let mut h = harness("rc36-nrev-142-002");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 101,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+
+    let base = peer1
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base).unwrap();
+    }
+    store(&mut h.d).import(&base).unwrap();
+
+    let quote = "Quote with :: separator";
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+                text: quote.into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&create).unwrap();
+    }
+    store(&mut h.d).import(&create).unwrap();
+
+    let card_edit = |id: OpId, text: &str, cards: Vec<Card>| Edit {
+        id,
+        dependencies: BTreeSet::from([token]),
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards,
+            added_links: BTreeSet::new(),
+        },
+    };
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let c = OpId {
+        clock: 10,
+        device: 303,
+    };
+    // Peer 1 saves an explicitly empty card set for the quote containing `::`.
+    let e1 = peer1.append(card_edit(a, quote, Vec::new())).unwrap();
+    // Peer 2 concurrently saves a parsed card on the same note, creating a conflict.
+    let e2 = peer2
+        .append(card_edit(
+            b,
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+
+    // Open Study in Solo, pick option 1 (empty card set), and start editing.
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(h.d.shows("Quote with :: separator (no cards)"));
+    h.d.key(KeyCode::Char('1'));
+    // Add custom text so we verify exact draft text survives a view-switch refresh.
+    h.d.key(KeyCode::End);
+    h.d.typed(" draft");
+    h.d.draw();
+    assert!(h.d.shows("Quote with :: separator draft"));
+
+    // Switch to Write without saving, import a third competing version, then switch back to Study.
+    h.d.app.switch_desk_view(DeskView::Write);
+    let third = "Other :: Version";
+    let e3 = peer3
+        .append(card_edit(
+            c,
+            third,
+            grimoire_brain::review::cards_for_text(third, &[], c),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e3).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(
+        h.d.shows("Other :: Version"),
+        "switching back to Study must list the newly imported third version"
+    );
+    // Review must be required before saving against the changed versions.
+    h.d.key(KeyCode::Enter);
+    assert!(
+        !store(&mut h.d).study_conflicts().unwrap().is_empty(),
+        "refresh with changed versions must leave edit mode so Enter does not save before review"
+    );
+
+    // Pressing 'e' restores the exact draft typed before switching away.
+    h.d.key(KeyCode::Char('e'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Quote with :: separator draft"),
+        "pressing e after view-switch refresh must restore the exact draft"
     );
 }

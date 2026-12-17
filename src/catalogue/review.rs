@@ -24,6 +24,8 @@ pub struct ExtractedInfo {
     pub producer: Option<String>,
     pub creation_date: Option<String>,
     pub mod_date: Option<String>,
+    pub subject_shortened: bool,
+    pub keywords_shortened: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,6 +40,9 @@ pub struct ExtractedXmp {
     pub container: Option<String>,
     pub edition: Option<String>,
     pub identifiers: Vec<String>,
+    pub doi_shortened: bool,
+    pub isbn_shortened: bool,
+    pub identifiers_shortened: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -60,6 +65,8 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
                 producer: meta.info.producer,
                 creation_date: meta.info.creation_date,
                 mod_date: meta.info.mod_date,
+                subject_shortened: meta.shortened.info_subject,
+                keywords_shortened: meta.shortened.info_keywords,
             },
             xmp: ExtractedXmp {
                 title: meta.xmp.title,
@@ -72,16 +79,62 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
                 container: meta.xmp.container,
                 edition: meta.xmp.edition,
                 identifiers: meta.xmp.identifiers,
+                doi_shortened: meta.shortened.xmp_doi,
+                isbn_shortened: meta.shortened.xmp_isbn,
+                identifiers_shortened: meta.shortened.xmp_identifiers,
             },
             image_only: meta.image_only,
         }
     }
 }
 
+/// Shared state for the background page-by-page text check after the quick 3-page scan.
+#[derive(Clone, Debug)]
+pub struct ImageOnlyWatch {
+    found_text: Arc<AtomicBool>,
+    incomplete: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ImageOnlyWatch {
+    fn new() -> Self {
+        Self {
+            found_text: Arc::new(AtomicBool::new(false)),
+            incomplete: Arc::new(AtomicBool::new(false)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn is_readable(&self) -> bool {
+        self.found_text.load(Ordering::Acquire)
+    }
+
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for ImageOnlyWatch {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_readable() == other.is_readable() && self.is_incomplete() == other.is_incomplete()
+    }
+}
+
+impl Eq for ImageOnlyWatch {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileStatus {
     Readable { pages: u32 },
     ImageOnly { pages: u32 },
+    CheckingImageOnly { pages: u32, watch: ImageOnlyWatch },
     PasswordProtected,
     Damaged(String),
     MetadataUnavailable(String),
@@ -103,6 +156,16 @@ impl FileStatus {
                 let unit = if *pages == 1 { "page" } else { "pages" };
                 format!("Image-only PDF · {pages} {unit} · no selectable text")
             }
+            Self::CheckingImageOnly { pages, watch } => {
+                let unit = if *pages == 1 { "page" } else { "pages" };
+                if watch.is_readable() {
+                    format!("PDF ready · {pages} {unit}")
+                } else if watch.is_incomplete() {
+                    format!("PDF · {pages} {unit} · text check did not finish")
+                } else {
+                    format!("Image-only PDF · {pages} {unit} · no selectable text")
+                }
+            }
             Self::PasswordProtected => {
                 "Password-protected PDF · reading is blocked until unlocked".into()
             }
@@ -121,6 +184,7 @@ pub struct StagedMedia {
     pub media: Media,
     pub status: FileStatus,
     pub metadata: Option<ExtractedMetadata>,
+    background_check: Option<std::thread::JoinHandle<()>>,
 }
 
 impl StagedMedia {
@@ -135,7 +199,23 @@ impl StagedMedia {
             media,
             status,
             metadata,
+            background_check: None,
         }
+    }
+
+    pub fn cancel_background_check(&mut self) {
+        if let FileStatus::CheckingImageOnly { watch, .. } = &self.status {
+            watch.cancel();
+        }
+        if let Some(handle) = self.background_check.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for StagedMedia {
+    fn drop(&mut self) {
+        self.cancel_background_check();
     }
 }
 
@@ -174,8 +254,11 @@ pub fn stage_local_media(
     .map_err(|e| e.to_string())?;
     let media = pending.media().clone();
     let kind = media.kind;
-    let (status, metadata) = match kind {
-        MediaKind::Audio => (FileStatus::Audio, None),
+    let (status, metadata, background_check) = match kind {
+        MediaKind::Audio => {
+            validate_audio_header(pending.file(), &media.name)?;
+            (FileStatus::Audio, None, None)
+        }
         MediaKind::Pdf => inspect_staged_pdf(pending.file(), cancel)?,
         MediaKind::Epub => return Err("Use the EPUB flow for EPUB files".into()),
     };
@@ -185,14 +268,169 @@ pub fn stage_local_media(
         media,
         status,
         metadata,
+        background_check,
     })
 }
 
+fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut header = [0u8; 16];
+    let n = file.read(&mut header).map_err(|e| e.to_string())?;
+    let _ = file.seek(SeekFrom::Start(0));
+    let buf = &header[..n];
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let valid = match ext.as_str() {
+        "mp3" => {
+            buf.starts_with(b"ID3")
+                || (buf.len() >= 2
+                    && buf[0] == 0xFF
+                    && (buf[1] & 0xE0) == 0xE0
+                    && (buf[1] & 0x18) != 0x08
+                    && (buf[1] & 0x06) != 0x00)
+        }
+        "m4a" | "m4b" => buf.len() >= 8 && &buf[4..8] == b"ftyp",
+        "aac" => {
+            buf.starts_with(b"ADIF")
+                || buf.starts_with(b"ID3")
+                || (buf.len() >= 2 && buf[0] == 0xFF && (buf[1] & 0xF6) == 0xF0)
+        }
+        "flac" => buf.starts_with(b"fLaC"),
+        "ogg" | "opus" => buf.starts_with(b"OggS"),
+        "wav" => buf.len() >= 12 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE",
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("File does not look like a supported audio format".into())
+    }
+}
+
 #[cfg(target_os = "linux")]
-fn inspect_staged_pdf(
-    file: &File,
-    cancel: &AtomicBool,
+fn status_for_open_error(
+    err: crate::pdf_reader::Error,
 ) -> Result<(FileStatus, Option<ExtractedMetadata>), String> {
+    use crate::pdf_reader::{Error, Failure};
+
+    match err {
+        Error::Pdf(Failure::Password) => Ok((FileStatus::PasswordProtected, None)),
+        Error::Pdf(Failure::InvalidFile) => Ok((
+            FileStatus::Damaged("This PDF is damaged or unsupported.".into()),
+            None,
+        )),
+        Error::Pdf(Failure::Limit) => Err("This PDF exceeds a reader limit.".into()),
+        Error::Cancelled => Err("Import cancelled".into()),
+        Error::Unavailable | Error::Pdf(Failure::Unavailable) => Ok((
+            FileStatus::MetadataUnavailable("PDF helper is unavailable".into()),
+            None,
+        )),
+        Error::TimedOut => Ok((
+            FileStatus::MetadataUnavailable("PDF helper timed out".into()),
+            None,
+        )),
+        Error::Busy => Ok((
+            FileStatus::MetadataUnavailable("PDF helper is busy".into()),
+            None,
+        )),
+        Error::Exited | Error::InvalidReply => Ok((
+            FileStatus::MetadataUnavailable("PDF helper stopped while reading".into()),
+            None,
+        )),
+        Error::Pdf(_) => Ok((FileStatus::Damaged("Could not inspect PDF.".into()), None)),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageTextProbe {
+    FoundText,
+    NoText,
+    PageError,
+    SessionLost,
+}
+
+fn spawn_image_only_scan<F>(
+    start_page: u32,
+    pages: u32,
+    check_page: F,
+) -> (FileStatus, Option<std::thread::JoinHandle<()>>)
+where
+    F: FnMut(u32, &ImageOnlyWatch) -> PageTextProbe + Send + 'static,
+{
+    spawn_image_only_scan_with(start_page, pages, check_page, |task| {
+        std::thread::Builder::new()
+            .name("pdf-image-check".into())
+            .spawn(task)
+    })
+}
+
+fn spawn_image_only_scan_with<F, S>(
+    start_page: u32,
+    pages: u32,
+    mut check_page: F,
+    spawn_thread: S,
+) -> (FileStatus, Option<std::thread::JoinHandle<()>>)
+where
+    F: FnMut(u32, &ImageOnlyWatch) -> PageTextProbe + Send + 'static,
+    S: FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+{
+    if start_page >= pages {
+        return (FileStatus::ImageOnly { pages }, None);
+    }
+    let watch = ImageOnlyWatch::new();
+    let worker_watch = watch.clone();
+    let handle = spawn_thread(Box::new(move || {
+        let mut had_error = false;
+        for page in start_page..pages {
+            if worker_watch.is_cancelled() {
+                break;
+            }
+            match check_page(page, &worker_watch) {
+                PageTextProbe::FoundText => {
+                    if !worker_watch.is_cancelled() {
+                        worker_watch.incomplete.store(false, Ordering::Release);
+                        worker_watch.found_text.store(true, Ordering::Release);
+                    }
+                    return;
+                }
+                PageTextProbe::NoText => {}
+                PageTextProbe::PageError => {
+                    had_error = true;
+                }
+                PageTextProbe::SessionLost => {
+                    had_error = true;
+                    break;
+                }
+            }
+        }
+        if had_error && !worker_watch.is_cancelled() {
+            worker_watch.incomplete.store(true, Ordering::Release);
+        }
+    }))
+    .ok();
+    match handle {
+        Some(handle) => (FileStatus::CheckingImageOnly { pages, watch }, Some(handle)),
+        None => {
+            watch.incomplete.store(true, Ordering::Release);
+            (FileStatus::CheckingImageOnly { pages, watch }, None)
+        }
+    }
+}
+
+/// What inspecting a staged PDF found, and the background image-only check, if one started.
+type StagedPdfInspection = (
+    FileStatus,
+    Option<ExtractedMetadata>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+#[cfg(target_os = "linux")]
+fn inspect_staged_pdf(file: &File, cancel: &AtomicBool) -> Result<StagedPdfInspection, String> {
     use crate::pdf_reader::{Error, Failure, Reply, Request, Session};
 
     let cancelled = || cancel.load(Ordering::Relaxed);
@@ -202,50 +440,50 @@ fn inspect_staged_pdf(
             match session.request(Request::Metadata, cancelled) {
                 Ok(Reply::Metadata(meta)) => {
                     let extracted = ExtractedMetadata::from(*meta);
-                    let status = if extracted.image_only {
-                        FileStatus::ImageOnly { pages }
+                    if extracted.image_only && pages > 3 {
+                        let (status, handle) =
+                            spawn_image_only_scan(3, pages, move |page, watch| {
+                                let cancelled = || watch.is_cancelled();
+                                match session.request(Request::PageHasText(page), cancelled) {
+                                    Ok(Reply::PageHasText(true)) => PageTextProbe::FoundText,
+                                    Ok(Reply::PageHasText(false)) => PageTextProbe::NoText,
+                                    Err(Error::Pdf(
+                                        Failure::InvalidPage | Failure::Text | Failure::Render,
+                                    )) => PageTextProbe::PageError,
+                                    _ => PageTextProbe::SessionLost,
+                                }
+                            });
+                        Ok((status, Some(extracted), handle))
+                    } else if extracted.image_only {
+                        Ok((FileStatus::ImageOnly { pages }, Some(extracted), None))
                     } else {
-                        FileStatus::Readable { pages }
-                    };
-                    Ok((status, Some(extracted)))
+                        Ok((FileStatus::Readable { pages }, Some(extracted), None))
+                    }
                 }
                 Err(Error::Cancelled) => Err("Import cancelled".into()),
                 Err(Error::Pdf(Failure::Limit)) => Err("This PDF exceeds a reader limit.".into()),
-                Err(_) => Ok((FileStatus::Readable { pages }, None)),
-                Ok(_) => Ok((FileStatus::Readable { pages }, None)),
+                Err(Error::TimedOut) => Ok((
+                    FileStatus::MetadataUnavailable("PDF helper timed out".into()),
+                    None,
+                    None,
+                )),
+                Err(Error::Exited | Error::InvalidReply) => Ok((
+                    FileStatus::MetadataUnavailable("PDF helper stopped while reading".into()),
+                    None,
+                    None,
+                )),
+                Err(_) | Ok(_) => Ok((FileStatus::Readable { pages }, None, None)),
             }
         }
-        Err(Error::Pdf(Failure::Password)) => Ok((FileStatus::PasswordProtected, None)),
-        Err(Error::Pdf(Failure::InvalidFile)) => Ok((
-            FileStatus::Damaged("This PDF is damaged or unsupported.".into()),
-            None,
-        )),
-        Err(Error::Pdf(Failure::Limit)) => Err("This PDF exceeds a reader limit.".into()),
-        Err(Error::Cancelled) => Err("Import cancelled".into()),
-        Err(Error::Unavailable | Error::Pdf(Failure::Unavailable)) => Ok((
-            FileStatus::MetadataUnavailable("PDF helper is unavailable".into()),
-            None,
-        )),
-        Err(Error::TimedOut) => Ok((FileStatus::Damaged("PDF helper timed out.".into()), None)),
-        Err(Error::Busy) => Ok((
-            FileStatus::MetadataUnavailable("PDF helper is busy".into()),
-            None,
-        )),
-        Err(Error::Exited | Error::InvalidReply) => Ok((
-            FileStatus::Damaged("PDF helper stopped while reading.".into()),
-            None,
-        )),
-        Err(Error::Pdf(_)) => Ok((FileStatus::Damaged("Could not inspect PDF.".into()), None)),
+        Err(err) => status_for_open_error(err).map(|(s, m)| (s, m, None)),
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn inspect_staged_pdf(
-    _file: &File,
-    _cancel: &AtomicBool,
-) -> Result<(FileStatus, Option<ExtractedMetadata>), String> {
+fn inspect_staged_pdf(_file: &File, _cancel: &AtomicBool) -> Result<StagedPdfInspection, String> {
     Ok((
         FileStatus::MetadataUnavailable("PDF inspection is Linux-only".into()),
+        None,
         None,
     ))
 }
@@ -352,16 +590,27 @@ impl ReviewField {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublisherRole {
+    Publisher,
+    Container,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewForm {
     pub source_type: ReviewField,
     pub title: ReviewField,
     pub author: ReviewField,
+    // Keep the original structured CSL author array from a catalogue record
+    // alongside the flattened display text (and alternatives) until edited.
+    author_structured_json: Option<String>,
+    author_alt_structured_json: Vec<Option<String>>,
     pub issued: ReviewField,
     pub publisher: ReviewField,
     // The form shares one row for a publisher or a journal title. Keep the
-    // source field so a DOI alone never turns a publisher into a journal.
-    container_title: Option<String>,
+    // role with the active value and with each alternative so cycling swaps both.
+    publisher_role: PublisherRole,
+    publisher_alt_roles: Vec<PublisherRole>,
     pub edition: ReviewField,
     pub doi: ReviewField,
     pub isbn: ReviewField,
@@ -377,9 +626,12 @@ impl ReviewForm {
             source_type: ReviewField::with_value("book".into(), FieldSource::Default),
             title: ReviewField::blank(),
             author: ReviewField::blank(),
+            author_structured_json: None,
+            author_alt_structured_json: Vec::new(),
             issued: ReviewField::blank(),
             publisher: ReviewField::blank(),
-            container_title: meta.and_then(|m| m.xmp.container.clone()),
+            publisher_role: PublisherRole::Publisher,
+            publisher_alt_roles: Vec::new(),
             edition: ReviewField::blank(),
             doi: ReviewField::blank(),
             isbn: ReviewField::blank(),
@@ -391,6 +643,7 @@ impl ReviewForm {
             form.title = merge_pair(meta.info.title.as_deref(), meta.xmp.title.as_deref());
             let xmp_authors = (!meta.xmp.creators.is_empty()).then(|| meta.xmp.creators.join("; "));
             form.author = merge_pair(meta.info.author.as_deref(), xmp_authors.as_deref());
+            form.author_alt_structured_json = vec![None; form.author.alternatives.len()];
 
             // Publication date ONLY from publication evidence (XMP dc:date).
             // Info CreationDate / ModDate and XMP CreateDate describe the file, never publication.
@@ -405,41 +658,64 @@ impl ReviewForm {
 
             if let Some(container) = meta.xmp.container.as_deref() {
                 form.publisher = ReviewField::with_value(container.to_owned(), FieldSource::PdfXmp);
+                form.publisher_role = PublisherRole::Container;
                 if let Some(pub_name) = meta.xmp.publisher.as_deref()
                     && !same_text(pub_name, container)
                 {
                     form.publisher
                         .alternatives
                         .push((FieldSource::PdfXmp, pub_name.to_owned()));
+                    form.publisher_alt_roles.push(PublisherRole::Publisher);
                 }
                 form.source_type =
                     ReviewField::with_value("article-journal".into(), FieldSource::PdfXmp);
             } else if let Some(pub_name) = meta.xmp.publisher.as_deref() {
                 form.publisher = ReviewField::with_value(pub_name.to_owned(), FieldSource::PdfXmp);
+                form.publisher_role = PublisherRole::Publisher;
             }
 
             if let Some(edition) = meta.xmp.edition.as_deref() {
                 form.edition = ReviewField::with_value(edition.to_owned(), FieldSource::PdfXmp);
             }
 
-            let info_doi =
-                find_doi_in_texts([meta.info.subject.as_deref(), meta.info.keywords.as_deref()]);
-            let xmp_doi = meta.xmp.doi.as_deref().and_then(query::doi).or_else(|| {
-                meta.xmp
-                    .identifiers
-                    .iter()
-                    .find_map(|id| find_doi_in_text(id))
-            });
+            let info_subject = (!meta.info.subject_shortened)
+                .then_some(meta.info.subject.as_deref())
+                .flatten();
+            let info_keywords = (!meta.info.keywords_shortened)
+                .then_some(meta.info.keywords.as_deref())
+                .flatten();
+            let info_doi = find_doi_in_texts([info_subject, info_keywords]);
+            let xmp_doi = (!meta.xmp.doi_shortened)
+                .then_some(meta.xmp.doi.as_deref())
+                .flatten()
+                .and_then(query::doi)
+                .or_else(|| {
+                    (!meta.xmp.identifiers_shortened)
+                        .then(|| {
+                            meta.xmp
+                                .identifiers
+                                .iter()
+                                .find_map(|id| find_doi_in_text(id))
+                        })
+                        .flatten()
+                });
             form.doi = merge_pair(info_doi.as_deref(), xmp_doi.as_deref());
 
-            let info_isbn =
-                find_isbn_in_texts([meta.info.subject.as_deref(), meta.info.keywords.as_deref()]);
-            let xmp_isbn = meta.xmp.isbn.as_deref().and_then(query::isbn).or_else(|| {
-                meta.xmp
-                    .identifiers
-                    .iter()
-                    .find_map(|id| find_isbn_in_text(id))
-            });
+            let info_isbn = find_isbn_in_texts([info_subject, info_keywords]);
+            let xmp_isbn = (!meta.xmp.isbn_shortened)
+                .then_some(meta.xmp.isbn.as_deref())
+                .flatten()
+                .and_then(query::isbn)
+                .or_else(|| {
+                    (!meta.xmp.identifiers_shortened)
+                        .then(|| {
+                            meta.xmp
+                                .identifiers
+                                .iter()
+                                .find_map(|id| find_isbn_in_text(id))
+                        })
+                        .flatten()
+                });
             form.isbn = merge_pair(info_isbn.as_deref(), xmp_isbn.as_deref());
 
             if form.source_type.source == FieldSource::Default
@@ -539,6 +815,9 @@ impl ReviewForm {
         let field = self.field_mut(kind);
         field.value = normalized;
         field.source = FieldSource::Edited;
+        if kind == FieldKind::Author {
+            self.author_structured_json = None;
+        }
         Ok(())
     }
 
@@ -551,8 +830,23 @@ impl ReviewForm {
         let (alt_source, alt_value) = field.alternatives.remove(0);
         let old_value = std::mem::replace(&mut field.value, alt_value);
         let old_source = std::mem::replace(&mut field.source, alt_source);
-        if !old_value.is_empty() {
+        let had_old = !old_value.is_empty();
+        if had_old {
             field.alternatives.push((old_source, old_value));
+        }
+        if kind == FieldKind::Publisher && !self.publisher_alt_roles.is_empty() {
+            let alt_role = self.publisher_alt_roles.remove(0);
+            let old_role = std::mem::replace(&mut self.publisher_role, alt_role);
+            if had_old {
+                self.publisher_alt_roles.push(old_role);
+            }
+        } else if kind == FieldKind::Author && !self.author_alt_structured_json.is_empty() {
+            let alt_structured = self.author_alt_structured_json.remove(0);
+            let old_structured =
+                std::mem::replace(&mut self.author_structured_json, alt_structured);
+            if had_old {
+                self.author_alt_structured_json.push(old_structured);
+            }
         }
         true
     }
@@ -572,24 +866,32 @@ impl ReviewForm {
         record.insert("title".into(), json!(title));
 
         if !self.author.value.trim().is_empty() {
-            let names: Vec<Value> = self
-                .author
-                .value
-                .split(';')
-                .filter_map(|name| {
-                    let name = name.trim();
-                    if name.is_empty() {
-                        return None;
-                    }
-                    Some(if let Some((family, given)) = name.split_once(',') {
-                        json!({"family": family.trim(), "given": given.trim()})
-                    } else {
-                        json!({"literal": name})
+            if self.author.source != FieldSource::Edited
+                && let Some(raw) = self.author_structured_json.as_deref()
+                && let Ok(Value::Array(names)) = serde_json::from_str::<Value>(raw)
+                && !names.is_empty()
+            {
+                record.insert("author".into(), Value::Array(names));
+            } else {
+                let names: Vec<Value> = self
+                    .author
+                    .value
+                    .split(';')
+                    .filter_map(|name| {
+                        let name = name.trim();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        Some(if let Some((family, given)) = name.split_once(',') {
+                            json!({"family": family.trim(), "given": given.trim()})
+                        } else {
+                            json!({"literal": name})
+                        })
                     })
-                })
-                .collect();
-            if !names.is_empty() {
-                record.insert("author".into(), json!(names));
+                    .collect();
+                if !names.is_empty() {
+                    record.insert("author".into(), json!(names));
+                }
             }
         }
 
@@ -604,10 +906,13 @@ impl ReviewForm {
         }
 
         if !self.publisher.value.trim().is_empty() {
-            let key = if self.container_title.as_deref() == Some(self.publisher.value.as_str())
-                || (self.publisher.source == FieldSource::Edited
-                    && (source_type.starts_with("article") || source_type == "paper-conference"))
-            {
+            let key = if self.publisher.source == FieldSource::Edited {
+                if source_type.starts_with("article") || source_type == "paper-conference" {
+                    "container-title"
+                } else {
+                    "publisher"
+                }
+            } else if self.publisher_role == PublisherRole::Container {
                 "container-title"
             } else {
                 "publisher"
@@ -1039,29 +1344,82 @@ pub fn apply_record(
         if value.trim().is_empty() {
             continue;
         }
-        let field = form.field_mut(kind);
-        if field.source == FieldSource::Edited {
+        if form.field(kind).source == FieldSource::Edited {
             continue;
         }
-        let may_fill = if overwrite_untyped {
-            true
-        } else {
-            field.is_blank()
-                || (kind == FieldKind::SourceType && field.source == FieldSource::Default)
-        };
-        if may_fill && !same_text(&field.value, &value) {
-            if !field.is_blank() && field.source != FieldSource::Default {
-                let prev = (field.source, field.value.clone());
-                if !field.alternatives.contains(&prev) {
-                    field.alternatives.push(prev);
+        let is_blank = form.field(kind).is_blank();
+        let may_fill = overwrite_untyped || is_blank;
+        if !may_fill {
+            continue;
+        }
+        let new_publisher_role = (kind == FieldKind::Publisher).then(|| {
+            if record
+                .get("container-title")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                PublisherRole::Container
+            } else {
+                PublisherRole::Publisher
+            }
+        });
+        let new_author_structured = (kind == FieldKind::Author).then(|| {
+            record
+                .get("author")
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                .and_then(|v| serde_json::to_string(v).ok())
+        });
+        let text_differs = !same_text(&form.field(kind).value, &value);
+        let structured_differs = overwrite_untyped
+            && match kind {
+                FieldKind::Publisher => {
+                    new_publisher_role.is_some_and(|r| r != form.publisher_role)
+                }
+                FieldKind::Author => new_author_structured
+                    .as_ref()
+                    .is_some_and(|s| s != &form.author_structured_json),
+                _ => false,
+            };
+        if text_differs || structured_differs {
+            let prev_source = form.field(kind).source;
+            let prev_value = form.field(kind).value.clone();
+            let mut pushed_prev = false;
+            if !is_blank && prev_source != FieldSource::Default {
+                let prev = (prev_source, prev_value);
+                let already_present = match kind {
+                    FieldKind::Publisher => form
+                        .field(kind)
+                        .alternatives
+                        .iter()
+                        .zip(form.publisher_alt_roles.iter())
+                        .any(|(alt, &role)| alt == &prev && role == form.publisher_role),
+                    FieldKind::Author => form
+                        .field(kind)
+                        .alternatives
+                        .iter()
+                        .zip(form.author_alt_structured_json.iter())
+                        .any(|(alt, s)| alt == &prev && s == &form.author_structured_json),
+                    _ => form.field(kind).alternatives.contains(&prev),
+                };
+                if !already_present {
+                    form.field_mut(kind).alternatives.push(prev);
+                    pushed_prev = true;
                 }
             }
+            let field = form.field_mut(kind);
             field.value = value;
             field.source = FieldSource::Catalogue(provider);
-            if kind == FieldKind::Publisher
-                && let Some(container) = record.get("container-title").and_then(Value::as_str)
-            {
-                form.container_title = Some(container.to_owned());
+            if let Some(new_role) = new_publisher_role {
+                if pushed_prev {
+                    form.publisher_alt_roles.push(form.publisher_role);
+                }
+                form.publisher_role = new_role;
+            } else if let Some(new_structured) = new_author_structured {
+                if pushed_prev {
+                    form.author_alt_structured_json
+                        .push(form.author_structured_json.take());
+                }
+                form.author_structured_json = new_structured;
             }
             updated += 1;
         }
@@ -1085,6 +1443,39 @@ pub fn hit_provider(hit: &Hit) -> &'static str {
     } else {
         "Open Library"
     }
+}
+
+fn canonical_isbn(raw: &str) -> String {
+    let upper = raw.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    if bytes.len() == 10
+        && bytes[..9].iter().all(u8::is_ascii_digit)
+        && (bytes[9].is_ascii_digit() || bytes[9] == b'X')
+    {
+        let mut digits = [0u8; 12];
+        digits[0] = 9;
+        digits[1] = 7;
+        digits[2] = 8;
+        for i in 0..9 {
+            digits[3 + i] = bytes[i] - b'0';
+        }
+        let sum: u32 = digits
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| u32::from(d) * if i % 2 == 0 { 1 } else { 3 })
+            .sum();
+        let check = ((10 - (sum % 10)) % 10) as u8;
+        let mut out = String::with_capacity(13);
+        out.push_str("978");
+        out.push_str(&upper[..9]);
+        out.push((b'0' + check) as char);
+        return out;
+    }
+    upper
+}
+
+fn same_isbn(a: &str, b: &str) -> bool {
+    canonical_isbn(a) == canonical_isbn(b)
 }
 
 fn evaluate_candidate(
@@ -1123,31 +1514,48 @@ fn evaluate_candidate(
         .and_then(|(_, v)| v.as_deref())
         .and_then(query::isbn);
 
-    let (exact_id_match, conflicting_id) = match query_kind {
-        LookupQueryKind::Doi(queried) => match rec_doi.as_deref() {
-            Some(found) if found.eq_ignore_ascii_case(queried) => (true, false),
-            Some(_) => (false, true),
-            None => (false, false),
-        },
-        LookupQueryKind::Isbn(queried) => match rec_isbn.as_deref() {
-            Some(found) if found.eq_ignore_ascii_case(queried) => (true, false),
-            Some(_) => (false, true),
-            None => (false, false),
-        },
-        LookupQueryKind::TitleAuthor(_) => {
-            let doi_conflict = query::doi(&form.doi.value).is_some_and(|local| {
-                rec_doi
+    let form_doi = query::doi(&form.doi.value);
+    let form_isbn = query::isbn(&form.isbn.value);
+    let doi_conflict = form_doi.as_deref().is_some_and(|local| {
+        rec_doi
+            .as_deref()
+            .is_some_and(|found| !found.eq_ignore_ascii_case(local))
+    });
+    let isbn_conflict = form_isbn.as_deref().is_some_and(|local| {
+        rec_isbn
+            .as_deref()
+            .is_some_and(|found| !same_isbn(found, local))
+    });
+    let (exact_id_match, queried_conflict) = match query_kind {
+        LookupQueryKind::Doi(queried) => {
+            let form_changed_or_cleared = (form.doi.source == FieldSource::Edited
+                && form_doi.is_none())
+                || form_doi
                     .as_deref()
-                    .is_some_and(|found| !found.eq_ignore_ascii_case(&local))
-            });
-            let isbn_conflict = query::isbn(&form.isbn.value).is_some_and(|local| {
-                rec_isbn
-                    .as_deref()
-                    .is_some_and(|found| !found.eq_ignore_ascii_case(&local))
-            });
-            (false, doi_conflict || isbn_conflict)
+                    .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
+            match rec_doi.as_deref() {
+                Some(found) if found.eq_ignore_ascii_case(queried) => {
+                    (!form_changed_or_cleared, false)
+                }
+                Some(_) => (false, true),
+                None => (false, false),
+            }
         }
+        LookupQueryKind::Isbn(queried) => {
+            let form_changed_or_cleared = (form.isbn.source == FieldSource::Edited
+                && form_isbn.is_none())
+                || form_isbn
+                    .as_deref()
+                    .is_some_and(|local| !same_isbn(local, queried));
+            match rec_isbn.as_deref() {
+                Some(found) if same_isbn(found, queried) => (!form_changed_or_cleared, false),
+                Some(_) => (false, true),
+                None => (false, false),
+            }
+        }
+        LookupQueryKind::TitleAuthor(_) => (false, false),
     };
+    let conflicting_id = queried_conflict || doi_conflict || isbn_conflict;
 
     CandidateMatch {
         hit: hit.clone(),
@@ -1496,7 +1904,7 @@ mod tests {
         assert_eq!(staged.media.kind, MediaKind::Audio);
         assert_eq!(staged.media.name, "lecture.mp3");
         assert_eq!(
-            Path::new(&staged.staged.unwrap().media().name)
+            Path::new(&staged.staged.as_ref().unwrap().media().name)
                 .extension()
                 .and_then(|e| e.to_str()),
             Some("mp3")
@@ -1745,5 +2153,532 @@ mod tests {
         assert_eq!(form.field(FieldKind::Publisher).value, "Typed Press");
         assert_eq!(form.field(FieldKind::Publisher).source, FieldSource::Edited);
         assert!(form.field(FieldKind::Isbn).value.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_043_auto_prefill_does_not_replace_preset_source_type() {
+        let mut form = ReviewForm::from_local("chapter.pdf", MediaKind::Pdf, None);
+        assert_eq!(form.field(FieldKind::SourceType).value, "book");
+        assert_eq!(
+            form.field(FieldKind::SourceType).source,
+            FieldSource::Default
+        );
+
+        let record: sources::Record = json!({
+            "type": "article-journal",
+            "title": "Some Article",
+            "DOI": "10.1000/abc",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        // Automatic prefill (overwrite_untyped = false) must keep nonblank Type as "book".
+        apply_record(&mut form, &record, "Crossref", false);
+        assert_eq!(form.field(FieldKind::SourceType).value, "book");
+        assert_eq!(
+            form.field(FieldKind::SourceType).source,
+            FieldSource::Default
+        );
+
+        // Explicit choice (overwrite_untyped = true) may update it.
+        apply_record(&mut form, &record, "Crossref", true);
+        assert_eq!(form.field(FieldKind::SourceType).value, "article-journal");
+    }
+
+    #[test]
+    fn rc36_cr249_044_cycling_publisher_alternative_preserves_container_title_role() {
+        let meta = ExtractedMetadata {
+            xmp: ExtractedXmp {
+                title: Some("Paper".into()),
+                container: Some("Journal A".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        let record: sources::Record = json!({
+            "type": "article-journal",
+            "title": "Paper",
+            "container-title": "Journal B",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        apply_record(&mut form, &record, "Crossref", true);
+        assert_eq!(form.field(FieldKind::Publisher).value, "Journal B");
+
+        // Pressing Tab restores Journal A; saving must still write it as container-title.
+        assert!(form.cycle_alternative(FieldKind::Publisher));
+        assert_eq!(form.field(FieldKind::Publisher).value, "Journal A");
+        let edition = form.to_edition(0).expect("valid edition");
+        assert_eq!(
+            edition
+                .bibliography
+                .get("container-title")
+                .and_then(Value::as_str),
+            Some("Journal A")
+        );
+        assert!(edition.bibliography.get("publisher").is_none());
+    }
+
+    #[test]
+    fn rc36_cr249_061_matching_doi_with_conflicting_isbn_requires_choice() {
+        let mut form = ReviewForm::from_local("book.pdf", MediaKind::Pdf, None);
+        form.edit_field(FieldKind::Doi, "10.1000/book").unwrap();
+        form.edit_field(FieldKind::Isbn, "9780807083697").unwrap();
+
+        let body = json!({
+            "message": {
+                "DOI": "10.1000/book",
+                "ISBN": ["9780140328721"],
+                "type": "book",
+                "title": ["Different Edition"],
+                "publisher": "Other Press",
+                "issued": {"date-parts": [[1995]]}
+            }
+        })
+        .to_string();
+        let fetch = Arc::new(FixtureFetch::new().reply(
+            "https://api.crossref.org/works/10.1000%2Fbook",
+            200,
+            &body,
+        ));
+        let mut lookup = ReviewLookup::new(fetch, true, "sha".into());
+        let plan = LookupPlan::from_form(&form);
+        lookup.start(plan, Instant::now()).unwrap();
+        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(2));
+
+        assert_eq!(lookup.candidates().len(), 1);
+        assert!(lookup.candidates()[0].conflicting_id);
+        assert!(form.field(FieldKind::Publisher).value.is_empty());
+        assert!(form.field(FieldKind::Issued).value.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_060_changing_or_clearing_doi_in_flight_prevents_auto_prefill() {
+        let slow_fetch = Arc::new(
+            FixtureFetch::new()
+                .reply(
+                    "https://api.crossref.org/works/10.1000%2Ffirst",
+                    200,
+                    &crossref_single_doi_body("10.1000/first", "First Paper", "First Press", 1990),
+                )
+                .slow(
+                    "https://api.crossref.org/works/10.1000%2Ffirst",
+                    Duration::from_millis(80),
+                ),
+        );
+
+        // Case 1: writer changes DOI A -> DOI B while lookup A is in flight.
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        form.edit_field(FieldKind::Doi, "10.1000/first").unwrap();
+        let mut lookup = ReviewLookup::new(slow_fetch.clone(), true, "sha".into());
+        lookup
+            .start(LookupPlan::from_form(&form), Instant::now())
+            .unwrap();
+        form.edit_field(FieldKind::Doi, "10.1000/second").unwrap();
+        tick_until_done(&mut lookup, &mut form, "sha", Duration::from_secs(2));
+        assert_eq!(lookup.candidates().len(), 1);
+        assert!(!lookup.candidates()[0].exact_id_match);
+        assert!(form.field(FieldKind::Author).value.is_empty());
+
+        // Case 2: writer clears DOI A while lookup A is in flight.
+        let mut form2 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        form2.edit_field(FieldKind::Doi, "10.1000/first").unwrap();
+        let mut lookup2 = ReviewLookup::new(slow_fetch, true, "sha".into());
+        lookup2
+            .start(LookupPlan::from_form(&form2), Instant::now())
+            .unwrap();
+        form2.edit_field(FieldKind::Doi, "").unwrap();
+        tick_until_done(&mut lookup2, &mut form2, "sha", Duration::from_secs(2));
+        assert_eq!(lookup2.candidates().len(), 1);
+        assert!(!lookup2.candidates()[0].exact_id_match);
+        assert!(form2.field(FieldKind::Author).value.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_062_catalogue_family_only_author_is_preserved_when_unchanged() {
+        let mut form = ReviewForm::from_local("dialogues.pdf", MediaKind::Pdf, None);
+        let record: sources::Record = json!({
+            "type": "article-journal",
+            "title": "On Forms",
+            "author": [{"family": "Plato"}],
+            "DOI": "10.1000/plato",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        apply_record(&mut form, &record, "Crossref", true);
+        assert_eq!(form.field(FieldKind::Author).value, "Plato");
+        let edition = form.to_edition(1).unwrap();
+        assert_eq!(
+            edition.bibliography.get("author"),
+            Some(&json!([{"family": "Plato"}]))
+        );
+
+        // Once the writer edits Author, to_edition uses the edited text instead.
+        form.edit_field(FieldKind::Author, "Aristotle").unwrap();
+        let edited = form.to_edition(2).unwrap();
+        assert_eq!(
+            edited.bibliography.get("author"),
+            Some(&json!([{"literal": "Aristotle"}]))
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_059_rejects_text_file_renamed_to_mp3() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("library");
+        let cancel = AtomicBool::new(false);
+
+        let fake_mp3 = tmp.path().join("notes.mp3");
+        fs::write(&fake_mp3, b"plain text pretending to be audio").unwrap();
+        let err = stage_local_media(&lib, &fake_mp3, &cancel).unwrap_err();
+        assert!(
+            err.to_lowercase().contains("audio"),
+            "unexpected err: {err}"
+        );
+
+        let fake_wav = tmp.path().join("notes.wav");
+        fs::write(&fake_wav, b"RIFF\x00\x00\x00\x00AVI ").unwrap();
+        assert!(stage_local_media(&lib, &fake_wav, &cancel).is_err());
+
+        let valid_wav = tmp.path().join("clip.wav");
+        fs::write(&valid_wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        let staged = stage_local_media(&lib, &valid_wav, &cancel).unwrap();
+        assert_eq!(staged.status, FileStatus::Audio);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_042_helper_timeout_and_exit_are_metadata_unavailable_not_damaged() {
+        use crate::pdf_reader::{Error, Failure};
+
+        let (timed_out, _) = status_for_open_error(Error::TimedOut).unwrap();
+        assert!(matches!(timed_out, FileStatus::MetadataUnavailable(_)));
+        assert!(!timed_out.requires_keep_confirmation());
+
+        let (exited, _) = status_for_open_error(Error::Exited).unwrap();
+        assert!(matches!(exited, FileStatus::MetadataUnavailable(_)));
+        assert!(!exited.requires_keep_confirmation());
+
+        let (invalid, _) = status_for_open_error(Error::Pdf(Failure::InvalidFile)).unwrap();
+        assert!(matches!(invalid, FileStatus::Damaged(_)));
+        assert!(invalid.requires_keep_confirmation());
+    }
+
+    #[test]
+    fn rc36_cr249_016_background_image_only_scan_updates_or_cancels_cleanly() {
+        // 1. First 3 pages image-only, 5th page (index 4) has text -> flips to readable.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::FoundText
+            } else {
+                PageTextProbe::NoText
+            }
+        });
+        if let Some(handle) = handle {
+            handle.join().unwrap();
+        }
+        assert_eq!(status.summary(), "PDF ready · 6 pages");
+
+        // 2. All-image PDF -> stays labelled image-only after scanning all remaining pages.
+        let (status, handle) = spawn_image_only_scan(3, 6, |_page, _watch| PageTextProbe::NoText);
+        if let Some(handle) = handle {
+            handle.join().unwrap();
+        }
+        assert_eq!(
+            status.summary(),
+            "Image-only PDF · 6 pages · no selectable text"
+        );
+
+        // 3. Cancel stops the background check with no label change after cancel.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (status, handle) = spawn_image_only_scan(3, 6, move |page, _watch| {
+            if page == 3 {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                return PageTextProbe::FoundText;
+            }
+            PageTextProbe::FoundText
+        });
+        let _ = started_rx.recv();
+        let FileStatus::CheckingImageOnly { ref watch, .. } = status else {
+            panic!("expected CheckingImageOnly");
+        };
+        watch.cancel();
+        let _ = release_tx.send(());
+        if let Some(handle) = handle {
+            handle.join().unwrap();
+        }
+        assert_eq!(
+            status.summary(),
+            "Image-only PDF · 6 pages · no selectable text"
+        );
+    }
+
+    #[test]
+    fn rc36_cr256_4952765869_incomplete_background_scan_does_not_claim_no_selectable_text() {
+        // 1. Session loss on page 4 stops scan and reports incomplete rather than image-only.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::SessionLost
+            } else {
+                PageTextProbe::NoText
+            }
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
+        );
+
+        // 2. Local page error on page 4 continues to page 5 and flips to PDF ready if text is found.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| match page {
+            4 => PageTextProbe::PageError,
+            5 => PageTextProbe::FoundText,
+            _ => PageTextProbe::NoText,
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(status.summary(), "PDF ready · 6 pages");
+
+        // 3. Local page error with no text found on other pages reports incomplete, not no selectable text.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::PageError
+            } else {
+                PageTextProbe::NoText
+            }
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
+        );
+    }
+
+    #[test]
+    fn rc36_cr256_4952765883_explicit_apply_updates_author_structure_and_publisher_role_when_text_matches()
+     {
+        let mut meta = ExtractedMetadata::default();
+        meta.info.title = Some("Republic".into());
+        meta.info.author = Some("Plato".into());
+        meta.xmp.publisher = Some("Classical Quarterly".into());
+        let mut form = ReviewForm::from_local("sample.pdf", MediaKind::Pdf, Some(&meta));
+        assert_eq!(form.field(FieldKind::Author).value, "Plato");
+        assert_eq!(
+            form.field(FieldKind::Publisher).value,
+            "Classical Quarterly"
+        );
+        assert_eq!(form.publisher_role, PublisherRole::Publisher);
+
+        let record = json!({
+            "title": "Republic",
+            "author": [{"family": "Plato"}],
+            "container-title": "Classical Quarterly",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        // Auto-prefill (overwrite_untyped = false) leaves nonblank fields alone.
+        assert_eq!(apply_record(&mut form, &record, "Crossref", false), 0);
+        assert_eq!(form.publisher_role, PublisherRole::Publisher);
+        assert!(form.author_structured_json.is_none());
+
+        // Explicit apply updates structured author and publisher role even though text matches.
+        assert_eq!(apply_record(&mut form, &record, "Crossref", true), 2);
+        assert_eq!(form.publisher_role, PublisherRole::Container);
+        let edition = form.to_edition(1).unwrap();
+        assert_eq!(
+            edition.bibliography.get("author"),
+            Some(&json!([{"family": "Plato"}]))
+        );
+        assert_eq!(
+            edition.bibliography.get("container-title"),
+            Some(&json!("Classical Quarterly"))
+        );
+        assert!(edition.bibliography.get("publisher").is_none());
+        assert_eq!(form.field(FieldKind::Author).alternatives.len(), 1);
+        assert_eq!(form.field(FieldKind::Publisher).alternatives.len(), 1);
+    }
+
+    #[test]
+    fn rc36_cr256_4952765898_equivalent_isbn10_and_isbn13_match_without_conflict() {
+        let mut meta = ExtractedMetadata::default();
+        meta.xmp.doi = Some("10.1000/test".into());
+        meta.xmp.isbn = Some("0807083690".into());
+        let form = ReviewForm::from_local("sample.pdf", MediaKind::Pdf, Some(&meta));
+        let hit = Hit {
+            record: json!({
+                "title": "Sample Title",
+                "DOI": "10.1000/test",
+                "ISBN": "9780807083697",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            work: None,
+            editions: None,
+            authors: Vec::new(),
+        };
+
+        // DOI lookup with local ISBN-10 and remote ISBN-13 must NOT conflict.
+        let doi_eval =
+            evaluate_candidate(&hit, &form, &LookupQueryKind::Doi("10.1000/test".into()));
+        assert!(!doi_eval.conflicting_id);
+        assert!(doi_eval.exact_id_match);
+
+        // ISBN-10 lookup returning equivalent ISBN-13 is an exact match without conflict.
+        let isbn_eval =
+            evaluate_candidate(&hit, &form, &LookupQueryKind::Isbn("0807083690".into()));
+        assert!(!isbn_eval.conflicting_id);
+        assert!(isbn_eval.exact_id_match);
+
+        // A genuinely different ISBN still conflicts.
+        let other_hit = Hit {
+            record: json!({
+                "title": "Other Book",
+                "DOI": "10.1000/test",
+                "ISBN": "9780140449136",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            work: None,
+            editions: None,
+            authors: Vec::new(),
+        };
+        let conflict_eval = evaluate_candidate(
+            &other_hit,
+            &form,
+            &LookupQueryKind::Doi("10.1000/test".into()),
+        );
+        assert!(conflict_eval.conflicting_id);
+    }
+
+    #[test]
+    fn rc36_cr256_arch_1_skips_identifiers_from_shortened_metadata_fields() {
+        let mut meta = ExtractedMetadata::default();
+        meta.info.title = Some("Paper".into());
+        meta.info.subject = Some("See 10.1000/clipped-sub".into());
+        meta.info.subject_shortened = true;
+        meta.info.keywords = Some("doi:10.1000/clipped-kw ISBN 978-0-14-312774-1".into());
+        meta.info.keywords_shortened = true;
+        meta.xmp.doi = Some("10.1000/clipped-doi".into());
+        meta.xmp.doi_shortened = true;
+        meta.xmp.isbn = Some("9780143127741".into());
+        meta.xmp.isbn_shortened = true;
+        meta.xmp.identifiers = vec!["10.1000/clipped-id".into(), "ISBN 978-0-14-312774-1".into()];
+        meta.xmp.identifiers_shortened = true;
+
+        let form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        assert!(form.doi.is_blank(), "clipped DOI must not populate form");
+        assert!(form.isbn.is_blank(), "clipped ISBN must not populate form");
+
+        // An unshortened field in the same compacted reply still supplies its identifier.
+        meta.xmp.doi = Some("10.1000/intact".into());
+        meta.xmp.doi_shortened = false;
+        let form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        assert_eq!(form.doi.value, "10.1000/intact");
+        assert!(form.isbn.is_blank());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nrev_141_004_overlong_xmp_identifier_does_not_populate_clipped_doi_in_review_form() {
+        use crate::pdf_reader::{Reply, Request, Session};
+        use std::fmt::Write as _;
+
+        // Build a minimal valid 1-page PDF with an XMP stream containing an overlong
+        // dc:identifier (4084 'x' + " 10.1000/abc-rest") and a separate intact DOI.
+        let build_pdf = |xmp: &str| -> Vec<u8> {
+            let objects: Vec<String> = vec![
+                "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".into(),
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+                format!(
+                    "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
+                    xmp.len()
+                ),
+            ];
+            let mut pdf = String::from("%PDF-1.4\n");
+            let mut offsets = vec![0usize];
+            for (idx, body) in objects.iter().enumerate() {
+                offsets.push(pdf.len());
+                let _ = writeln!(pdf, "{} 0 obj\n{body}\nendobj", idx + 1);
+            }
+            let xref_pos = pdf.len();
+            let _ = writeln!(pdf, "xref\n0 {}", objects.len() + 1);
+            pdf.push_str("0000000000 65535 f \n");
+            for off in &offsets[1..] {
+                let _ = writeln!(pdf, "{off:010} 00000 n ");
+            }
+            let _ = write!(
+                pdf,
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                objects.len() + 1
+            );
+            pdf.into_bytes()
+        };
+
+        let pad = "x".repeat(4084);
+        let dir = tempfile::tempdir().unwrap();
+
+        // Case 1: Only the overlong dc:identifier -> no clipped DOI may appear.
+        let xmp_clipped_only = format!(
+            "<x:xmpmeta><rdf:RDF><dc:identifier><rdf:Bag><rdf:li>{pad} 10.1000/abc-rest</rdf:li></rdf:Bag></dc:identifier></rdf:RDF></x:xmpmeta>"
+        );
+        let path1 = dir.path().join("clipped-only.pdf");
+        std::fs::write(&path1, build_pdf(&xmp_clipped_only)).unwrap();
+        let file1 = File::open(&path1).unwrap();
+        let Ok(mut session1) = Session::open(&file1, || false) else {
+            return;
+        };
+        let Reply::Metadata(meta1) = session1.request(Request::Metadata, || false).unwrap() else {
+            panic!("expected metadata reply");
+        };
+        drop(session1);
+        let extracted1 = ExtractedMetadata::from(*meta1);
+        let form1 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&extracted1));
+        assert!(
+            form1.doi.is_blank(),
+            "clipped DOI must not appear in ReviewForm, got {:?}",
+            form1.doi.value
+        );
+
+        // Case 2: Overlong dc:identifier plus a separate intact DOI -> intact DOI works.
+        let xmp_with_intact = format!(
+            "<x:xmpmeta><rdf:RDF><dc:identifier><rdf:Bag><rdf:li>{pad} 10.1000/abc-rest</rdf:li><rdf:li>10.1000/intact</rdf:li></rdf:Bag></dc:identifier></rdf:RDF></x:xmpmeta>"
+        );
+        let path2 = dir.path().join("with-intact.pdf");
+        std::fs::write(&path2, build_pdf(&xmp_with_intact)).unwrap();
+        let file2 = File::open(&path2).unwrap();
+        let mut session2 = Session::open(&file2, || false).unwrap();
+        let Reply::Metadata(meta2) = session2.request(Request::Metadata, || false).unwrap() else {
+            panic!("expected metadata reply");
+        };
+        drop(session2);
+        let extracted2 = ExtractedMetadata::from(*meta2);
+        let form2 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&extracted2));
+        assert_eq!(form2.doi.value, "10.1000/intact");
+    }
+
+    #[test]
+    fn nrev_141_006_spawn_failure_reports_unfinished_check_not_image_only() {
+        let (status, handle) = spawn_image_only_scan_with(
+            3,
+            6,
+            |_page, _watch| PageTextProbe::NoText,
+            |_task| Err(std::io::Error::other("simulated thread launch failure")),
+        );
+        assert!(handle.is_none());
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
+        );
     }
 }

@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="source-sha256" content="c88d48be37be39e6f8b0656d47ac692ab3fd1f3ffc897f9505ea4e4bd673b873">
+<meta name="source-sha256" content="45a382c760efd7bf635c765c8ff85ca90f0ad827bd3412135225f371d131fb62">
 <title>WrOS — printable keyboard reference</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#edece7;color:#242923;font:14px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:28px auto;padding:32px 40px;background:#fff;border-top:8px solid #365b47}h1{font-size:32px;margin:0}header p{color:#586258;margin:6px 0 18px}.badge{font:700 11px system-ui;letter-spacing:.12em;color:#365b47}aside{padding:12px 15px;background:#edf3ee;border:1px solid #cfdbd1;margin:20px 0}.keys{columns:2;column-gap:32px}h2{font-size:16px;margin:18px 0 5px;break-after:avoid}p{margin:7px 0}table{border-collapse:collapse;width:100%;font-size:12px}tr{break-inside:avoid}td{border-bottom:1px solid #ddd;padding:4px 3px;vertical-align:top}td:first-child{width:34%}tr:first-child{font-weight:bold}kbd{font:inherit;font-weight:600}footer{border-top:1px solid #ddd;padding-top:12px;margin-top:20px;font-size:11px;color:#555}@media(max-width:680px){main{margin:0;padding:20px}.keys{columns:1}}@media print{@page{margin:12mm}body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none;border:0}h1{font-size:24pt}.keys{columns:2;column-gap:7mm}aside{background:white;margin:10px 0}table{font-size:8pt}h2{font-size:11pt}td{padding:2px}footer{font-size:8pt}header p{margin-bottom:8px}}
@@ -27,7 +27,7 @@
 <tr><td><kbd>Tab</kbd></td><td>the next pane; <kbd>Shift-Tab</kbd> the one before</td></tr>
 <tr><td><kbd>Ctrl-S</kbd></td><td>save now (autosave already does)</td></tr>
 <tr><td><kbd>Ctrl-Q</kbd></td><td>quit in a desktop session; installed WrOS keeps the writing app open</td></tr>
-<tr><td><kbd>Ctrl-Z</kbd></td><td>undo typing in the page or an EPUB search or bookmark box, or undo an outline change</td></tr>
+<tr><td><kbd>Ctrl-Z</kbd></td><td>undo typing in the page, an EPUB search or bookmark box, or a source editor, or undo an outline change</td></tr>
 <tr><td><kbd>Ctrl-Y</kbd></td><td>redo in the same places</td></tr>
 <tr><td><kbd>Ctrl-F</kbd></td><td>find in the scene; again for the whole project</td></tr>
 <tr><td><kbd>Ctrl-D</kbd></td><td>focus mode</td></tr>
@@ -185,8 +185,12 @@
 <p>When a card has conflicting versions from sync, Study lists them numbered</p>
 <p>with device and time so you can pick one, press <kbd>e</kbd> to edit, or press <kbd>s</kbd></p>
 <p>to set the conflict aside for this session and study ready cards. Press</p>
-<p><kbd>s</kbd> again to bring set-aside conflicts back. Picking a version keeps its</p>
-<p>cards, and puts back the note text they were made from.</p>
+<p><kbd>s</kbd> again to bring back set-aside conflicts that match your current filter;</p>
+<p>clear or change the filter with <kbd>f</kbd> to reach the others. Picking a version</p>
+<p>keeps its cards (including a blank no-cards version, which you can save</p>
+<p>directly), and puts back the note text they were made from. If newer</p>
+<p>versions arrive before you save, Study reloads the list while keeping your</p>
+<p>draft (<kbd>e</kbd> to edit) and any unchanged no-cards pick.</p>
 <table>
 <tr><td>Key</td><td>Does</td></tr>
 <tr><td><kbd>Enter</kbd> or <kbd>Space</kbd></td><td>reveal the answer</td></tr>

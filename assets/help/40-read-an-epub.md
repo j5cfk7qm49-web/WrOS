@@ -134,7 +134,8 @@ shows its section. Press Shift-O for **Open source** to go back to the
 passage with the words selected, or to the saved place.
 
 In Outline, Shift-E opens **Edit Brain note** to change the note, quote,
-title, author or section. The saved passage stays where it is. Shift-R
+title, author or section. `Ctrl-Z` and `Ctrl-Y` undo and redo in the active
+field. The saved passage stays where it is. Shift-R
 opens the book at the saved passage so you can **Choose a new target**.
 Nothing changes until you press Enter, and Esc keeps the old one. Edits
 you make to the note meanwhile stay. If the note's target changed some
@@ -205,7 +206,7 @@ one with the arrows or page keys and press Enter to go there. Press **e** to
 cancels. If a bookmark's passage cannot be found, you can still keep the
 bookmark and return to the chapter from Contents.
 If WrOS can't save a reading place, it shows a message and tries again.
-If Esc can't save it, the book stays open so you can try again.
+If Esc can't save it, the book stays open so you can try again. While a reading place can't be saved, WrOS also refuses to switch projects or open a copy. If the saved record file is unreadable, WrOS tells you so.
 
 Last place and bookmarks stay on this laptop. They follow the EPUB's bytes
 when you correct its Commonplace filename. On the graphical desk, use

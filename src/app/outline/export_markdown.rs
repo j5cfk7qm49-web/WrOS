@@ -68,16 +68,18 @@ impl MarkdownExportState {
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
-        if let Self::Prompt { editor, error } = self {
-            let clean = text.replace(['\r', '\n'], "");
-            if !clean.is_empty() {
-                editor.delete_selection();
-                editor.insert_str(&clean);
-                *error = None;
+        match self {
+            Self::Prompt { editor, error } => {
+                let clean = text.replace(['\r', '\n'], "");
+                if !clean.is_empty() {
+                    editor.delete_selection();
+                    editor.insert_str(&clean);
+                    *error = None;
+                }
+                true
             }
-            true
-        } else {
-            false
+            Self::ConfirmReplace { .. } => true,
+            Self::Running { .. } => false,
         }
     }
 }
@@ -151,6 +153,9 @@ impl App {
         }
         if self.desk_view != DeskView::Outline {
             self.switch_desk_view(DeskView::Outline);
+            if self.desk_view != DeskView::Outline {
+                return;
+            }
         }
         if self.commonplace.store.is_none() {
             if self.msg.is_empty() {
@@ -685,5 +690,41 @@ mod r129_tests {
         let dest_empty = dir.path().join("Copies").join("fresh-empty");
         std::fs::create_dir_all(&dest_empty).unwrap();
         drive_no_confirm_race(&mut app, &dest_empty, b"theirs-empty");
+    }
+
+    #[test]
+    fn rc36_cr253_006_open_export_aborts_when_view_switch_is_blocked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.path().join("Commonplace"), dir.path().join("cache"));
+        app.switch_desk_view(DeskView::Outline);
+        app.switch_desk_view(DeskView::Study);
+        // Simulate a paired modal blocking view switch away from Study.
+        app.pair.mode = crate::app::pair::Mode::Pair;
+        app.open_help(None);
+        app.open_brain_markdown_export();
+        assert!(
+            app.commonplace.markdown_export.is_none(),
+            "Export Markdown prompt must not open when switch_desk_view(Outline) was blocked"
+        );
+    }
+
+    #[test]
+    fn rc36_cr253_019_paste_consumed_during_confirm_replace() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let consent = match inspect_export_destination(dir.path()).unwrap() {
+            DestinationCheck::Ready(c) | DestinationCheck::NeedsConfirm(c) => c,
+        };
+        let mut state = MarkdownExportState::ConfirmReplace {
+            destination: dir.path().to_path_buf(),
+            consent,
+        };
+        assert!(
+            state.paste("should-not-leak"),
+            "ConfirmReplace must consume paste events so they do not fall through"
+        );
     }
 }

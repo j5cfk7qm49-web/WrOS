@@ -77,7 +77,15 @@ impl CardDraftBox {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        let clean: String = text
+            .replace("\r\n", "\n")
+            .chars()
+            .filter_map(|c| match c {
+                '\n' | '\r' | '\t' => Some(' '),
+                c if c.is_control() => None,
+                c => Some(c),
+            })
+            .collect();
         self.editor.insert_str(&clean);
         self.sync_preview();
     }
@@ -238,4 +246,27 @@ fn prefill_for_note(body: &str) -> String {
     }
 
     String::new()
+}
+
+#[cfg(test)]
+mod r142_tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr252_003_paste_replaces_newlines_and_tabs_with_spaces() {
+        let mut box_ = CardDraftBox {
+            editor: Editor::from_text(""),
+            draft: CardDraft::standalone("", None, PREVIEW_OP),
+            source_title: String::new(),
+            parent: None,
+            after: None,
+            in_outline: true,
+        };
+        box_.paste("alpha\r\nbeta\tgamma\ndelta");
+        assert_eq!(
+            box_.editor.text(),
+            "alpha beta gamma delta",
+            "CardDraftBox::paste must turn line breaks and tabs into spaces instead of gluing words"
+        );
+    }
 }

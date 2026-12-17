@@ -20,12 +20,23 @@ filename or PDF. Press Tab to switch between conflicting PDF Info and XMP
 values. Press e to edit a field and Enter to finish editing. The date
 someone made the file may differ from the publication date.
 
+For PDFs, WrOS checks the first few pages for text right away and scans
+the rest in the background. If later pages have selectable text, the
+status switches to **PDF ready**. If the background check cannot finish,
+WrOS tells you instead of calling the file image-only. Audio files are
+checked against their format header and rejected if the header does not
+match.
+
 With online catalogues on, press l for **Look up details…**. Check the
 query and providers before you press Enter to send it. The file stays
-here. Press c to see candidates. Your own edits take priority.
+here. Press c to see candidates. Your own edits take priority, and
+automatic prefill keeps your current Type until you apply a candidate
+or edit Type yourself.
 
-Press Enter or s to save. Esc backs out. For a damaged or password-protected
-PDF, press k for **Keep file** first. You can keep it even if it won't open.
+Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, press k for **Keep file** first.
+You can keep it even if it won't open. If the PDF helper fails or times
+out while reading metadata, WrOS leaves metadata unavailable and lets
+you fill in details and save without pressing **Keep file**.
 If another edition already has the file, you can open that edition or
 attach a reference to the same copy. The original stays in the drop folder. Your copy stays in Commonplace,
 even offline. If you change an edition's title or author, you can check
@@ -38,8 +49,11 @@ to **Fitted text** and back. WrOS remembers your choice for this PDF on
 this laptop. The text console always shows Fitted text.
 
 Press + or = to zoom in, - to zoom out and 0 to fit the original page
-to the pane. Use the arrows or scroll wheel to look around. Page Up,
-Page Down, Home and End move through a zoomed page.
+to the pane, even on very large pages. Changing zoom redraws the page
+at the new size. Use the arrows or scroll wheel to look around. While
+new tiles render during a pan, WrOS keeps cached page pixels on screen
+instead of flashing blank. Page Up, Page Down, Home and End move
+through a zoomed page.
 
 ## Move through a PDF
 
@@ -64,17 +78,22 @@ Press Ctrl-F for **Find in book…**. Type a phrase and press Enter to
 search the PDF, starting on the current page and continuing through the
 rest in order. Partial results appear as pages finish, showing the file
 page, any PDF page label and a short snippet. Use the arrows and Enter
-to jump to a match. Outside the box, press n and Shift-N to step through
+to jump to a match. In Original page view, jumping pans the pane so
+the match is in view. Outside the box, press n and Shift-N to step through
 matches after clearing any selection. Esc cancels a running search or closes the box.
 
 Search matches words broken by a line-end hyphen whether you type the
 hyphen or leave it out. Ordinary hyphens inside a line stay literal.
 When pages have no usable text, search reports how many it skipped.
+Search runs within an active-work time limit and can stop partway
+through a slow page when time runs out. When it times out, WrOS shows
+a timeout status and keeps every match from the pages it finished.
 
 ## Select and copy text
 
 Press v to place the reading caret on the current page. Use the arrows,
-Home and End to move it, and hold Shift with an arrow to select text.
+Home and End to move it (End places a visible caret cell at the end of
+the row), and hold Shift with an arrow to select text.
 Selections stay on one page. You can also drag across words on the
 original page. Press Ctrl-C or y to copy.
 Copy keeps visible line-end hyphens and joins the broken word. Press Esc
@@ -98,18 +117,22 @@ to remove it. Enter confirms removal. Esc backs out of a box or leaves
 the PDF. F1 opens this help from the reader and its boxes.
 
 Your place and bookmarks follow the same PDF bytes, even if the
-attachment has a different name. See *On disk* for where WrOS keeps
-them.
+attachment has a different name. If WrOS can't save your reading place,
+it refuses to switch projects or open a copy until the save works. If
+the saved record file is unreadable, WrOS tells you so. See *On disk*
+for where WrOS keeps them.
 
 ## Save highlights and notes to Brain
 
 With text selected, press h for **Save highlight to Brain**. Press a for
 **Add note to Brain…** with a selection or on the current page without one.
 Review the note, quote, title, author and PDF page label, then press Tab to
-move between fields and Enter or Ctrl-S to save. If a word broke across a
-line with a discretionary hyphen, press Ctrl-H to remove or keep it. These
-notes never make study cards, even if the quote or your note looks like
-card syntax.
+move between fields and Enter or Ctrl-S to save. If a word broke across a line with a discretionary hyphen, press Ctrl-H
+to remove or keep it. Once you edit Quote yourself, Ctrl-H does nothing
+so your edits stay intact. If a very long selection exceeds the note
+record budget, WrOS trims highlight context and shortens the quote so
+it still saves. These notes never make study cards, even if the quote
+or your note looks like card syntax.
 
 Saved notes keep a normal Brain link to the work and show as marks on the
 page. In Outline, press Shift-O for **Open source** to jump back to the page
@@ -118,12 +141,30 @@ link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
 
-While you reattach, select text with v to link the note to that passage, or
-select nothing to link it to the page alone. Press Enter to confirm. If the
+If a PDF review or note box is open in Read, finish or cancel it first.
+Until then, **Open source** and reattach say so and leave your draft as
+it is. If WrOS can't save your current PDF place or bookmarks, it keeps
+the open PDF until the save works.
+
+If the backup link in `files/` is missing while the filed copy under
+`Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)
+recovers the missing link from that filed copy and opens the PDF.
+
+If a selection crosses too many separate text pieces, WrOS shows the
+highlight limit and asks for a shorter passage.
+
+While you reattach, wait for the destination page to finish loading.
+Select text with v to link the note to that passage, or select nothing
+to link it to the page alone. Press Enter to confirm. If the page could
+not be opened, WrOS says so and keeps the old source. If the
 selection can't be saved as a highlight, WrOS says so and keeps the old
 source. Select a shorter passage, or press Esc to clear the selection and
 press Enter again to reattach to the page only. Esc with nothing selected
 cancels and keeps the old source.
+
+In the `Shift-E` PDF source editor, pasting and `Ctrl-Z` or `Ctrl-Y` edit
+the active field. An open editor stays open across day changes and pair
+switches until you save or press Esc.
 
 ## Quote and cite a page
 

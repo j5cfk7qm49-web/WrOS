@@ -88,6 +88,21 @@ impl EpubEdit {
     pub(in crate::app) fn paste(&mut self, text: &str) {
         self.form.paste(text);
     }
+
+    /// Undo or redo in the field being edited.
+    pub(in crate::app) fn edit_history(&mut self, redo: bool) {
+        let (editor, _) = self.form.active_editor();
+        if redo {
+            editor.redo();
+        } else {
+            editor.undo();
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn active_text(&mut self) -> String {
+        self.form.active_editor().0.text()
+    }
 }
 
 #[cfg(target_os = "linux")]

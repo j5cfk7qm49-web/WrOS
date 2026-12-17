@@ -444,9 +444,12 @@ impl CommonplaceDesk {
         )
     }
 
-    fn open_today(&mut self, date: NaiveDate) -> anyhow::Result<()> {
+    fn open_today(&mut self, date: NaiveDate) -> anyhow::Result<bool> {
         if let Some(outline) = &mut self.outline
-            && (outline.date == date || outline.draft.is_some() || outline.card_draft.is_some())
+            && (outline.date == date
+                || outline.draft.is_some()
+                || outline.card_draft.is_some()
+                || outline.has_source_edit())
         {
             if let Some(store) = &mut self.store {
                 // Another pane may have changed the graph. A draft or a box
@@ -455,12 +458,13 @@ impl CommonplaceDesk {
                     && outline.card_draft.is_none()
                     && outline.prompt.is_none()
                     && outline.confirm.is_none()
+                    && !outline.has_source_edit()
                 {
                     self.notice = outline.revalidate(store)?;
                 }
                 outline.refresh_backlinks(store);
             }
-            return Ok(());
+            return Ok(false);
         }
         let store = self.open_store()?;
         let today = store.ensure_today(date).map_err(anyhow::Error::msg)?;
@@ -471,13 +475,18 @@ impl CommonplaceDesk {
             Location::today(date),
             backlinks,
         )?);
-        Ok(())
+        Ok(true)
     }
 
     fn paste(&mut self, text: &str) {
         let Some(outline) = self.outline.as_mut() else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        if let Some(edit) = &mut outline.pdf_edit {
+            edit.paste(text);
+            return;
+        }
         #[cfg(target_os = "linux")]
         if let Some(edit) = &mut outline.epub_edit {
             edit.paste(text);
@@ -487,7 +496,12 @@ impl CommonplaceDesk {
             card_draft.paste(text);
             return;
         }
-        let editor = if let Some(prompt) = &mut outline.prompt {
+        let editor = if let Some(panel) = &mut outline.panel {
+            let Some(editor) = panel.editor() else {
+                return;
+            };
+            editor
+        } else if let Some(prompt) = &mut outline.prompt {
             &mut prompt.editor
         } else if let Some(draft) = &mut outline.draft {
             &mut draft.editor
@@ -507,6 +521,29 @@ impl CommonplaceDesk {
     }
 
     pub(super) fn edit_history(&mut self, redo: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(edit) = self
+            .outline
+            .as_mut()
+            .and_then(|outline| outline.pdf_edit.as_mut())
+        {
+            let (editor, _) = edit.active_editor();
+            if redo {
+                editor.redo();
+            } else {
+                editor.undo();
+            }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(edit) = self
+            .outline
+            .as_mut()
+            .and_then(|outline| outline.epub_edit.as_mut())
+        {
+            edit.edit_history(redo);
+            return;
+        }
         if let Some(editor) = self
             .outline
             .as_mut()
@@ -530,6 +567,13 @@ impl CommonplaceDesk {
         }
         if !redo && let Some(notice) = self.undo_connection() {
             self.notice = Some(notice);
+            return;
+        }
+        if self
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.panel.is_some())
+        {
             return;
         }
         if let Some(editor) = self.outline.as_mut().and_then(|outline| {
@@ -640,6 +684,7 @@ impl CommonplaceDesk {
             }
         }
         let here = !draft.append && draft.parent == outline.location.parent;
+        let saved_placement = draft.placement;
         let node = match placements::write_draft(store, draft, &body, links, outline.date) {
             Ok(node) => node,
             Err(error) => {
@@ -653,7 +698,15 @@ impl CommonplaceDesk {
         let location = outline.location.clone();
         outline.load(store, location)?;
         self.notice = outline.revalidate(store)?;
-        if let Some(index) = outline.rows.iter().position(|row| row.id == node) {
+        if let Some(index) = saved_placement
+            .and_then(|placement| {
+                outline
+                    .placements
+                    .iter()
+                    .position(|p| *p == Some(placement))
+            })
+            .or_else(|| outline.rows.iter().position(|row| row.id == node))
+        {
             outline.location.selected = index;
         } else if here && outline.has_more {
             outline.step(store, true)?;
@@ -894,6 +947,17 @@ impl CommonplaceDesk {
 }
 
 impl Outline {
+    pub(super) fn has_source_edit(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.pdf_edit.is_some() || self.epub_edit.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     fn selected(&self) -> Option<&OutlineRow> {
         self.rows.get(self.location.selected)
     }
@@ -1068,7 +1132,14 @@ impl App {
             DeskView::Read => self.commonplace.read.has_input(),
             DeskView::Study => self.commonplace.study.has_input(),
             _ => self.commonplace.outline.as_ref().is_some_and(|outline| {
-                outline.prompt.is_some() || outline.draft.is_some() || outline.card_draft.is_some()
+                outline.prompt.is_some()
+                    || outline.draft.is_some()
+                    || outline.card_draft.is_some()
+                    || outline.has_source_edit()
+                    || outline
+                        .panel
+                        .as_ref()
+                        .is_some_and(connections::Panel::has_editor)
             }),
         }
     }
@@ -1084,7 +1155,7 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn open_outline_for_date_for_test(&mut self, date: NaiveDate) -> anyhow::Result<()> {
-        self.commonplace.open_today(date)
+        self.commonplace.open_today(date).map(|_| ())
     }
 
     pub fn toggle_outline_beside(&mut self) {
@@ -1144,6 +1215,14 @@ impl App {
     }
 
     pub fn switch_desk_view(&mut self, view: DeskView) {
+        if self
+            .commonplace
+            .markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::is_modal)
+        {
+            return;
+        }
         if self.pair.mode != super::pair::Mode::Solo && self.pair_modal() {
             return;
         }
@@ -1154,6 +1233,12 @@ impl App {
                 .as_ref()
                 .is_some_and(|layout| layout.contains(view))
         {
+            if self.pair.mode == super::pair::Mode::Solo
+                && let Err(error) = self.prepare_paired_view(view)
+            {
+                self.msg = format!("Could not open {} · {error}", view.label());
+                return;
+            }
             if self.pair.switch(self.desk_view, view) {
                 self.activate_paired_view(view);
             } else {
@@ -1165,11 +1250,15 @@ impl App {
         if view == self.desk_view {
             return;
         }
-        if view == DeskView::Outline
-            && let Err(error) = self.commonplace.open_today(Local::now().date_naive())
-        {
-            self.msg = format!("Could not open Outline · {error}");
-            return;
+        if view == DeskView::Outline {
+            match self.commonplace.open_today(Local::now().date_naive()) {
+                Ok(true) => self.pair.outline_ready = false,
+                Ok(false) => {}
+                Err(error) => {
+                    self.msg = format!("Could not open Outline · {error}");
+                    return;
+                }
+            }
         }
         if view == DeskView::Read
             && let Err(error) = self.commonplace.refresh_read()
@@ -1188,7 +1277,7 @@ impl App {
         self.pair.switch(self.desk_view, view);
         #[cfg(target_os = "linux")]
         let reader_notice = if self.desk_view == DeskView::Read {
-            self.commonplace.read.suspend_epub()
+            self.suspend_read_epub()
         } else {
             None
         };
@@ -1212,14 +1301,15 @@ impl App {
                 self.commonplace.refresh_read()?;
             }
             DeskView::Outline if !self.pair.outline_ready => {
-                if self
-                    .commonplace
-                    .outline
-                    .as_ref()
-                    .is_none_or(|outline| outline.draft.is_none() && outline.card_draft.is_none())
-                {
+                if self.commonplace.outline.as_ref().is_none_or(|outline| {
+                    outline.draft.is_none()
+                        && outline.card_draft.is_none()
+                        && !outline.has_source_edit()
+                }) {
                     self.prepare_project_outline()?;
                     self.commonplace.outline = self.commonplace.other_outline.take();
+                    self.commonplace.side_visible = false;
+                    self.commonplace.side_area = Rect::default();
                 }
                 self.pair.outline_ready = true;
             }
@@ -1249,7 +1339,10 @@ impl App {
             self.pair.queue_screen_edit(command, self.desk_view);
             return;
         }
+        let prev = self.desk_view;
         self.apply_pair_command(command);
+        self.pair
+            .cancel_openings_on_view_change(prev, self.desk_view);
     }
 
     #[cfg(target_os = "linux")]
@@ -1296,8 +1389,24 @@ impl App {
         self.apply_pair_command(command);
     }
 
+    #[cfg(target_os = "linux")]
+    fn desk_view_visible(&self, view: DeskView) -> bool {
+        if self.pair.mode != super::pair::Mode::Solo
+            && let Some(layout) = &self.pair.saved
+        {
+            layout.contains(view)
+        } else {
+            self.desk_view == view
+        }
+    }
+
     fn apply_pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
+        if self.pair_modal() && command != Command::Focus {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let read_was_visible = self.desk_view_visible(DeskView::Read);
         match command {
             Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
                 if !self.pair.available
@@ -1356,6 +1465,20 @@ impl App {
         {
             self.activate_paired_view(layout.focus);
         }
+        #[cfg(target_os = "linux")]
+        if read_was_visible
+            && !self.desk_view_visible(DeskView::Read)
+            && let Some(notice) = self.suspend_read_epub()
+        {
+            self.msg = notice;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn suspend_read_epub(&mut self) -> Option<String> {
+        #[cfg(test)]
+        tests::record_suspend_read_epub();
+        self.commonplace.read.suspend_epub()
     }
 
     pub(crate) fn pair_modal(&self) -> bool {
@@ -1891,7 +2014,15 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    fn open_selected_pdf_source(&mut self, reattach: bool) {
+    pub(in crate::app) fn open_selected_pdf_source(&mut self, reattach: bool) {
+        if self.commonplace.read.pdf.has_review() {
+            self.msg = "Finish or cancel the open PDF review first.".into();
+            return;
+        }
+        if self.commonplace.read.pdf.has_capture() {
+            self.msg = "Finish or cancel the open PDF note first.".into();
+            return;
+        }
         let selected = self
             .commonplace
             .outline
@@ -1952,10 +2083,12 @@ impl App {
                                     .into(),
                             ));
                         }
-                        self.commonplace
-                            .read
-                            .pdf
-                            .open_at_source(store, &reference)?;
+                        if let Some(notice) = self.commonplace.read.flush_pdf() {
+                            return Ok(Err(notice));
+                        }
+                        let mut next = self.commonplace.read.pdf.empty_like();
+                        next.open_at_source(store, &reference)?;
+                        self.commonplace.read.pdf = next;
                         return Ok(Ok(()));
                     }
                     let alternate = edition
@@ -1970,10 +2103,12 @@ impl App {
                                 user_note,
                                 old_reference: *reference,
                             };
-                            self.commonplace
-                                .read
-                                .pdf
-                                .open_for_reattach(store, pending, &file)?;
+                            if let Some(notice) = self.commonplace.read.flush_pdf() {
+                                return Ok(Err(notice));
+                            }
+                            let mut next = self.commonplace.read.pdf.empty_like();
+                            next.open_for_reattach(store, pending, &file)?;
+                            self.commonplace.read.pdf = next;
                             Ok(Ok(()))
                         }
                         (false, Some(_)) => Ok(Err(
@@ -2358,6 +2493,1247 @@ mod tests {
         assert_eq!(
             DeskView::ALL.map(DeskView::label),
             ["Write", "read", "Outline", "Study"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    std::thread_local! {
+        static SUSPEND_READ_EPUB_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn record_suspend_read_epub() {
+        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(c.get() + 1));
+    }
+
+    fn test_app(dir: &std::path::Path) -> App {
+        grimoire_core::project::scaffold(dir).unwrap();
+        let project = grimoire_core::project::Project::load(dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.join("Commonplace"), dir.join("cache"));
+        app
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dummy_edition_key(store: &mut PagedBrain) -> grimoire_brain::library::EditionKey {
+        let edition = grimoire_brain::library::Edition::new(
+            grimoire_brain::library::bibliography_for_work(
+                grimoire_brain::model::Builtin::Book,
+                "Field Guide",
+                &[],
+            ),
+            0,
+        );
+        store.create_work(Place::default(), edition).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sample_pdf_reference(
+        edition: grimoire_brain::library::EditionKey,
+        sha256: &str,
+    ) -> grimoire_brain::pdf_reference::PdfSourceReference {
+        use grimoire_brain::pdf_reference::{
+            PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
+        };
+        PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: sha256.to_owned(),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Field Guide".into(),
+                credits: "Mira Rao".into(),
+                page_label: Some("1".into()),
+                page_count: Some(1),
+                quote: Some("Original quote".into()),
+            },
+            anchor: None,
+        }
+    }
+
+    #[test]
+    fn rc36_cr242_012_pair_command_cancels_pending_openings_on_view_change() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Pair;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Write,
+            DeskView::Outline,
+        ));
+        app.desk_view = DeskView::Write;
+        app.pair.queue_screen_edit(
+            super::super::pair::Command::OpenBeside(DeskView::Read),
+            DeskView::Write,
+        );
+        assert_eq!(app.pair.edits_waiting_for_screens.len(), 1);
+
+        // Switching focus to Outline via pair_command changes self.desk_view
+        // and must cancel stale pending openings queued from Write.
+        app.pair_command(super::super::pair::Command::ReplaceWith(DeskView::Study));
+        assert_eq!(app.desk_view, DeskView::Study);
+        assert!(
+            app.pair.edits_waiting_for_screens.is_empty(),
+            "pair_command must cancel pending openings when the active view changes"
+        );
+    }
+
+    #[test]
+    fn rc36_rb253_011_switch_desk_view_blocked_by_markdown_export_modal_in_solo_mode() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        app.open_brain_markdown_export();
+        assert!(app.commonplace.markdown_export.is_some());
+        assert_eq!(app.pair.mode, super::super::pair::Mode::Solo);
+
+        app.switch_desk_view(DeskView::Write);
+        assert_eq!(
+            app.desk_view,
+            DeskView::Outline,
+            "switch_desk_view must not leave Outline while Markdown export modal is open in Solo mode"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_027_commonplace_paste_routes_to_pdf_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        let form = super::super::read::pdf::capture::CaptureForm::for_existing(
+            note, "Before ", &reference,
+        );
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+
+        app.commonplace.paste("pasted text");
+        let (editor, _) = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .pdf_edit
+            .as_mut()
+            .unwrap()
+            .active_editor();
+        assert!(
+            editor.text().contains("pasted text"),
+            "CommonplaceDesk::paste must route pasted text into outline.pdf_edit, got: {}",
+            editor.text()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr249_028_open_selected_pdf_source_clears_stale_pdf_chooser() {
+        use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+        use grimoire_brain::library::filing::stage_local_media;
+        use grimoire_brain::library::{Edition, bibliography_for_work};
+        use grimoire_brain::pdf_reference::compose_note_body;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let pdf1 = dir.path().join("one.pdf");
+        let pdf2 = dir.path().join("two.pdf");
+        let minimal_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        let minimal_pdf_2 = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 201 201]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        std::fs::write(&pdf1, minimal_pdf).unwrap();
+        std::fs::write(&pdf2, minimal_pdf_2).unwrap();
+
+        let library = dir.path().join("Commonplace");
+        let staged1 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf1,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let store = app.commonplace.open_store().unwrap();
+        let edition = Edition::new(
+            bibliography_for_work(grimoire_brain::model::Builtin::Book, "Field Guide", &[]),
+            0,
+        );
+        let MediaImport::Saved { key, media: m1, .. } = store
+            .import_media_staged(MediaDestination::New(edition), &staged1, false)
+            .unwrap()
+        else {
+            panic!("expected saved first PDF");
+        };
+        drop(staged1);
+        let staged2 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf2,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let _ = store
+            .import_media_staged(MediaDestination::Existing(key), &staged2, false)
+            .unwrap();
+        drop(staged2);
+
+        let today = store.ensure_today(date).unwrap();
+        let reference = sample_pdf_reference(key, &m1.sha256);
+        let body = compose_note_body("Note on page 1", &reference).unwrap();
+        store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                &body,
+            )
+            .unwrap();
+
+        // Open Read and trigger the 2-PDF attachment chooser so read.pdf.has_panel() is true.
+        app.switch_desk_view(DeskView::Read);
+        app.on_desk_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.on_desk_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            app.commonplace.read.has_panel(),
+            "precondition: Read should have the PDF attachment chooser open"
+        );
+
+        // Switch to Outline and open the selected PDF source directly.
+        app.switch_desk_view(DeskView::Outline);
+        app.open_selected_pdf_source(false);
+        assert_eq!(app.desk_view, DeskView::Read);
+        assert!(
+            !app.commonplace.read.has_panel(),
+            "open_selected_pdf_source must clear stale ReadPdf chooser/review overlays"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_rb249_003_open_today_and_prepare_paired_view_preserve_source_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        let form = super::super::read::pdf::capture::CaptureForm::for_existing(
+            note,
+            "In progress",
+            &reference,
+        );
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+
+        let tomorrow = app.commonplace.outline.as_ref().unwrap().date + chrono::Duration::days(1);
+        let _ = app.commonplace.open_today(tomorrow).unwrap();
+        assert!(
+            app.commonplace.outline.as_ref().unwrap().pdf_edit.is_some(),
+            "open_today must not replace outline while a source edit form is open"
+        );
+
+        app.pair.outline_ready = false;
+        app.prepare_paired_view(DeskView::Outline).unwrap();
+        assert!(
+            app.commonplace.outline.as_ref().unwrap().pdf_edit.is_some(),
+            "prepare_paired_view must not overwrite outline while a source edit form is open"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_078_save_reselects_saved_placement_when_note_appears_twice() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let store = app.commonplace.open_store().unwrap();
+        let today = store.ensure_today(date).unwrap();
+        let note = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Repeated",
+            )
+            .unwrap();
+        let _ = store.place_existing(note, Some(today), None).unwrap();
+
+        // Reload outline and select the second occurrence (index 1) of the same node.
+        let second_placement = {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            assert!(outline.rows.len() >= 2, "expected two placements of note");
+            assert_eq!(outline.rows[0].id, note);
+            assert_eq!(outline.rows[1].id, note);
+            outline.location.selected = 1;
+            outline.placements[1].expect("second row placement")
+        };
+
+        // Open edit draft on the second placement and save.
+        app.commonplace.browse(KeyCode::Enter, false).unwrap();
+        app.commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .draft
+            .as_mut()
+            .unwrap()
+            .editor
+            .insert_str(" edited");
+        app.commonplace.save().unwrap();
+
+        let outline = app.commonplace.outline.as_ref().unwrap();
+        assert_eq!(
+            outline
+                .placements
+                .get(outline.location.selected)
+                .copied()
+                .flatten(),
+            Some(second_placement),
+            "saving a draft on the second placement must keep that placement selected"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_rb251_003_has_active_desk_editor_includes_source_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(
+            super::super::read::pdf::capture::CaptureForm::for_existing(note, "Edit", &reference),
+        );
+        assert!(
+            app.has_active_desk_editor(),
+            "has_active_desk_editor must return true while outline.pdf_edit is open"
+        );
+    }
+
+    #[test]
+    fn rc36_cr242_011_switch_desk_view_prepares_paired_view_when_returning_from_solo() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Solo;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Write,
+            DeskView::Outline,
+        ));
+        app.pair.outline_ready = false;
+        app.desk_view = DeskView::Study;
+        assert!(app.commonplace.outline.is_none());
+
+        app.switch_desk_view(DeskView::Outline);
+        assert_eq!(app.desk_view, DeskView::Outline);
+        assert!(
+            app.commonplace.outline.is_some(),
+            "returning to a saved pair from Solo must prepare the paired Outline view"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_038_open_today_date_rollover_resets_pair_outline_ready() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        // Backdate the open outline so switching back to Outline triggers a Today rollover.
+        let yesterday = Local::now().date_naive() - chrono::Duration::days(1);
+        app.commonplace.outline.as_mut().unwrap().date = yesterday;
+        app.pair.outline_ready = true;
+        app.switch_desk_view(DeskView::Write);
+
+        app.switch_desk_view(DeskView::Outline);
+        assert!(
+            !app.pair.outline_ready,
+            "replacing Outline with Today must clear pair.outline_ready"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_010_prepare_paired_view_clears_side_visible_when_taking_other_outline() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.toggle_outline_beside();
+        assert!(app.commonplace.side_visible);
+        assert!(app.commonplace.other_outline.is_some());
+
+        app.pair.outline_ready = false;
+        app.prepare_paired_view(DeskView::Outline).unwrap();
+        assert!(
+            !app.commonplace.side_visible,
+            "taking other_outline into paired Outline must clear side_visible"
+        );
+        assert_eq!(
+            app.commonplace.side_area,
+            Rect::default(),
+            "taking other_outline into paired Outline must clear side_area"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_039_apply_pair_command_blocked_when_pair_modal_is_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Pair;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Write,
+            DeskView::Outline,
+        ));
+        app.desk_view = DeskView::Write;
+        app.open_help(None);
+        assert!(app.pair_modal());
+
+        app.pair_command(super::super::pair::Command::ReplaceWith(DeskView::Study));
+        assert_eq!(
+            app.desk_view,
+            DeskView::Write,
+            "apply_pair_command must not execute while pair_modal() is true"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr214_040_apply_pair_command_suspends_epub_when_read_becomes_hidden() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = super::super::pair::Mode::Pair;
+        app.pair.saved = Some(super::super::pair::Layout::pair(
+            DeskView::Read,
+            DeskView::Write,
+        ));
+        app.desk_view = DeskView::Read;
+        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(0));
+
+        app.apply_pair_command(super::super::pair::Command::ReplaceWith(DeskView::Outline));
+        assert_eq!(
+            SUSPEND_READ_EPUB_CALLS.with(|c| c.get()),
+            1,
+            "replacing Read in a pair must suspend any active EPUB reader"
+        );
+    }
+
+    #[test]
+    fn rc36_n142_002_panel_editor_routes_paste_and_counts_as_active_desk_editor() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let store = app.commonplace.open_store().unwrap();
+        let today = store.ensure_today(date).unwrap();
+        store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Anchor",
+            )
+            .unwrap();
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+        }
+
+        app.run_connection_action(ConnectionAction::AddType);
+        assert!(
+            app.has_active_desk_editor(),
+            "has_active_desk_editor must return true when Connections panel prompt editor is open"
+        );
+
+        app.commonplace.paste("Concept");
+        let text = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .panel
+            .as_mut()
+            .and_then(connections::Panel::editor)
+            .expect("panel editor")
+            .text();
+        assert_eq!(
+            text, "Concept",
+            "CommonplaceDesk::paste must route pasted text into open Connections panel editor"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_n142_003_edit_history_routes_undo_redo_to_pdf_edit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let store = app.commonplace.open_store().unwrap();
+        let note = store
+            .create_note_with_text(Place::default(), "Note")
+            .unwrap();
+        let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+        let mut form =
+            super::super::read::pdf::capture::CaptureForm::for_existing(note, "Start", &reference);
+        form.paste(" extra");
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+
+        app.commonplace.edit_history(false);
+        let after_undo = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .pdf_edit
+            .as_mut()
+            .unwrap()
+            .active_editor()
+            .0
+            .text();
+        assert_eq!(
+            after_undo, "Start",
+            "edit_history(false) must undo inside outline.pdf_edit"
+        );
+
+        app.commonplace.edit_history(true);
+        let after_redo = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .pdf_edit
+            .as_mut()
+            .unwrap()
+            .active_editor()
+            .0
+            .text();
+        assert_eq!(
+            after_redo, "Start extra",
+            "edit_history(true) must redo inside outline.pdf_edit"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr258_4954421300_edit_history_does_not_undo_placement_during_epub_edit() {
+        use grimoire_brain::epub_reference::{
+            EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceReference, EpubSourceTarget,
+            RECORD_VERSION, compose_note_body,
+        };
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let (note, epub_body, undo) = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            let edition = dummy_edition_key(store);
+            let reference = EpubSourceReference {
+                version: RECORD_VERSION,
+                target: EpubSourceTarget {
+                    edition,
+                    media_sha256: "a".repeat(64),
+                },
+                display: EpubSourceDisplay {
+                    title: "Field Guide".into(),
+                    credits: "Mira Rao".into(),
+                    section: Some("Chapter 1".into()),
+                    quote: Some("Passage".into()),
+                },
+                locator: EpubLocator {
+                    locator_version: 1,
+                    start: EpubPlace {
+                        href: "ch1.xhtml".into(),
+                        version: 1,
+                        block: 0,
+                        grapheme: 0,
+                        element: vec![0],
+                        cfi: None,
+                        before: String::new(),
+                        excerpt: "Passage".into(),
+                        after: String::new(),
+                    },
+                    span: None,
+                },
+                capture: String::new(),
+            };
+            let body = compose_note_body("EPUB note", &reference).unwrap();
+            let note = store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    &body,
+                )
+                .unwrap();
+            let placed = store.place_existing(note, Some(today), None).unwrap();
+            (note, body, placed.undo)
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            outline.last_change = undo.map(|u| (u, "placing EPUB note".to_owned()));
+        }
+
+        assert!(app.edit_epub_source(note, &epub_body));
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .epub_edit
+                .is_some()
+        );
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some()
+        );
+
+        let before = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .epub_edit
+            .as_mut()
+            .unwrap()
+            .active_text();
+        app.commonplace.paste("Z");
+        let typed = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .epub_edit
+            .as_mut()
+            .unwrap()
+            .active_text();
+        assert_ne!(
+            typed, before,
+            "precondition: the paste reached the EPUB form"
+        );
+        app.undo_desk_input(false);
+        assert_eq!(
+            app.commonplace
+                .outline
+                .as_mut()
+                .unwrap()
+                .epub_edit
+                .as_mut()
+                .unwrap()
+                .active_text(),
+            before,
+            "Undo while the EPUB source editor is open must undo the typing in its form"
+        );
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "Undo while EPUB source editor is open must not fall through and undo a background placement"
+        );
+        assert!(
+            app.msg.is_empty(),
+            "Undo while EPUB source editor is open must not report a placement undo, got: {}",
+            app.msg
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr258_4954421311_failed_pdf_open_or_reattach_preserves_existing_pdf_reader() {
+        use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+        use grimoire_brain::library::filing::stage_local_media;
+        use grimoire_brain::library::{Edition, bibliography_for_work};
+        use grimoire_brain::pdf_reference::compose_note_body;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+
+        let valid_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        let pdf1 = dir.path().join("good.pdf");
+        let pdf2 = dir.path().join("alt.pdf");
+        std::fs::write(&pdf1, valid_pdf).unwrap();
+        let mut valid_pdf2 = valid_pdf.to_vec();
+        valid_pdf2.extend_from_slice(b"% alt\n");
+        std::fs::write(&pdf2, &valid_pdf2).unwrap();
+
+        let library = dir.path().join("Commonplace");
+        let staged1 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf1,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let ref1 = {
+            let store = app.commonplace.open_store().unwrap();
+            let ed1 = Edition::new(
+                bibliography_for_work(grimoire_brain::model::Builtin::Book, "Good Book", &[]),
+                0,
+            );
+            let MediaImport::Saved {
+                key: k1, media: m1, ..
+            } = store
+                .import_media_staged(MediaDestination::New(ed1), &staged1, false)
+                .unwrap()
+            else {
+                panic!("expected saved PDF 1");
+            };
+            drop(staged1);
+            sample_pdf_reference(k1, &m1.sha256)
+        };
+
+        // Open good PDF in Read so Read has an active PDF book.
+        {
+            let store = app.commonplace.store.as_mut().unwrap();
+            app.commonplace
+                .read
+                .pdf
+                .open_at_source(store, &ref1)
+                .unwrap();
+        }
+        assert!(
+            app.pdf_book_open(),
+            "precondition: good PDF is open in Read"
+        );
+
+        // Create a second edition with a PDF whose bytes we then remove so reattach fails.
+        let staged2 = stage_local_media(
+            &library,
+            dir.path(),
+            &pdf2,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        {
+            let store = app.commonplace.store.as_mut().unwrap();
+            let ed2 = Edition::new(
+                bibliography_for_work(grimoire_brain::model::Builtin::Book, "Broken Book", &[]),
+                0,
+            );
+            let MediaImport::Saved {
+                key: k2, media: m2, ..
+            } = store
+                .import_media_staged(MediaDestination::New(ed2), &staged2, false)
+                .unwrap()
+            else {
+                panic!("expected saved PDF 2");
+            };
+            drop(staged2);
+            // Replace m2's hash path with a directory so ensure_media_available fails
+            // inside open_for_reattach when restoring from the intact filed copy.
+            let lib_root = store.library_root().unwrap().to_path_buf();
+            let hash_path = lib_root.join("files").join(&m2.sha256);
+            if hash_path.exists() {
+                std::fs::remove_file(&hash_path).unwrap();
+            }
+            std::fs::create_dir(&hash_path).unwrap();
+
+            // Create an Outline note pointing to k2 with a stale hash so Shift-R tries to open m2.
+            let today = store.ensure_today(date).unwrap();
+            let stale_ref = sample_pdf_reference(k2, &"0".repeat(64));
+            let body = compose_note_body("Stale capture", &stale_ref).unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    &body,
+                )
+                .unwrap();
+        }
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+        }
+
+        app.open_selected_pdf_source(true);
+        assert!(
+            !app.msg.is_empty(),
+            "precondition: reattach against missing PDF must report an error"
+        );
+        assert!(
+            app.pdf_book_open(),
+            "a failed PDF reattach must preserve the previously open PDF reader/capture"
+        );
+    }
+
+    #[test]
+    fn rc36_cr258_4954421285_paste_ignored_while_query_is_running() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        app.run_connection_action(ConnectionAction::EditQuery);
+        app.commonplace.paste("return (?i) where type(?i, @Book).");
+        {
+            let panel = app
+                .commonplace
+                .outline
+                .as_mut()
+                .unwrap()
+                .panel
+                .as_mut()
+                .expect("query panel");
+            if let connections::View::Query(query) = &mut panel.view {
+                query.set_running_for_test();
+            } else {
+                panic!("expected query view");
+            }
+        }
+        assert!(
+            !app.has_active_desk_editor(),
+            "a running query must not report an active editable desk editor"
+        );
+        app.commonplace.paste(" MUTATED");
+        let panel = app
+            .commonplace
+            .outline
+            .as_ref()
+            .unwrap()
+            .panel
+            .as_ref()
+            .expect("query panel");
+        let text = match &panel.view {
+            connections::View::Query(query) => query.text(),
+            _ => panic!("expected query view"),
+        };
+        assert_eq!(
+            text, "return (?i) where type(?i, @Book).",
+            "paste must not mutate the query text while a query is running"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr258_4958175119_open_pdf_source_keeps_open_pdf_review() {
+        use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
+        use crate::catalogue::review::stage_local_media;
+        use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+        use grimoire_brain::library::{Edition, bibliography_for_work};
+        use grimoire_brain::pdf_reference::compose_note_body;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+
+        let valid_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        let pdf_note = dir.path().join("note_source.pdf");
+        let mut pdf_review_bytes = valid_pdf.to_vec();
+        pdf_review_bytes.extend_from_slice(b"% review\n");
+        let pdf_review = dir.path().join("review.pdf");
+        std::fs::write(&pdf_note, valid_pdf).unwrap();
+        std::fs::write(&pdf_review, &pdf_review_bytes).unwrap();
+
+        let library = app.commonplace.commonplace_path();
+        let staged_note = grimoire_brain::library::filing::stage_local_media(
+            &library,
+            dir.path(),
+            &pdf_note,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let (key, sha) = {
+            let store = app.commonplace.open_store().unwrap();
+            let ed = Edition::new(
+                bibliography_for_work(grimoire_brain::model::Builtin::Book, "Note Book", &[]),
+                0,
+            );
+            let MediaImport::Saved { key, media, .. } = store
+                .import_media_staged(MediaDestination::New(ed), &staged_note, false)
+                .unwrap()
+            else {
+                panic!("expected saved PDF");
+            };
+            drop(staged_note);
+            let today = store.ensure_today(date).unwrap();
+            let reference = sample_pdf_reference(key, &media.sha256);
+            let body = compose_note_body("PDF capture note", &reference).unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    &body,
+                )
+                .unwrap();
+            (key, media.sha256)
+        };
+        let _ = (key, sha);
+
+        // Open a PDF review in Read and type unsaved text into its filter/editor.
+        let staged_review =
+            stage_local_media(&library, &pdf_review, &AtomicBool::new(false)).unwrap();
+        app.switch_desk_view(DeskView::Read);
+        app.review_staged_media(
+            MediaTarget {
+                project: app.project.root.clone(),
+                purpose: MediaPurpose::Add(None),
+            },
+            staged_review,
+        );
+        app.commonplace.read.paste("Unsaved Review Draft");
+        assert!(
+            app.commonplace.read.has_panel(),
+            "precondition: PDF review should be open"
+        );
+
+        let render_read = |app: &mut App| -> String {
+            let backend = ratatui::backend::TestBackend::new(120, 35);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let theme = app.theme.clone();
+            terminal
+                .draw(|f| {
+                    let area = f.area();
+                    crate::app::read::draw(f, app, area, &theme, None, true);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    out.push_str(buf[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+        assert!(
+            render_read(&mut app).contains("Unsaved Review Draft"),
+            "precondition: typed text is visible in the open PDF review"
+        );
+
+        // Switch to Outline and try opening the PDF note source.
+        app.switch_desk_view(DeskView::Outline);
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+        }
+        app.open_selected_pdf_source(false);
+        assert!(
+            app.msg.contains("review"),
+            "expected a notice telling the writer to finish or cancel the open PDF review, got: {}",
+            app.msg
+        );
+        assert!(
+            render_read(&mut app).contains("Unsaved Review Draft"),
+            "opening a PDF note from Outline must keep the open PDF review and its unsaved text"
+        );
+    }
+
+    #[test]
+    fn rc36_cr258_4958175098_undo_during_running_query_does_not_undo_placement() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let undo = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            let note = store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Moved note",
+                )
+                .unwrap();
+            store.place_existing(note, Some(today), None).unwrap().undo
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            outline.last_change = undo.map(|u| (u, "placing Moved note".to_owned()));
+        }
+        app.run_connection_action(ConnectionAction::EditQuery);
+        if let connections::View::Query(query) = &mut app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .panel
+            .as_mut()
+            .unwrap()
+            .view
+        {
+            query.set_running_for_test();
+        } else {
+            panic!("expected query view");
+        }
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "precondition: background placement undo is recorded"
+        );
+        app.undo_desk_input(false);
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "Ctrl-Z during a running query must not fall through and undo a saved placement"
+        );
+    }
+
+    #[test]
+    fn nrev_142_001_open_source_and_reattach_protect_capture_and_dirty_bookmarks() {
+        use grimoire_brain::pdf_reference::{
+            PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
+        };
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+        let pdf_src = dir.path().join("target.pdf");
+        std::fs::write(&pdf_src, pdf_bytes).unwrap();
+        let alt_bytes = b"%PDF-1.4\n1 0 obj<< /Alt 1 >>endobj\ntrailer<<>>\n%%EOF\n";
+        let alt_src = dir.path().join("replacement.pdf");
+        std::fs::write(&alt_src, alt_bytes).unwrap();
+
+        let (ed_same, media_same, note_same, _ed_reattach, note_reattach) = {
+            let store = app.commonplace.open_store().unwrap();
+            let ed_same = store
+                .create_work(
+                    Place::default(),
+                    grimoire_brain::library::Edition::new(
+                        grimoire_brain::library::bibliography_for_work(
+                            grimoire_brain::model::Builtin::Book,
+                            "Same PDF",
+                            &[],
+                        ),
+                        0,
+                    ),
+                )
+                .unwrap();
+            let media_same = store.attach_media(ed_same, &pdf_src).unwrap();
+            let ref_same = PdfSourceReference {
+                version: RECORD_VERSION,
+                target: PdfSourceTarget {
+                    edition: ed_same,
+                    media_sha256: media_same.sha256.clone(),
+                    page_index: 0,
+                },
+                display: PdfSourceDisplay {
+                    title: "Same PDF".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(1),
+                    quote: None,
+                },
+                anchor: None,
+            };
+            let today = store.ensure_today(date).unwrap();
+            let note_same = store
+                .save_pdf_capture(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "open source note",
+                    &ref_same,
+                )
+                .unwrap();
+
+            let ed_reattach = store
+                .create_work(
+                    Place::default(),
+                    grimoire_brain::library::Edition::new(
+                        grimoire_brain::library::bibliography_for_work(
+                            grimoire_brain::model::Builtin::Book,
+                            "Replaced PDF",
+                            &[],
+                        ),
+                        0,
+                    ),
+                )
+                .unwrap();
+            let _replacement = store.attach_media(ed_reattach, &alt_src).unwrap();
+            let ref_old = PdfSourceReference {
+                version: RECORD_VERSION,
+                target: PdfSourceTarget {
+                    edition: ed_reattach,
+                    media_sha256: "a".repeat(64),
+                    page_index: 0,
+                },
+                display: PdfSourceDisplay {
+                    title: "Replaced PDF".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(1),
+                    quote: None,
+                },
+                anchor: None,
+            };
+            let note_reattach = store
+                .save_pdf_capture(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "reattach note",
+                    &ref_old,
+                )
+                .unwrap();
+            (ed_same, media_same, note_same, ed_reattach, note_reattach)
+        };
+
+        // Seed an open PDF with an unsaved capture form draft.
+        let open_sha = "b".repeat(64);
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(ed_same, open_sha.clone(), 2, &pdf_data);
+        app.commonplace.read.pdf.seed_test_capture(
+            ed_same,
+            open_sha.clone(),
+            2,
+            "My unsaved draft note",
+        );
+
+        let select_note = |app: &mut App, target_id: grimoire_brain::model::NodeId| {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            let pos = outline
+                .rows
+                .iter()
+                .position(|row| row.id == target_id)
+                .expect("note in outline");
+            outline.location.selected = pos;
+        };
+
+        // Both Open source (Shift-O) and Reattach (Shift-R) must refuse and keep the draft.
+        select_note(&mut app, note_same);
+        app.open_selected_pdf_source(false);
+        assert!(app.msg.contains("open PDF note"), "msg: {}", app.msg);
+        assert_eq!(
+            app.commonplace.read.pdf.test_capture_text().as_deref(),
+            Some("My unsaved draft note")
+        );
+
+        select_note(&mut app, note_reattach);
+        app.open_selected_pdf_source(true);
+        assert!(app.msg.contains("open PDF note"), "msg: {}", app.msg);
+        assert_eq!(
+            app.commonplace.read.pdf.test_capture_text().as_deref(),
+            Some("My unsaved draft note")
+        );
+
+        // Clear capture, add a pending bookmark, and force a bookmark write failure by making
+        // the sidecar path a directory (rename over a directory fails with EISDIR).
+        let sidecar = pdf_data.join("reader").join(format!("{open_sha}.pdf.json"));
+        std::fs::create_dir_all(&sidecar).unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(ed_same, open_sha.clone(), 2, &pdf_data);
+        app.commonplace
+            .read
+            .pdf
+            .push_test_dirty_bookmark(2, "Unsaved mark");
+
+        select_note(&mut app, note_same);
+        app.open_selected_pdf_source(false);
+        assert_eq!(
+            app.commonplace.read.pdf.test_open_sha256(),
+            Some(open_sha.as_str()),
+            "failed bookmark flush must keep the open PDF"
+        );
+        assert!(
+            app.commonplace.read.pdf.test_has_bookmark("Unsaved mark"),
+            "failed bookmark flush must keep the pending bookmark"
+        );
+
+        // Once the blocking directory is removed, retrying flushes the bookmark and opens target.
+        std::fs::remove_dir(&sidecar).unwrap();
+        app.open_selected_pdf_source(false);
+        assert!(
+            sidecar.is_file(),
+            "pending bookmark must be flushed on retry"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(saved["bookmarks"][0]["name"].as_str(), Some("Unsaved mark"));
+        assert_eq!(
+            app.commonplace.read.pdf.test_open_sha256(),
+            Some(media_same.sha256.as_str())
         );
     }
 }
