@@ -19,7 +19,7 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 ## A copy of the project as one file
 
-*Project › This project › Save a copy (one file)* makes a ZIP of the project. You can also choose *Save a copy of this project* in `Ctrl-K` or run `grimoire copy [folder]`. The copy goes in `~/Documents/Copies` and is named for the project and the date, like `The Long Night 2026-11-16.zip`. More copies from the same day get numbers. If an edit is waiting to be saved, WrOS keeps the words for recovery and asks you to wait before making the copy.
+*Project › This project › Save a copy (one file)* makes a ZIP of the project. You can also choose *Save a copy of this project* in `Ctrl-K` or run `grimoire copy [folder]`. The copy goes in `~/Documents/Copies` and is named for the project and the date, like `The Long Night 2026-11-16.zip`. More copies from the same day get numbers. If an edit is waiting to be saved, WrOS keeps the words for recovery and asks you to wait before making the copy. WrOS refuses to save a copy into the project's own folder or a folder inside it. Move the project outside `~/Documents/Copies` first.
 
 To open one, choose *File › Open another project…*, then *Open a copy…* and enter the ZIP's path. From a terminal, run `grimoire "The Long Night 2026-11-16.zip"`. WrOS unpacks the archive into the projects folder and opens it as a project of its own. The ZIP stays intact and WrOS adds a number if the folder name is taken. The opened project starts local, with its own Google Drive setup. You can also unpack it by hand and open the resulting folder.
 

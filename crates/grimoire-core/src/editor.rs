@@ -33,6 +33,9 @@ struct Snap {
     cx: usize,
     counts: Counts,
     measured: bool,
+    /// Optional (before, after) document metadata (e.g. YAML front matter)
+    /// tied to a whole-scene restore step.
+    meta: Option<(Option<String>, Option<String>)>,
 }
 
 /// A scene's undo and redo, kept when you switch to another scene so coming
@@ -52,7 +55,6 @@ pub struct VisRow {
     pub end: usize,
 }
 
-#[derive(Clone)]
 pub struct Editor {
     pub lines: Vec<String>,
     /// Logical line index.
@@ -88,7 +90,30 @@ fn clean_insert(text: &str, origin: Origin) -> String {
         .collect()
 }
 
+impl Clone for Editor {
+    fn clone(&self) -> Self {
+        Self {
+            lines: self.lines.clone(),
+            cy: self.cy,
+            cx: self.cx,
+            scroll: self.scroll,
+            goal: self.goal,
+            anchor: self.anchor,
+            hist: self.hist.clone(),
+            measuring: self.measuring,
+            mutations: self.mutations.clone(),
+            instance: Self::next_instance(),
+            revision: self.revision,
+        }
+    }
+}
+
 impl Editor {
+    fn next_instance() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn from_text(s: &str) -> Self {
         let mut lines: Vec<String> = s.split('\n').map(|l| l.to_string()).collect();
         if lines.is_empty() {
@@ -104,10 +129,7 @@ impl Editor {
             hist: History::default(),
             measuring: false,
             mutations: Vec::new(),
-            instance: {
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            },
+            instance: Self::next_instance(),
             revision: 0,
         }
     }
@@ -231,6 +253,7 @@ impl Editor {
             cx: self.cx,
             counts: Counts::default(),
             measured: self.measuring,
+            meta: None,
         }
     }
 
@@ -273,12 +296,17 @@ impl Editor {
 
     /// Step back. False when there's nothing left to undo.
     pub fn undo(&mut self) -> bool {
-        let Some(s) = self.hist.undo.pop() else {
-            return false;
-        };
+        self.undo_step().is_some()
+    }
+
+    /// Step back, returning any restored document metadata attached to the step.
+    pub fn undo_step(&mut self) -> Option<Option<Option<String>>> {
+        let s = self.hist.undo.pop()?;
+        let restored_meta = s.meta.as_ref().map(|(before, _)| before.clone());
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.meta = s.meta.clone();
         if self.measuring {
             self.enqueue(
                 Origin::Undo,
@@ -296,16 +324,21 @@ impl Editor {
         self.hist.redo.push(cur);
         self.restore(s);
         self.hist.last = None;
-        true
+        Some(restored_meta)
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(s) = self.hist.redo.pop() else {
-            return false;
-        };
+        self.redo_step().is_some()
+    }
+
+    /// Step forward, returning any reapplied document metadata attached to the step.
+    pub fn redo_step(&mut self) -> Option<Option<Option<String>>> {
+        let s = self.hist.redo.pop()?;
+        let restored_meta = s.meta.as_ref().map(|(_, after)| after.clone());
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.meta = s.meta.clone();
         if self.measuring {
             self.enqueue(
                 Origin::Redo,
@@ -323,7 +356,21 @@ impl Editor {
         self.hist.undo.push(cur);
         self.restore(s);
         self.hist.last = None;
-        true
+        Some(restored_meta)
+    }
+
+    /// Replace the whole text as one undoable step, attaching a before/after
+    /// metadata pair (such as YAML front matter) to the undo entry.
+    pub fn set_text_with_meta(
+        &mut self,
+        text: &str,
+        origin: Origin,
+        meta: (Option<String>, Option<String>),
+    ) {
+        self.set_text_as(text, origin);
+        if let Some(last) = self.hist.undo.last_mut() {
+            last.meta = Some(meta);
+        }
     }
 
     /// Replace the whole text as one undoable step — restoring a version,
@@ -1739,5 +1786,35 @@ mod revision_stamp_tests {
         // Down and up land after the accent, never between it and its letter.
         assert_eq!(char_at_width(text, 0, 11, 4), 5);
         assert_eq!(char_at_width(text, 0, 11, 9), 11);
+    }
+    #[test]
+    fn rc36_cr214_034() {
+        let mut a = Editor::from_text("hello");
+        a.place(0, 5);
+        a.insert('!');
+        let mut b = a.clone();
+
+        // Unchanged reads stay stable on both, and clones do not share cache identity.
+        assert_eq!(a.revision_stamp(), a.revision_stamp());
+        assert_eq!(b.revision_stamp(), b.revision_stamp());
+        assert_ne!(
+            a.revision_stamp(),
+            b.revision_stamp(),
+            "cloned editor must have a distinct instance identity"
+        );
+
+        // Diverge both with the same number of edits: stamps must remain distinct.
+        a.insert('a');
+        b.insert('b');
+        assert_ne!(a.text(), b.text());
+        assert_ne!(
+            a.revision_stamp(),
+            b.revision_stamp(),
+            "diverging edits on original and clone must not collide"
+        );
+
+        // Undo history is retained on the clone.
+        assert!(b.undo());
+        assert_eq!(b.text(), "hello");
     }
 }
