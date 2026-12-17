@@ -203,6 +203,7 @@ pub struct FittedText {
     pub text: String,
     pub units: Vec<FittedUnit>,
     pub order: LayoutOrder,
+    source_offsets: Vec<u32>,
 }
 
 impl FittedText {
@@ -213,6 +214,7 @@ impl FittedText {
                 text: String::new(),
                 units: Vec::new(),
                 order: LayoutOrder::Confident,
+                source_offsets: Vec::new(),
             };
         }
 
@@ -288,7 +290,19 @@ impl FittedText {
             }
         }
 
-        Self { text, units, order }
+        let mut source_offsets: Vec<u32> = units
+            .iter()
+            .filter(|unit| unit.kind != UnitKind::LineBreak)
+            .filter_map(|unit| unit.source_offset)
+            .collect();
+        source_offsets.sort_unstable();
+        source_offsets.dedup();
+        Self {
+            text,
+            units,
+            order,
+            source_offsets,
+        }
     }
 
     pub fn is_usable(&self) -> bool {
@@ -299,6 +313,7 @@ impl FittedText {
         std::mem::size_of::<Self>()
             + self.text.capacity()
             + self.units.len() * std::mem::size_of::<FittedUnit>()
+            + self.source_offsets.len() * std::mem::size_of::<u32>()
     }
 
     /// Conservative copy of a fitted character range `start..end`.
@@ -341,18 +356,12 @@ impl FittedText {
         let end = end.min(self.units.len());
         let start = start.min(end);
         let mut selected = Vec::new();
-        let mut unselected = Vec::new();
-        for (idx, unit) in self.units.iter().enumerate() {
+        for unit in &self.units[start..end] {
             if unit.kind == UnitKind::LineBreak {
                 continue;
             }
-            let Some(off) = unit.source_offset else {
-                continue;
-            };
-            if idx >= start && idx < end {
+            if let Some(off) = unit.source_offset {
                 selected.push(off);
-            } else {
-                unselected.push(off);
             }
         }
         if selected.is_empty() {
@@ -360,15 +369,17 @@ impl FittedText {
         }
         selected.sort_unstable();
         selected.dedup();
-        unselected.sort_unstable();
-        unselected.dedup();
 
         let mut spans = Vec::new();
         let mut run_start = selected[0];
         let mut run_end = selected[0];
+        let mut prev_pos = self.source_offsets.binary_search(&run_end).ok();
         for &off in &selected[1..] {
-            let pos = unselected.partition_point(|&u| u <= run_end);
-            let has_gap = unselected.get(pos).is_some_and(|&u| u < off);
+            let next_pos = self.source_offsets.binary_search(&off).ok();
+            let has_gap = match (prev_pos, next_pos) {
+                (Some(p), Some(n)) => n != p + 1,
+                _ => true,
+            };
             if has_gap {
                 spans.push((run_start, run_end));
                 run_start = off;
@@ -376,6 +387,7 @@ impl FittedText {
             } else {
                 run_end = off;
             }
+            prev_pos = next_pos;
         }
         spans.push((run_start, run_end));
         spans
@@ -520,16 +532,29 @@ impl FittedText {
     ///
     /// At `UnitKind::LineEndHyphen` (`U+0002`), both the hyphenated and de-hyphenated
     /// spellings match the same original source span. Ordinary mid-line hyphens stay literal.
+    #[cfg(test)]
     pub fn search(&self, query: &str, max_hits: usize) -> Vec<PageMatch> {
+        self.search_with_cancel(query, max_hits, || false)
+    }
+
+    pub fn search_with_cancel(
+        &self,
+        query: &str,
+        max_hits: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Vec<PageMatch> {
         let needle = normalize_query(query);
         if needle.is_empty() || max_hits == 0 || self.units.is_empty() {
             return Vec::new();
         }
         let mut matches = Vec::new();
         let mut seen_spans: HashSet<Vec<(u32, u32)>> = HashSet::new();
+        let mut scratch = MatchScratch::new(needle.len());
         let mut pos = 0;
         while pos < self.units.len() && matches.len() < max_hits {
-            // Never begin a match on a line break or a line-end hyphen marker.
+            if cancelled() {
+                break;
+            }
             if matches!(
                 self.units[pos].kind,
                 UnitKind::LineBreak | UnitKind::LineEndHyphen
@@ -537,7 +562,7 @@ impl FittedText {
                 pos += 1;
                 continue;
             }
-            if let Some(end) = match_from(&self.units, pos, &needle) {
+            if let Some(end) = match_from(&self.units, pos, &needle, &mut scratch) {
                 let spans = self.source_spans(pos, end);
                 if let (Some(&(source_start, _)), Some(&(_, source_end))) =
                     (spans.first(), spans.last())
@@ -798,14 +823,15 @@ fn compare_line_top(
     idx_a: usize,
     idx_b: usize,
 ) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(va), Some(vb)) => va
-            .top
-            .partial_cmp(&vb.top)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| idx_a.cmp(&idx_b)),
-        _ => idx_a.cmp(&idx_b),
-    }
+    let key = |visual: Option<VisualRect>| match visual {
+        Some(v) if v.top.is_finite() => (0u8, v.top),
+        _ => (1u8, 0.0f32),
+    };
+    let (ka, ta) = key(a);
+    let (kb, tb) = key(b);
+    ka.cmp(&kb)
+        .then_with(|| ta.total_cmp(&tb))
+        .then_with(|| idx_a.cmp(&idx_b))
 }
 
 fn apply_permutation(lines: &mut [SourceLine], order: &[usize]) {
@@ -915,31 +941,62 @@ fn normalize_query(query: &str) -> Vec<char> {
     out
 }
 
+struct MatchScratch {
+    active: Vec<usize>,
+    next: Vec<usize>,
+    seen: Vec<u32>,
+    stamp: u32,
+}
+
+impl MatchScratch {
+    fn new(needle_len: usize) -> Self {
+        Self {
+            active: Vec::with_capacity(needle_len + 1),
+            next: Vec::with_capacity(needle_len + 1),
+            seen: vec![0; needle_len + 1],
+            stamp: 0,
+        }
+    }
+
+    fn begin_step(&mut self) -> u32 {
+        self.next.clear();
+        if self.stamp == u32::MAX {
+            self.seen.fill(0);
+            self.stamp = 1;
+        } else {
+            self.stamp += 1;
+        }
+        self.stamp
+    }
+}
+
 /// Bounded matcher over optional `LineEndHyphen` markers starting at `start`.
 /// Avoids exponential spelling expansion by tracking reachable query indices at each unit.
-fn match_from(units: &[FittedUnit], start: usize, needle: &[char]) -> Option<usize> {
+fn match_from(
+    units: &[FittedUnit],
+    start: usize,
+    needle: &[char],
+    scratch: &mut MatchScratch,
+) -> Option<usize> {
     let m = needle.len();
-    // `active` holds distinct query indices `j` (0..=m) reachable at the current unit index `i`.
-    let mut active: Vec<usize> = vec![0];
-    let mut next: Vec<usize> = Vec::new();
+    scratch.active.clear();
+    scratch.active.push(0);
     let max_span = m.saturating_mul(4).saturating_add(32);
     let limit = (start + max_span).min(units.len());
 
     let mut i = start;
-    while i < limit && !active.is_empty() {
-        next.clear();
+    while i < limit && !scratch.active.is_empty() {
+        let stamp = scratch.begin_step();
         let unit = units[i];
         let is_ws = unit.ch.is_whitespace() || unit.kind == UnitKind::LineBreak;
 
         if unit.kind == UnitKind::LineEndHyphen {
-            for &j in &active {
-                // Branch 1: match literal '-' against query.
+            for &j in &scratch.active {
                 if j < m && needle[j] == '-' {
-                    push_unique(&mut next, j + 1);
+                    push_marked(&mut scratch.next, &mut scratch.seen, stamp, j + 1);
                 }
-                // Branch 2: skip optional line-end hyphen once inside the match.
                 if j > 0 {
-                    push_unique(&mut next, j);
+                    push_marked(&mut scratch.next, &mut scratch.seen, stamp, j);
                 }
             }
         } else if is_ws {
@@ -948,39 +1005,45 @@ fn match_from(units: &[FittedUnit], start: usize, needle: &[char]) -> Option<usi
                 && i + 1 < units.len()
                 && is_cjk(units[i - 1].ch)
                 && is_cjk(units[i + 1].ch);
-            for &j in &active {
+            for &j in &scratch.active {
                 if j < m && needle[j] == ' ' {
-                    push_unique(&mut next, j + 1);
+                    push_marked(&mut scratch.next, &mut scratch.seen, stamp, j + 1);
                 }
-                // Collapse consecutive whitespace in the source against one space in the query.
                 if j > 0 && needle[j - 1] == ' ' {
-                    push_unique(&mut next, j);
+                    push_marked(&mut scratch.next, &mut scratch.seen, stamp, j);
                 }
-                // Allow skipping a line break between CJK ideographs.
                 if cjk_join && j > 0 {
-                    push_unique(&mut next, j);
+                    push_marked(&mut scratch.next, &mut scratch.seen, stamp, j);
                 }
             }
         } else {
-            let folded: Vec<char> = unit.ch.to_lowercase().collect();
-            for &j in &active {
-                if j + folded.len() <= m && needle[j..j + folded.len()] == folded[..] {
-                    push_unique(&mut next, j + folded.len());
+            let mut folded = ['\0'; 4];
+            let mut folded_len = 0;
+            for lc in unit.ch.to_lowercase() {
+                if folded_len < folded.len() {
+                    folded[folded_len] = lc;
+                    folded_len += 1;
+                }
+            }
+            for &j in &scratch.active {
+                if j + folded_len <= m && needle[j..j + folded_len] == folded[..folded_len] {
+                    push_marked(&mut scratch.next, &mut scratch.seen, stamp, j + folded_len);
                 }
             }
         }
 
         i += 1;
-        if next.contains(&m) {
+        if scratch.seen[m] == stamp {
             return Some(i);
         }
-        std::mem::swap(&mut active, &mut next);
+        std::mem::swap(&mut scratch.active, &mut scratch.next);
     }
     None
 }
 
-fn push_unique(vec: &mut Vec<usize>, value: usize) {
-    if !vec.contains(&value) {
+fn push_marked(vec: &mut Vec<usize>, seen: &mut [u32], stamp: u32, value: usize) {
+    if seen[value] != stamp {
+        seen[value] = stamp;
         vec.push(value);
     }
 }
@@ -1167,5 +1230,159 @@ mod tests {
         let spans = fitted.source_spans(0, fitted.units.len());
         assert_eq!(spans.len(), 1);
         assert_eq!(Some(spans[0]), fitted.source_span(0, fitted.units.len()));
+    }
+
+    #[test]
+    fn rc36_cr249_077() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::with_capacity(20_000);
+        for i in 0..20_000u32 {
+            let col = (i % 80) as f32;
+            let row = (i / 80) as f32;
+            glyphs.push(Glyph {
+                offset: i,
+                value: if i % 2 == 0 { 'a' } else { 'b' },
+                bounds: Some(Rect {
+                    left: 20.0 + col * 6.0,
+                    bottom: 780.0 - row * 3.0,
+                    right: 25.0 + col * 6.0,
+                    top: 782.0 - row * 3.0,
+                }),
+                generated: false,
+            });
+        }
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        let started = std::time::Instant::now();
+        let hits = fitted.search("a", MAX_SEARCH_HITS);
+        assert_eq!(hits.len(), MAX_SEARCH_HITS);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        let two_col = FittedText::project(&two_column_layer());
+        let l1_l2_len = "Left one.\nLeft two.".chars().count();
+        assert_eq!(two_col.source_spans(0, l1_l2_len), vec![(0, 8), (21, 29)]);
+    }
+
+    #[test]
+    fn rc36_cr249_013() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        let mut offset = 0u32;
+        let mut push_line = |text: &str, x0: f32, y0: f32, newline: bool| {
+            for (i, ch) in text.chars().enumerate() {
+                let left = x0 + (i as f32) * 8.0;
+                glyphs.push(Glyph {
+                    offset,
+                    value: ch,
+                    bounds: (!ch.is_whitespace()).then_some(Rect {
+                        left,
+                        bottom: y0,
+                        right: left + 7.0,
+                        top: y0 + 12.0,
+                    }),
+                    generated: ch.is_whitespace(),
+                });
+                offset += 1;
+            }
+            if newline {
+                glyphs.push(Glyph {
+                    offset,
+                    value: '\n',
+                    bounds: None,
+                    generated: true,
+                });
+                offset += 1;
+            }
+        };
+        push_line("Left lower", 50.0, 708.0, true);
+        push_line("   ", 50.0, 740.0, true);
+        push_line("Left upper", 50.0, 778.0, true);
+        push_line("Right upper", 350.0, 778.0, true);
+        push_line("Right lower", 350.0, 708.0, false);
+
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        assert_eq!(fitted.order, LayoutOrder::Confident);
+        let upper_pos = fitted.text.find("Left upper").unwrap();
+        let lower_pos = fitted.text.find("Left lower").unwrap();
+        let right_pos = fitted.text.find("Right upper").unwrap();
+        assert!(upper_pos < lower_pos);
+        assert!(lower_pos < right_pos);
+    }
+
+    #[test]
+    fn rc36_cr249_014() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let mut glyphs = Vec::new();
+        for i in 0..4000u32 {
+            let ch = if i % 2 == 0 { 'a' } else { '\u{2}' };
+            glyphs.push(Glyph {
+                offset: i,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + (i % 60) as f32 * 6.0,
+                    bottom: 700.0 - (i / 60) as f32 * 10.0,
+                    right: 25.0 + (i % 60) as f32 * 6.0,
+                    top: 708.0 - (i / 60) as f32 * 10.0,
+                }),
+                generated: false,
+            });
+        }
+        let layer = PageTextLayer::from_page(&facts, glyphs);
+        let fitted = FittedText::project(&layer);
+        let query = format!("{}z", "a-".repeat(120));
+        let started = std::time::Instant::now();
+        let hits = fitted.search(&query, 10);
+        assert!(hits.is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+        let polls = std::cell::Cell::new(0usize);
+        let cancelled_hits = fitted.search_with_cancel("a", MAX_SEARCH_HITS, || {
+            let n = polls.get();
+            polls.set(n + 1);
+            n >= 3
+        });
+        assert!(cancelled_hits.len() < 5);
     }
 }

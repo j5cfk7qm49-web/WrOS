@@ -137,7 +137,15 @@ impl CachedPage {
             return 0;
         }
         for (row, line) in self.lines.iter().enumerate() {
-            if unit_idx >= line.start && unit_idx <= line.end {
+            if unit_idx >= line.start && unit_idx < line.end {
+                return row;
+            }
+            if unit_idx == line.end
+                && self
+                    .lines
+                    .get(row + 1)
+                    .is_none_or(|next| next.start > line.end)
+            {
                 return row;
             }
             if unit_idx < line.start {
@@ -239,6 +247,11 @@ impl PageCache {
     #[cfg(test)]
     pub fn evict_non_current(&mut self, current: u32) {
         self.pages.retain(|page| page.index == current);
+    }
+
+    #[cfg(test)]
+    pub fn clear(&mut self) {
+        self.pages.clear();
     }
 }
 
@@ -573,7 +586,7 @@ pub(super) fn render_page_lines(
         .map(|(_, lo, hi)| (lo, hi));
 
     let mut out = Vec::with_capacity(page.wrapped_lines().len());
-    for line in page.wrapped_lines() {
+    for (row, line) in page.wrapped_lines().iter().enumerate() {
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut current_style = base;
         let mut buf = String::new();
@@ -609,7 +622,7 @@ pub(super) fn render_page_lines(
         if !buf.is_empty() {
             spans.push(Span::styled(buf, current_style));
         }
-        if caret_pos == Some(line.end) && line.start == line.end {
+        if caret_pos == Some(line.end) && page.row_for_unit(line.end) == row {
             spans.push(Span::styled(" ", caret_style));
         }
         out.push(Line::from(spans));
@@ -844,6 +857,105 @@ mod tests {
         assert_eq!(
             sel.copy_text(Some(&page)).as_deref(),
             Some("Line one.\nLine two.")
+        );
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn rc36_cr249_037() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let text = "alpha beta gamma";
+        let glyphs: Vec<Glyph> = text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(10); // soft-wraps after "alpha " or "beta "
+        assert!(page.wrapped_lines().len() >= 2);
+        let row1_start = page.wrapped_lines()[1].start;
+        assert_eq!(page.wrapped_lines()[0].end, row1_start);
+        assert_eq!(page.row_for_unit(row1_start), 1);
+
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        assert_eq!(sel.caret, row1_start);
+        assert!(sel.move_caret(&page, KeyCode::Home, false));
+        assert_eq!(sel.caret, row1_start);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn rc36_cr249_038() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<Glyph> = "hi"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(20);
+        let mut sel = SelectionState::enter(&page, 0).expect("usable");
+        assert!(sel.move_caret(&page, KeyCode::End, false));
+        assert_eq!(sel.caret, page.fitted.units.len());
+
+        let theme = crate::theme::default_theme();
+        let lines = render_page_lines(&page, Some(&sel), None, &[], &theme);
+        assert_eq!(lines.len(), 1);
+        let has_caret_cell = lines[0].spans.iter().any(|span| {
+            span.content.as_ref() == " " && span.style.add_modifier.contains(Modifier::REVERSED)
+        });
+        assert!(
+            has_caret_cell,
+            "expected reversed caret cell at end of non-empty row: {:?}",
+            lines[0].spans
         );
     }
 }

@@ -158,6 +158,11 @@ fn serve(pdfium: &Pdfium, doc: *mut c_void, source: Source<'_>, pipe: &mut File)
                             (_, Err(_)) => Err(Failure::Text),
                         }
                     }
+                    Request::PageHasText(_) => {
+                        page_has_text_reply(crop_box(b, page.cast()), |crop| {
+                            page_has_visible_text(b, page.cast(), crop)
+                        })
+                    }
                     Request::Metadata => unreachable!(),
                 };
                 unsafe { b.FPDF_ClosePage(page) };
@@ -242,7 +247,7 @@ fn page_facts(
             return Err(Failure::InvalidPage);
         }
         label = String::from_utf16_lossy(&units);
-        label.retain(|c| !c.is_control());
+        label.retain(|c| !is_forbidden_metadata_char(c));
         if label.len() > MAX_LABEL_BYTES {
             return Err(Failure::Limit);
         }
@@ -402,12 +407,123 @@ fn document_metadata(
         info,
         xmp,
         image_only,
+        shortened: ShortenedMetadata::default(),
     };
-    let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
-    if encoded.len() > MAX_METADATA_BYTES {
-        return Err(Failure::Limit);
+    encode_metadata(meta)
+}
+
+fn truncate_utf8_in_place(value: &mut String, max_bytes: usize) -> (bool, bool) {
+    let shortened = value.len() > max_bytes;
+    if shortened {
+        let mut end = max_bytes;
+        while end > 0 && !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        value.truncate(end);
     }
-    Ok(encoded)
+    while value.ends_with(' ') {
+        value.pop();
+    }
+    (!value.is_empty(), shortened)
+}
+
+fn shrink_opt(field: &mut Option<String>, max_bytes: usize) -> bool {
+    let Some(value) = field.as_mut() else {
+        return false;
+    };
+    let (non_empty, shortened) = truncate_utf8_in_place(value, max_bytes);
+    if !non_empty {
+        *field = None;
+    }
+    shortened
+}
+
+fn shrink_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) -> bool {
+    items.truncate(max_items);
+    let mut any_shortened = false;
+    items.retain_mut(|item| {
+        let (non_empty, shortened) = truncate_utf8_in_place(item, max_bytes);
+        any_shortened |= shortened;
+        non_empty
+    });
+    any_shortened
+}
+
+fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
+    let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+    if encoded.len() <= MAX_METADATA_BYTES {
+        return Ok(encoded);
+    }
+    meta.shortened.reply = true;
+
+    for (max_items, max_bytes) in [(16, 1024), (8, 512), (4, 256)] {
+        shrink_vec(&mut meta.xmp.creators, max_items, max_bytes);
+        if shrink_vec(&mut meta.xmp.identifiers, max_items, max_bytes) {
+            meta.shortened.xmp_identifiers = true;
+        }
+        if shrink_opt(&mut meta.info.keywords, max_bytes) {
+            meta.shortened.info_keywords = true;
+        }
+        if shrink_opt(&mut meta.info.subject, max_bytes) {
+            meta.shortened.info_subject = true;
+        }
+        if shrink_opt(&mut meta.xmp.doi, max_bytes) {
+            meta.shortened.xmp_doi = true;
+        }
+        if shrink_opt(&mut meta.xmp.isbn, max_bytes) {
+            meta.shortened.xmp_isbn = true;
+        }
+        for field in [
+            &mut meta.info.producer,
+            &mut meta.info.creator,
+            &mut meta.info.creation_date,
+            &mut meta.info.mod_date,
+            &mut meta.xmp.create_date,
+            &mut meta.xmp.edition,
+            &mut meta.xmp.container,
+            &mut meta.xmp.publisher,
+            &mut meta.xmp.date,
+            &mut meta.xmp.title,
+            &mut meta.info.author,
+            &mut meta.info.title,
+        ] {
+            shrink_opt(field, max_bytes);
+        }
+        let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+        if encoded.len() <= MAX_METADATA_BYTES {
+            return Ok(encoded);
+        }
+    }
+
+    meta.xmp.identifiers.clear();
+    meta.xmp.creators.clear();
+    let clearers: [fn(&mut DocumentMetadata); 16] = [
+        |m| m.info.keywords = None,
+        |m| m.info.subject = None,
+        |m| m.info.producer = None,
+        |m| m.info.creator = None,
+        |m| m.info.creation_date = None,
+        |m| m.info.mod_date = None,
+        |m| m.xmp.create_date = None,
+        |m| m.xmp.edition = None,
+        |m| m.xmp.container = None,
+        |m| m.xmp.publisher = None,
+        |m| m.xmp.date = None,
+        |m| m.xmp.doi = None,
+        |m| m.xmp.isbn = None,
+        |m| m.xmp.title = None,
+        |m| m.info.author = None,
+        |m| m.info.title = None,
+    ];
+    for clear in clearers {
+        clear(&mut meta);
+        let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
+        if encoded.len() <= MAX_METADATA_BYTES {
+            return Ok(encoded);
+        }
+    }
+
+    Err(Failure::Limit)
 }
 
 fn meta_text(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, tag: &str) -> Option<String> {
@@ -435,9 +551,12 @@ fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u3
             return false;
         }
         let flags = page_content(b, page.cast());
-        let has_text = page_has_visible_text(b, page.cast());
+        let has_text_or_error = match crop_box(b, page.cast()) {
+            Some(crop) => page_has_visible_text(b, page.cast(), crop).unwrap_or(true),
+            None => true,
+        };
         unsafe { b.FPDF_ClosePage(page) };
-        if has_text || flags & PAGE_OTHER_CONTENT != 0 {
+        if has_text_or_error || flags & PAGE_OTHER_CONTENT != 0 {
             return false;
         }
         if flags & PAGE_IMAGES != 0 {
@@ -447,10 +566,22 @@ fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u3
     saw_image
 }
 
-fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> bool {
+fn page_has_text_reply(
+    crop: Option<Rect>,
+    check: impl FnOnce(Rect) -> Result<bool, Failure>,
+) -> Result<Vec<u8>, Failure> {
+    let crop = crop.ok_or(Failure::InvalidPage)?;
+    check(crop).map(|has| vec![u8::from(has)])
+}
+
+fn page_has_visible_text(
+    b: &dyn PdfiumLibraryBindings,
+    page: *mut c_void,
+    crop: Rect,
+) -> Result<bool, Failure> {
     let text_page = unsafe { b.FPDFText_LoadPage(page.cast()) };
     if text_page.is_null() {
-        return false;
+        return Err(Failure::Text);
     }
     let count = unsafe { b.FPDFText_CountChars(text_page) };
     let limit = count.clamp(0, 4096);
@@ -461,18 +592,40 @@ fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void) -> bo
             && !ch.is_whitespace()
             && !ch.is_control()
         {
-            visible = true;
-            break;
+            let mut raw = PdfRect {
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+            };
+            let ok = unsafe {
+                b.FPDFText_GetLooseCharBox(text_page, index, (&mut raw as *mut PdfRect).cast())
+            };
+            if ok != 0 {
+                let rect = Rect {
+                    left: raw.left,
+                    bottom: raw.bottom,
+                    right: raw.right,
+                    top: raw.top,
+                };
+                if rect.valid() && rect.intersects(crop) {
+                    visible = true;
+                    break;
+                }
+            }
         }
     }
     unsafe { b.FPDFText_ClosePage(text_page) };
-    visible
+    Ok(visible)
 }
 
 fn clean_meta_string(raw: &str) -> Option<String> {
     let mut out = String::new();
     let mut last_space = true;
     for ch in raw.chars() {
+        if is_forbidden_metadata_char(ch) && !ch.is_control() {
+            continue;
+        }
         let mapped = if ch.is_control() || ch.is_whitespace() {
             ' '
         } else {
@@ -500,23 +653,472 @@ fn clean_meta_string(raw: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+fn read_slice_at(source: Source<'_>, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+    if offset >= source.len {
+        return None;
+    }
+    let size = (source.len - offset).min(max_len as u64) as usize;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(size).ok()?;
+    buf.resize(size, 0);
+    source.file.read_exact_at(&mut buf, offset).ok()?;
+    Some(buf)
+}
+
+fn find_last_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+fn skip_pdf_ws(bytes: &[u8], mut idx: usize) -> usize {
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b' ' | b'\t' | b'\r' | b'\n' | 0x00 | 0x0c => idx += 1,
+            b'%' => {
+                while idx < bytes.len() && bytes[idx] != b'\n' && bytes[idx] != b'\r' {
+                    idx += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    idx
+}
+
+fn parse_u64_at(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
+    let mut idx = skip_pdf_ws(bytes, start);
+    let begin = idx;
+    let mut value: u64 = 0;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        value = value
+            .checked_mul(10)?
+            .checked_add(u64::from(bytes[idx] - b'0'))?;
+        idx += 1;
+    }
+    (idx > begin).then_some((value, idx))
+}
+
+fn is_pdf_delimiter(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decode a PDF name token starting at `slash_pos` (handling `#XX` hex escapes).
+/// Returns `(decoded_name_including_leading_slash, next_index)`.
+fn decode_pdf_name_at(bytes: &[u8], slash_pos: usize) -> (Vec<u8>, usize) {
+    let mut out = vec![b'/'];
+    let mut idx = slash_pos + 1;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b) {
+            break;
+        }
+        if b == b'#'
+            && idx + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[idx + 1]), hex_val(bytes[idx + 2]))
+        {
+            out.push((hi << 4) | lo);
+            idx += 3;
+            continue;
+        }
+        out.push(b);
+        idx += 1;
+    }
+    (out, idx)
+}
+
+fn find_pdf_name_value_start(dict: &[u8], key: &[u8], mut start: usize) -> Option<usize> {
+    while start < dict.len() {
+        let rel = dict[start..].iter().position(|&b| b == b'/')?;
+        let slash = start + rel;
+        let (decoded, after) = decode_pdf_name_at(dict, slash);
+        if decoded == key {
+            return Some(after);
+        }
+        start = after.max(slash + 1);
+    }
+    None
+}
+
+fn parse_indirect_ref(dict: &[u8], key: &[u8]) -> Option<(u32, u16)> {
+    let mut cursor = 0;
+    while let Some(after) = find_pdf_name_value_start(dict, key, cursor) {
+        if let Some((obj, i1)) = parse_u64_at(dict, after)
+            && let Some((gen_num, i2)) = parse_u64_at(dict, i1)
+        {
+            let i3 = skip_pdf_ws(dict, i2);
+            if dict.get(i3) == Some(&b'R') {
+                return Some((u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?));
+            }
+        }
+        cursor = after;
+    }
+    None
+}
+
+fn parse_prev_offset(dict: &[u8]) -> Option<u64> {
+    let pos = find_bytes(dict, b"/Prev")?;
+    let (offset, _) = parse_u64_at(dict, pos + 5)?;
+    Some(offset)
+}
+
+fn parse_last_startxref(source: Source<'_>) -> Option<u64> {
+    const TAIL: usize = 64 * 1024;
+    let start = source.len.saturating_sub(TAIL as u64);
+    let buf = read_slice_at(source, start, TAIL)?;
+    let pos = find_last_bytes(&buf, b"startxref")?;
+    let (offset, _) = parse_u64_at(&buf, pos + b"startxref".len())?;
+    (offset < source.len).then_some(offset)
+}
+
+/// The catalogue reference and the object offsets found along an xref chain.
+type XrefChain = (
+    Option<(u32, u16)>,
+    std::collections::HashMap<(u32, u16), u64>,
+);
+
+fn collect_xref_chain(source: Source<'_>, start_offset: u64) -> XrefChain {
+    const MAX_REVISIONS: usize = 16;
+    const MAX_XREF_READ: usize = 512 * 1024;
+    const MAX_ENTRIES: usize = 65_536;
+
+    let mut root: Option<(u32, u16)> = None;
+    let mut offsets = std::collections::HashMap::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut next_offset = Some(start_offset);
+
+    for _ in 0..MAX_REVISIONS {
+        let Some(offset) = next_offset.take() else {
+            break;
+        };
+        if !visited.insert(offset) {
+            break;
+        }
+        let Some(chunk) = read_slice_at(source, offset, MAX_XREF_READ) else {
+            break;
+        };
+        let i = skip_pdf_ws(&chunk, 0);
+        if chunk[i..].starts_with(b"xref") {
+            let mut pos = i + 4;
+            let trailer_pos = find_bytes(&chunk[pos..], b"trailer").map(|p| pos + p);
+            let table_end = trailer_pos.unwrap_or(chunk.len());
+            while pos < table_end && offsets.len() < MAX_ENTRIES {
+                pos = skip_pdf_ws(&chunk, pos);
+                if pos >= table_end || !chunk[pos].is_ascii_digit() {
+                    break;
+                }
+                let Some((first_obj, p1)) = parse_u64_at(&chunk, pos) else {
+                    break;
+                };
+                let Some((count, mut p2)) = parse_u64_at(&chunk, p1) else {
+                    break;
+                };
+                let count = count.min((MAX_ENTRIES - offsets.len()) as u64);
+                for k in 0..count {
+                    p2 = skip_pdf_ws(&chunk, p2);
+                    let Some((entry_off, q1)) = parse_u64_at(&chunk, p2) else {
+                        break;
+                    };
+                    let Some((entry_gen, q2)) = parse_u64_at(&chunk, q1) else {
+                        break;
+                    };
+                    let q3 = skip_pdf_ws(&chunk, q2);
+                    if q3 >= table_end {
+                        break;
+                    }
+                    let kind = chunk[q3];
+                    p2 = q3 + 1;
+                    if kind == b'n'
+                        && let Ok(obj) = u32::try_from(first_obj.saturating_add(k))
+                        && let Ok(gen_num) = u16::try_from(entry_gen)
+                    {
+                        offsets.entry((obj, gen_num)).or_insert(entry_off);
+                    }
+                }
+                pos = p2;
+            }
+            if let Some(tpos) = trailer_pos {
+                let trailer = &chunk[tpos..];
+                if root.is_none() {
+                    root = parse_indirect_ref(trailer, b"/Root");
+                }
+                next_offset = parse_prev_offset(trailer);
+            }
+        } else {
+            let header_end = find_bytes(&chunk, b"stream").unwrap_or(chunk.len().min(4096));
+            let dict = &chunk[..header_end];
+            if root.is_none() {
+                root = parse_indirect_ref(dict, b"/Root");
+            }
+            next_offset = parse_prev_offset(dict);
+        }
+    }
+
+    (root, offsets)
+}
+
+fn read_indirect_object(
+    source: Source<'_>,
+    offsets: &std::collections::HashMap<(u32, u16), u64>,
+    target: (u32, u16),
+    max_len: usize,
+) -> Option<Vec<u8>> {
+    if let Some(&offset) = offsets.get(&target) {
+        let buf = read_slice_at(source, offset, max_len)?;
+        let end = find_bytes(&buf, b"endobj").map_or(buf.len(), |p| p + b"endobj".len());
+        return Some(buf[..end].to_vec());
+    }
+    None
+}
+
+fn skip_pdf_ws_and_comments(bytes: &[u8], mut idx: usize) -> usize {
+    loop {
+        idx = skip_pdf_ws(bytes, idx);
+        if bytes.get(idx) == Some(&b'%') {
+            idx += 1;
+            while idx < bytes.len() && !matches!(bytes[idx], b'\r' | b'\n') {
+                idx += 1;
+            }
+            continue;
+        }
+        return idx;
+    }
+}
+
+fn skip_pdf_literal_string(bytes: &[u8], mut idx: usize) -> usize {
+    idx += 1;
+    let mut depth = 1usize;
+    while idx < bytes.len() && depth > 0 {
+        match bytes[idx] {
+            b'\\' => idx = (idx + 2).min(bytes.len()),
+            b'(' => {
+                depth += 1;
+                idx += 1;
+            }
+            b')' => {
+                depth -= 1;
+                idx += 1;
+            }
+            _ => idx += 1,
+        }
+    }
+    idx
+}
+
+fn skip_pdf_hex_string(bytes: &[u8], mut idx: usize) -> usize {
+    idx += 1;
+    while idx < bytes.len() && bytes[idx] != b'>' {
+        idx += 1;
+    }
+    (idx + 1).min(bytes.len())
+}
+
+fn skip_pdf_value(bytes: &[u8], start: usize) -> usize {
+    let mut idx = skip_pdf_ws_and_comments(bytes, start);
+    if idx >= bytes.len() {
+        return idx;
+    }
+    match bytes[idx] {
+        b'(' => skip_pdf_literal_string(bytes, idx),
+        b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+            idx += 2;
+            let mut depth = 1usize;
+            while idx < bytes.len() && depth > 0 {
+                idx = skip_pdf_ws_and_comments(bytes, idx);
+                if idx >= bytes.len() {
+                    break;
+                }
+                match bytes[idx] {
+                    b'(' => idx = skip_pdf_literal_string(bytes, idx),
+                    b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+                        depth += 1;
+                        idx += 2;
+                    }
+                    b'<' => idx = skip_pdf_hex_string(bytes, idx),
+                    b'>' if bytes.get(idx + 1) == Some(&b'>') => {
+                        depth -= 1;
+                        idx += 2;
+                    }
+                    _ => idx += 1,
+                }
+            }
+            idx
+        }
+        b'<' => skip_pdf_hex_string(bytes, idx),
+        b'[' => {
+            idx += 1;
+            let mut depth = 1usize;
+            while idx < bytes.len() && depth > 0 {
+                idx = skip_pdf_ws_and_comments(bytes, idx);
+                if idx >= bytes.len() {
+                    break;
+                }
+                match bytes[idx] {
+                    b'(' => idx = skip_pdf_literal_string(bytes, idx),
+                    b'<' if bytes.get(idx + 1) != Some(&b'<') => {
+                        idx = skip_pdf_hex_string(bytes, idx);
+                    }
+                    b'[' => {
+                        depth += 1;
+                        idx += 1;
+                    }
+                    b']' => {
+                        depth -= 1;
+                        idx += 1;
+                    }
+                    _ => idx += 1,
+                }
+            }
+            idx
+        }
+        b'/' => decode_pdf_name_at(bytes, idx).1,
+        _ => {
+            while idx < bytes.len()
+                && !bytes[idx].is_ascii_whitespace()
+                && bytes[idx] != 0
+                && !is_pdf_delimiter(bytes[idx])
+            {
+                idx += 1;
+            }
+            idx
+        }
+    }
+}
+
+fn find_top_level_dict_value(dict: &[u8], key: &[u8]) -> Option<usize> {
+    let mut idx = 0;
+    while idx < dict.len() {
+        idx = skip_pdf_ws_and_comments(dict, idx);
+        if idx >= dict.len() {
+            return None;
+        }
+        if dict[idx..].starts_with(b"<<") {
+            idx += 2;
+            break;
+        }
+        let next = skip_pdf_value(dict, idx);
+        idx = if next > idx { next } else { idx + 1 };
+    }
+    while idx < dict.len() {
+        idx = skip_pdf_ws_and_comments(dict, idx);
+        if idx >= dict.len() || dict[idx..].starts_with(b">>") {
+            return None;
+        }
+        if dict[idx] == b'/' {
+            let (decoded, after_key) = decode_pdf_name_at(dict, idx);
+            let val_start = skip_pdf_ws_and_comments(dict, after_key);
+            if decoded == key {
+                return Some(val_start);
+            }
+            let next = skip_pdf_value(dict, val_start);
+            idx = if next > val_start {
+                next
+            } else {
+                val_start + 1
+            };
+        } else {
+            let next = skip_pdf_value(dict, idx);
+            idx = if next > idx { next } else { idx + 1 };
+        }
+    }
+    None
+}
+
+fn parse_stream_length(
+    dict: &[u8],
+    source: Source<'_>,
+    offsets: &std::collections::HashMap<(u32, u16), u64>,
+) -> Option<usize> {
+    let val_start = find_top_level_dict_value(dict, b"/Length")?;
+    let (obj, i1) = parse_u64_at(dict, val_start)?;
+    let i1_ws = skip_pdf_ws_and_comments(dict, i1);
+    if let Some((gen_num, i2)) = parse_u64_at(dict, i1_ws) {
+        let i3 = skip_pdf_ws_and_comments(dict, i2);
+        if dict.get(i3) == Some(&b'R')
+            && dict
+                .get(i3 + 1)
+                .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
+        {
+            let len_ref = (u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?);
+            let obj_bytes = read_indirect_object(source, offsets, len_ref, 256)?;
+            let obj_pos = find_bytes(&obj_bytes, b"obj")?;
+            let (len, _) = parse_u64_at(&obj_bytes, obj_pos + b"obj".len())?;
+            return usize::try_from(len).ok();
+        }
+    }
+    usize::try_from(obj).ok()
+}
+
+fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpMetadata> {
+    let startxref = parse_last_startxref(source)?;
+    let (root_ref, offsets) = collect_xref_chain(source, startxref);
+    let root_ref = root_ref?;
+    let catalog = read_indirect_object(source, &offsets, root_ref, 64 * 1024)?;
+    let Some(meta_ref) = parse_indirect_ref(&catalog, b"/Metadata") else {
+        return Some(XmpMetadata::default());
+    };
+    let &meta_offset = offsets.get(&meta_ref)?;
+    let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
+    let stream_pos = find_bytes(&meta_raw, b"stream")?;
+    let dict = &meta_raw[..stream_pos];
+    if find_bytes(dict, b"/Filter").is_some() {
+        return Some(XmpMetadata::default());
+    }
+    let mut data_start = stream_pos + b"stream".len();
+    if meta_raw.get(data_start) == Some(&b'\r') && meta_raw.get(data_start + 1) == Some(&b'\n') {
+        data_start += 2;
+    } else if meta_raw.get(data_start) == Some(&b'\n') {
+        data_start += 1;
+    }
+    let rest = &meta_raw[data_start..];
+    let stream_bytes = if let Some(declared_len) = parse_stream_length(dict, source, &offsets) {
+        if declared_len > max_packet || declared_len > rest.len() {
+            return Some(XmpMetadata::default());
+        }
+        let after_data = skip_pdf_ws(rest, declared_len);
+        if !rest[after_data..].starts_with(b"endstream") {
+            return Some(XmpMetadata::default());
+        }
+        &rest[..declared_len]
+    } else {
+        let data_end = find_bytes(rest, b"endstream").unwrap_or(rest.len());
+        &rest[..data_end.min(max_packet)]
+    };
+    if let Some(packet) = extract_xmp_packet(stream_bytes, max_packet) {
+        Some(parse_xmp(packet))
+    } else {
+        Some(XmpMetadata::default())
+    }
+}
+
 fn read_xmp(source: Source<'_>) -> XmpMetadata {
     const WINDOW: u64 = 2 * 1024 * 1024;
     const MAX_PACKET: usize = 256 * 1024;
+    if let Some(xmp) = read_active_catalog_xmp(source, MAX_PACKET) {
+        return xmp;
+    }
     let ranges: Vec<(u64, usize)> = if source.len <= WINDOW * 2 {
         vec![(0, source.len as usize)]
     } else {
-        vec![(0, WINDOW as usize), (source.len - WINDOW, WINDOW as usize)]
+        vec![(source.len - WINDOW, WINDOW as usize), (0, WINDOW as usize)]
     };
     for (offset, size) in ranges {
-        let mut buf = Vec::new();
-        if buf.try_reserve_exact(size).is_err() {
+        let Some(buf) = read_slice_at(source, offset, size) else {
             continue;
-        }
-        buf.resize(size, 0);
-        if source.file.read_exact_at(&mut buf, offset).is_err() {
-            continue;
-        }
+        };
         if let Some(packet) = extract_xmp_packet(&buf, MAX_PACKET) {
             return parse_xmp(packet);
         }
@@ -670,38 +1272,345 @@ fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
 }
 
 fn decode_xml_entities(input: &str) -> String {
+    const MAX_NAMED_ENTITY_LEN: usize = 12;
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';') {
-            let entity = &after[..semi];
-            let decoded = match entity {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'&') else {
+            out.push_str(&input[i..]);
+            break;
+        };
+        let amp = i + rel;
+        out.push_str(&input[i..amp]);
+        let start = amp + 1;
+        if bytes.get(start) == Some(&b'#') {
+            let (radix, mut j) = match bytes.get(start + 1) {
+                Some(b'x' | b'X') => (16u32, start + 2),
+                _ => (10u32, start + 1),
+            };
+            let mut value: u32 = 0;
+            let mut saw_digit = false;
+            let mut overflow = false;
+            while j < bytes.len() {
+                let digit = match bytes[j] {
+                    b'0'..=b'9' => Some(u32::from(bytes[j] - b'0')),
+                    b'a'..=b'f' if radix == 16 => Some(u32::from(bytes[j] - b'a' + 10)),
+                    b'A'..=b'F' if radix == 16 => Some(u32::from(bytes[j] - b'A' + 10)),
+                    _ => None,
+                };
+                let Some(d) = digit else {
+                    break;
+                };
+                saw_digit = true;
+                if !overflow {
+                    match value.checked_mul(radix).and_then(|v| v.checked_add(d)) {
+                        Some(next) => value = next,
+                        None => overflow = true,
+                    }
+                }
+                j += 1;
+            }
+            if saw_digit && bytes.get(j) == Some(&b';') {
+                if !overflow && let Some(ch) = char::from_u32(value) {
+                    out.push(ch);
+                    i = j + 1;
+                    continue;
+                }
+                out.push_str(&input[amp..=j]);
+                i = j + 1;
+                continue;
+            }
+            // Malformed numeric reference: copy scanned non-'&' prefix in one pass.
+            out.push_str(&input[amp..j]);
+            i = j;
+            continue;
+        }
+        let max_end = (start + MAX_NAMED_ENTITY_LEN).min(bytes.len());
+        let mut semi = None;
+        for (offset, &b) in bytes[start..max_end].iter().enumerate() {
+            if b == b';' {
+                semi = Some(start + offset);
+                break;
+            }
+            if !b.is_ascii_alphanumeric() {
+                break;
+            }
+        }
+        if let Some(end) = semi {
+            let decoded = match &input[start..end] {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
                 "gt" => Some('>'),
                 "quot" => Some('"'),
                 "apos" => Some('\''),
-                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                }
-                _ if entity.starts_with('#') => {
-                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-                }
                 _ => None,
             };
             if let Some(ch) = decoded {
                 out.push(ch);
-                rest = &after[semi + 1..];
+                i = end + 1;
                 continue;
             }
         }
         out.push('&');
-        rest = after;
+        i = start;
     }
-    out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr249_015() {
+        let mut meta = DocumentMetadata::default();
+        meta.info.title = Some("Readable Book".to_string());
+        let creator = "é".repeat(MAX_METADATA_FIELD_BYTES / "é".len());
+        assert_eq!(creator.len(), MAX_METADATA_FIELD_BYTES);
+        meta.xmp.creators = vec![creator; 16];
+        assert!(serde_json::to_vec(&meta).unwrap().len() > MAX_METADATA_BYTES);
+
+        let encoded = encode_metadata(meta).expect("oversized metadata should shrink to fit");
+        assert!(encoded.len() <= MAX_METADATA_BYTES);
+        let decoded: DocumentMetadata = serde_json::from_slice(&encoded).unwrap();
+        assert!(decoded.valid());
+        assert_eq!(decoded.info.title.as_deref(), Some("Readable Book"));
+        assert!(!decoded.xmp.creators.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr249_017() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let xmp_old = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Old Title</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/old</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp_old}\nendstream\nendobj\n",
+                xmp_old.len()
+            )
+            .as_bytes(),
+        );
+        let xref1 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref1}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let off1_new = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 3 0 R >>\nendobj\n");
+        let xmp_new = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Updated Title</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/new</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off3 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "3 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp_new}\nendstream\nendobj\n",
+                xmp_new.len()
+            )
+            .as_bytes(),
+        );
+        let xref2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n1 1\n{off1_new:010} 00000 n \n3 1\n{off3:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R /Prev {xref1} >>\nstartxref\n{xref2}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let xmp = read_xmp(source);
+        assert_eq!(xmp.title.as_deref(), Some("Updated Title"));
+        assert_eq!(xmp.doi.as_deref(), Some("10.1000/new"));
+    }
+
+    #[test]
+    fn rc36_cr249_018() {
+        assert_eq!(
+            decode_xml_entities("A &amp; B &lt; &#x41; &#66; &bad&quot;"),
+            "A & B < A B &bad\""
+        );
+        let amps = "&".repeat(200_000);
+        let started = std::time::Instant::now();
+        let decoded = decode_xml_entities(&amps);
+        assert_eq!(decoded.len(), amps.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn rc36_cr256_4952765942_xmp_stream_uses_length_when_title_contains_endstream_and_endobj() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let xmp = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>About endstream and endobj</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/len</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        assert_eq!(parsed.title.as_deref(), Some("About endstream and endobj"));
+        assert_eq!(parsed.doi.as_deref(), Some("10.1000/len"));
+    }
+
+    #[test]
+    fn rc36_cr256_4955906987_stream_length_ignores_strings_comments_and_nested_values() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let xmp = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Real Stream Title</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/real</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Note (/Length 1 (nested \\) /Length 2)) /Nested << /Length 1 >> /Arr [/Length 1] % /Length 1\n/Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        assert_eq!(parsed.title.as_deref(), Some("Real Stream Title"));
+        assert_eq!(parsed.doi.as_deref(), Some("10.1000/real"));
+    }
+
+    #[test]
+    fn rc36_cr256_4952765957_reads_active_xmp_when_catalog_uses_escaped_metadata_name() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Meta#64ata 2 0 R >>\nendobj\n");
+        let xmp = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Escaped Name Title</rdf:li></rdf:Alt></dc:title></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        assert_eq!(parsed.title.as_deref(), Some("Escaped Name Title"));
+    }
+
+    #[test]
+    fn rc36_cr256_4952765967_decodes_numeric_xml_refs_with_leading_zeros_linearly() {
+        assert_eq!(decode_xml_entities("&#00000000065;"), "A");
+        assert_eq!(decode_xml_entities("&#x0000000000000042;"), "B");
+        assert_eq!(
+            decode_xml_entities("&#99999999999999999999;"),
+            "&#99999999999999999999;"
+        );
+        assert_eq!(
+            decode_xml_entities("&#; &#x; &#123&amp;"),
+            "&#; &#x; &#123&"
+        );
+        let long_zeros = format!("&#{}65;", "0".repeat(100_000));
+        let started = std::time::Instant::now();
+        assert_eq!(decode_xml_entities(&long_zeros), "A");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn rc36_cr256_arch_1_encode_metadata_marks_shortened_identifier_fields() {
+        let mut meta = DocumentMetadata::default();
+        meta.info.title = Some("Short Title".into());
+        // Pad subject and keywords so the serialized reply exceeds MAX_METADATA_BYTES
+        // and places a DOI right across the 1024-byte cut boundary.
+        let mut subject = "s".repeat(1010);
+        subject.push_str(" 10.1000/clipped-suffix-rest");
+        meta.info.subject = Some(subject);
+        meta.info.keywords = Some("k".repeat(2000));
+        meta.xmp.identifiers = vec![format!("{} 10.1000/clipped-id", "i".repeat(1010))];
+        meta.xmp.doi = Some("10.1000/intact".into());
+        meta.xmp.creators = (0..64)
+            .map(|i| format!("Author {i} {}", "x".repeat(1200)))
+            .collect();
+
+        let encoded = encode_metadata(meta).expect("compacted reply");
+        assert!(encoded.len() <= MAX_METADATA_BYTES);
+        let decoded: DocumentMetadata = serde_json::from_slice(&encoded).unwrap();
+        assert!(decoded.shortened.reply);
+        assert!(decoded.shortened.info_subject);
+        assert!(decoded.shortened.info_keywords);
+        assert!(decoded.shortened.xmp_identifiers);
+        assert!(!decoded.shortened.xmp_doi);
+        assert!(!decoded.shortened.xmp_isbn);
+        assert_eq!(decoded.xmp.doi.as_deref(), Some("10.1000/intact"));
+    }
+
+    #[test]
+    fn rc36_cr256_arch_2_uncheckable_page_reports_error_instead_of_no_text() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 612.0,
+            top: 792.0,
+        };
+        assert_eq!(
+            page_has_text_reply(None, |_| Ok(false)),
+            Err(Failure::InvalidPage)
+        );
+        assert_eq!(
+            page_has_text_reply(Some(crop), |_| Err(Failure::Text)),
+            Err(Failure::Text)
+        );
+        assert_eq!(page_has_text_reply(Some(crop), |_| Ok(false)), Ok(vec![0]));
+        assert_eq!(page_has_text_reply(Some(crop), |_| Ok(true)), Ok(vec![1]));
+    }
 }

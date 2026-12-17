@@ -146,7 +146,7 @@ impl Viewport {
             return None;
         }
         let fit_scale = (vp_w as f32 / facts.width).min(vp_h as f32 / facts.height);
-        let scale = (fit_scale * zoom).max(0.01);
+        let scale = fit_scale * zoom;
         let page_width = f32_to_u32_clamped(facts.width * scale, MAX_ZOOM_EDGE).max(1);
         let page_height = f32_to_u32_clamped(facts.height * scale, MAX_ZOOM_EDGE).max(1);
         let max_pan_x = (page_width.cast_signed() - vp_w).max(0);
@@ -409,6 +409,13 @@ pub(super) fn selection_overlays(
         .collect()
 }
 
+fn tiles_intersect(a: Tile, b: Tile) -> bool {
+    a.x < b.x.saturating_add(b.width)
+        && a.x.saturating_add(a.width) > b.x
+        && a.y < b.y.saturating_add(b.height)
+        && a.y.saturating_add(a.height) > b.y
+}
+
 fn top_of(y: i32) -> i32 {
     y
 }
@@ -547,6 +554,65 @@ impl PageView {
         {
             self.pan = (0, vp.max_pan_y);
         }
+    }
+
+    /// Pan Original view so `rect` (in PDF page coordinates) is visible inside `area`,
+    /// clamping both axes to the page bounds.
+    #[allow(clippy::cast_possible_truncation)] // finite page pixels; `as` saturates
+    pub(super) fn pan_to_pdf_rect(&mut self, rect: PdfRect, facts: &PageFacts, area: Rect) -> bool {
+        let Some(vp) = Viewport::compute(facts, area, self.zoom(), self.pan) else {
+            return false;
+        };
+        let corners = [
+            (rect.left, rect.bottom),
+            (rect.left, rect.top),
+            (rect.right, rect.bottom),
+            (rect.right, rect.top),
+        ];
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (px, py) in corners {
+            let Some((sx, sy)) = vp.pdf_point_to_page_pixel(facts, px, py) else {
+                continue;
+            };
+            min_x = min_x.min(sx);
+            min_y = min_y.min(sy);
+            max_x = max_x.max(sx);
+            max_y = max_y.max(sy);
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return false;
+        }
+        let mut next_x = vp.pan_x;
+        let mut next_y = vp.pan_y;
+        let left = min_x.floor() as i32;
+        let right = max_x.ceil() as i32;
+        let top = min_y.floor() as i32;
+        let bottom = max_y.ceil() as i32;
+        if left < vp.pan_x || right > vp.pan_x + vp.vp_w {
+            let center_x = left.saturating_add(right) / 2;
+            next_x = center_x.saturating_sub(vp.vp_w / 2);
+            if right.saturating_sub(left) <= vp.vp_w {
+                next_x = next_x.clamp(right.saturating_sub(vp.vp_w), left);
+            }
+        }
+        if top < vp.pan_y || bottom > vp.pan_y + vp.vp_h {
+            let center_y = top.saturating_add(bottom) / 2;
+            next_y = center_y.saturating_sub(vp.vp_h / 3);
+            if bottom.saturating_sub(top) <= vp.vp_h {
+                next_y = next_y.clamp(bottom.saturating_sub(vp.vp_h), top);
+            }
+        }
+        let clamped = (next_x.clamp(0, vp.max_pan_x), next_y.clamp(0, vp.max_pan_y));
+        self.pan = clamped;
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn pan_offset(&self) -> (i32, i32) {
+        self.pan
     }
 
     pub(super) fn scroll_wheel(
@@ -703,7 +769,8 @@ impl PageView {
             self.cancel_pending();
         }
 
-        let mut missing: Option<Tile> = None;
+        let mut exact_placements = Vec::new();
+        let mut missing_tiles = Vec::new();
         for tile in &visible {
             let key = TileKey {
                 page: page_index,
@@ -711,7 +778,7 @@ impl PageView {
             };
             if let Some(pos) = self.cache.iter().position(|entry| entry.key == key) {
                 if let Some(entry) = self.cache.remove(pos) {
-                    layer.push(Placement::tile(
+                    exact_placements.push(Placement::tile(
                         vp.origin_x + tile.x.cast_signed(),
                         vp.origin_y + tile.y.cast_signed(),
                         body,
@@ -719,10 +786,75 @@ impl PageView {
                     ));
                     self.cache.push_back(entry);
                 }
-            } else if missing.is_none() {
-                missing = Some(*tile);
+            } else {
+                missing_tiles.push(*tile);
             }
         }
+
+        let mut tile_request = None;
+        if let Some(&tile) = missing_tiles.first()
+            && self.pending.is_none()
+            && !worker_busy
+            && self.render_error.is_none()
+            && let Some(needed) = tile.byte_len()
+        {
+            let mut can_allocate = true;
+            while Bitmap::available() < needed {
+                let Some(evict) = self
+                    .cache
+                    .iter()
+                    .position(|entry| !visible.contains(&entry.key.tile))
+                else {
+                    self.budget_full = true;
+                    can_allocate = false;
+                    break;
+                };
+                self.cache.remove(evict);
+            }
+            if can_allocate {
+                if let Some(bitmap) = Bitmap::allocate(tile.width, tile.height) {
+                    self.budget_full = false;
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let key = TileKey {
+                        page: page_index,
+                        tile,
+                    };
+                    let generation = self.generation;
+                    self.pending = Some(PendingTile {
+                        generation,
+                        key,
+                        bitmap,
+                        cancel: Arc::clone(&cancel),
+                    });
+                    tile_request = Some(TileRequest {
+                        page: page_index,
+                        tile,
+                        generation,
+                        cancel,
+                    });
+                } else {
+                    self.budget_full = true;
+                }
+            }
+        }
+
+        if !missing_tiles.is_empty() {
+            for entry in &self.cache {
+                if !visible.contains(&entry.key.tile)
+                    && missing_tiles
+                        .iter()
+                        .any(|m| tiles_intersect(entry.key.tile, *m))
+                {
+                    layer.push(Placement::tile(
+                        vp.origin_x + entry.key.tile.x.cast_signed(),
+                        vp.origin_y + entry.key.tile.y.cast_signed(),
+                        body,
+                        Arc::clone(&entry.bitmap),
+                    ));
+                }
+            }
+        }
+        layer.extend(exact_placements);
 
         // Composite page overlays (saved marks, search hits, active selection, caret) on top of tiles.
         for overlay in extra_overlays {
@@ -752,46 +884,7 @@ impl PageView {
             layer.push(Placement::tint(x, y, 2, h, CARET_RGBA, body));
         }
 
-        let tile = missing?;
-        if self.pending.is_some() || worker_busy || self.render_error.is_some() {
-            return None;
-        }
-        let needed = tile.byte_len()?;
-        // Evict non-visible cached tiles before allocating the in-flight tile buffer.
-        while Bitmap::available() < needed {
-            let Some(evict) = self.cache.iter().position(|entry| {
-                !layer
-                    .iter()
-                    .any(|p| p.bitmap().is_some_and(|b| Arc::ptr_eq(&entry.bitmap, b)))
-            }) else {
-                self.budget_full = true;
-                return None;
-            };
-            self.cache.remove(evict);
-        }
-        let Some(bitmap) = Bitmap::allocate(tile.width, tile.height) else {
-            self.budget_full = true;
-            return None;
-        };
-        self.budget_full = false;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let key = TileKey {
-            page: page_index,
-            tile,
-        };
-        let generation = self.generation;
-        self.pending = Some(PendingTile {
-            generation,
-            key,
-            bitmap,
-            cancel: Arc::clone(&cancel),
-        });
-        Some(TileRequest {
-            page: page_index,
-            tile,
-            generation,
-            cancel,
-        })
+        tile_request
     }
 
     pub(super) fn complete_tile(
@@ -1161,5 +1254,126 @@ mod tests {
         layer.clear();
         view.retire();
         assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+    }
+
+    #[test]
+    fn rc36_cr249_009() {
+        let facts = PageFacts {
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 50_000.0,
+                top: 50_000.0,
+            },
+            width: 50_000.0,
+            height: 50_000.0,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: false,
+        };
+        let area = Rect::new(0, 0, 80, 24);
+        let vp = Viewport::compute(&facts, area, 1.0, (0, 0)).expect("viewport");
+        assert!(vp.page_width <= 640);
+        assert!(vp.page_height <= 384);
+        assert_eq!(vp.max_pan_x, 0);
+        assert_eq!(vp.max_pan_y, 0);
+    }
+
+    #[test]
+    fn rc36_cr249_076() {
+        let _guard = BUDGET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+        let facts = PageFacts {
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 500.0,
+                top: 500.0,
+            },
+            width: 500.0,
+            height: 500.0,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: false,
+        };
+        let glyphs = Vec::new();
+        let mut view = PageView::default();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut layer = Vec::new();
+        let _ = view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, true);
+        while view.zoom() < 4.0 {
+            view.zoom_in(&facts);
+        }
+        view.pan = (432, 432);
+        for _ in 0..16 {
+            layer.clear();
+            let Some(req) =
+                view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, false)
+            else {
+                break;
+            };
+            let bgra = vec![200u8; req.tile.byte_len().unwrap_or(0)];
+            assert!(view.complete_tile(req.page, req.tile, req.generation, Ok(bgra)));
+        }
+        assert!(view.scroll_wheel(0, 1, &facts));
+        assert_eq!(view.pan.1, 480);
+        layer.clear();
+        let req = view.frame(0, &facts, &glyphs, None, None, &[], area, &mut layer, false);
+        assert!(req.is_some());
+        assert!(layer.iter().any(|p| p.bitmap().is_some()));
+        layer.clear();
+        view.retire();
+        assert_eq!(Bitmap::available(), BITMAP_BUDGET);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn rc36_cr256_4952765790_pan_to_pdf_rect_keeps_fitting_rect_inside_pane() {
+        let facts = PageFacts {
+            label: None,
+            width: 500.0,
+            height: 500.0,
+            rotation: 0,
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 500.0,
+                top: 500.0,
+            },
+            images: false,
+            other_content: false,
+        };
+        let area = Rect::new(0, 0, 80, 24);
+        let mut view = PageView::default();
+        // Zoom to 8x on the 500pt square page.
+        view.zoom_index = ZOOM_LEVELS.len() - 1;
+        let rect = PdfRect {
+            left: 100.0,
+            bottom: 200.0,
+            right: 120.0,
+            top: 250.0,
+        };
+        assert!(view.pan_to_pdf_rect(rect, &facts, area));
+        let vp = Viewport::compute(&facts, area, view.zoom(), view.pan_offset()).expect("vp");
+        let (_, top_y) = vp
+            .pdf_point_to_page_pixel(&facts, rect.left, rect.top)
+            .expect("top");
+        let (_, bot_y) = vp
+            .pdf_point_to_page_pixel(&facts, rect.left, rect.bottom)
+            .expect("bottom");
+        let rect_top = top_y.min(bot_y).floor() as i32;
+        let rect_bottom = top_y.max(bot_y).ceil() as i32;
+        assert!(
+            rect_bottom - rect_top <= vp.vp_h,
+            "test fixture assumes rect fits vertically"
+        );
+        assert!(
+            vp.pan_y <= rect_top && rect_bottom <= vp.pan_y + vp.vp_h,
+            "fitting rect [{rect_top}..{rect_bottom}] must stay fully inside viewport [{}..{}]",
+            vp.pan_y,
+            vp.pan_y + vp.vp_h
+        );
     }
 }
