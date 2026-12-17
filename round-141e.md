@@ -59,6 +59,8 @@ src/pdf_reader/worker.rs:586 page_has_visible_text probes only the first 4096 ch
 Check to the reader limit, returning an incomplete scan if the count fails or checking hits a limit before finding text. Extend the crop-box helper fixture with the late visible word and assert PageHasText returns true. Assert failed counts cannot yield NoText.
 
 ### NREV-141-006 · Major · real
+**Owner decision, read this first:** the owner chose this behaviour on 2026-12-16 (CR249-016): the quick check of the first pages gives an immediate label, and the background check corrects it to **PDF ready** as soon as a page with text turns up. So keep the immediate Image-only label while the check runs. The only part to fix is a background check that fails to start (line 403): that must say the text check did not finish, as the help promises, never Image-only.
+
 src/catalogue/review.rs:149–170 FileStatus::summary reports “Image-only PDF · … · no selectable text” while the check is still running. Import a long scan with selectable text only on its last page. Before reaching it both watch flags are false, just as on a completed negative scan. A writer can discard a usable source on this advice. Thread launch failure at line 403 also reports a definitive negative.
 
 Distinguish pending, completed negative and incomplete. Show checking until completion and incomplete on launch failure. Gate the fourth page of an image-first PDF. Assert checking while blocked, then PDF ready on text or image-only after a completed negative scan. Simulate launch failure.
