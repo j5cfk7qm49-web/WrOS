@@ -93,6 +93,7 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
 pub struct ImageOnlyWatch {
     found_text: Arc<AtomicBool>,
     incomplete: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -101,6 +102,7 @@ impl ImageOnlyWatch {
         Self {
             found_text: Arc::new(AtomicBool::new(false)),
             incomplete: Arc::new(AtomicBool::new(false)),
+            finished: Arc::new(AtomicBool::new(false)),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -111,6 +113,10 @@ impl ImageOnlyWatch {
 
     pub fn is_incomplete(&self) -> bool {
         self.incomplete.load(Ordering::Acquire)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
     }
 
     pub fn cancel(&self) {
@@ -124,7 +130,9 @@ impl ImageOnlyWatch {
 
 impl PartialEq for ImageOnlyWatch {
     fn eq(&self, other: &Self) -> bool {
-        self.is_readable() == other.is_readable() && self.is_incomplete() == other.is_incomplete()
+        self.is_readable() == other.is_readable()
+            && self.is_incomplete() == other.is_incomplete()
+            && self.is_finished() == other.is_finished()
     }
 }
 
@@ -180,8 +188,10 @@ impl FileStatus {
                     format!("PDF ready · {pages} {unit}")
                 } else if watch.is_incomplete() {
                     format!("PDF · {pages} {unit} · text check did not finish")
-                } else {
+                } else if watch.is_finished() {
                     format!("Image-only PDF · {pages} {unit} · no selectable text")
+                } else {
+                    format!("Image-only so far · {pages} {unit} · checking the rest…")
                 }
             }
             Self::PasswordProtected => {
@@ -519,8 +529,12 @@ where
                 }
             }
         }
-        if had_error && !worker_watch.is_cancelled() {
-            worker_watch.incomplete.store(true, Ordering::Release);
+        if !worker_watch.is_cancelled() {
+            if had_error {
+                worker_watch.incomplete.store(true, Ordering::Release);
+            } else {
+                worker_watch.finished.store(true, Ordering::Release);
+            }
         }
     }))
     .ok();
@@ -2681,7 +2695,46 @@ mod tests {
         }
         assert_eq!(
             status.summary(),
+            "Image-only so far · 6 pages · checking the rest…"
+        );
+    }
+
+    #[test]
+    fn rc36_r151c_image_only_label_distinguishes_checking_finished_and_incomplete() {
+        // 1. While the background scan is still running, say checking the rest.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (status, handle) = spawn_image_only_scan(3, 6, move |page, _watch| {
+            if page == 3 {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            }
+            PageTextProbe::NoText
+        });
+        let _ = started_rx.recv();
+        assert_eq!(
+            status.summary(),
+            "Image-only so far · 6 pages · checking the rest…"
+        );
+        // 2. Once all remaining pages finish with no text, show the final image-only label.
+        let _ = release_tx.send(());
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
             "Image-only PDF · 6 pages · no selectable text"
+        );
+        // 3. When the scan stops early, keep the text check did not finish label.
+        let (status, handle) = spawn_image_only_scan(3, 6, |page, _watch| {
+            if page == 4 {
+                PageTextProbe::SessionLost
+            } else {
+                PageTextProbe::NoText
+            }
+        });
+        handle.expect("thread").join().unwrap();
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
         );
     }
 
