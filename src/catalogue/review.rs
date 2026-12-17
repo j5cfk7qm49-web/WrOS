@@ -2732,4 +2732,72 @@ mod tests {
             "cached repeat lookup must not issue a second fixture request"
         );
     }
+
+    #[test]
+    fn nrev_141_010_contradictory_crossref_doi_is_rejected_while_case_only_match_prefills() {
+        let req_a = "10.1000/a";
+        let url_a = crate::catalogue::crossref::doi_url(req_a);
+        // Server answers 10.1000/a with metadata whose message.DOI is 10.1000/b.
+        let fetch_mismatch = Arc::new(FixtureFetch::new().reply(
+            &url_a,
+            200,
+            &crossref_single_doi_body("10.1000/b", "Wrong Paper", "Wrong Press", 1999),
+        ));
+        let meta = ExtractedMetadata {
+            xmp: ExtractedXmp {
+                doi: Some(req_a.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        let mut lookup = ReviewLookup::new(fetch_mismatch, true, "sha-mismatch".into());
+        let plan = LookupPlan::from_form(&form);
+        lookup.start(plan, Instant::now()).unwrap();
+        tick_until_done(
+            &mut lookup,
+            &mut form,
+            "sha-mismatch",
+            Duration::from_secs(2),
+        );
+        assert!(
+            form.field(FieldKind::Author).is_blank(),
+            "mismatched DOI must not auto-prefill author, got {:?}",
+            form.field(FieldKind::Author).value
+        );
+        assert!(
+            form.field(FieldKind::Issued).is_blank(),
+            "mismatched DOI must not auto-prefill year, got {:?}",
+            form.field(FieldKind::Issued).value
+        );
+        assert!(
+            !lookup.candidates().iter().any(|c| {
+                c.hit
+                    .record
+                    .get("DOI")
+                    .and_then(Value::as_str)
+                    .is_some_and(|d| d.eq_ignore_ascii_case(req_a))
+            }),
+            "contradictory reply must not produce a hit labelled {req_a}"
+        );
+
+        // Positive control: case-only difference (10.1000/A) still matches and prefills.
+        let fetch_case = Arc::new(FixtureFetch::new().reply(
+            &url_a,
+            200,
+            &crossref_single_doi_body("10.1000/A", "Right Paper", "Right Press", 1843),
+        ));
+        let mut form_ok = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        let mut lookup_ok = ReviewLookup::new(fetch_case, true, "sha-case".into());
+        let plan_ok = LookupPlan::from_form(&form_ok);
+        lookup_ok.start(plan_ok, Instant::now()).unwrap();
+        tick_until_done(
+            &mut lookup_ok,
+            &mut form_ok,
+            "sha-case",
+            Duration::from_secs(2),
+        );
+        assert_eq!(form_ok.field(FieldKind::Author).value, "Lovelace, Ada");
+        assert_eq!(form_ok.field(FieldKind::Issued).value, "1843");
+    }
 }

@@ -36,8 +36,17 @@ pub fn doi_url(doi: &str) -> String {
 
 pub fn parse_doi(reply: &Value, doi: &str) -> Option<Hit> {
     let work = &reply["message"];
+    let returned = work["DOI"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(actual) = returned
+        && !actual.eq_ignore_ascii_case(doi.trim())
+    {
+        return None;
+    }
     let kind = csl_type(&work["type"]).unwrap_or("article-journal");
-    work_hit(work, Some(doi), kind)
+    work_hit(work, Some(returned.unwrap_or(doi)), kind)
 }
 
 fn csl_type(kind: &Value) -> Option<&'static str> {
