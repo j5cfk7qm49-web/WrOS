@@ -203,7 +203,9 @@ clear or change the filter with `f` to reach the others. Picking a version
 keeps its cards (including a blank no-cards version, which you can save
 directly), and puts back the note text they were made from. If newer
 versions arrive before you save, Study reloads the list while keeping your
-draft (`e` to edit) and any unchanged no-cards pick.
+draft (`e` to edit) and any unchanged no-cards pick. If the version you
+picked was replaced, pick again or press `b` to rebuild the cards from your
+draft.
 
 | Key | Does |
 |---|---|
