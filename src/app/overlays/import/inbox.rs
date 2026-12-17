@@ -1957,7 +1957,9 @@ mod tests {
         .unwrap()
         {
             StagedDropResult::Media(media) => media,
-            StagedDropResult::Epub { .. } | StagedDropResult::ReviewMedia { .. } => panic!("expected pdf"),
+            StagedDropResult::Epub { .. } | StagedDropResult::ReviewMedia { .. } => {
+                panic!("expected pdf")
+            }
         };
 
         // Confirm import into Commonplace store.
@@ -2412,32 +2414,48 @@ mod tests {
             status: DropStatus::Ready,
             drive: None,
         };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut inbox = DropInboxState::empty(dir.path().to_path_buf());
-        inbox.local_entries = vec![entry.clone()];
-        inbox.local_total = 1;
-        inbox.selected = 0;
-        inbox.stage_job = Some((
-            entry.clone(),
-            service::Job {
-                cancel: Arc::new(AtomicBool::new(false)),
-                progress: service::Shared::default(),
-                result: rx,
-            },
-        ));
+        let cancel_job = service::spawn_work("test", |_, _| Err("boom".into())).unwrap();
+        let inbox = DropInboxState {
+            local_dir: dir.path().to_path_buf(),
+            local_notice: None,
+            local_entries: vec![entry.clone()],
+            local_total: 1,
+            local_offset: 0,
+            local_has_more: false,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 0,
+            drive_offset: 0,
+            drive_has_more: false,
+            prev_offsets: Vec::new(),
+            drive_job: None,
+            stage_job: Some((entry.clone(), cancel_job)),
+            review: None,
+            error: None,
+        };
         app.overlay = Overlay::Import(ImportState {
             stage: ImportStage::DropInbox(Box::new(inbox)),
             open_on_enter: None,
             sel: 3, // Esc pressed while checking
         });
-        tx.send(Err("boom".into())).unwrap();
-        app.tick_drop_inbox();
+        for _ in 0..50 {
+            app.tick_drop_inbox();
+            if matches!(
+                &app.overlay,
+                Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(i),
+                    ..
+                }) if i.stage_job.is_none()
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         match &app.overlay {
             Overlay::Import(ImportState {
                 stage: ImportStage::DropInbox(inbox),
                 ..
             }) => {
-                assert_eq!(inbox.selected, 0);
                 assert!(inbox.stage_job.is_none());
                 assert!(inbox.error.is_none());
             }
@@ -2445,7 +2463,7 @@ mod tests {
         }
 
         // Now verify error shows inbox retry screen instead of discarding inbox.
-        let (tx2, rx2) = std::sync::mpsc::channel();
+        let err_job = service::spawn_work("test", |_, _| Err("check failed".into())).unwrap();
         if let Overlay::Import(ImportState {
             stage: ImportStage::DropInbox(inbox),
             sel,
@@ -2453,17 +2471,21 @@ mod tests {
         }) = &mut app.overlay
         {
             *sel = 0;
-            inbox.stage_job = Some((
-                entry,
-                service::Job {
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    progress: service::Shared::default(),
-                    result: rx2,
-                },
-            ));
+            inbox.stage_job = Some((entry, err_job));
         }
-        tx2.send(Err("check failed".into())).unwrap();
-        app.tick_drop_inbox();
+        for _ in 0..50 {
+            app.tick_drop_inbox();
+            if matches!(
+                &app.overlay,
+                Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(i),
+                    ..
+                }) if i.stage_job.is_none()
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         match &app.overlay {
             Overlay::Import(ImportState {
                 stage: ImportStage::DropInbox(inbox),

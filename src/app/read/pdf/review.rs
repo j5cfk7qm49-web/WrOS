@@ -1120,18 +1120,25 @@ fn commit_staged_media(
                     key,
                     title,
                 );
-                return Ok(CommitOutcome::PendingDuplicate("This file is already in Commonplace".into()));
+                return Ok(CommitOutcome::PendingDuplicate(
+                    "This file is already in Commonplace".into(),
+                ));
             }
             read.select_filed_edition(store, key)
                 .map_err(|e| e.to_string())?;
-            return Ok(CommitOutcome::Saved(format!("Already in Library · {title}")));
+            return Ok(CommitOutcome::Saved(format!(
+                "Already in Library · {title}"
+            )));
         }
         MediaImport::Saved { key, .. } => key,
     };
     read.select_filed_edition(store, key)
         .map_err(|e| e.to_string())?;
     let kind = media_word(staged.media.kind);
-    Ok(CommitOutcome::Saved(format!("{kind} saved · {}", staged.media.name)))
+    Ok(CommitOutcome::Saved(format!(
+        "{kind} saved · {}",
+        staged.media.name
+    )))
 }
 
 /// Check whether `path` is an absolute path to a reviewable PDF or audio file.
@@ -1170,6 +1177,7 @@ impl App {
 #[cfg(test)]
 mod rc36_cr249_035_tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn rc36_cr249_035_duplicate_dialog_returns_pending_outcome() {
@@ -1188,22 +1196,26 @@ mod rc36_cr249_035_tests {
         };
         let key_a = store
             .create_work(
-                grimoire_brain::library::Place::default(),
+                grimoire_brain::model::Place::default(),
                 make_edition("Edition A", 1),
             )
             .unwrap();
         let key_b = store
             .create_work(
-                grimoire_brain::library::Place::default(),
+                grimoire_brain::model::Place::default(),
                 make_edition("Edition B", 2),
             )
             .unwrap();
         let pdf = dir.path().join("same.pdf");
-        fs::write(&pdf, b"%PDF-1.4
+        fs::write(
+            &pdf,
+            b"%PDF-1.4
 1 0 obj<<>>endobj
 trailer<<>>
 %%EOF
-").unwrap();
+",
+        )
+        .unwrap();
         let first = crate::catalogue::review::stage_local_media(
             &lib,
             &pdf,
@@ -1224,11 +1236,7 @@ trailer<<>>
         )
         .unwrap();
         let mut read = ReadDesk::default();
-        let dest = MediaDestination::Existing(
-            key_b,
-            Box::new(make_edition("Edition B", 2)),
-            false,
-        );
+        let dest = MediaDestination::Existing(key_b, Box::new(make_edition("Edition B", 2)), false);
         let outcome = commit_staged_media(&mut store, &mut read, &mut second, &dest).unwrap();
         assert!(
             matches!(outcome, CommitOutcome::PendingDuplicate(_)),

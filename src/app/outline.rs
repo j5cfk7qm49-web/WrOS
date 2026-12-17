@@ -2616,7 +2616,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let mut app = test_app(dir.path());
         app.switch_desk_view(DeskView::Outline);
-        app.open_connections();
+        app.run_connection_action(ConnectionAction::EditQuery);
         assert_eq!(app.help_context(), "outline-connections");
 
         app.open_brain_markdown_export();

@@ -257,6 +257,7 @@ fn newest(root: &Path) -> String {
 
 /// Only one book on this laptop may own a Drive folder (the design's Keep both rule). A copy
 /// from a laptop folder or a USB stick leaves the original's sync link behind.
+#[cfg(test)]
 fn drop_sync_identity(book: &Path) -> anyhow::Result<()> {
     let link = book.join(".grimoire/sync.json");
     if fs::symlink_metadata(&link).is_ok() {
