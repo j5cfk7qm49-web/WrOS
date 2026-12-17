@@ -955,27 +955,18 @@ impl<B: GenerationBackend> GenerationManager<B> {
             (active.generation, entry.path.clone(), guard.backend.clone())
         };
 
-        match backend.open_read(generation, &path) {
-            Ok(read) => Ok(PinnedRead {
-                generation,
-                read,
-                _lease: GenerationLease {
-                    generation,
-                    state: Arc::clone(&self.state),
-                },
-            }),
-            Err(err) => {
-                // Roll back the reader count on failure.
-                let mut guard = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(entry) = guard.tracked.get_mut(&generation) {
-                    entry.readers = entry.readers.saturating_sub(1);
-                }
-                Err(err)
-            }
-        }
+        // Hold the lease across `backend.open_read` so a failed open still
+        // retires the generation if it was superseded while opening.
+        let lease = GenerationLease {
+            generation,
+            state: Arc::clone(&self.state),
+        };
+        let read = backend.open_read(generation, &path)?;
+        Ok(PinnedRead {
+            generation,
+            read,
+            _lease: lease,
+        })
     }
 
     /// Number of currently live `PinnedRead` handles on `generation`.
