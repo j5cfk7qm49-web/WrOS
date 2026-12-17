@@ -35,6 +35,10 @@ Press [ or ] for the previous or next section. Press **t** for **Contents**.
 Choose an entry with the arrows and press Enter to jump. If the view is
 still resizing, Contents stays open so you can try again.
 
+Some books include group headings in Contents that do not link to a section.
+Pressing Enter on a group heading leaves Contents open so you can pick a
+linked chapter below it.
+
 Books use your WrOS type and colours. Headings, lists, emphasis, verse and
 simple tables keep their structure. A table too complex to draw shows the notice
 **Table shown as text** and gives its text in reading order, not the original
