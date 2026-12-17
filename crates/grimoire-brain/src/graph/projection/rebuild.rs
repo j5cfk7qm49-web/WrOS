@@ -534,8 +534,13 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     if cancel.is_cancelled() {
                         return Err(RebuildError::Cancelled);
                     }
-                    let (_, ref path) = updates[next_update];
-                    import_checked_update(&doc, path)?;
+                    let (seq, ref path) = updates[next_update];
+                    if !import_checked_update(&doc, path)? {
+                        return Err(RebuildError::Journal(format!(
+                            "update {seq} ({}) failed integrity verification; refusing to publish incomplete generation",
+                            path.display()
+                        )));
+                    }
                     next_update += 1;
                     processed += 1;
                 }
