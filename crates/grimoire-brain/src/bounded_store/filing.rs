@@ -631,6 +631,7 @@ impl PagedBrain {
         updated: &Edition,
         offer_legacy: bool,
     ) -> Result<FilingPaths> {
+        let version = Some(fingerprint(current)?);
         let details_changed = current.title() != updated.title()
             || filing_details(current) != filing_details(updated);
         let has_filed = current.bibliography.contains_key(EPUB_FILING_FIELD)
@@ -642,7 +643,7 @@ impl PagedBrain {
                 .any(|media| is_legacy_filing_candidate(current, media));
         if (!has_filed || !details_changed) && !has_legacy_candidate {
             return Ok(FilingPaths {
-                version: None,
+                version,
                 links: Vec::new(),
                 moves: Vec::new(),
             });
@@ -695,11 +696,6 @@ impl PagedBrain {
                 });
             }
         }
-        let version = if links.is_empty() && moves.is_empty() {
-            None
-        } else {
-            Some(fingerprint(current)?)
-        };
         Ok(FilingPaths {
             version,
             links,
@@ -2508,5 +2504,128 @@ mod tests {
                 .open_filed_media(legacy_key, &legacy_media.sha256, || false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn empty_filing_preview_rejects_intervening_attachment() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let key = brain
+            .create_work(
+                Place::default(),
+                edition_with_author("Archive", "Rao", 2024),
+            )
+            .unwrap();
+
+        // Preview a metadata-only publisher edit before any PDF is attached.
+        let mut stale_edit = brain.edition(key).unwrap().unwrap();
+        stale_edit
+            .bibliography
+            .insert("publisher".into(), json!("North Press"));
+        let stale_preview = brain.preview_edition_filing(key, &stale_edit).unwrap();
+        assert!(stale_preview.is_empty());
+
+        // Intervening import attaches a filed PDF to the same edition.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "pdf payload");
+        let staged = stage(&library, &pdf);
+        let (_, media, _) = saved(
+            brain
+                .import_media_staged(MediaDestination::Existing(key), &staged, false)
+                .unwrap(),
+        );
+        drop(staged);
+
+        // Confirming the stale empty preview must fail without dropping the new attachment.
+        assert!(
+            brain
+                .confirm_edition_filing(key, stale_edit, stale_preview)
+                .is_err(),
+            "stale empty filing preview must be rejected after an intervening PDF attachment"
+        );
+
+        // Reopen and verify the attachment is still intact and readable.
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let attachments = brain.media_attachments(key).unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].media.sha256, media.sha256);
+        assert!(attachments[0].filed_path.is_some());
+        assert!(brain.open_filed_media(key, &media.sha256, || false).is_ok());
+
+        // A fresh preview on the current edition succeeds and keeps the attachment.
+        let mut fresh_edit = brain.edition(key).unwrap().unwrap();
+        fresh_edit
+            .bibliography
+            .insert("publisher".into(), json!("North Press"));
+        let fresh_preview = brain.preview_edition_filing(key, &fresh_edit).unwrap();
+        assert!(fresh_preview.is_empty());
+        brain
+            .confirm_edition_filing(key, fresh_edit, fresh_preview)
+            .unwrap();
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("North Press"))
+        );
+        assert_eq!(brain.media_attachments(key).unwrap().len(), 1);
+
+        // Repeat for a metadata-only intervening change on the filed edition.
+        let mut stale_meta = brain.edition(key).unwrap().unwrap();
+        stale_meta
+            .bibliography
+            .insert("publisher".into(), json!("West Press"));
+        let stale_meta_preview = brain.preview_edition_filing(key, &stale_meta).unwrap();
+        assert!(stale_meta_preview.is_empty());
+
+        let mut intervening = brain.edition(key).unwrap().unwrap();
+        intervening
+            .bibliography
+            .insert("publisher".into(), json!("South Press"));
+        let intervening_preview = brain.preview_edition_filing(key, &intervening).unwrap();
+        brain
+            .confirm_edition_filing(key, intervening, intervening_preview)
+            .unwrap();
+
+        assert!(
+            brain
+                .confirm_edition_filing(key, stale_meta, stale_meta_preview)
+                .is_err(),
+            "stale empty filing preview must be rejected after an intervening metadata edit"
+        );
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("South Press"))
+        );
+
+        let mut final_edit = brain.edition(key).unwrap().unwrap();
+        final_edit
+            .bibliography
+            .insert("publisher".into(), json!("East Press"));
+        let final_preview = brain.preview_edition_filing(key, &final_edit).unwrap();
+        brain
+            .confirm_edition_filing(key, final_edit, final_preview)
+            .unwrap();
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("East Press"))
+        );
+        assert!(brain.open_filed_media(key, &media.sha256, || false).is_ok());
     }
 }
