@@ -6,8 +6,7 @@ use chrono::Local;
 use grimoire_brain::library::{Media, MediaKind};
 use grimoire_brain::model::Place;
 use grimoire_brain::pdf_reference::{
-    ANCHOR_VERSION, AnchorResolution, IndexedPdfReference, PdfHighlightAnchor, PdfSourceReference,
-    TEXT_LAYER_VERSION, resolve_anchor,
+    AnchorResolution, IndexedPdfReference, PdfSourceReference, TEXT_LAYER_VERSION, resolve_anchor,
 };
 
 use super::epub::edit;
@@ -754,33 +753,22 @@ impl App {
                     let Some(reattach) = book.reattach.take() else {
                         return true;
                     };
-                    let mut updated = reattach.old_reference.clone();
-                    updated.target.media_sha256 = book.media.sha256.clone();
-                    updated.target.page_index = page_index;
-                    updated.display.page_label = page_label;
-                    updated.display.page_count = book.count;
-                    if let Some(snap) = selection {
-                        updated.display.quote = Some(snap.raw_quote);
-                        updated.anchor = Some(PdfHighlightAnchor {
-                            anchor_version: ANCHOR_VERSION,
-                            text_layer_version: TEXT_LAYER_VERSION,
-                            crop: snap.crop,
-                            rotation: snap.rotation,
-                            rects: snap.rects,
-                            char_span: snap.char_span,
-                            char_spans: snap.char_spans,
-                            exact_quote: snap.exact_quote,
-                            prefix: snap.prefix,
-                            suffix: snap.suffix,
-                        });
-                    } else {
-                        updated.anchor = None;
-                    }
-                    match store.update_pdf_capture(reattach.node, &reattach.user_note, &updated) {
-                        Ok(_) => {
+                    match commit_pdf_reattach(
+                        store,
+                        &reattach,
+                        &book.media.sha256,
+                        page_index,
+                        page_label,
+                        book.count,
+                        selection,
+                    ) {
+                        Ok(ReattachOutcome::Saved(notice)) => {
                             book.selection = None;
                             book.refresh_marks(store);
-                            self.msg = "Reattached Brain note to this PDF.".into();
+                            self.msg = notice;
+                        }
+                        Ok(ReattachOutcome::Refused(notice)) => {
+                            self.msg = notice;
                         }
                         Err(error) => {
                             book.reattach = Some(reattach);
@@ -2267,6 +2255,73 @@ fn selection_snapshot(
 /// on this page, so the note is deliberately reattached to the page alone.
 /// `Err(())` means a passage is selected but cannot be saved as a highlight
 /// (for example too many separate runs), so the reattach must not go ahead.
+enum ReattachOutcome {
+    Saved(String),
+    Refused(String),
+}
+
+fn commit_pdf_reattach(
+    store: &mut PagedBrain,
+    reattach: &capture::ReattachPending,
+    new_media_sha256: &str,
+    page_index: u32,
+    page_label: Option<String>,
+    page_count: Option<u32>,
+    selection: Option<capture::SelectionSnapshot>,
+) -> anyhow::Result<ReattachOutcome> {
+    let Some(body) = store.note(reattach.node).map_err(anyhow::Error::msg)? else {
+        return Ok(ReattachOutcome::Refused(
+            "That Brain note is gone, so there is no source to reattach.".into(),
+        ));
+    };
+    let grimoire_brain::pdf_reference::ParsedNote::Valid {
+        user_note,
+        reference: current,
+        ..
+    } = grimoire_brain::pdf_reference::parse_note_body(&body)
+    else {
+        return Ok(ReattachOutcome::Refused(
+            "That Brain note changed while you were choosing, so it was left alone.".into(),
+        ));
+    };
+    if current.target != reattach.old_reference.target
+        || current.anchor != reattach.old_reference.anchor
+    {
+        return Ok(ReattachOutcome::Refused(
+            "That Brain note's PDF link changed while you were choosing, so it was left alone."
+                .into(),
+        ));
+    }
+    let mut updated = *current;
+    updated.target.media_sha256 = new_media_sha256.to_owned();
+    updated.target.page_index = page_index;
+    updated.display.page_label = page_label;
+    updated.display.page_count = page_count;
+    if let Some(snap) = selection {
+        updated.display.quote = Some(snap.raw_quote);
+        updated.anchor = Some(PdfHighlightAnchor {
+            anchor_version: ANCHOR_VERSION,
+            text_layer_version: TEXT_LAYER_VERSION,
+            crop: snap.crop,
+            rotation: snap.rotation,
+            rects: snap.rects,
+            char_span: snap.char_span,
+            char_spans: snap.char_spans,
+            exact_quote: snap.exact_quote,
+            prefix: snap.prefix,
+            suffix: snap.suffix,
+        });
+    } else {
+        updated.anchor = None;
+    }
+    store
+        .update_pdf_capture(reattach.node, &user_note, &updated)
+        .map_err(anyhow::Error::msg)?;
+    Ok(ReattachOutcome::Saved(
+        "Reattached Brain note to this PDF.".into(),
+    ))
+}
+
 fn reattach_selection(
     selection: Option<&SelectionState>,
     page: &CachedPage,
@@ -2515,8 +2570,8 @@ mod tests {
                     page_count: Some(5),
                     quote: Some("Hello".into()),
                 },
-                anchor: Some(PdfHighlightAnchor {
-                    anchor_version: ANCHOR_VERSION,
+                anchor: Some(grimoire_brain::pdf_reference::PdfHighlightAnchor {
+                    anchor_version: grimoire_brain::pdf_reference::ANCHOR_VERSION,
                     text_layer_version: TEXT_LAYER_VERSION,
                     crop: grimoire_brain::pdf_reference::PdfRect {
                         left: 0.0,
@@ -3150,6 +3205,7 @@ mod tests {
 mod overlay_tests {
     use super::*;
     use crate::pdf_reader::{Glyph, PageFacts, Rect as PdfRect};
+    use grimoire_brain::pdf_reference::{PdfSourceDisplay, PdfSourceTarget, RECORD_VERSION};
 
     fn two_column_page() -> CachedPage {
         let crop = PdfRect {
@@ -3344,5 +3400,114 @@ mod overlay_tests {
             sel_count, l1_len,
             "all active selection glyph rects must be preserved even when saved marks fill the cap"
         );
+    }
+
+    #[test]
+    fn nrev_141_001_reattach_preserves_concurrent_edits_and_refuses_link_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Original Title",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        let old_ref = PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: "1".repeat(64),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Original Title".into(),
+                credits: "Author".into(),
+                page_label: Some("1".into()),
+                page_count: Some(5),
+                quote: Some("Old quote".into()),
+            },
+            anchor: None,
+        };
+        let today = store.ensure_today(Local::now().date_naive()).unwrap();
+        let node = store
+            .save_pdf_capture(
+                grimoire_brain::model::Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Original note",
+                &old_ref,
+            )
+            .unwrap();
+        let pending = capture::ReattachPending {
+            node,
+            user_note: "Original note".into(),
+            old_reference: old_ref.clone(),
+        };
+
+        // Simulate Shift-E in Outline updating both user_note and display.title before confirm.
+        let mut edited_ref = old_ref.clone();
+        edited_ref.display.title = "Edited Title".into();
+        store
+            .update_pdf_capture(node, "Updated note wording", &edited_ref)
+            .unwrap();
+
+        let new_sha = "2".repeat(64);
+        let outcome = commit_pdf_reattach(
+            &mut store,
+            &pending,
+            &new_sha,
+            3,
+            Some("4".into()),
+            Some(10),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(outcome, ReattachOutcome::Saved(_)));
+
+        let body = store.note(node).unwrap().unwrap();
+        let grimoire_brain::pdf_reference::ParsedNote::Valid {
+            user_note,
+            reference,
+            ..
+        } = grimoire_brain::pdf_reference::parse_note_body(&body)
+        else {
+            panic!("expected valid PDF note");
+        };
+        assert_eq!(user_note, "Updated note wording");
+        assert_eq!(reference.display.title, "Edited Title");
+        assert_eq!(reference.target.media_sha256, new_sha);
+        assert_eq!(reference.target.page_index, 3);
+
+        // Now confirm with a stale pending whose target no longer matches: must refuse and keep saved link.
+        let conflict = commit_pdf_reattach(
+            &mut store,
+            &pending,
+            &"3".repeat(64),
+            7,
+            Some("8".into()),
+            Some(10),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(conflict, ReattachOutcome::Refused(_)));
+        let body_after = store.note(node).unwrap().unwrap();
+        let grimoire_brain::pdf_reference::ParsedNote::Valid {
+            reference: after, ..
+        } = grimoire_brain::pdf_reference::parse_note_body(&body_after)
+        else {
+            panic!("expected valid PDF note");
+        };
+        assert_eq!(after.target.media_sha256, new_sha);
+        assert_eq!(after.target.page_index, 3);
     }
 }

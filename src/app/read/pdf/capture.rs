@@ -821,6 +821,7 @@ impl CaptureForm {
 #[derive(Clone, Debug)]
 pub(crate) struct ReattachPending {
     pub node: NodeId,
+    #[allow(dead_code)]
     pub user_note: String,
     pub old_reference: PdfSourceReference,
 }
