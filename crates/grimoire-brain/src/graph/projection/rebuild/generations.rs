@@ -1096,6 +1096,17 @@ impl<B: GenerationBackend> GenerationManager<B> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = guard.active.clone();
+        if let Some(ref active) = previous
+            && journal_tail < active.journal_tail
+        {
+            guard
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(RebuildError::ActivationAborted(format!(
+                "candidate tail {journal_tail} is older than active tail {}",
+                active.journal_tail
+            )));
+        }
         let manifest = ActiveManifest {
             schema: MANIFEST_SCHEMA,
             active: new_record.clone(),
