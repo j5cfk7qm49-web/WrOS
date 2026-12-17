@@ -549,7 +549,11 @@ mod tests {
             BTreeSet::from([n3, n4]),
             "page 2 should contain exactly n3 and n4: {page2:?}"
         );
-        assert_eq!(page2.len(), 2, "page 2 should not duplicate hits: {page2:?}");
+        assert_eq!(
+            page2.len(),
+            2,
+            "page 2 should not duplicate hits: {page2:?}"
+        );
         assert!(cursor2.is_some() || page2.len() == 2);
 
         // Text paging with page size 1: delete the first hit between pages.
@@ -569,9 +573,10 @@ mod tests {
             seen.extend(tp);
             tc = next;
         }
+        // n1 was deleted and n2 was edited away from "estuary" during the tag check above.
         assert_eq!(
             seen,
-            BTreeSet::from([n1, n2, n3, n4]),
+            BTreeSet::from([n3, n4]),
             "text paging must return every surviving match plus the first hit read before deletion: {seen:?}"
         );
     }

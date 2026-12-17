@@ -1297,5 +1297,8 @@ fn advancing_by_one_local_command_matches_a_full_replay() {
     check(&a, &mut graph, cmd, false);
 
     assert_eq!(graph, a.graph());
-    assert_eq!(fast, 10, "expected exactly 10 commands on the delta path, got {fast}");
+    assert_eq!(
+        fast, 10,
+        "expected exactly 10 commands on the delta path, got {fast}"
+    );
 }
