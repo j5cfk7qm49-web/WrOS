@@ -2,6 +2,8 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- Scratchpad (`workflow.json`) now allows up to 64 MiB and drops the 256 note count cap. WrOS rc35 cannot open `workflow.json` once it grows past rc35's 1 MiB or 256-note limits.
+
 - Story Spark (`spark/state.json`) now allows up to 64 MiB, drops the 256 export receipt count cap, and checks both the Save and Scene targets before starting a scene export. WrOS rc35 cannot open `spark/state.json` once it grows past rc35's 1 MiB or 256-receipt limits.
 
 - Productivity settings (`productivity.json`) now allow up to 64 MiB and no longer cap sprint history at 128 or prior calendars at 120. WrOS rc35 cannot open `productivity.json` once it grows past rc35's 1 MiB, 128-sprint, or 120-calendar limits.
