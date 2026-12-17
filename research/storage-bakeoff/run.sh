@@ -63,8 +63,13 @@ case "$1" in
     FEATURES="${FEATURES:-text,graph-sqlite,graph-grafeo,graph-lbug}"
     # LadybugDB links against our own build from `ladybug`; never fetch a prebuilt archive.
     [ -n "${LBUG_LIBRARY_DIR:-}" ] || { echo "run ./run.sh ladybug first"; exit 1; }
+    # A failed build must stop the run, never leave an older binary to be measured.
+    rm -f "$BIN"
     nix develop --offline "$FLAKE" -c \
-      cargo build --release -j4 --features "$FEATURES" 2>&1 | grep -vE "^\s+(Compiling|Downloaded|Downloading)" | tail -40
+      cargo build --release -j4 --features "$FEATURES" > "$OUT/build.log" 2>&1
+    status=$?
+    grep -vE "^\s+(Compiling|Downloaded|Downloading)" "$OUT/build.log" | tail -40
+    [ "$status" -eq 0 ] && [ -x "$BIN" ] || { echo "build failed"; exit 1; }
     ls -la "$BIN"
     ;;
   text)
