@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::NaiveDate;
 use grimoire_brain::graph::edges::{EdgeId, EdgeKind, UnavailableEndpoint};
@@ -992,9 +992,10 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
 
     let mut coord = QueryCoordinator::new();
 
-    // 1. Submitting a dense traversal must return immediately (never block input).
-    let t0 = Instant::now();
-    let req1 = coord.submit_reference(
+    // 1. Submitting a dense traversal must return without waiting for the worker.
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let req1 = coord.submit_reference_with_barrier(
         Arc::clone(&dense_store),
         stamp_v1.clone(),
         slow_saved.clone(),
@@ -1007,12 +1008,18 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
             },
             ..RunnerConfig::default()
         },
-    );
-    assert!(
-        t0.elapsed() < Duration::from_millis(100),
-        "submit must not block the caller thread"
+        started_tx,
+        release_rx,
     );
     assert_eq!(coord.active_request_id(), Some(req1));
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker should start while submit already returned");
+    assert!(
+        coord.poll(&stamp_v1.revision).is_none(),
+        "request must not finish while worker is held at the barrier"
+    );
+    let _ = release_tx.send(());
 
     // 2. Submitting a new fast search cancels req1 and discards req1's late result.
     let req2 = coord.submit_reference(

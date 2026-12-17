@@ -1284,6 +1284,43 @@ impl QueryCoordinator {
         cursor: Option<Cursor>,
         config: RunnerConfig,
     ) -> RequestId {
+        self.submit_reference_inner(store, stamp, saved, checked, cursor, config, None)
+    }
+
+    #[doc(hidden)]
+    pub fn submit_reference_with_barrier(
+        &mut self,
+        store: Arc<ReferenceStore>,
+        stamp: ReadStamp,
+        saved: SavedDefinition,
+        checked: CheckedQuery,
+        cursor: Option<Cursor>,
+        config: RunnerConfig,
+        started: Sender<()>,
+        release: Receiver<()>,
+    ) -> RequestId {
+        self.submit_reference_inner(
+            store,
+            stamp,
+            saved,
+            checked,
+            cursor,
+            config,
+            Some((started, release)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_reference_inner(
+        &mut self,
+        store: Arc<ReferenceStore>,
+        stamp: ReadStamp,
+        saved: SavedDefinition,
+        checked: CheckedQuery,
+        cursor: Option<Cursor>,
+        config: RunnerConfig,
+        barrier: Option<(Sender<()>, Receiver<()>)>,
+    ) -> RequestId {
         self.cancel_active();
         let id = RequestId(self.next_id);
         self.next_id += 1;
@@ -1299,6 +1336,10 @@ impl QueryCoordinator {
         let tx = self.tx.clone();
         let revision = stamp.revision.clone();
         thread::spawn(move || {
+            if let Some((started, release)) = barrier {
+                let _ = started.send(());
+                let _ = release.recv();
+            }
             let res = run_reference_query(
                 &store,
                 &stamp,
