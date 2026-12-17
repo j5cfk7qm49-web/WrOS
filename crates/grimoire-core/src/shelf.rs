@@ -96,12 +96,32 @@ pub struct Facts {
 /// path inside the book, whether it is a directory). Grimoire's own leftovers that a copy
 /// has no use for are left out: temporary files mid-save, and the words
 /// recovery is holding (they're in the scenes once they're saved).
+fn default_read_dir(dir: &Path) -> io::Result<Vec<io::Result<fs::DirEntry>>> {
+    Ok(fs::read_dir(dir)?.collect())
+}
+
 fn entries_of(root: &Path) -> Result<Vec<(PathBuf, String, bool)>> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, String, bool)>) -> Result<()> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .with_context(|| format!("reading {}", dir.display()))?
-            .flatten()
-            .collect();
+    entries_of_with(root, &default_read_dir)
+}
+
+fn entries_of_with<F>(root: &Path, read_dir: &F) -> Result<Vec<(PathBuf, String, bool)>>
+where
+    F: Fn(&Path) -> io::Result<Vec<io::Result<fs::DirEntry>>>,
+{
+    fn walk<F>(
+        root: &Path,
+        dir: &Path,
+        read_dir: &F,
+        out: &mut Vec<(PathBuf, String, bool)>,
+    ) -> Result<()>
+    where
+        F: Fn(&Path) -> io::Result<Vec<io::Result<fs::DirEntry>>>,
+    {
+        let mut entries = Vec::new();
+        for item in read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let entry = item.with_context(|| format!("reading an entry in {}", dir.display()))?;
+            entries.push(entry);
+        }
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let path = e.path();
@@ -121,18 +141,29 @@ fn entries_of(root: &Path) -> Result<Vec<(PathBuf, String, bool)>> {
             }
             // A link is followed only to a file: a folder linked from
             // somewhere else isn't part of the book.
-            let kind = e.file_type()?;
+            let kind = e
+                .file_type()
+                .with_context(|| format!("checking {}", path.display()))?;
             if kind.is_dir() {
                 out.push((path.clone(), inside.join("/"), true));
-                walk(root, &path, out)?;
-            } else if path.is_file() {
+                walk(root, &path, read_dir, out)?;
+            } else if kind.is_file() {
+                // Verify regular-file metadata is readable instead of swallowing errors.
+                fs::symlink_metadata(&path)
+                    .with_context(|| format!("checking {}", path.display()))?;
                 out.push((path, inside.join("/"), false));
+            } else if kind.is_symlink() {
+                let meta =
+                    fs::metadata(&path).with_context(|| format!("checking {}", path.display()))?;
+                if meta.is_file() {
+                    out.push((path, inside.join("/"), false));
+                }
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(root, root, &mut out)?;
+    walk(root, root, read_dir, &mut out)?;
     Ok(out)
 }
 
@@ -180,6 +211,19 @@ pub fn save_copy(
     into: &Path,
     today: chrono::NaiveDate,
 ) -> Result<PathBuf> {
+    save_copy_with(root, title, into, today, &default_read_dir)
+}
+
+fn save_copy_with<F>(
+    root: &Path,
+    title: &str,
+    into: &Path,
+    today: chrono::NaiveDate,
+    read_dir: &F,
+) -> Result<PathBuf>
+where
+    F: Fn(&Path) -> io::Result<Vec<io::Result<fs::DirEntry>>>,
+{
     use zip::CompressionMethod;
     use zip::write::SimpleFileOptions;
 
@@ -194,7 +238,7 @@ pub fn save_copy(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| name.clone());
 
-    let mut entries = entries_of(root)?;
+    let mut entries = entries_of_with(root, read_dir)?;
     // A portable copy must not claim the original project's Drive folder.
     entries.retain(|(_, inside, _)| !inside.eq_ignore_ascii_case(".grimoire/sync.json"));
     let mut tmp = tempfile::Builder::new()
@@ -843,5 +887,43 @@ mod tests {
         let twin = book(&d.join("elsewhere"), "Ash and Ember");
         let moved = move_to(&twin, &home).unwrap();
         assert_eq!(moved.file_name().unwrap(), "Ash and Ember 2");
+    }
+
+    #[test]
+    fn rc36_maj_c_001() {
+        let d = tmp("maj-c-001");
+        let root = book(&d, "Ash and Ember");
+        let into = d.join("Copies");
+        let chapter = root.join("manuscript/01-Act-One/01-Chapter-One");
+        fs::write(chapter.join("02-Second.md"), "Second scene.\n").unwrap();
+        // Intentional skips remain skipped when no error occurs.
+        fs::write(chapter.join("scratch.tmp"), "temp").unwrap();
+        fs::write(chapter.join(".DS_Store"), "finder").unwrap();
+
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+        let chapter_err = chapter.clone();
+        let err = save_copy_with(&root, "Ash and Ember", &into, today, &|dir| {
+            let mut items: Vec<io::Result<fs::DirEntry>> = fs::read_dir(dir)?.collect();
+            if dir == chapter_err {
+                let mid = items.len() / 2;
+                items.insert(mid, Err(io::Error::other("injected EIO")));
+            }
+            Ok(items)
+        });
+        assert!(
+            err.is_err(),
+            "middle read_dir error must fail save_copy instead of publishing a shortened ZIP"
+        );
+        let zips: Vec<_> = fs::read_dir(&into)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "zip"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            zips.is_empty(),
+            "no named ZIP may be published on error: {zips:?}"
+        );
     }
 }
