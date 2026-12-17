@@ -73,10 +73,19 @@ fn work_hit(work: &Value, doi: Option<&str>, kind: &str) -> Option<Hit> {
     if let Some(doi) = doi {
         record.insert("DOI".into(), json!(doi));
     }
-    record.insert(
-        "x-wros-catalogue".into(),
-        json!({"doi": doi.map(str::to_ascii_lowercase)}),
-    );
+    let isbns: Vec<String> = work["ISBN"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(super::query::isbn)
+        .collect();
+    let mut catalogue_meta = serde_json::Map::new();
+    catalogue_meta.insert("doi".into(), json!(doi.map(str::to_ascii_lowercase)));
+    if !isbns.is_empty() {
+        catalogue_meta.insert("isbns".into(), json!(isbns));
+    }
+    record.insert("x-wros-catalogue".into(), Value::Object(catalogue_meta));
     put(&mut record, "container-title", &work["container-title"][0]);
     put(&mut record, "ISBN", &work["ISBN"][0]);
     for field in ["publisher", "volume", "issue", "page", "issued", "URL"] {

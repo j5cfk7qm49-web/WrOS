@@ -1656,11 +1656,25 @@ fn evaluate_candidate(
         .find(|(k, _)| *k == FieldKind::Doi)
         .and_then(|(_, v)| v.as_deref())
         .and_then(query::doi);
-    let rec_isbn = fields
+    let mut rec_isbns: Vec<String> = hit
+        .record
+        .get("x-wros-catalogue")
+        .and_then(|v| v.get("isbns"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(query::isbn)
+        .collect();
+    if let Some(primary) = fields
         .iter()
         .find(|(k, _)| *k == FieldKind::Isbn)
         .and_then(|(_, v)| v.as_deref())
-        .and_then(query::isbn);
+        .and_then(query::isbn)
+        && !rec_isbns.iter().any(|existing| same_isbn(existing, &primary))
+    {
+        rec_isbns.push(primary);
+    }
 
     let form_doi = query::doi(&form.doi.value);
     let form_isbn = query::isbn(&form.isbn.value);
@@ -1670,9 +1684,7 @@ fn evaluate_candidate(
             .is_some_and(|found| !found.eq_ignore_ascii_case(local))
     });
     let isbn_conflict = form_isbn.as_deref().is_some_and(|local| {
-        rec_isbn
-            .as_deref()
-            .is_some_and(|found| !same_isbn(found, local))
+        !rec_isbns.is_empty() && !rec_isbns.iter().any(|found| same_isbn(found, local))
     });
     let (exact_id_match, queried_conflict) = match query_kind {
         LookupQueryKind::Doi(queried) => {
@@ -1695,10 +1707,12 @@ fn evaluate_candidate(
                 || form_isbn
                     .as_deref()
                     .is_some_and(|local| !same_isbn(local, queried));
-            match rec_isbn.as_deref() {
-                Some(found) if same_isbn(found, queried) => (!form_changed_or_cleared, false),
-                Some(_) => (false, true),
-                None => (false, false),
+            if rec_isbns.is_empty() {
+                (false, false)
+            } else if rec_isbns.iter().any(|found| same_isbn(found, queried)) {
+                (!form_changed_or_cleared, false)
+            } else {
+                (false, true)
             }
         }
         LookupQueryKind::TitleAuthor(_) => (false, false),
@@ -3056,6 +3070,32 @@ mod tests {
             eval.differences.iter().any(|d| d.field == FieldKind::Author),
             "replacing flat author text with structured authors must show as an Author diff: {:?}",
             eval.differences
+        );
+    }
+
+    #[test]
+    fn cr258_4964284294_crossref_multi_isbn_matches_non_first_isbn() {
+        let work = serde_json::json!({
+            "title": ["Two Editions Book"],
+            "type": "book",
+            "ISBN": ["978-0-306-40615-7", "978-0-14-044913-6"]
+        });
+        let resp = serde_json::json!({"message": {"items": [work]}});
+        let hits = crate::catalogue::crossref::parse_search(&resp);
+        assert_eq!(hits.len(), 1);
+
+        let mut form = ReviewForm::from_local("book.pdf", MediaKind::Pdf, None);
+        form.isbn.value = "978-0-14-044913-6".into();
+        let eval = evaluate_candidate(
+            &hits[0],
+            &form,
+            &LookupQueryKind::Isbn("9780140449136".into()),
+        );
+        assert!(
+            eval.exact_id_match && !eval.conflicting_id,
+            "second ISBN in Crossref work must count as an exact match, not a conflict: exact={} conflict={}",
+            eval.exact_id_match,
+            eval.conflicting_id
         );
     }
 }
