@@ -713,9 +713,13 @@ fn parse_in_archive_measured(
                                     target: InlineTarget::ListItem { .. },
                                     runs,
                                     ..
-                                }) if runs.is_empty()
+                                }) if runs.iter().all(|r| r.text.trim().is_empty())
                             );
-                            if !keep_empty_list_item {
+                            if keep_empty_list_item {
+                                if let Some(blk) = active_block.as_mut() {
+                                    blk.runs.clear();
+                                }
+                            } else {
                                 flush_active_block(
                                     &mut active_block,
                                     &mut active_note,
@@ -1966,5 +1970,38 @@ mod rc36_chapter_tests {
             vec!["A3", "B3", "C3"],
             "rowspan should not leak into row 3: {rows:?}"
         );
+    }
+
+    #[test]
+    fn cr259_4955345408_indented_li_with_p_keeps_list_item_marker() {
+        let ch = parse_simple(
+            "<ol>
+  <li>
+    <p>First item</p>
+  </li>
+  <li>
+    <p>Second item</p>
+  </li>
+</ol>",
+        );
+        assert_eq!(ch.blocks.len(), 2, "expected 2 list items, got {:?}", ch.blocks);
+        assert!(matches!(
+            &ch.blocks[0].kind,
+            BlockKind::ListItem {
+                ordered: true,
+                number: Some(1),
+                runs,
+                ..
+            } if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "First item"
+        ));
+        assert!(matches!(
+            &ch.blocks[1].kind,
+            BlockKind::ListItem {
+                ordered: true,
+                number: Some(2),
+                runs,
+                ..
+            } if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "Second item"
+        ));
     }
 }
