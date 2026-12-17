@@ -267,7 +267,7 @@ struct PendingFigure {
     in_caption: bool,
     pictures: usize,
     caption_runs: Vec<Run>,
-    slot: usize,
+    slot: Option<usize>,
     in_note: bool,
 }
 
@@ -617,21 +617,6 @@ fn parse_in_archive_measured(
                     figure_counter += 1;
                     let figure_id = elem_id.unwrap_or_else(|| format!("fig-{figure_counter}"));
                     let in_note = active_note.is_some();
-                    let target = if let Some(note) = active_note.as_mut() {
-                        &mut note.blocks
-                    } else {
-                        &mut blocks
-                    };
-                    let slot = target.len();
-                    target.push(Block {
-                        anchor: anchor.clone(),
-                        kind: BlockKind::Figure(FigureBlock {
-                            figure_id: figure_id.clone(),
-                            image_path: None,
-                            caption: Vec::new(),
-                            alt: None,
-                        }),
-                    });
                     figure_stack.push(PendingFigure {
                         anchor,
                         figure_id,
@@ -640,7 +625,7 @@ fn parse_in_archive_measured(
                         in_caption: false,
                         pictures: 0,
                         caption_runs: Vec::new(),
-                        slot,
+                        slot: None,
                         in_note,
                     });
                     continue;
@@ -1156,11 +1141,18 @@ fn parse_in_archive_measured(
                             } else {
                                 Some(&mut blocks)
                             };
-                            if let Some(target) = target
-                                && let Some(slot) = target.get_mut(fig.slot)
+                            if let Some(slot_idx) = fig.slot
+                                && let Some(target) = target
+                                && let Some(slot) = target.get_mut(slot_idx)
                             {
                                 *slot = completed;
                             } else {
+                                flush_active_block(
+                                    &mut active_block,
+                                    &mut active_note,
+                                    &mut blocks,
+                                );
+                                flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
                                 push_block(completed, &mut active_note, &mut blocks);
                             }
                         }
@@ -1251,6 +1243,65 @@ fn record_id(
     }
 }
 
+fn flush_active_into(
+    active_block: &mut Option<ActiveBlock>,
+    active_pre: &mut Option<ActivePre>,
+    active_note: &mut Option<PendingNote>,
+    blocks: &mut Vec<Block>,
+    budget: &mut Budget,
+) -> Result<(), EpubError> {
+    if let Some(blk) = active_block.take() {
+        let mut runs = blk.runs;
+        trim_edge_spaces(&mut runs);
+        if !runs.is_empty() {
+            let kind = match blk.target {
+                InlineTarget::Heading(level) => BlockKind::Heading { level, runs },
+                InlineTarget::Paragraph => BlockKind::Paragraph { runs },
+                InlineTarget::ListItem {
+                    ordered,
+                    number,
+                    depth,
+                } => BlockKind::ListItem {
+                    ordered,
+                    number,
+                    depth,
+                    runs,
+                },
+                InlineTarget::BlockQuote { depth } => BlockKind::BlockQuote { depth, runs },
+            };
+            let b = Block {
+                anchor: blk.anchor,
+                kind,
+            };
+            if let Some(note) = active_note.as_mut() {
+                note.blocks.push(b);
+            } else {
+                blocks.push(b);
+            }
+        }
+    }
+    if let Some(pre) = active_pre.as_mut()
+        && (!pre.lines.is_empty() || !pre.current_runs.is_empty() || pre.current_indent.is_some())
+    {
+        if !pre.current_runs.is_empty() || pre.current_indent.is_some() {
+            budget.charge_text(size_of::<VerseLine>())?;
+            pre.finish_line();
+        }
+        let b = Block {
+            anchor: pre.anchor.clone(),
+            kind: BlockKind::Preformatted {
+                lines: std::mem::take(&mut pre.lines),
+            },
+        };
+        if let Some(note) = active_note.as_mut() {
+            note.blocks.push(b);
+        } else {
+            blocks.push(b);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_image_element(
     (raw_src, alt): (Option<String>, Option<String>),
@@ -1282,6 +1333,25 @@ fn handle_image_element(
     )?;
 
     if let Some(fig) = figure_stack.last_mut() {
+        if fig.slot.is_none() {
+            flush_active_into(active_block, active_pre, active_note, blocks, budget)?;
+            let target = if fig.in_note {
+                active_note.as_mut().map_or(&mut *blocks, |n| &mut n.blocks)
+            } else {
+                blocks
+            };
+            let slot = target.len();
+            target.push(Block {
+                anchor: fig.anchor.clone(),
+                kind: BlockKind::Figure(FigureBlock {
+                    figure_id: fig.figure_id.clone(),
+                    image_path: None,
+                    caption: Vec::new(),
+                    alt: None,
+                }),
+            });
+            fig.slot = Some(slot);
+        }
         fig.pictures += 1;
         if fig.image_path.is_none() {
             fig.image_path = local_image;
@@ -2046,5 +2116,39 @@ mod rc36_chapter_tests {
                 ..
             } if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "Second item"
         ));
+    }
+
+    #[test]
+    fn cr259_4957682839_paragraph_before_image_inside_figure_keeps_order() {
+        let ch = parse_simple(
+            r#"<figure>
+                <p>Explanation before image</p>
+                <img src="map.png" alt="Map"/>
+                <figcaption>Figure 1</figcaption>
+            </figure>"#,
+        );
+        assert_eq!(
+            ch.blocks.len(),
+            2,
+            "expected paragraph then figure: {:?}",
+            ch.blocks
+        );
+        assert!(
+            matches!(
+                &ch.blocks[0].kind,
+                BlockKind::Paragraph { runs }
+                    if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "Explanation before image"
+            ),
+            "introductory paragraph must precede the figure block: {:?}",
+            ch.blocks
+        );
+        assert!(
+            matches!(
+                &ch.blocks[1].kind,
+                BlockKind::Figure(fig) if fig.alt.as_deref() == Some("Map")
+            ),
+            "figure block must follow the introductory paragraph: {:?}",
+            ch.blocks
+        );
     }
 }
