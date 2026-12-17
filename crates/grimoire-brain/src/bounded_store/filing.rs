@@ -248,9 +248,9 @@ impl PagedBrain {
                         return Err(Directory::DIFFERS.into());
                     }
                 }
-                (None, None) => {}
+                (None, None) => return Err("The stored attachment is missing".into()),
             }
-        } else if backup_file.is_some() {
+        } else {
             verify_path(&root, &backup, &attachment.media)?
                 .ok_or("The stored attachment is missing")?;
         }
@@ -2740,5 +2740,51 @@ mod tests {
         fs::remove_file(&readable).unwrap();
         fs::copy(&pdf, &readable).unwrap();
         brain.ensure_media_available(key, &media.sha256).unwrap();
+    }
+
+    #[test]
+    fn rc36_cr249_022() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        // (a) Filed PDF: removing both readable and backup links must return an error.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "missing both copies");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        fs::remove_file(library.join("Books/Rao_Mira/Archive.pdf")).unwrap();
+        fs::remove_file(library.join(backup_path(&media.sha256))).unwrap();
+        let err = brain
+            .ensure_media_available(key, &media.sha256)
+            .expect_err("ensure_media_available must fail when neither copy exists");
+        assert!(
+            err.to_string().to_lowercase().contains("missing"),
+            "expected missing-attachment error, got: {err}"
+        );
+
+        // (b) Legacy unfiled PDF: removing the backup link must return an error.
+        let pdf2 = write_pdf(temp.path(), "Legacy.pdf", "missing legacy copy");
+        let legacy_media = import_media(&library, &pdf2).unwrap();
+        let mut legacy_ed = edition_with_author("Legacy", "Rao", 2024);
+        legacy_ed.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy_ed).unwrap();
+        fs::remove_file(library.join(backup_path(&legacy_media.sha256))).unwrap();
+        let err = brain
+            .ensure_media_available(legacy_key, &legacy_media.sha256)
+            .expect_err("ensure_media_available must fail when legacy backup is missing");
+        assert!(
+            err.to_string().to_lowercase().contains("missing"),
+            "expected missing-attachment error, got: {err}"
+        );
     }
 }
