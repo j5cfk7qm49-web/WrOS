@@ -406,15 +406,32 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let mut pictures = Pictures::default();
-        // Hold most of the bitmap budget in a visible placement so a huge request cannot fit,
-        // while a small picture still fits.
-        let too_big = Bitmap::available() / 4 + 1024;
-        if too_big <= MAX_OUTPUT_PIXELS as usize {
-            let big_w = u32::try_from(too_big.clamp(1, 4096)).unwrap();
-            let big_h = u32::try_from(too_big.div_ceil(big_w as usize)).unwrap();
-            assert!(!pictures.make_room(Some((big_w, big_h)), &[]));
-        }
-        assert!(pictures.make_room(Some((16, 16)), &[]));
+        // Pin most of the 8 MiB bitmap budget in a visible placement (1024x2000x4 = 8,192,000 B),
+        // leaving ~192 KiB: too small for a 300x300 (360 KiB) picture, enough for 16x16 (1 KiB).
+        let held = Arc::new(Bitmap::allocate(1024, 2000).expect("allocate held bitmap"));
+        pictures.cache.push_back(Entry {
+            path: "pinned.png".into(),
+            bitmap: Arc::clone(&held),
+        });
+        let layer = vec![Placement::centered(
+            0,
+            0,
+            80,
+            Rect::new(0, 0, 80, 24),
+            Arc::clone(&held),
+        )];
+        let large = String::from("large.png");
+        let small = String::from("small.png");
+        let missing = vec![(&large, Some((300, 300))), (&small, Some((16, 16)))];
+        assert!(
+            !pictures.make_room(Some((300, 300)), &layer),
+            "large picture must not fit while pinned placement holds the budget"
+        );
+        assert_eq!(
+            pictures.select_candidate(&missing, &layer, Instant::now()),
+            Some(small),
+            "scheduler must skip the over-budget first candidate and pick the smaller picture"
+        );
     }
 
     #[test]
