@@ -670,6 +670,43 @@ fn write_field_read<R: ReadRevision>(
                 read,
             )?);
         }
+        // Keep diagnosed invalid entries visible alongside agreed values
+        // without duplicating values already rendered above.
+        let diagnosed_entries: BTreeSet<_> = field
+            .validation
+            .diagnostics
+            .iter()
+            .filter_map(|diag| diag.entry)
+            .collect();
+        if !diagnosed_entries.is_empty() {
+            for entry in &field.entries {
+                if !diagnosed_entries.contains(&entry.id) {
+                    continue;
+                }
+                for version in &entry.versions {
+                    let Some(stored) = &version.value else {
+                        continue;
+                    };
+                    let rendered = if let Some(typed) = &stored.typed {
+                        Some(format_field_value(
+                            typed,
+                            field,
+                            current_file,
+                            canonical,
+                            supplement,
+                            read,
+                        )?)
+                    } else {
+                        stored.original.clone()
+                    };
+                    if let Some(text) = rendered
+                        && !rendered_values.contains(&text)
+                    {
+                        rendered_values.push(text);
+                    }
+                }
+            }
+        }
     } else {
         // Preserve raw or provisional values when validation has no agreed value
         // (for example, unparseable imports or unresolved conflicts).
@@ -1229,6 +1266,98 @@ mod rc36_tests {
             root_file.contents.contains("```rust\nfn main() {}\n```"),
             "full fenced code block must stay intact in body:\n{}",
             root_file.contents
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_072() {
+        use crate::graph::Version;
+        use crate::graph::fields::{
+            Diagnostic, DiagnosticKind, EntryId, FieldDefinition, FieldEntry, Restrictions,
+            StoredValue, Validation, ValueKind,
+        };
+        use crate::model::FieldId;
+        use chrono::NaiveDate;
+
+        let item_id = note(1);
+        let field_id = FieldId::Graph(creation(20, 0));
+        let valid_entry_id = EntryId::Created(creation(21, 0));
+        let bad_entry_id = EntryId::Created(creation(22, 0));
+        let valid_date = NaiveDate::from_ymd_opt(2026, 5, 14).expect("valid date");
+
+        let field = FieldRead {
+            definition: FieldDefinition {
+                id: field_id,
+                name: "Dates".to_owned(),
+                kind: ValueKind::Date,
+                restrictions: Restrictions::default(),
+                choices: Vec::new(),
+                lifecycle: Lifecycle::Live,
+            },
+            bindings: Vec::new(),
+            entries: vec![
+                FieldEntry {
+                    id: valid_entry_id,
+                    item: item_id,
+                    field: field_id,
+                    versions: vec![Version {
+                        origin: OperationId::Graph(creation(21, 0).operation),
+                        value: Some(StoredValue {
+                            typed: Some(Value::Date(valid_date)),
+                            original: Some("2026-05-14".to_owned()),
+                        }),
+                    }],
+                },
+                FieldEntry {
+                    id: bad_entry_id,
+                    item: item_id,
+                    field: field_id,
+                    versions: vec![Version {
+                        origin: OperationId::Graph(creation(22, 0).operation),
+                        value: Some(StoredValue {
+                            typed: None,
+                            original: Some("spring 2026".to_owned()),
+                        }),
+                    }],
+                },
+            ],
+            validation: Validation {
+                agreed: vec![Value::Date(valid_date)],
+                diagnostics: vec![Diagnostic {
+                    item: item_id,
+                    field: field_id,
+                    entry: Some(bad_entry_id),
+                    kind: DiagnosticKind::Unparseable,
+                }],
+            },
+        };
+
+        let proj = ReferenceProjection::new(revision(1, 0));
+        let read = proj.open_read().expect("open_read");
+        let mut out = String::new();
+        write_field_read(
+            &mut out,
+            "",
+            &field,
+            "root.md",
+            &BTreeMap::new(),
+            &ExportSupplement::default(),
+            &read,
+        )
+        .expect("write_field_read");
+
+        assert!(
+            out.contains("2026-05-14"),
+            "valid agreed date must appear:\n{out}"
+        );
+        assert_eq!(
+            out.matches("2026-05-14").count(),
+            1,
+            "valid agreed date must not be duplicated:\n{out}"
+        );
+        assert!(
+            out.contains("spring 2026"),
+            "diagnosed unparseable entry must appear alongside agreed values:\n{out}"
         );
     }
 }
