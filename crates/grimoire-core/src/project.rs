@@ -2931,8 +2931,82 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
 
 /// Save the order of the tree's sections in novel.toml, as one
 /// `sections = [...]` line; every other line of the file stays as it was.
+/// Scan a TOML RHS starting at `rhs` across `lines[start..]` to find the
+/// inclusive end line index of a single-line or multiline `[...]` array.
+/// Returns `None` for unsupported layouts (triple-quoted strings, unbalanced
+/// brackets, or non-comment tokens after the closing `]`).
+fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<usize> {
+    let trimmed = rhs.trim_start();
+    if trimmed.contains("\"\"\"") || trimmed.contains("'''") {
+        return None;
+    }
+    if !trimmed.starts_with('[') {
+        // Not an array literal — refuse rewriting unexpected layouts.
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escape = false;
+    for (offset, line) in lines[start..].iter().enumerate() {
+        let slice = if offset == 0 { trimmed } else { *line };
+        if slice.contains("\"\"\"") || slice.contains("'''") {
+            return None;
+        }
+        let mut closed = false;
+        for ch in slice.chars() {
+            if closed {
+                if ch == '#' {
+                    break;
+                }
+                if !ch.is_whitespace() {
+                    return None;
+                }
+                continue;
+            }
+            if in_basic {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    in_basic = false;
+                }
+                continue;
+            }
+            if in_literal {
+                if ch == '\'' {
+                    in_literal = false;
+                }
+                continue;
+            }
+            match ch {
+                '#' => break,
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        closed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if in_basic || in_literal {
+            return None;
+        }
+        if closed {
+            return Some(start + offset);
+        }
+    }
+    None
+}
+
 pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     let path = project_files::path(root, FileKind::Settings);
+    let fname = path.file_name().unwrap_or_default().to_string_lossy();
     // Only a file that isn't there at all starts empty. One that can't be read
     // (online-only and offline, say) is refused: rewriting it from nothing
     // would leave the book with one line where its title and targets were.
@@ -2941,36 +3015,65 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             return Err(anyhow::Error::new(e).context(format!(
-                "{} can't be read right now, so the section order wasn't saved",
-                path.file_name().unwrap_or_default().to_string_lossy()
+                "{fname} can't be read right now, so the section order wasn't saved"
             )));
         }
     };
-    let keys: Vec<String> = order
+    let old_table: toml::Table = if old.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        toml::from_str(&old).with_context(|| {
+            format!("{fname} couldn't be understood, so the section order wasn't saved")
+        })?
+    };
+    let wanted_keys: Vec<String> = order
         .iter()
         .filter(|&&a| a != Area::Trash)
-        .map(|a| format!("\"{}\"", a.key()))
+        .map(|a| a.key().to_string())
         .collect();
-    let line = format!("sections = [{}]", keys.join(", "));
+    let line = format!(
+        "sections = [{}]",
+        wanted_keys
+            .iter()
+            .map(|k| format!("\"{k}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let lines: Vec<&str> = old.lines().collect();
     let mut out = String::new();
     let mut done = false;
-    for l in old.lines() {
-        if l.trim_start().starts_with("sections") && l.contains('=') {
+    let mut in_table = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        let trimmed = l.trim_start();
+        if !in_table && trimmed.starts_with('[') {
             if !done {
                 out.push_str(&line);
-                out.push('\n');
+                out.push_str("\n\n");
                 done = true;
             }
-            continue;
+            in_table = true;
         }
-        // Keys after a [table] header would belong to it, so it goes first.
-        if !done && l.trim_start().starts_with('[') {
+        if !in_table
+            && let Some((key, rhs)) = l.split_once('=')
+            && key.trim() == "sections"
+        {
+            if done {
+                anyhow::bail!("{fname} has more than one sections entry, so the section order wasn't saved");
+            }
+            let Some(end) = sections_assignment_end(&lines, i, rhs) else {
+                anyhow::bail!("{fname} uses a sections layout WrOS won't rewrite automatically");
+            };
             out.push_str(&line);
-            out.push_str("\n\n");
+            out.push('\n');
             done = true;
+            i = end + 1;
+            continue;
         }
         out.push_str(l);
         out.push('\n');
+        i += 1;
     }
     if !done {
         if !out.is_empty() && !out.ends_with("\n\n") {
@@ -2978,6 +3081,24 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
         }
         out.push_str(&line);
         out.push('\n');
+    }
+    let mut new_table: toml::Table = toml::from_str(&out).with_context(|| {
+        format!("updated {fname} would not be valid TOML, so the section order wasn't saved")
+    })?;
+    let expected_val = toml::Value::Array(
+        wanted_keys
+            .into_iter()
+            .map(toml::Value::String)
+            .collect(),
+    );
+    if new_table.get("sections") != Some(&expected_val) {
+        anyhow::bail!("updated {fname} did not match the intended section order");
+    }
+    let mut old_without = old_table;
+    old_without.remove("sections");
+    new_table.remove("sections");
+    if old_without != new_table {
+        anyhow::bail!("updating section order would alter unrelated settings in {fname}");
     }
     write_atomic(&path, &out)
 }
@@ -5202,6 +5323,60 @@ mod tests {
         for n in 0..1000usize {
             assert_eq!(ordered[n * 2], orig_ids[n], "original {n} out of place");
             assert_eq!(ordered[n * 2 + 1], copy_ids[n], "copy {n} not adjacent to original");
+        }
+    }
+
+    #[test]
+    fn section_move_preserves_multiline_settings() {
+        for name in ["project.toml", "novel.toml"] {
+            let root = temp_dir(&format!("sec-multiline-{}", name.replace('.', "-")));
+            let settings = root.join(name);
+            let original = "title = \"Salt House\"
+sections = [
+  \"manuscript\",
+  \"notes\",
+  \"characters\",
+]
+sections_extra = [\"keep-me\"]
+
+[nested]
+sections = [\"nested-keep\"]
+";
+            fs::write(&settings, original).unwrap();
+
+            let new_order = [Area::Characters, Area::Manuscript, Area::Notes, Area::Trash];
+            save_section_order(&root, &new_order).unwrap();
+            let updated = fs::read_to_string(&settings).unwrap();
+            let parsed: toml::Table = toml::from_str(&updated).unwrap();
+            assert_eq!(parsed.get("title").and_then(|v| v.as_str()), Some("Salt House"));
+            assert_eq!(
+                parsed.get("sections").and_then(|v| v.as_array()).unwrap(),
+                &vec![
+                    toml::Value::String("characters".into()),
+                    toml::Value::String("manuscript".into()),
+                    toml::Value::String("notes".into()),
+                ]
+            );
+            assert_eq!(
+                parsed.get("sections_extra").and_then(|v| v.as_array()).unwrap(),
+                &vec![toml::Value::String("keep-me".into())]
+            );
+            assert_eq!(
+                parsed
+                    .get("nested")
+                    .and_then(|v| v.as_table())
+                    .and_then(|t| t.get("sections"))
+                    .and_then(|v| v.as_array())
+                    .unwrap(),
+                &vec![toml::Value::String("nested-keep".into())]
+            );
+            // Unsupported triple-quoted/malformed layout must be refused byte-identically.
+            let bad = "sections = [\n  \"manuscript\",\n  \"\"\"not-ok\"\"\",\n]\n";
+            fs::write(&settings, bad).unwrap();
+            assert!(save_section_order(&root, &new_order).is_err());
+            assert_eq!(fs::read_to_string(&settings).unwrap(), bad);
+
+            fs::remove_dir_all(&root).unwrap();
         }
     }
 }
