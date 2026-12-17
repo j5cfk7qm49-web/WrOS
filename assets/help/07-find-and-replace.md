@@ -29,6 +29,6 @@ The bar shows which is on.
 
 ## Undoing a replace
 
-A replace across the whole project, of one match or all of them, is **one step**: `Ctrl-Z` puts every scene back (from the outline, or from the page if you haven't typed since). Each scene's previous version also goes to its history first.
+A replace across the whole project, of one match or all of them, is **one step**: `Ctrl-Z` puts every scene back (from the outline, or from the page if you haven't typed since). Each scene's previous version also goes to its history first. If WrOS can't save a history copy for any scene first, it cancels the replace and leaves every scene untouched.
 
 If automatic backups are set up, a project-wide replace counts as a save and triggers a backup after a short pause.

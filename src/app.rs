@@ -3200,7 +3200,7 @@ impl App {
             self.msg = "that match has changed since the search · search again".into();
             return;
         }
-        let (total, _) = self.replace_book_sources(
+        match self.replace_book_sources(
             format!("replace one “{query}” with “{with}”"),
             false,
             Some(&hit.path),
@@ -3216,17 +3216,48 @@ impl App {
                 editor.replace_selection_with_as(with, grimoire_core::measure::Origin::Replace);
                 1
             },
-        );
-        if total > 0 {
-            let m = self.mod_label();
-            self.msg = format!("replaced that one · {m}Z takes it back");
-        } else {
-            self.msg = "that match has changed since the search · search again".into();
+        ) {
+            Ok((total, _)) if total > 0 => {
+                let m = self.mod_label();
+                self.msg = format!("replaced that one · {m}Z takes it back");
+            }
+            Ok(_) => {
+                self.msg = "that match has changed since the search · search again".into();
+            }
+            Err(e) => {
+                self.msg = format!("replace cancelled: {e}");
+            }
         }
     }
 
     /// Open the scene a hit is in, with the match selected.
-    fn go_to_hit(&mut self, hit: &search::Hit) {
+    fn go_to_hit(&mut self, path: &Path, line: usize, start: usize, end: usize) {
+        self.overlay = Overlay::None;
+        let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
+            return;
+        };
+        self.switch_desk_view(outline::DeskView::Write);
+        self.reveal(i);
+        self.msg.clear();
+        if self.open != Some(i) {
+            self.open_scene(i);
+        }
+        let opened_target = self
+            .open
+            .and_then(|o| self.project.nodes.get(o))
+            .is_some_and(|n| n.path == path);
+        if !opened_target {
+            if self.msg.is_empty() {
+                self.msg = "that scene isn't there any more".into();
+            }
+            return;
+        }
+        self.focus = self.editor_focus();
+        self.editor.select((line, start), (line, end));
+    }
+
+    /// Open the scene a project-search hit is in, verifying the opened scene and live hit first.
+    fn go_to_search_hit(&mut self, hit: &search::Hit) {
         // The search waits, to come back to with `/`.
         let (query, note) = if let Overlay::FindBook {
             query,
@@ -3328,17 +3359,23 @@ impl App {
         self.overlay = Overlay::None;
         self.switch_desk_view(outline::DeskView::Write);
         let opts = self.find_opts;
-        let (total, scenes) = self.replace_book_sources(
+        match self.replace_book_sources(
             format!("replace “{query}” with “{with}”"),
             false,
             None,
             |editor| editor.replace_matches(query, with, opts),
-        );
-        let m = self.mod_label();
-        self.msg = format!(
-            "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
-            if scenes == 1 { "" } else { "s" }
-        );
+        ) {
+            Ok((total, scenes)) => {
+                let m = self.mod_label();
+                self.msg = format!(
+                    "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
+                    if scenes == 1 { "" } else { "s" }
+                );
+            }
+            Err(e) => {
+                self.msg = format!("replace cancelled: {e}");
+            }
+        }
     }
 
     fn replace_book_sources(
@@ -3347,15 +3384,13 @@ impl App {
         manuscript_only: bool,
         only: Option<&Path>,
         replace: impl Fn(&mut Editor) -> usize,
-    ) -> (usize, usize) {
+    ) -> Result<(usize, usize)> {
         self.flush();
         if self.timeline.is_some() && self.project.dirty_count() != 0 {
             self.commit_saves_inner(false);
         }
         let root = self.project.root.clone();
-        let mut changed = Vec::new();
-        let mut metrics = HashMap::new();
-        let mut total = 0;
+        let mut planned = Vec::new();
         for i in 0..self.project.nodes.len() {
             if self.project.nodes[i].kind != Kind::Scene
                 || self.project.in_trash(i)
@@ -3371,11 +3406,6 @@ impl App {
             let n = replace(&mut meter);
             if n == 0 {
                 continue;
-            }
-            if changed.is_empty()
-                && let Some(timeline) = &self.timeline
-            {
-                timeline.record_now(Entry::BeforeReplacing, timeline::CHECKPOINT_WAIT);
             }
             let text = meter.text();
             let counts = if self.productivity.tracking() {
@@ -3393,9 +3423,30 @@ impl App {
                     ..Default::default()
                 }
             };
-            // Every scene's version from before goes into its history.
             let path = self.project.nodes[i].path.clone();
-            let _ = history::snapshot(&root, &path, &self.project.nodes[i].file_text(), None);
+            planned.push((i, path, before, text, counts, n));
+        }
+        if planned.is_empty() {
+            return Ok((0, 0));
+        }
+        // Preflight history snapshots for every affected scene before mutating any.
+        for (i, path, _, _, _, _) in &planned {
+            history::snapshot(&root, path, &self.project.nodes[*i].file_text(), None).map_err(
+                |e| {
+                    anyhow::anyhow!(
+                        "couldn't save a history copy of {} first ({e})",
+                        self.project.nodes[*i].title
+                    )
+                },
+            )?;
+        }
+        if let Some(timeline) = &self.timeline {
+            timeline.record_now(Entry::BeforeReplacing, timeline::CHECKPOINT_WAIT);
+        }
+        let mut changed = Vec::with_capacity(planned.len());
+        let mut metrics = HashMap::with_capacity(planned.len());
+        let mut total = 0;
+        for (i, path, before, text, counts, n) in planned {
             self.adopt_measured_source(i, &text, grimoire_core::measure::Origin::Replace, counts);
             self.project.nodes[i].body = text.clone();
             self.mark_changed(i);
@@ -3412,7 +3463,7 @@ impl App {
                 metrics,
             });
         }
-        (total, scenes)
+        Ok((total, scenes))
     }
 
     /// Put each scene a book-wide replace changed back to `to` (from `from`).
@@ -4597,17 +4648,23 @@ impl App {
     }
 
     fn fix_name(&mut self, variant: &str, name: &str) {
-        let (total, _) = self.replace_book_sources(
+        match self.replace_book_sources(
             format!("fix “{variant}” to “{name}”"),
             true,
             None,
             |editor| editor.replace_name(variant, name),
-        );
-        let m = self.mod_label();
-        self.msg = format!(
-            "{variant} → {name} in {total} place{} · {m}Z takes it back",
-            if total == 1 { "" } else { "s" }
-        );
+        ) {
+            Ok((total, _)) => {
+                let m = self.mod_label();
+                self.msg = format!(
+                    "{variant} → {name} in {total} place{} · {m}Z takes it back",
+                    if total == 1 { "" } else { "s" }
+                );
+            }
+            Err(e) => {
+                self.msg = format!("replace cancelled: {e}");
+            }
+        }
     }
 
     // ---- scene history -------------------------------------------------
@@ -4723,7 +4780,11 @@ impl App {
             return;
         }
         // Snapshot only the document that was actually opened and checked.
-        let _ = history::snapshot(&root, scene, &self.project.nodes[idx].file_text(), None);
+        if let Err(e) = history::snapshot(&root, scene, &self.project.nodes[idx].file_text(), None)
+        {
+            self.msg = format!("restore cancelled: couldn't save a history copy first ({e})");
+            return;
+        }
         let entry = Entry::BeforeRestoring(self.project.nodes[idx].title.clone());
         self.checkpoint_before_change(entry);
         let old_front = self.project.nodes[idx].front.clone();
@@ -7619,21 +7680,12 @@ synopsis: Original synopsis
         app.open_scene(idx);
 
         // 1. Restore a headerless version with a different body, save, undo, save, redo, save.
-        app.restore_version(
-            &scene,
-            "Older body.
-",
-        );
+        app.restore_version(&scene, "Older body.\n");
         assert!(app.commit_saves());
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (
-                String::new(),
-                "Older body.
-"
-                .into()
-            )
+            (None, "Older body.\n".into())
         );
 
         app.undo();
@@ -7641,7 +7693,7 @@ synopsis: Original synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (initial_front.into(), initial_body.into())
+            (Some(initial_front.into()), initial_body.into())
         );
 
         app.redo();
@@ -7649,12 +7701,7 @@ synopsis: Original synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (
-                String::new(),
-                "Older body.
-"
-                .into()
-            )
+            (None, "Older body.\n".into())
         );
 
         // Undo back to initial state before testing metadata-only restore + scene switch + ordinary edit.
@@ -7671,7 +7718,7 @@ synopsis: Restored synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (alt_front.into(), initial_body.into())
+            (Some(alt_front.into()), initial_body.into())
         );
 
         // Switch away and back so history round-trips through undo_stash.
@@ -7690,7 +7737,7 @@ synopsis: Restored synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (alt_front.into(), initial_body.into())
+            (Some(alt_front.into()), initial_body.into())
         );
 
         // Second undo reverts the metadata-only restore and marks the scene dirty so save persists it.
@@ -7703,7 +7750,7 @@ synopsis: Restored synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (initial_front.into(), initial_body.into())
+            (Some(initial_front.into()), initial_body.into())
         );
 
         // Redo restores the metadata-only change again.
@@ -7716,7 +7763,7 @@ synopsis: Restored synopsis
         let saved = fs::read_to_string(&scene).unwrap();
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
-            (alt_front.into(), initial_body.into())
+            (Some(alt_front.into()), initial_body.into())
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -8068,6 +8115,135 @@ synopsis: Restored synopsis
                 .auto
                 .due(clean_at + backup::AUTO_PAUSE),
             "project replace must arm automatic backup after AUTO_PAUSE"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn destructive_edit_needs_history() {
+        let root = book("destructive-edit-needs-history");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        let front_a = "---
+synopsis: Scene A
+---
+";
+        let front_b = "---
+synopsis: Scene B
+---
+";
+        fs::write(
+            &a,
+            format!(
+                "{front_a}lantern one.
+"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            format!(
+                "{front_b}lantern two.
+"
+            ),
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        let b_idx = app.project.nodes.iter().position(|n| n.path == b).unwrap();
+        app.open_scene(a_idx);
+
+        // Block history specifically for the second target (02-Second.md) with a regular file.
+        let hist_dir_b = root.join(".grimoire/history/manuscript/01-Chapter-One/02-Second");
+        fs::create_dir_all(hist_dir_b.parent().unwrap()).unwrap();
+        fs::write(&hist_dir_b, "blocker").unwrap();
+
+        // 1. Whole-project replace must fail preflight and retain both scenes' bodies, headers, and undo state.
+        let undo_before = app.tree_undo.len();
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert!(
+            app.msg.contains("replace cancelled"),
+            "expected cancelled message, got: {}",
+            app.msg
+        );
+        assert_eq!(
+            app.project.nodes[a_idx].body,
+            "lantern one.
+"
+        );
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "lantern two.
+"
+        );
+        assert_eq!(app.project.nodes[a_idx].front.as_deref(), Some(front_a));
+        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(front_b));
+        assert_eq!(app.tree_undo.len(), undo_before);
+
+        // 2. Restore on the blocked scene must also cancel and retain its body and header.
+        app.open_scene(b_idx);
+        app.restore_version(
+            &b,
+            "restored body.
+",
+        );
+        assert!(
+            app.msg.contains("restore cancelled"),
+            "expected cancelled restore message, got: {}",
+            app.msg
+        );
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "lantern two.
+"
+        );
+        assert_eq!(app.project.nodes[b_idx].front.as_deref(), Some(front_b));
+        assert_eq!(
+            app.editor.text(),
+            "lantern two.
+"
+        );
+
+        // 3. Remove the obstruction: both restore and whole-project replace now succeed.
+        fs::remove_file(&hist_dir_b).unwrap();
+        app.restore_version(
+            &b,
+            &format!(
+                "{front_b}lantern two restored.
+"
+            ),
+        );
+        assert!(app.msg.contains("restored"), "{}", app.msg);
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "lantern two restored.
+"
+        );
+
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert!(app.msg.contains("replaced 2 in 2 scenes"), "{}", app.msg);
+        assert_eq!(
+            app.project.nodes[a_idx].body,
+            "beacon one.
+"
+        );
+        assert_eq!(
+            app.project.nodes[b_idx].body,
+            "beacon two restored.
+"
         );
 
         let _ = fs::remove_dir_all(&root);
