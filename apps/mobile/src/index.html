@@ -670,6 +670,20 @@
   function persist() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(scenes)); } catch { /* private window */ }
   }
+  /* Park words beside a scene as the real backend does: never on top of a
+     copy already parked ("… 2", "… 3"), and never touching the scene. */
+  function parkDemo(s, path, text) {
+    let n = 1, kept, title;
+    do {
+      const tag = n === 1 ? "(from this phone)" : `(from this phone ${n})`;
+      kept = path.replace(/\.md$/, ` ${tag}.md`);
+      title = `${s.title} ${tag}`;
+      n += 1;
+    } while (scenes.some(x => x.path === kept));
+    scenes.push({ ...s, path: kept, title, text, conflict_copy: true });
+    persist();
+    return kept;
+  }
 
   const words = t => (t.split(/\s+/).filter(Boolean)).length;
   const stamp = t => ({ len: t.length, hash: t.length * 31 + t.charCodeAt(0) || 0, existed: true });
@@ -700,6 +714,7 @@
       words: scenes.reduce((n, s) => n + words(s.text), 0),
       scenes: scenes.map(s => ({ title: s.title, place: s.place, path: s.path, words: words(s.text), conflict_copy: !!s.conflict_copy })),
     }),
+    park_scene: async ({ path, text }) => parkDemo(scenes.find(s => s.path === path), path, text),
     read_scene: async ({ path }) => {
       const s = scenes.find(s => s.path === path);
       return { path, title: s.title, text: s.text, front: s.front ?? null, seen: stamp(s.text) };
@@ -709,17 +724,7 @@
       if (!same(stamp(s.text), seen)) {
         // the real backend parks this device's words beside the scene before
         // it refuses; the demo does the same so the outline tells the truth
-        // and, like it, never on top of a copy already parked: "… 2", "… 3"
-        let n = 1, kept, title;
-        do {
-          const tag = n === 1 ? "(from this phone)" : `(from this phone ${n})`;
-          kept = path.replace(/\.md$/, ` ${tag}.md`);
-          title = `${s.title} ${tag}`;
-          n += 1;
-        } while (scenes.some(x => x.path === kept));
-        scenes.push({ ...s, path: kept, title, text, conflict_copy: true });
-        persist();
-        return { result: "conflict", theirs: s.text, kept };
+        return { result: "conflict", theirs: s.text, kept: parkDemo(s, path, text) };
       }
       s.text = text;
       persist();
@@ -878,7 +883,10 @@
     el("back").onclick = showShelf;
   }
 
-  async function leaveEditor() {
+  /* Save what is in the box, then open where Back goes. The scene stays
+     attached until that has opened, so if it can't, the writer carries on
+     here instead of facing a box that no longer belongs to anything. */
+  async function leaveEditor(go) {
     if (leaving) return false;
     leaving = true;
     // Once Back is pressed, nothing more is typed into this scene: what is
@@ -897,6 +905,12 @@
         if (el("scene-text").value === open.text) break;
         const ok = await save();
         if (!ok || !el("conflict").hidden) return false;
+      }
+      try {
+        await go();
+      } catch (e) {
+        state("conflict", "Could not open that — still on this scene");
+        return false;
       }
       open = null;
       left = true;
@@ -922,16 +936,14 @@
     if (row.book) book_ = row.book;   // arriving straight from the resume card
     open = { ...row, ...scene };
     seen_ = scene.seen;
-    open.text = scene.text;   // the last text known to match the file
     el("scene-text").value = scene.text;
+    // the last text known to match the file, as the box shows it: a textarea
+    // turns CRLF into LF, and that alone must not look like an edit
+    open.text = el("scene-text").value;
     el("scene-text").readOnly = false;
     state("idle", scene.text.trim() ? "Opened" : "Empty scene — start writing");
     show("editor", { title: scene.title, place: row.place, count: `${words(scene.text).toLocaleString()} w` });
-    el("back").onclick = async () => {
-      if (!(await leaveEditor())) return;
-      if (book_) showOutline({ path: book_ });
-      else showShelf();
-    };
+    el("back").onclick = () => leaveEditor(() => (book_ ? showOutline({ path: book_ }) : showShelf()));
   }
 
   function state(kind, text) {
@@ -953,6 +965,7 @@
       open = { ...open, ...fresh };
       seen_ = fresh.seen;
       el("scene-text").value = fresh.text;
+      open.text = el("scene-text").value;
       el("bar-count").textContent = `${words(fresh.text).toLocaleString()} w`;
       state("saved", "Updated from another device");
     } else {
@@ -1166,7 +1179,7 @@
   async function afterConflict(text, seen, note) {
     el("scene-text").value = text;
     open.seen = seen;
-    open.text = text;   // settled: this is what the file holds now
+    open.text = el("scene-text").value;   // settled: what the file holds now, as shown
     seen_ = seen;
     el("conflict").hidden = true;
     el("bar-count").textContent = `${words(text).toLocaleString()} w`;
@@ -1180,11 +1193,14 @@
     clearTimeout(timer);
     timer = null;
     if (saving) await saving;
-    if (el("scene-text").value !== parked_) {
-      // true: the file took these words after all; false: they were parked
-      // (parked_ now matches) or could not be saved at all.
-      const ok = await save();
-      if (!ok && el("scene-text").value !== parked_) {
+    const mine = el("scene-text").value;
+    if (mine !== parked_) {
+      // park, never save: a save could land on the scene itself and replace
+      // the other version this choice promises to keep
+      try {
+        kept_ = await call("park_scene", { path: open.path, text: mine, front: open.front ?? null });
+        parked_ = mine;
+      } catch (e) {
         state("conflict", "Could not keep your newest words — try again");
         return;
       }
