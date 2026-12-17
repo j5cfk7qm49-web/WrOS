@@ -19,7 +19,8 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use super::super::epub::edit;
 use super::super::{App, CataloguePick, ReadDesk, Theme, draw_draft};
-use crate::catalogue::review::{FieldKind, LookupPlan, ReviewForm, ReviewLookup, StagedMedia};
+use crate::catalogue::review::{
+    FileStatus,FieldKind, LookupPlan, ReviewForm, ReviewLookup, StagedMedia};
 use crate::catalogue::{Fetch, SearchStatus};
 
 #[derive(Clone, Debug)]
@@ -283,7 +284,14 @@ impl PdfReview {
                         rows.push(if *confirmed {
                             "Keep file · Confirmed".into()
                         } else {
-                            "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            if matches!(
+                                self.staged.status,
+                                FileStatus::MetadataUnavailable { .. }
+                            ) {
+                                "Keep file · Press K to confirm keeping this unverified PDF".into()
+                            } else {
+                                "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            }
                         });
                     }
                     let footer = if self.staged.status.requires_keep_confirmation() && !*confirmed {
@@ -334,7 +342,14 @@ impl PdfReview {
                         rows.push(if form.keep_blocked_confirmed {
                             "Keep file · Confirmed".into()
                         } else {
-                            "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            if matches!(
+                                self.staged.status,
+                                FileStatus::MetadataUnavailable { .. }
+                            ) {
+                                "Keep file · Press K to confirm keeping this unverified PDF".into()
+                            } else {
+                                "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            }
                         });
                     }
                     if let Some(status_line) = self.lookup_status_line() {

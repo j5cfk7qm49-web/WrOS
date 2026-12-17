@@ -137,13 +137,21 @@ pub enum FileStatus {
     CheckingImageOnly { pages: u32, watch: ImageOnlyWatch },
     PasswordProtected,
     Damaged(String),
-    MetadataUnavailable(String),
+    MetadataUnavailable { reason: String, unverified_open: bool },
     Audio,
 }
 
 impl FileStatus {
     pub fn requires_keep_confirmation(&self) -> bool {
-        matches!(self, Self::PasswordProtected | Self::Damaged(_))
+        matches!(
+            self,
+            Self::PasswordProtected
+                | Self::Damaged(_)
+                | Self::MetadataUnavailable {
+                    unverified_open: true,
+                    ..
+                }
+        )
     }
 
     pub fn summary(&self) -> String {
@@ -170,7 +178,7 @@ impl FileStatus {
                 "Password-protected PDF · reading is blocked until unlocked".into()
             }
             Self::Damaged(reason) => format!("Damaged PDF · reading is blocked · {reason}"),
-            Self::MetadataUnavailable(reason) => {
+            Self::MetadataUnavailable { reason, .. } => {
                 format!("PDF metadata unavailable · {reason}")
             }
             Self::Audio => "Audio attachment · enter details or keep filename".into(),
@@ -327,19 +335,31 @@ fn status_for_open_error(
         Error::Pdf(Failure::Limit) => Err("This PDF exceeds a reader limit.".into()),
         Error::Cancelled => Err("Import cancelled".into()),
         Error::Unavailable | Error::Pdf(Failure::Unavailable) => Ok((
-            FileStatus::MetadataUnavailable("PDF helper is unavailable".into()),
+            FileStatus::MetadataUnavailable {
+                reason: "PDF helper is unavailable".into(),
+                unverified_open: true,
+            },
             None,
         )),
         Error::TimedOut => Ok((
-            FileStatus::MetadataUnavailable("PDF helper timed out".into()),
+            FileStatus::MetadataUnavailable {
+                reason: "PDF helper timed out".into(),
+                unverified_open: true,
+            },
             None,
         )),
         Error::Busy => Ok((
-            FileStatus::MetadataUnavailable("PDF helper is busy".into()),
+            FileStatus::MetadataUnavailable {
+                reason: "PDF helper is busy".into(),
+                unverified_open: true,
+            },
             None,
         )),
         Error::Exited | Error::InvalidReply => Ok((
-            FileStatus::MetadataUnavailable("PDF helper stopped while reading".into()),
+            FileStatus::MetadataUnavailable {
+                reason: "PDF helper stopped while reading".into(),
+                unverified_open: true,
+            },
             None,
         )),
         Error::Pdf(_) => Ok((FileStatus::Damaged("Could not inspect PDF.".into()), None)),
@@ -467,12 +487,18 @@ fn inspect_staged_pdf(file: &File, cancel: &AtomicBool) -> Result<StagedPdfInspe
                 Err(Error::Cancelled) => Err("Import cancelled".into()),
                 Err(Error::Pdf(Failure::Limit)) => Err("This PDF exceeds a reader limit.".into()),
                 Err(Error::TimedOut) => Ok((
-                    FileStatus::MetadataUnavailable("PDF helper timed out".into()),
+                    FileStatus::MetadataUnavailable {
+                        reason: "PDF helper timed out".into(),
+                        unverified_open: false,
+                    },
                     None,
                     None,
                 )),
                 Err(Error::Exited | Error::InvalidReply) => Ok((
-                    FileStatus::MetadataUnavailable("PDF helper stopped while reading".into()),
+                    FileStatus::MetadataUnavailable {
+                        reason: "PDF helper stopped while reading".into(),
+                        unverified_open: false,
+                    },
                     None,
                     None,
                 )),
@@ -486,7 +512,10 @@ fn inspect_staged_pdf(file: &File, cancel: &AtomicBool) -> Result<StagedPdfInspe
 #[cfg(not(target_os = "linux"))]
 fn inspect_staged_pdf(_file: &File, _cancel: &AtomicBool) -> Result<StagedPdfInspection, String> {
     Ok((
-        FileStatus::MetadataUnavailable("PDF inspection is Linux-only".into()),
+        FileStatus::MetadataUnavailable {
+            reason: "PDF inspection is Linux-only".into(),
+            unverified_open: true,
+        },
         None,
         None,
     ))
@@ -2369,12 +2398,24 @@ mod tests {
         use crate::pdf_reader::{Error, Failure};
 
         let (timed_out, _) = status_for_open_error(Error::TimedOut).unwrap();
-        assert!(matches!(timed_out, FileStatus::MetadataUnavailable(_)));
-        assert!(!timed_out.requires_keep_confirmation());
+        assert!(matches!(
+            timed_out,
+            FileStatus::MetadataUnavailable {
+                unverified_open: true,
+                ..
+            }
+        ));
+        assert!(timed_out.requires_keep_confirmation());
 
         let (exited, _) = status_for_open_error(Error::Exited).unwrap();
-        assert!(matches!(exited, FileStatus::MetadataUnavailable(_)));
-        assert!(!exited.requires_keep_confirmation());
+        assert!(matches!(
+            exited,
+            FileStatus::MetadataUnavailable {
+                unverified_open: true,
+                ..
+            }
+        ));
+        assert!(exited.requires_keep_confirmation());
 
         let (invalid, _) = status_for_open_error(Error::Pdf(Failure::InvalidFile)).unwrap();
         assert!(matches!(invalid, FileStatus::Damaged(_)));
@@ -2803,5 +2844,28 @@ mod tests {
         );
         assert_eq!(form_ok.field(FieldKind::Author).value, "Lovelace, Ada");
         assert_eq!(form_ok.field(FieldKind::Issued).value, "1843");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cr258_arch_2_unverified_open_requires_keep_confirmation_with_metadata_unavailable_label() {
+        use crate::pdf_reader::Error;
+        for err in [Error::Unavailable, Error::TimedOut, Error::Busy, Error::Exited] {
+            let (status, _) = status_for_open_error(err).unwrap();
+            assert!(
+                status.summary().starts_with("PDF metadata unavailable"),
+                "summary must keep metadata unavailable wording, got: {}",
+                status.summary()
+            );
+            assert!(
+                status.requires_keep_confirmation(),
+                "unverified open {err:?} must require Keep file confirmation"
+            );
+        }
+        let post_open = FileStatus::MetadataUnavailable {
+            reason: "PDF helper timed out".into(),
+            unverified_open: false,
+        };
+        assert!(!post_open.requires_keep_confirmation());
     }
 }
