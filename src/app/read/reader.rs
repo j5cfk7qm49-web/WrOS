@@ -476,7 +476,8 @@ impl Reader {
                                 self.error = Some(error.to_string());
                             }
                         }
-                        if std::mem::take(&mut self.pending_source)
+                        if self.loading.is_none()
+                            && std::mem::take(&mut self.pending_source)
                             && self.source.is_some()
                             && !self.open_source()
                         {
@@ -2358,6 +2359,45 @@ mod tests {
         assert!(
             reader.shown_marks().is_empty(),
             "mark for repeated href must not be placed on a non-matching spine index"
+        );
+    }
+
+    #[test]
+    fn cr259_4955345456_pending_source_waits_for_followup_reflow() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let source = super::capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            reason: super::capture::Recovery::Open,
+        };
+        let pos = reader
+            .chapter
+            .as_ref()
+            .unwrap()
+            .layout
+            .first_visible_position(0);
+        // Start a window load at the current width, then change width before it finishes
+        // so fit_window() queues a follow-up reflow load when the first Event::Chapter lands.
+        reader.move_window(Navigation::Reflow(pos));
+        assert!(reader.loading.is_some());
+        reader.begin_source(source);
+        assert!(reader.pending_source);
+        reader.width = reader.width.saturating_sub(10).max(24);
+        settle(&mut reader);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "follow-up reflow from fit_window must not falsely open Panel::Recover"
+        );
+        assert!(
+            !reader.pending_source,
+            "pending_source should be consumed once the follow-up reflow finishes"
+        );
+        assert!(
+            reader.source.is_none(),
+            "source passage should be opened and cleared after the follow-up reflow"
         );
     }
 }
