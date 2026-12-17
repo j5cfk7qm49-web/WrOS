@@ -1323,9 +1323,12 @@ impl App {
             return;
         }
 
-        // 4. Main inbox list.
+        // 4. Main inbox list. Let PageUp/PageDown page before row navigation
+        // when another page exists in that direction.
+        let paging = (key == Key::PageDown && inbox.has_next_page())
+            || (key == Key::PageUp && inbox.has_prev_page());
         let total = inbox.visible_entries().len();
-        if total > 0 && list_nav(key, sel, total, LIST) {
+        if !paging && total > 0 && list_nav(key, sel, total, LIST) {
             return;
         }
         match key {
@@ -2059,6 +2062,67 @@ mod tests {
             found.map(|(k, _)| k),
             target_key,
             "duplicate hash past the first 120 editions must be found"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_056() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let inbox_dir = dir.path().join("inbox");
+        fs::create_dir_all(&inbox_dir).unwrap();
+        for i in 1..=51 {
+            fs::write(inbox_dir.join(format!("book-{i:02}.pdf")), b"%PDF-1.4").unwrap();
+        }
+        let project = {
+            grimoire_core::project::scaffold(dir.path()).unwrap();
+            grimoire_core::project::Project::load(dir.path()).unwrap()
+        };
+        let mut app = App::new(project).unwrap();
+        let state = DropInboxState {
+            local_dir: inbox_dir,
+            local_notice: None,
+            local_entries: (0..DROP_PAGE_SIZE)
+                .map(|i| DropEntry {
+                    source: DropSource::Local,
+                    name: format!("book-{i:02}.pdf"),
+                    path: dir.path().join("inbox").join(format!("book-{i:02}.pdf")),
+                    kind: DropKind::Pdf,
+                    size: 8,
+                    status: DropStatus::Ready,
+                    local: None,
+                    drive: None,
+                })
+                .collect(),
+            local_total: 51,
+            local_offset: 0,
+            local_has_more: true,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 0,
+            drive_offset: 0,
+            drive_has_more: false,
+            drive_job: None,
+            stage_job: None,
+            review: None,
+            error: None,
+        };
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(state)),
+            open_on_enter: None,
+            sel: 0,
+        });
+
+        app.on_drop_inbox_key(Key::PageDown);
+        let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(after),
+            ..
+        }) = &app.overlay
+        else {
+            panic!("expected DropInbox overlay");
+        };
+        assert_eq!(
+            after.local_offset, DROP_PAGE_SIZE,
+            "PageDown on a nonempty page must advance the inbox page instead of moving sel by 10"
         );
     }
 }
