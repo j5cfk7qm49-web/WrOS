@@ -647,6 +647,10 @@ impl Jukebox {
 mod tests {
     use super::*;
 
+    /// Tests that stage downloads share the process's temp-file name prefix,
+    /// so they take this lock to keep one test's files out of another's count.
+    static STAGED_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     struct Fake(Vec<TrackRef>);
     impl Catalog for Fake {
         fn fetch(&self, _l: usize) -> Result<Vec<TrackRef>> {
@@ -696,6 +700,7 @@ mod tests {
 
     #[test]
     fn nrev_141_012_failed_skip_keeps_playing_track_and_backs_off_auto_advance() {
+        let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
 
@@ -878,6 +883,7 @@ mod tests {
 
     #[test]
     fn nrev_141_013_download_over_budget_fails_without_partial_file() {
+        let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
         struct GeneratedReader {
             remaining: usize,
         }
