@@ -69,6 +69,17 @@ impl Record {
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        self.save_with_dir_sync(path, |folder| {
+            File::open(folder)?.sync_all()?;
+            Ok(())
+        })
+    }
+
+    fn save_with_dir_sync(
+        &self,
+        path: &Path,
+        sync_dir: impl FnOnce(&Path) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         // An unreadable record on open (bad JSON, too big, permission) must never be
         // overwritten. If it is gone by now (the writer moved it, or the folder was
         // a file and has been fixed), there is nothing left to protect.
@@ -86,8 +97,8 @@ impl Record {
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         file.persist(path)?;
-        File::open(folder)?.sync_all()?;
         self.write_inhibited.set(false);
+        sync_dir(folder)?;
         Ok(())
     }
 }
@@ -141,5 +152,38 @@ mod tests {
         fresh.save(&record_path).unwrap();
         let reloaded = Record::load(&record_path, HASH.to_string());
         reloaded.save(&record_path).unwrap();
+    }
+
+    #[test]
+    fn rc36_cr256_4955906983_dir_sync_failure_after_persist_still_clears_inhibition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record_path = path(tmp.path(), HASH).unwrap();
+        fs::create_dir_all(record_path.parent().unwrap()).unwrap();
+
+        fs::write(&record_path, b"{not valid json").unwrap();
+        let mut record = Record::load(&record_path, HASH.to_string());
+        // Original unreadable file is still protected while present.
+        assert!(record.save(&record_path).is_err());
+
+        // User removes the unreadable record; replacement persists, but dir sync fails.
+        fs::remove_file(&record_path).unwrap();
+        let err = record
+            .save_with_dir_sync(&record_path, |_| Err(anyhow::anyhow!("dir sync failed")))
+            .unwrap_err();
+        assert!(err.to_string().contains("dir sync failed"));
+        assert!(record_path.is_file());
+
+        // Subsequent save in the same reader must not be blocked by stale write_inhibited.
+        record.bookmarks.push(Bookmark {
+            label: "Chapter 2".to_string(),
+            place: serde_json::from_str(
+                r#"{"href":"ch2.xhtml","version":1,"block":0,"grapheme":0,"element":[],"before":"","excerpt":"","after":""}"#,
+            )
+            .unwrap(),
+        });
+        record.save(&record_path).unwrap();
+        let reloaded = Record::load(&record_path, HASH.to_string());
+        assert_eq!(reloaded.bookmarks.len(), 1);
+        assert_eq!(reloaded.bookmarks[0].label, "Chapter 2");
     }
 }
