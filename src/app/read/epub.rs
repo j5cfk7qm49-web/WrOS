@@ -1332,14 +1332,41 @@ mod tests {
         let mut app = make_test_app(dir.path());
         let store = app.commonplace.store.as_mut().unwrap();
         let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
         let lib_root = store.library_root().unwrap().to_path_buf();
         app.commonplace.read.epub.show(Dialog::Destination(
             staged,
             Editor::from_text(""),
             Vec::new(),
         ));
-        std::fs::write(lib_root.join("log.jsonl"), "{corrupt json\n").unwrap();
-        let _ = app.epub_dialog_key(KeyCode::Char('a'));
+        let _ = std::fs::remove_dir_all(&lib_root);
+        let _ = app.commonplace.store.as_mut().unwrap().create_work(
+            grimoire_brain::model::Place {
+                parent: None,
+                after: None,
+            },
+            ed,
+        );
+        assert!(
+            app.commonplace
+                .store
+                .as_mut()
+                .unwrap()
+                .find_editions("a", 120)
+                .is_err(),
+            "store must fail find_editions to exercise the error path"
+        );
+        let msg = app
+            .epub_dialog_key(KeyCode::Char('a'))
+            .expect("find_editions error should stay handled in the dialog");
+        assert!(
+            !msg.is_empty(),
+            "failed filter search must return an error message"
+        );
+        assert!(
+            app.commonplace.read.epub.refresh,
+            "failed filter search must mark destination list dirty for refresh"
+        );
         assert!(
             matches!(
                 app.commonplace.read.epub.dialog,
