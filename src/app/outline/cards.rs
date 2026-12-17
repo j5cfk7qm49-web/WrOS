@@ -205,6 +205,17 @@ fn clean_single_line(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Keep quoted `::` and `:::` from splitting the prefilled prompt before the
+/// separator appended by `Make card…`.
+fn literal_quote_prompt(raw: &str) -> String {
+    let single = clean_single_line(raw);
+    let mut out = single;
+    while out.contains("::") {
+        out = out.replace("::", ": :");
+    }
+    out
+}
+
 fn prefill_for_note(body: &str) -> String {
     if let ParsedNote::Valid {
         user_note,
@@ -230,7 +241,7 @@ fn prefill_for_note(body: &str) -> String {
                 (!note.is_empty()).then_some(note)
             });
         if let Some(quote) = quote {
-            return format!("{} :: ", clean_single_line(quote));
+            return format!("{} :: ", literal_quote_prompt(quote));
         }
         return String::new();
     }
@@ -242,7 +253,7 @@ fn prefill_for_note(body: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect();
     if !quoted.is_empty() {
-        return format!("{} :: ", clean_single_line(&quoted.join(" ")));
+        return format!("{} :: ", literal_quote_prompt(&quoted.join(" ")));
     }
 
     String::new()
@@ -267,6 +278,83 @@ mod r142_tests {
             box_.editor.text(),
             "alpha beta gamma delta",
             "CardDraftBox::paste must turn line breaks and tabs into spaces instead of gluing words"
+        );
+    }
+
+    #[test]
+    fn rc36_cr252_004() {
+        use grimoire_brain::bibliography::EditionKey;
+        use grimoire_brain::pdf_reference::{
+            PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, compose_note_body,
+        };
+        let work = NodeId::Note(OpId {
+            clock: 1,
+            device: 7,
+        });
+        let edition = EditionKey {
+            work,
+            edition: OpId {
+                clock: 2,
+                device: 7,
+            },
+        };
+        let pdf_body = compose_note_body(
+            "",
+            &PdfSourceReference {
+                version: 1,
+                target: PdfSourceTarget {
+                    edition,
+                    media_sha256: "a".repeat(64),
+                    page_index: 11,
+                },
+                display: PdfSourceDisplay {
+                    title: "Field Guide".into(),
+                    credits: String::new(),
+                    page_label: Some("12".into()),
+                    page_count: Some(20),
+                    quote: Some("Estuary :: tidal {{mouth}}".into()),
+                },
+                anchor: None,
+            },
+        )
+        .expect("valid PDF capture body");
+        let prefill = prefill_for_note(&pdf_body);
+        let mut draft = CardDraft::standalone(prefill, None, PREVIEW_OP);
+        let text = format!("{}Where river meets tide", draft.text);
+        draft.set_text(text, PREVIEW_OP);
+        assert_eq!(draft.preview_cards.len(), 1);
+        let card = &draft.preview_cards[0];
+        assert!(
+            card.prompt.contains("Estuary") && card.prompt.contains("tidal {{mouth}}"),
+            "full quote must stay in prompt, got: {:?}",
+            card.prompt
+        );
+        assert_eq!(card.answer, "Where river meets tide");
+    }
+
+    #[test]
+    fn rc36_cr253_005() {
+        let prefill = prefill_for_note(
+            "> A :: B
+",
+        );
+        let mut draft = CardDraft::standalone(prefill, None, PREVIEW_OP);
+        let text = format!("{}Answer", draft.text);
+        draft.set_text(text, PREVIEW_OP);
+        assert_eq!(draft.preview_cards.len(), 1);
+        let card = &draft.preview_cards[0];
+        assert!(
+            card.prompt.contains('A') && card.prompt.contains('B'),
+            "full blockquote must stay in prompt, got: {:?}",
+            card.prompt
+        );
+        assert_eq!(card.answer, "Answer");
+        assert_eq!(
+            prefill_for_note(
+                "> Plain quote
+"
+            ),
+            "Plain quote :: "
         );
     }
 }
