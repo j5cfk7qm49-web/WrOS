@@ -2070,7 +2070,8 @@ impl App {
                             reference.target.edition,
                             &reference.target.media_sha256,
                         ) {
-                            if err == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
+                            if err.to_string() == grimoire_brain::bounded_store::MISSING_ATTACHMENT
+                            {
                                 return Ok(Err(
                                     "Unresolved source: the stored PDF file is missing. Your note and quote are intact."
                                         .into(),
