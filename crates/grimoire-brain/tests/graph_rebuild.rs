@@ -893,6 +893,16 @@ fn graph_placement_commands_rebuild_into_projection_with_shared_children() {
     assert_eq!(children.rows.len(), 1);
     assert_eq!(children.rows[0].id, extra_placement_id);
     assert_eq!(children.rows[0].child, node(2));
+
+    let root_children = read.children(Parent::Root, None, 10).unwrap();
+    assert!(
+        root_children
+            .rows
+            .iter()
+            .any(|p| p.id == PlacementId::Legacy(node(2)) && p.child == node(2)),
+        "note 2 must keep its original root placement: {:?}",
+        root_children.rows
+    );
 }
 
 #[cfg(feature = "runtime")]
