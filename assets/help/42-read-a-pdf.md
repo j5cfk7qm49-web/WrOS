@@ -49,10 +49,11 @@ to **Fitted text** and back. WrOS remembers your choice for this PDF on
 this laptop. The text console always shows Fitted text.
 
 Press + or = to zoom in, - to zoom out and 0 to fit the original page
-to the pane, even on very large pages. While new tiles render during a
-zoom or pan, WrOS keeps the cached page pixels on screen instead of
-flashing blank. Use the arrows or scroll wheel to look around. Page Up,
-Page Down, Home and End move through a zoomed page.
+to the pane, even on very large pages. Changing zoom redraws the page
+at the new size. Use the arrows or scroll wheel to look around. While
+new tiles render during a pan, WrOS keeps cached page pixels on screen
+instead of flashing blank. Page Up, Page Down, Home and End move
+through a zoomed page.
 
 ## Move through a PDF
 
