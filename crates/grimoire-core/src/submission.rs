@@ -446,14 +446,53 @@ fn manuscript_table(m: &Manuscript) -> String {
     s
 }
 
-/// Replace `[name]` (its header and every line up to the next table) with
-/// `table`, or add it at the end. Other lines stay exactly as they were.
-fn put_table(old: &str, name: &str, table: &str) -> String {
-    let header = format!("[{name}]");
-    let is_header = |l: &str| {
+fn has_ambiguous_multiline_header(text: &str) -> bool {
+    let mut delim: Option<&str> = None;
+    for l in text.lines() {
         let t = l.trim();
-        t.starts_with('[') && !t.starts_with("[[")
+        if delim.is_some() && t.starts_with('[') {
+            return true;
+        }
+        for d in ["\"\"\"", "'''"] {
+            if l.matches(d).count() % 2 == 1 {
+                delim = if delim == Some(d) { None } else { Some(d) };
+            }
+        }
+    }
+    false
+}
+
+fn verify_only_keys_changed(old: &str, new: &str, name: &str, allowed: &[&str]) -> Result<()> {
+    let mut before: toml::Table = if old.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        toml::from_str(old).with_context(|| {
+            format!("{name} doesn't read as settings right now, so it wasn't changed")
+        })?
     };
+    let mut after: toml::Table =
+        toml::from_str(new).with_context(|| format!("the new {name} didn't read back"))?;
+    for key in allowed {
+        before.remove(*key);
+        after.remove(*key);
+    }
+    if before != after {
+        bail!("saving would change unrelated settings in {name}, so it wasn't changed");
+    }
+    Ok(())
+}
+
+/// Replace `[name]` (its header and every line up to the next table or array
+/// table) with `table`, or add it at the end. Other lines stay exactly as they
+/// were. Refuses files with header-like lines inside multiline strings.
+fn put_table(old: &str, name: &str, table: &str) -> Result<String> {
+    if has_ambiguous_multiline_header(old) {
+        bail!(
+            "settings contain a header-like line inside a multiline string, so nothing was changed"
+        );
+    }
+    let header = format!("[{name}]");
+    let is_header = |l: &str| l.trim().starts_with('[');
     let mut out = String::new();
     let mut lines = old.lines().peekable();
     let mut placed = false;
@@ -487,12 +526,17 @@ fn put_table(old: &str, name: &str, table: &str) -> String {
         }
         out.push_str(table);
     }
-    out
+    Ok(out)
 }
 
 /// Replace one top-level `key = …` line (before the first table), or add it
 /// there.
-fn put_key(old: &str, key: &str, value: &str) -> String {
+fn put_key(old: &str, key: &str, value: &str) -> Result<String> {
+    if has_ambiguous_multiline_header(old) {
+        bail!(
+            "settings contain a header-like line inside a multiline string, so nothing was changed"
+        );
+    }
     let line = format!("{key} = {value}");
     let mut out = String::new();
     let mut done = false;
@@ -522,7 +566,7 @@ fn put_key(old: &str, key: &str, value: &str) -> String {
         out.push_str(&line);
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
 /// The project's settings file (project.toml, or novel.toml before rc22), its name, and what
@@ -556,12 +600,10 @@ fn settings_text(root: &Path) -> Result<(std::path::PathBuf, String, String)> {
 /// Save the byline, the contact block and the manuscript look to the project's settings.
 pub fn save(root: &Path, byline: &str, contact: &Contact, look: &Manuscript) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "author", &quoted(byline.trim()));
-    let text = put_table(&text, "contact", &contact_table(contact));
-    let text = put_table(&text, "manuscript", &manuscript_table(look));
-    // Never write a file that wouldn't read back.
-    toml::from_str::<toml::Table>(&text)
-        .with_context(|| format!("the new {name} didn't read back"))?;
+    let text = put_key(&old, "author", &quoted(byline.trim()))?;
+    let text = put_table(&text, "contact", &contact_table(contact))?;
+    let text = put_table(&text, "manuscript", &manuscript_table(look))?;
+    verify_only_keys_changed(&old, &text, &name, &["author", "contact", "manuscript"])?;
     crate::atomic::write_text(&path, &text)
 }
 
@@ -573,16 +615,14 @@ pub fn save_mla(
     seen: Option<crate::sync::Fingerprint>,
 ) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let mut profile = old;
-    profile = put_key(
-        &profile,
+    let profile = put_key(
+        &old,
         "export_profile",
         if enabled { "\"mla-9\"" } else { "\"\"" },
-    );
+    )?;
     let details = format!("[mla]\n{}", toml::to_string(details)?);
-    let text = put_table(&profile, "mla", &details);
-    toml::from_str::<toml::Table>(&text)
-        .with_context(|| format!("the new {name} didn't read back"))?;
+    let text = put_table(&profile, "mla", &details)?;
+    verify_only_keys_changed(&old, &text, &name, &["export_profile", "mla"])?;
     match crate::sync::save_guarded(&path, &text, seen)? {
         crate::sync::SaveOutcome::Written => Ok(()),
         crate::sync::SaveOutcome::Conflict { .. } => {
@@ -595,18 +635,16 @@ pub fn save_mla(
 /// it was.
 pub fn save_goals(root: &Path, book: usize, day: usize) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "target_words", &book.to_string());
-    let text = put_key(&text, "daily_target", &day.to_string());
-    toml::from_str::<toml::Table>(&text)
-        .with_context(|| format!("the new {name} didn't read back"))?;
+    let text = put_key(&old, "target_words", &book.to_string())?;
+    let text = put_key(&text, "daily_target", &day.to_string())?;
+    verify_only_keys_changed(&old, &text, &name, &["target_words", "daily_target"])?;
     crate::atomic::write_text(&path, &text)
 }
 
 pub fn save_outline_tag(root: &Path, tag: &str) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "outline_tag", &quoted(tag));
-    toml::from_str::<toml::Table>(&text)
-        .with_context(|| format!("the new {name} didn't read back"))?;
+    let text = put_key(&old, "outline_tag", &quoted(tag))?;
+    verify_only_keys_changed(&old, &text, &name, &["outline_tag"])?;
     crate::atomic::write_text(&path, &text)
 }
 
@@ -721,5 +759,68 @@ mod tests {
         assert_eq!(Paper::Letter.step(true), Paper::A4);
         assert_eq!(Paper::A4.step(true), Paper::Letter);
         assert_eq!(ChapterHeading::Words.step(false), ChapterHeading::Title);
+    }
+
+    #[test]
+    fn submission_keeps_array_tables() {
+        for fname in ["project.toml", "novel.toml"] {
+            let d = std::env::temp_dir().join(format!(
+                "grimoire-submission-array-{}-{}",
+                fname.replace('.', "-"),
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            let path = d.join(fname);
+            let before = "title = \"Archive\"
+author = \"Old\"
+
+[contact]
+legal_name = \"Old Name\"
+[[research]]
+# keep first research note
+title = \"Notes\"
+[[research]]
+title = \"Sources\"
+
+[mla]
+student = \"Old Student\"
+[[research]]
+title = \"After MLA\"
+";
+            std::fs::write(&path, before).unwrap();
+            let contact = Contact {
+                legal_name: "New Name".into(),
+                ..Contact::default()
+            };
+            save(&d, "New Byline", &contact, &Manuscript::default()).unwrap();
+            let after = std::fs::read_to_string(&path).unwrap();
+            assert!(after.contains("[[research]]\n# keep first research note\ntitle = \"Notes\""));
+            assert!(after.contains("[[research]]\ntitle = \"Sources\""));
+            assert!(after.contains("[[research]]\ntitle = \"After MLA\""));
+
+            let mla = crate::project::MlaDetails {
+                student: "New Student".into(),
+                ..crate::project::MlaDetails::default()
+            };
+            save_mla(&d, &mla, true, None).unwrap();
+            let after_mla = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                after_mla.contains("[[research]]\n# keep first research note\ntitle = \"Notes\"")
+            );
+            assert!(after_mla.contains("[[research]]\ntitle = \"Sources\""));
+            assert!(after_mla.contains("[[research]]\ntitle = \"After MLA\""));
+
+            // Multiline string containing a header-like line must be refused unchanged.
+            let fake =
+                "title = \"Archive\"\nnote = \"\"\"\n[contact]\nlegal_name = \"Fake\"\n\"\"\"\n";
+            std::fs::write(&path, fake).unwrap();
+            assert!(save(&d, "X", &contact, &Manuscript::default()).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), fake);
+            assert!(save_mla(&d, &mla, true, None).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), fake);
+
+            std::fs::remove_dir_all(&d).unwrap();
+        }
     }
 }
