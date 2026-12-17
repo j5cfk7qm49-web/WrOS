@@ -25,9 +25,11 @@ step() { # axis engine phase dir
 case "$1" in
   ladybug)
     # LadybugDB 0.23.1 from its own repository, with the full-text add-on built locally.
-    [ -d "$LB/.git" ] || git clone -q --depth 1 --branch v0.23.1 https://github.com/LadybugDB/ladybug "$LB"
+    [ -d "$LB/.git" ] || nix --extra-experimental-features "nix-command flakes" shell nixpkgs#git -c git clone -q --depth 1 --branch v0.23.1 https://github.com/LadybugDB/ladybug "$LB"
     cd "$LB" || exit 2
-    git rev-parse HEAD
+    # Add-ons live in a submodule; fetch only that one, at the commit 0.23.1 pins.
+    [ -f extension/CMakeLists.txt ] || nix --extra-experimental-features "nix-command flakes" shell nixpkgs#git -c git submodule update --init --depth 1 extension
+    cat .git/HEAD
     nix shell nixpkgs#cmake nixpkgs#ninja nixpkgs#gcc nixpkgs#python3 -c bash -c "
       cmake -S . -B '$LB_BUILD' -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHELL=OFF \
         -DBUILD_SINGLE_FILE_HEADER=ON -DAUTO_UPDATE_GRAMMAR=OFF -DBUILD_EXTENSIONS=fts > '$OUT/ladybug-cmake.log' 2>&1 &&
