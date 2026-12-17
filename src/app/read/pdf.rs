@@ -362,9 +362,12 @@ impl ReadPdf {
         let media = edition
             .and_then(|edition| edition.files.into_iter().find(|media| media == file))
             .context("This PDF is no longer attached")?;
-        store
-            .ensure_media_available(edition_key, &media.sha256)
-            .map_err(anyhow::Error::msg)?;
+        if let Err(err) = store.ensure_media_available(edition_key, &media.sha256) {
+            if err == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
+                anyhow::bail!("The PDF's stored file is missing.");
+            }
+            return Err(anyhow::Error::msg(err));
+        }
         let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]

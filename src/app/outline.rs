@@ -2066,12 +2066,18 @@ impl App {
                         .iter()
                         .any(|file| file.sha256 == reference.target.media_sha256)
                     {
-                        store
-                            .ensure_media_available(
-                                reference.target.edition,
-                                &reference.target.media_sha256,
-                            )
-                            .map_err(anyhow::Error::msg)?;
+                        if let Err(err) = store.ensure_media_available(
+                            reference.target.edition,
+                            &reference.target.media_sha256,
+                        ) {
+                            if err == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
+                                return Ok(Err(
+                                    "Unresolved source: the stored PDF file is missing. Your note and quote are intact."
+                                        .into(),
+                                ));
+                            }
+                            return Err(anyhow::Error::msg(err));
+                        }
                         let root = store.library_root().map_err(anyhow::Error::msg)?;
                         if !root
                             .join("files")

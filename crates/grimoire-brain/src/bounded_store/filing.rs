@@ -29,6 +29,7 @@ const INTENT: &str = ".wros-media-publication-v1";
 const DAMAGED: &str = ".wros-damaged-media";
 const MAX_INTENT: u64 = 512 * 1024;
 const OCCUPIED: &str = "A Library path is occupied by an unrelated file";
+pub const MISSING_ATTACHMENT: &str = "The stored attachment is missing";
 
 #[derive(Clone)]
 pub enum MediaDestination {
@@ -174,13 +175,13 @@ impl PagedBrain {
             None if path != backup => {
                 let _guard = self.journal.lock_library_publication()?;
                 let file = verify_path_until(&root, &backup, &attachment.media, &cancelled)?
-                    .ok_or("The stored attachment is missing")?;
+                    .ok_or(MISSING_ATTACHMENT)?;
                 let (folder, name) =
                     parent(&root, path, true)?.ok_or("Missing Library media folder")?;
                 folder.link(&file, name)?;
                 file
             }
-            None => return Err("The stored attachment is missing".into()),
+            None => return Err(MISSING_ATTACHMENT.into()),
         };
         if attachment.filed_path.is_none()
             && attachment.media.kind != MediaKind::Epub
@@ -222,7 +223,7 @@ impl PagedBrain {
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, &backup)?.is_none() {
                         let readable = verify_path(&root, filed, &attachment.media)?
-                            .ok_or("The stored attachment is missing")?;
+                            .ok_or(MISSING_ATTACHMENT)?;
                         let (folder, name) =
                             parent(&root, &backup, true)?.ok_or("Missing Library files folder")?;
                         folder.link(&readable, name)?;
@@ -232,7 +233,7 @@ impl PagedBrain {
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, filed)?.is_none() {
                         let stored = verify_path(&root, &backup, &attachment.media)?
-                            .ok_or("The stored attachment is missing")?;
+                            .ok_or(MISSING_ATTACHMENT)?;
                         let (folder, name) =
                             parent(&root, filed, true)?.ok_or("Missing Library media folder")?;
                         folder.link(&stored, name)?;
@@ -241,18 +242,16 @@ impl PagedBrain {
                 (Some(backup_file), Some(filed_file)) => {
                     if Inode::of(&backup_file)? != Inode::of(&filed_file)? {
                         verify_path(&root, &backup, &attachment.media)?
-                            .ok_or("The stored attachment is missing")?;
-                        verify_path(&root, filed, &attachment.media)?
-                            .ok_or("The stored attachment is missing")?;
+                            .ok_or(MISSING_ATTACHMENT)?;
+                        verify_path(&root, filed, &attachment.media)?.ok_or(MISSING_ATTACHMENT)?;
                     } else if backup_file.metadata()?.len() != attachment.media.size {
                         return Err(Directory::DIFFERS.into());
                     }
                 }
-                (None, None) => return Err("The stored attachment is missing".into()),
+                (None, None) => return Err(MISSING_ATTACHMENT.into()),
             }
         } else {
-            verify_path(&root, &backup, &attachment.media)?
-                .ok_or("The stored attachment is missing")?;
+            verify_path(&root, &backup, &attachment.media)?.ok_or(MISSING_ATTACHMENT)?;
         }
         Ok(())
     }

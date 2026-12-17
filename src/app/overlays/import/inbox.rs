@@ -1520,7 +1520,13 @@ impl App {
         {
             self.msg = match store
                 .ensure_media_available(key, &review.staged.sha256)
-                .map_err(anyhow::Error::msg)
+                .map_err(|err| {
+                    if err == grimoire_brain::bounded_store::MISSING_ATTACHMENT {
+                        anyhow::anyhow!("The PDF's stored file is missing.")
+                    } else {
+                        anyhow::Error::msg(err)
+                    }
+                })
                 .and_then(|()| self.commonplace.read.select_filed_edition(store, key))
             {
                 Ok(()) => {
