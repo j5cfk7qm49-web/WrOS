@@ -464,6 +464,11 @@ fn shrink_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) -> bo
     any_shortened
 }
 
+fn drop_overlong_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) {
+    items.retain(|item| !item.is_empty() && item.len() <= max_bytes);
+    items.truncate(max_items);
+}
+
 fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
     let encoded = serde_json::to_vec(&meta).map_err(|_| Failure::Limit)?;
     if encoded.len() <= MAX_METADATA_BYTES {
@@ -473,9 +478,7 @@ fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
 
     for (max_items, max_bytes) in [(16, 1024), (8, 512), (4, 256)] {
         shrink_vec(&mut meta.xmp.creators, max_items, max_bytes);
-        if shrink_vec(&mut meta.xmp.identifiers, max_items, max_bytes) {
-            meta.shortened.xmp_identifiers = true;
-        }
+        drop_overlong_vec(&mut meta.xmp.identifiers, max_items, max_bytes);
         if shrink_opt(&mut meta.info.keywords, max_bytes) {
             meta.shortened.info_keywords = true;
         }
@@ -1667,7 +1670,8 @@ mod tests {
         assert!(decoded.shortened.reply);
         assert!(decoded.shortened.info_subject);
         assert!(decoded.shortened.info_keywords);
-        assert!(decoded.shortened.xmp_identifiers);
+        assert!(decoded.xmp.identifiers.is_empty());
+        assert!(!decoded.shortened.xmp_identifiers);
         assert!(!decoded.shortened.xmp_doi);
         assert!(!decoded.shortened.xmp_isbn);
         assert_eq!(decoded.xmp.doi.as_deref(), Some("10.1000/intact"));
@@ -1736,4 +1740,31 @@ mod tests {
         );
         assert_eq!(scan_visible_text_chars(0, MAX_CHARS, |_| false), Ok(false));
     }
+
+    #[test]
+    fn cr258_4964284344_compaction_drops_overlong_identifier_and_keeps_intact_doi() {
+        let mut meta = DocumentMetadata::default();
+        // Enough long creators to exceed MAX_METADATA_BYTES and trigger compaction.
+        meta.xmp.creators = (0..90).map(|i| format!("Author {i} {}", "a".repeat(900))).collect();
+        meta.xmp.identifiers = vec!["x".repeat(1100), "10.1000/intact".into()];
+
+        let encoded = encode_metadata(meta).expect("compacted metadata");
+        let decoded: DocumentMetadata = serde_json::from_slice(&encoded).expect("decode");
+        assert!(decoded.shortened.reply, "reply must be marked shortened");
+        assert!(
+            decoded.xmp.identifiers.iter().any(|id| id == "10.1000/intact"),
+            "intact DOI must survive compaction: {:?}",
+            decoded.xmp.identifiers
+        );
+        assert!(
+            !decoded.xmp.identifiers.iter().any(|id| id.starts_with("xxxx")),
+            "overlong identifier must be dropped rather than clipped: {:?}",
+            decoded.xmp.identifiers
+        );
+        assert!(
+            !decoded.shortened.xmp_identifiers,
+            "remaining intact identifiers must not be poisoned by xmp_identifiers=true"
+        );
+    }
+
 }
