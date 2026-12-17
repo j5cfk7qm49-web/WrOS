@@ -382,6 +382,19 @@ impl CommonplaceDesk {
         self.outline.as_mut().map(|outline| &mut outline.epub_edit)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn epub_edit_open(&self) -> bool {
+        self.outline
+            .as_ref()
+            .is_some_and(|outline| outline.epub_edit.is_some())
+    }
+
+    pub(super) fn markdown_export_modal_open(&self) -> bool {
+        self.markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::is_modal)
+    }
+
     /// Load Outline's page again after a note changed, keeping its place.
     #[cfg(target_os = "linux")]
     pub(super) fn reload_outline(&mut self) -> anyhow::Result<()> {
@@ -2595,6 +2608,23 @@ mod tests {
             app.desk_view,
             DeskView::Outline,
             "switch_desk_view must not leave Outline while Markdown export modal is open in Solo mode"
+        );
+    }
+
+    #[test]
+    fn rc36_cr253_007_export_modal_opens_outline_notes_help() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        app.open_connections();
+        assert_eq!(app.help_context(), "outline-connections");
+
+        app.open_brain_markdown_export();
+        assert!(app.commonplace.markdown_export_modal_open());
+        assert_eq!(
+            app.help_context(),
+            "outline-notes",
+            "F1 with the Markdown export prompt active must open outline-notes, not outline-connections"
         );
     }
 
