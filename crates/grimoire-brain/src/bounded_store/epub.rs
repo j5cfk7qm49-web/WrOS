@@ -154,18 +154,48 @@ impl PagedBrain {
             None => return Err("The stored EPUB is missing".into()),
         };
         if attachment.filed_path.is_none()
-            && file.metadata()?.nlink() > 1
-            && let Some(path) = existing_readable(&root, &file)?
             && let Some((owner, mut edition)) = self.epub_owner(hash, false)?
         {
-            // rc35 may have rewritten the edition without the private field.
-            // The surviving name must be a link to the verified backup inode.
-            set_filing(&mut edition, hash, &path);
-            let edit = self.local_edit(Change::PutEdition {
-                key: owner,
-                edition,
-            })?;
-            self.append(edit)?;
+            if file.metadata()?.nlink() > 1
+                && let Some(path) = existing_readable(&root, &file)?
+            {
+                // rc35 may have rewritten the edition without the private field.
+                // The surviving name must be a link to the verified backup inode.
+                set_filing(&mut edition, hash, &path);
+                let edit = self.local_edit(Change::PutEdition {
+                    key: owner,
+                    edition,
+                })?;
+                self.append(edit)?;
+            } else {
+                // No readable name survived the restore: file the verified
+                // backup again at a collision-safe path under the publication lock.
+                let before = Some(fingerprint(&edition)?);
+                let filed = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
+                set_filing(&mut edition, hash, &filed);
+                let after = fingerprint(&edition)?;
+                let inode = Inode::of(&file)?;
+                let edit = self.local_edit(Change::PutEdition {
+                    key: owner,
+                    edition,
+                })?;
+                self.publish_epub(
+                    &root,
+                    Intent {
+                        key: owner,
+                        before,
+                        after,
+                        links: vec![Link {
+                            media: attachment.media.clone(),
+                            path: filed,
+                            inode,
+                        }],
+                        moves: Vec::new(),
+                    },
+                    edit,
+                    Some(&file),
+                )?;
+            }
         }
         Ok(file)
     }
@@ -2745,5 +2775,49 @@ mod tests {
         let mut book = EpubReader::open(File::open(&after_path).unwrap()).unwrap();
         assert!(first_readable_spine(&mut book).is_ok());
         let _ = key;
+    }
+
+    #[test]
+    fn rc36_cr214_001() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let backed = library.join(backup_path(&media.sha256));
+        let original = library.join("Books/Rao_Mira/Tide.epub");
+
+        // Simulate rc35 stripping the private filing field and a restore that
+        // kept files/<sha256> without its Books/ link (while an unrelated file
+        // occupies the old readable name).
+        let mut stripped = brain.edition(key).unwrap().unwrap();
+        stripped.bibliography.remove(EPUB_FILING_FIELD);
+        let edit = brain
+            .local_edit(Change::PutEdition {
+                key,
+                edition: stripped,
+            })
+            .unwrap();
+        brain.append(edit).unwrap();
+        fs::remove_file(&original).unwrap();
+        fs::write(&original, b"unrelated occupant").unwrap();
+        assert_eq!(fs::metadata(&backed).unwrap().nlink(), 1);
+        assert_eq!(brain.epub_attachments(key).unwrap()[0].filed_path, None);
+
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+        let refiled = brain.epub_attachments(key).unwrap()[0]
+            .filed_path
+            .clone()
+            .expect("open_epub must refile the verified backup when no readable name survived");
+        assert_ne!(refiled, "Books/Rao_Mira/Tide.epub");
+        assert_eq!(fs::read(&original).unwrap(), b"unrelated occupant");
+        let refiled_path = library.join(&refiled);
+        assert!(refiled_path.is_file());
+        assert_eq!(
+            fs::metadata(&refiled_path).unwrap().ino(),
+            fs::metadata(&backed).unwrap().ino()
+        );
+        assert_eq!(sha256_hex(&refiled_path), media.sha256);
     }
 }
