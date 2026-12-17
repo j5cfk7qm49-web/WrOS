@@ -12,7 +12,7 @@
 
 - Scene variants (`variants.json`) now allow up to 64 MiB instead of 1 MiB so restores stay available as versions accumulate. WrOS rc35 cannot open `variants.json` once it grows past rc35's 1 MiB limit.
 
-- Old productivity ledger parts from before today fold together automatically past 1,024 files or 8 MiB while archiving the originals inside `.grimoire/writingdeck/ledger/archive/`. WrOS rc35 cannot open the ledger once it grows past rc35's old 16,384-file or 64 MiB limit (or once archived parts are present).
+- Old productivity ledger parts from before today fold together automatically past 1,024 files or 8 MiB while archiving the originals beside the ledger in `.grimoire/writingdeck/ledger-archive/`. WrOS rc35 still reads a folded ledger, except while a fold is half done (a rollback at that exact moment can show smaller totals until rc36 finishes the fold).
 
 - Read PDFs offline, zoom in on the original page or fit the words beside
   your draft. Find a passage, bookmark it, save a highlight or note to Brain,

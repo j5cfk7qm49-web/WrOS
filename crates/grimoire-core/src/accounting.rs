@@ -346,6 +346,7 @@ impl Validate for Part {
 pub const FOLD_FILES: usize = 1024;
 pub const FOLD_BYTES: usize = 8 * 1024 * 1024;
 const ARCHIVE_DIR: &str = "archive";
+const ARCHIVE_SIBLING_DIR: &str = "ledger-archive";
 const FOLD_JOURNAL: &str = "fold.pending";
 const FOLD_STAGING_EXT: &str = "fold";
 const MAX_SCAN_FILES: usize = 16384;
@@ -590,7 +591,7 @@ impl Ledger {
     }
     /// Fold sealed days strictly before `today` into fewer parts in the existing v1
     /// `Part` format once active files or bytes reach the threshold, archiving originals
-    /// under `.grimoire/writingdeck/ledger/archive/<day>/`.
+    /// under `.grimoire/writingdeck/ledger-archive/<day>/`.
     pub fn fold_if_needed(&mut self, today: &str) -> Result<bool> {
         let Some(root) = self.ledger_dir()? else {
             return Ok(false);
@@ -790,8 +791,8 @@ impl Ledger {
         let journal_path = day_path.join(FOLD_JOURNAL);
         write_synced(&journal_path, &serde_json::to_vec_pretty(&journal)?)?;
         fsync_dir(&day_path)?;
-        // Step 3: Move originals into archive/<day>/ (never deleting them).
-        let archive_day = ledger_root.join(ARCHIVE_DIR).join(day);
+        // Step 3: Move originals into ledger-archive/<day>/ beside ledger/ (never deleting them).
+        let archive_day = archive_dir(ledger_root).join(day);
         fs::create_dir_all(&archive_day)?;
         for name in &originals {
             let from = day_path.join(name);
@@ -959,7 +960,7 @@ fn recover_pending_fold(ledger_root: &Path, day_path: &Path, day: &str) -> Resul
         fsync_dir(day_path)?;
         return Ok(());
     }
-    let archive_day = ledger_root.join(ARCHIVE_DIR).join(day);
+    let archive_day = archive_dir(ledger_root).join(day);
     fs::create_dir_all(&archive_day)?;
     for name in &journal.originals {
         let from = day_path.join(name);
@@ -983,7 +984,7 @@ fn recover_pending_fold(ledger_root: &Path, day_path: &Path, day: &str) -> Resul
 
 fn unique_fold_session(ledger_root: &Path, day_path: &Path, day: &str) -> String {
     static FOLD_SERIAL: AtomicU64 = AtomicU64::new(0);
-    let archive_day = ledger_root.join(ARCHIVE_DIR).join(day);
+    let archive_day = archive_dir(ledger_root).join(day);
     loop {
         let candidate = format!(
             "f{:x}-{:x}-{:x}",
@@ -996,6 +997,13 @@ fn unique_fold_session(ledger_root: &Path, day_path: &Path, day: &str) -> String
             return candidate;
         }
     }
+}
+
+fn archive_dir(ledger_root: &Path) -> PathBuf {
+    ledger_root
+        .parent()
+        .unwrap_or(ledger_root)
+        .join(ARCHIVE_SIBLING_DIR)
 }
 
 fn unique_archive_dest(archive_day: &Path, name: &str) -> PathBuf {
@@ -1792,7 +1800,7 @@ mod tests {
 
         // Originals preserved in archive/; active dir reduced to 1 folded part.
         assert_eq!(
-            fs::read_dir(r.join(".grimoire/writingdeck/ledger/archive/2026-10-20"))
+            fs::read_dir(r.join(".grimoire/writingdeck/ledger-archive/2026-10-20"))
                 .unwrap()
                 .count(),
             3
@@ -1862,7 +1870,7 @@ mod tests {
             1
         );
         assert_eq!(
-            fs::read_dir(r.join(format!(".grimoire/writingdeck/ledger/archive/{day}")))
+            fs::read_dir(r.join(format!(".grimoire/writingdeck/ledger-archive/{day}")))
                 .unwrap()
                 .count(),
             1030
@@ -1874,7 +1882,7 @@ mod tests {
         let r = root("fold-crash");
         let day = "2026-10-20";
         let day_path = r.join(format!(".grimoire/writingdeck/ledger/{day}"));
-        let archive_day = r.join(format!(".grimoire/writingdeck/ledger/archive/{day}"));
+        let archive_day = r.join(format!(".grimoire/writingdeck/ledger-archive/{day}"));
         for i in 1..=3u32 {
             let session = format!("sc{i}");
             let entry = Entry {
@@ -1973,6 +1981,121 @@ mod tests {
         assert!(day_path.join(&folded_name).exists());
         assert_eq!(fs::read_dir(&archive_day).unwrap().count(), 3);
 
+        fs::remove_dir_all(r).unwrap();
+    }
+    /// Simulate rc35's `Ledger::read_all` loop verbatim from commit 6dc780ef.
+    fn rc35_read_all(project_root: &Path) -> Result<Vec<Entry>> {
+        let probe = statefile::checked(
+            project_root,
+            Path::new(".grimoire/writingdeck/ledger/probe.json"),
+        )?;
+        let root = probe.parent().context("missing ledger directory")?;
+        if !root.exists() {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::new();
+        let mut ids = BTreeSet::new();
+        let mut files = 0;
+        let mut total_bytes = 0;
+        for (day_count, day) in fs::read_dir(root)?.enumerate() {
+            if day_count >= 16384 {
+                bail!("ledger date directory bound exceeded; history unavailable, not zero");
+            }
+            let day = day?;
+            let name = day.file_name().to_string_lossy().to_string();
+            if crate::journal::date(&name).is_err() {
+                if day.file_type()?.is_dir()
+                    || day.file_type()?.is_symlink()
+                    || day.path().extension().is_some_and(|e| e == "json")
+                {
+                    bail!(
+                        "unrecognized ledger entry; originals preserved; no complete total assumed"
+                    );
+                }
+                continue;
+            }
+            if day.file_type()?.is_symlink() || !day.file_type()?.is_dir() {
+                bail!("invalid ledger date directory");
+            }
+            for file in fs::read_dir(day.path())? {
+                let file = file?;
+                files += 1;
+                if files > 16384 {
+                    bail!(
+                        "ledger history exceeds bounded scan; narrow/archive with originals retained"
+                    );
+                }
+                if file.path().extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let relative = file.path().strip_prefix(project_root)?.to_path_buf();
+                let bytes =
+                    statefile::read(project_root, &relative)?.context("ledger part disappeared")?;
+                total_bytes += bytes.len();
+                if total_bytes > 64 * 1024 * 1024 {
+                    bail!("ledger history exceeds 64 MiB scan");
+                }
+                let part: Part = serde_json::from_slice(&bytes)?;
+                part.validate()?;
+                let expected = format!("{}-{:06}.json", part.session, part.part);
+                if file.file_name().to_string_lossy() != expected {
+                    bail!("ledger filename/receipt mismatch");
+                }
+                for entry in part.entries {
+                    if entry.date != name || !ids.insert(entry.id.clone()) {
+                        bail!("ledger dates or IDs conflict; no total guessed");
+                    }
+                    out.push(entry);
+                }
+            }
+        }
+        Ok(out)
+    }
+    #[test]
+    fn nrisk_143_002_rc35_reads_folded_ledger_with_same_totals() {
+        let r = root("rc35-compat");
+        let day = "2026-10-20";
+        for i in 1..=3u32 {
+            let session = format!("sr{i}");
+            let entry = Entry {
+                id: format!("{session}-1"),
+                date: day.into(),
+                zone: Some("UTC".into()),
+                first_at: format!("2026-10-20T1{i}:00:00+00:00"),
+                last_at: format!("2026-10-20T1{i}:05:00+00:00"),
+                source: source(),
+                mode: Mode::Drafting,
+                origin: Origin::Typing,
+                counts: Counts {
+                    added: i as u64,
+                    inserted_chars: 10,
+                    operations: 2,
+                    ..Counts::default()
+                },
+                activity: vec![],
+            };
+            write_part_file(&r, day, &session, 1, vec![entry]);
+        }
+        let before = rc35_read_all(&r).unwrap();
+        let t_before = Totals::collect(before.iter(), day, day, Role::Manuscript);
+
+        let mut ledger = Ledger::load(&r);
+        assert!(ledger.fold_old_parts("2026-10-25").unwrap());
+
+        let after_rc35 = rc35_read_all(&r)
+            .expect("rc35 must still be able to read a folded ledger without error");
+        let t_after = Totals::collect(after_rc35.iter(), day, day, Role::Manuscript);
+        assert!(totals_eq(&t_before, &t_after));
+        assert!(
+            !r.join(".grimoire/writingdeck/ledger/archive").exists(),
+            "folding must not create an archive directory inside ledger/"
+        );
+        assert_eq!(
+            fs::read_dir(r.join(".grimoire/writingdeck/ledger-archive/2026-10-20"))
+                .unwrap()
+                .count(),
+            3
+        );
         fs::remove_dir_all(r).unwrap();
     }
 }
