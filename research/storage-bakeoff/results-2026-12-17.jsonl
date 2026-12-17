@@ -1,0 +1,36 @@
+{"axis":"text","build_ms":160.903192,"commits":17402,"engine":"loro","full_bytes":1341357,"peak_rss_kib":56648,"phase":"build","sentinel_in_full":true,"sentinel_in_text":false,"sentinel_in_trim":false,"trim_bytes":1089542,"words":164816}
+{"axis":"text","chars":1040066,"engine":"loro","open_ms":6.568799,"peak_rss_kib":22204,"phase":"open-full.bin"}
+{"axis":"text","chars":1040066,"engine":"loro","open_ms":5.7249,"peak_rss_kib":22304,"phase":"open-trim.bin"}
+{"axis":"text","engine":"loro","error":null,"merge_ms":3.9888,"offline_sentences_expected":20,"offline_sentences_present":20,"ok":true,"peak_rss_kib":25020,"phase":"merge-into-full.bin"}
+{"axis":"text","engine":"loro","error":"Import failed: Required history was trimmed by the incoming shallow snapshot or by this document's shallow root.","merge_ms":0.0296,"offline_sentences_expected":20,"offline_sentences_present":0,"ok":false,"peak_rss_kib":18752,"phase":"merge-into-trim.bin"}
+{"axis":"text","bytes_per_sentence":184.4,"engine":"loro","peak_rss_kib":20000,"phase":"edit","sentence_save_p50_ms":2.8362000000000003,"sentence_save_p95_ms":5.255400000000001}
+{"axis":"text","build_ms":576.963471,"commits":17402,"engine":"yrs-gc","full_bytes":1179568,"peak_rss_kib":45700,"phase":"build","sentinel_in_full":false,"sentinel_in_text":false,"sentinel_in_trim":null,"trim_bytes":null,"words":164816}
+{"axis":"text","chars":1040066,"engine":"yrs-gc","open_ms":10.9741,"peak_rss_kib":22192,"phase":"open-full.bin"}
+{"axis":"text","engine":"yrs-gc","not_applicable":"this engine has no history trimming","peak_rss_kib":13304,"phase":"open-trim"}
+{"axis":"text","engine":"yrs-gc","error":null,"merge_ms":0.6919,"offline_sentences_expected":20,"offline_sentences_present":20,"ok":true,"peak_rss_kib":22272,"phase":"merge-into-full.bin"}
+{"axis":"text","engine":"yrs-gc","not_applicable":"this engine has no history trimming","peak_rss_kib":13192,"phase":"merge-trim"}
+{"axis":"text","bytes_per_sentence":105.64,"engine":"yrs-gc","peak_rss_kib":22308,"phase":"edit","sentence_save_p50_ms":2.8677,"sentence_save_p95_ms":3.6229999999999998}
+{"axis":"text","build_ms":546.90847,"commits":17402,"engine":"yrs-keep","full_bytes":1497671,"peak_rss_kib":47408,"phase":"build","sentinel_in_full":true,"sentinel_in_text":false,"sentinel_in_trim":null,"trim_bytes":null,"words":164816}
+{"axis":"text","chars":1040066,"engine":"yrs-keep","open_ms":12.481699,"peak_rss_kib":23656,"phase":"open-full.bin"}
+{"axis":"text","engine":"yrs-keep","not_applicable":"this engine has no history trimming","peak_rss_kib":13180,"phase":"open-trim"}
+{"axis":"text","engine":"yrs-keep","error":null,"merge_ms":0.45370000000000005,"offline_sentences_expected":20,"offline_sentences_present":20,"ok":true,"peak_rss_kib":23524,"phase":"merge-into-full.bin"}
+{"axis":"text","engine":"yrs-keep","not_applicable":"this engine has no history trimming","peak_rss_kib":13180,"phase":"merge-trim"}
+{"axis":"text","bytes_per_sentence":105.64,"engine":"yrs-keep","peak_rss_kib":23652,"phase":"edit","sentence_save_p50_ms":2.9696000000000002,"sentence_save_p95_ms":4.212099}
+{"axis":"text","build_ms":8305.775165,"commits":17402,"engine":"automerge","full_bytes":388253,"peak_rss_kib":47472,"phase":"build","sentinel_in_full":false,"sentinel_in_text":false,"sentinel_in_trim":null,"trim_bytes":null,"words":164816}
+{"axis":"text","chars":1040066,"engine":"automerge","open_ms":702.538781,"peak_rss_kib":182144,"phase":"open-full.bin"}
+{"axis":"text","engine":"automerge","not_applicable":"this engine has no history trimming","peak_rss_kib":13192,"phase":"open-trim"}
+{"axis":"text","engine":"automerge","error":null,"merge_ms":10.407,"offline_sentences_expected":20,"offline_sentences_present":20,"ok":true,"peak_rss_kib":182016,"phase":"merge-into-full.bin"}
+{"axis":"text","engine":"automerge","not_applicable":"this engine has no history trimming","peak_rss_kib":13256,"phase":"merge-trim"}
+{"axis":"text","bytes_per_sentence":226.76,"engine":"automerge","peak_rss_kib":182268,"phase":"edit","sentence_save_p50_ms":3.3061000000000003,"sentence_save_p95_ms":4.099}
+{"axis":"text","build_ms":4554.393343,"engine":"sqlite","full_bytes":9437184,"peak_rss_kib":45964,"phase":"build","sentinel_in_full":true,"sentinel_in_text":false,"sentinel_in_trim":false,"trim_bytes":1482752,"words":164816}
+{"axis":"text","chars":1040066,"engine":"sqlite","open_ms":1.1119,"peak_rss_kib":16688,"phase":"open-book.db"}
+{"axis":"text","chars":1040066,"engine":"sqlite","open_ms":0.9905,"peak_rss_kib":16696,"phase":"open-trim.db"}
+{"axis":"text","engine":"sqlite","error":"no character-level merge: a second device's edits become a conflict copy","ok":false,"peak_rss_kib":13260,"phase":"merge"}
+{"axis":"text","engine":"sqlite","error":"no character-level merge: a second device's edits become a conflict copy","ok":false,"peak_rss_kib":13244,"phase":"merge-trim"}
+{"axis":"text","bytes_per_sentence":61553.44,"engine":"sqlite","peak_rss_kib":15956,"phase":"edit","sentence_save_p50_ms":3.1778,"sentence_save_p95_ms":3.800599}
+{"axis":"graph","disk_bytes":47058944,"engine":"sqlite","load_ms":1034.450629,"peak_rss_kib":53672,"phase":"build"}
+{"axis":"graph","backlinks":{"p50_ms":0.0369,"p95_ms":0.0751,"rows":59},"disk_bytes":48192360,"engine":"sqlite","first_query_ms":0.023799999999999998,"full_text":{"p50_ms":0.0646,"p95_ms":0.0903,"rows":363},"open_ms":0.5429999999999999,"peak_rss_kib":17992,"phase":"query","shortest_path_4":{"p50_ms":0.6235999999999999,"p95_ms":1.0954000000000002,"rows":7},"two_hop":{"p50_ms":0.0309,"p95_ms":0.0405,"rows":356},"typed_filter":{"p50_ms":1.474899,"p95_ms":1.9536000000000002,"rows":526},"write_note_and_4_links":{"p50_ms":3.2261,"p95_ms":6.784499,"rows":20}}
+{"axis":"graph","disk_bytes":136962048,"engine":"ladybug","load_ms":5399.608928000001,"peak_rss_kib":434588,"phase":"build"}
+{"axis":"graph","backlinks":{"p50_ms":0.6038,"p95_ms":0.6673,"rows":59},"disk_bytes":136962048,"engine":"ladybug","first_query_ms":14.849699,"full_text":{"p50_ms":1.2795,"p95_ms":1.7653,"rows":363},"open_ms":21.697098,"peak_rss_kib":91672,"phase":"query","shortest_path_4":{"p50_ms":1.2218,"p95_ms":1.8928,"rows":7},"two_hop":{"p50_ms":1.6211000000000002,"p95_ms":1.9476,"rows":356},"typed_filter":{"p50_ms":5.269399999999999,"p95_ms":5.7112,"rows":526},"write_note_and_4_links":{"p50_ms":5.7704,"p95_ms":6.7817,"rows":20}}
+{"axis":"graph","disk_bytes":27082752,"engine":"grafeo","load_ms":5152.688706,"peak_rss_kib":215796,"phase":"build"}
+{"axis":"graph","backlinks":{"p50_ms":6.7607,"p95_ms":12.3705,"rows":59},"disk_bytes":52178944,"engine":"grafeo","first_query_ms":8.158199999999999,"full_text":{"p50_ms":0.008,"p95_ms":0.0233,"rows":363},"open_ms":691.861301,"peak_rss_kib":170024,"phase":"query","shortest_path_4":{"error":"GRAFEO-Q003: timeout error: Query exceeded the 30s timeout\n   |\n  help: Increase the query timeout in the database configuration, or disable it"},"two_hop":{"p50_ms":0.0522,"p95_ms":0.0886,"rows":356},"typed_filter":{"p50_ms":3.4238,"p95_ms":3.9078999999999997,"rows":526},"write_note_and_4_links":{"p50_ms":0.2528,"p95_ms":0.5898,"rows":20}}
