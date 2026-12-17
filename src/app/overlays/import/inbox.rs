@@ -210,6 +210,12 @@ struct InboxReceipt {
     modified: String,
     #[serde(default)]
     inode: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_dev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_ctime_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_ctime_nanos: Option<i64>,
     #[serde(default)]
     drive_id: Option<String>,
     #[serde(default)]
@@ -291,7 +297,14 @@ impl ReceiptStore {
         match entry.source {
             DropSource::Local => {
                 let fp = entry.local.as_ref()?;
-                if receipt.modified != fp.modified_key() || receipt.inode != Some(fp.ino) {
+                // Older receipts without the full local fingerprint stay unverified
+                // until the next successful check.
+                if receipt.modified != fp.modified_key()
+                    || receipt.inode != Some(fp.ino)
+                    || receipt.local_dev != Some(fp.dev)
+                    || receipt.local_ctime_secs != Some(fp.ctime_secs)
+                    || receipt.local_ctime_nanos != Some(fp.ctime_nanos)
+                {
                     return None;
                 }
             }
@@ -324,32 +337,42 @@ impl ReceiptStore {
         let source_key = entry.receipt_key();
         self.receipts
             .retain(|item| !(item.source_kind == source_kind && item.source_key == source_key));
-        let (modified, inode, drive_id, md5) = match entry.source {
-            DropSource::Local => {
-                let fp = entry.local.as_ref();
-                (
-                    fp.map(LocalFingerprint::modified_key).unwrap_or_default(),
-                    fp.map(|f| f.ino),
-                    None,
-                    None,
-                )
-            }
-            DropSource::Drive => {
-                let pin = entry.drive.as_ref();
-                (
-                    pin.map(|p| p.modified.clone()).unwrap_or_default(),
-                    None,
-                    pin.map(|p| p.id.clone()),
-                    pin.map(|p| p.md5.clone()),
-                )
-            }
-        };
+        let (modified, inode, local_dev, local_ctime_secs, local_ctime_nanos, drive_id, md5) =
+            match entry.source {
+                DropSource::Local => {
+                    let fp = entry.local.as_ref();
+                    (
+                        fp.map(LocalFingerprint::modified_key).unwrap_or_default(),
+                        fp.map(|f| f.ino),
+                        fp.map(|f| f.dev),
+                        fp.map(|f| f.ctime_secs),
+                        fp.map(|f| f.ctime_nanos),
+                        None,
+                        None,
+                    )
+                }
+                DropSource::Drive => {
+                    let pin = entry.drive.as_ref();
+                    (
+                        pin.map(|p| p.modified.clone()).unwrap_or_default(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        pin.map(|p| p.id.clone()),
+                        pin.map(|p| p.md5.clone()),
+                    )
+                }
+            };
         self.receipts.push(InboxReceipt {
             source_kind,
             source_key,
             size: entry.size,
             modified,
             inode,
+            local_dev,
+            local_ctime_secs,
+            local_ctime_nanos,
             drive_id,
             md5,
             sha256: sha256.to_owned(),
@@ -2288,6 +2311,53 @@ mod tests {
         assert!(
             !notice.is_empty(),
             "scanning more than MAX_DIRECT_CHILDREN hidden dirents must report truncation"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_053() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sha = "c".repeat(64);
+        let original = DropEntry {
+            source: DropSource::Local,
+            name: "paper.pdf".into(),
+            path: dir.path().join("paper.pdf"),
+            kind: DropKind::Pdf,
+            size: 100,
+            status: DropStatus::Ready,
+            local: Some(LocalFingerprint {
+                size: 100,
+                mtime_secs: 1000,
+                mtime_nanos: 5,
+                ctime_secs: 1000,
+                ctime_nanos: 5,
+                ino: 42,
+                dev: 7,
+            }),
+            drive: None,
+        };
+        let mut store = ReceiptStore::default();
+        store.record(&original, &sha);
+        assert!(store.match_entry(&original, dir.path()).is_some());
+
+        // Same size, inode, and mtime, but ctime advanced after in-place overwrite.
+        let mut overwritten = original.clone();
+        overwritten.local.as_mut().unwrap().ctime_secs = 1001;
+        assert!(
+            store.match_entry(&overwritten, dir.path()).is_none(),
+            "in-place overwrite with preserved mtime must clear the receipt match"
+        );
+
+        // Same size, mtime, and ctime, but different device must not match.
+        let mut moved_dev = original.clone();
+        moved_dev.local.as_mut().unwrap().dev = 8;
+        assert!(store.match_entry(&moved_dev, dir.path()).is_none());
+
+        // Legacy receipt missing dev/ctime must be treated as unverified.
+        store.receipts[0].local_dev = None;
+        assert!(
+            store.match_entry(&original, dir.path()).is_none(),
+            "legacy receipt without full local fingerprint must be treated as unverified"
         );
     }
 }
