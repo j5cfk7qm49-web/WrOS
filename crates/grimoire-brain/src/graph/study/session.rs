@@ -84,12 +84,14 @@ pub fn resolve_child_answer_from_read<R: ReadRevision>(
     read: &R,
     item: NodeId,
 ) -> Result<String, ProjectionError> {
+    const MAX_CHILD_PAGE_SIZE: usize = 8192;
     let mut seen_children = BTreeSet::new();
     let mut bodies = Vec::new();
     let mut cursor = None;
+    let mut page_size = CHILD_PAGE_SIZE;
 
     loop {
-        let page = read.children(Parent::Item(item), cursor.as_ref(), CHILD_PAGE_SIZE)?;
+        let page = read.children(Parent::Item(item), cursor.as_ref(), page_size)?;
         for placement in page.rows {
             if !seen_children.insert(placement.child) {
                 continue;
@@ -110,7 +112,12 @@ pub fn resolve_child_answer_from_read<R: ReadRevision>(
             }
         }
         match page.next {
-            Some(next_cursor) => cursor = Some(next_cursor),
+            Some(next_cursor) => {
+                cursor = Some(next_cursor);
+                // Grow page size geometrically when skipping many blank/duplicate
+                // siblings so the reference backend avoids O(N^2 / 64) rescans.
+                page_size = page_size.saturating_mul(2).min(MAX_CHILD_PAGE_SIZE);
+            }
             None => break,
         }
     }
