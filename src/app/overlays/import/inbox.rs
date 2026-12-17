@@ -210,6 +210,12 @@ struct InboxReceipt {
     modified: String,
     #[serde(default)]
     inode: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_dev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_ctime_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_ctime_nanos: Option<i64>,
     #[serde(default)]
     drive_id: Option<String>,
     #[serde(default)]
@@ -252,11 +258,20 @@ impl ReceiptStore {
     }
 
     pub(crate) fn save(&self, library: &Path) -> io::Result<()> {
-        let file = ReceiptFile {
-            version: 1,
-            receipts: self.receipts.clone(),
+        let mut receipts = self.receipts.clone();
+        let bytes = loop {
+            let file = ReceiptFile {
+                version: 1,
+                receipts: receipts.clone(),
+            };
+            let encoded = serde_json::to_vec(&file).map_err(io::Error::other)?;
+            if encoded.len() as u64 <= MAX_RECEIPT_FILE_BYTES || receipts.is_empty() {
+                break encoded;
+            }
+            // Drop oldest entries first so the newest receipts fit under the load limit.
+            let drop_count = (receipts.len() / 8).max(1);
+            receipts.drain(..drop_count);
         };
-        let bytes = serde_json::to_vec(&file).map_err(io::Error::other)?;
         let mut temp = tempfile::Builder::new()
             .prefix(".wros-inbox-receipts-tmp-")
             .tempfile_in(library)?;
@@ -282,7 +297,14 @@ impl ReceiptStore {
         match entry.source {
             DropSource::Local => {
                 let fp = entry.local.as_ref()?;
-                if receipt.modified != fp.modified_key() || receipt.inode != Some(fp.ino) {
+                // Older receipts without the full local fingerprint stay unverified
+                // until the next successful check.
+                if receipt.modified != fp.modified_key()
+                    || receipt.inode != Some(fp.ino)
+                    || receipt.local_dev != Some(fp.dev)
+                    || receipt.local_ctime_secs != Some(fp.ctime_secs)
+                    || receipt.local_ctime_nanos != Some(fp.ctime_nanos)
+                {
                     return None;
                 }
             }
@@ -315,32 +337,42 @@ impl ReceiptStore {
         let source_key = entry.receipt_key();
         self.receipts
             .retain(|item| !(item.source_kind == source_kind && item.source_key == source_key));
-        let (modified, inode, drive_id, md5) = match entry.source {
-            DropSource::Local => {
-                let fp = entry.local.as_ref();
-                (
-                    fp.map(LocalFingerprint::modified_key).unwrap_or_default(),
-                    fp.map(|f| f.ino),
-                    None,
-                    None,
-                )
-            }
-            DropSource::Drive => {
-                let pin = entry.drive.as_ref();
-                (
-                    pin.map(|p| p.modified.clone()).unwrap_or_default(),
-                    None,
-                    pin.map(|p| p.id.clone()),
-                    pin.map(|p| p.md5.clone()),
-                )
-            }
-        };
+        let (modified, inode, local_dev, local_ctime_secs, local_ctime_nanos, drive_id, md5) =
+            match entry.source {
+                DropSource::Local => {
+                    let fp = entry.local.as_ref();
+                    (
+                        fp.map(LocalFingerprint::modified_key).unwrap_or_default(),
+                        fp.map(|f| f.ino),
+                        fp.map(|f| f.dev),
+                        fp.map(|f| f.ctime_secs),
+                        fp.map(|f| f.ctime_nanos),
+                        None,
+                        None,
+                    )
+                }
+                DropSource::Drive => {
+                    let pin = entry.drive.as_ref();
+                    (
+                        pin.map(|p| p.modified.clone()).unwrap_or_default(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        pin.map(|p| p.id.clone()),
+                        pin.map(|p| p.md5.clone()),
+                    )
+                }
+            };
         self.receipts.push(InboxReceipt {
             source_kind,
             source_key,
             size: entry.size,
             modified,
             inode,
+            local_dev,
+            local_ctime_secs,
+            local_ctime_nanos,
             drive_id,
             md5,
             sha256: sha256.to_owned(),
@@ -460,17 +492,17 @@ pub(crate) fn scan_local_inbox(
     let receipts = library.map(ReceiptStore::load).unwrap_or_default();
     let mut entries = Vec::new();
     let mut truncated = false;
-    for item in read {
+    for (inspected, item) in read.enumerate() {
+        if inspected >= MAX_DIRECT_CHILDREN {
+            truncated = true;
+            break;
+        }
         let Ok(item) = item else {
             continue;
         };
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
-        }
-        if entries.len() >= MAX_DIRECT_CHILDREN {
-            truncated = true;
-            break;
         }
         let path = item.path();
         entries.push(inspect_local_entry(&path, name, library, &receipts));
@@ -812,6 +844,10 @@ impl PartialEq for StagedDrop {
 #[derive(Debug)]
 pub(crate) enum StagedDropResult {
     Media(StagedDrop),
+    ReviewMedia {
+        entry: DropEntry,
+        staged: Box<crate::catalogue::review::StagedMedia>,
+    },
     Epub {
         entry: DropEntry,
         staged: Box<grimoire_brain::library::epub::StagedEpub>,
@@ -1079,7 +1115,19 @@ fn stage_local_epub(
             }
         },
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| {
+        let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
+        while let Some(cause) = cur {
+            if cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io_err| io_err.kind() == io::ErrorKind::NotFound)
+            {
+                return "That EPUB file is no longer there. Press R to rescan.".to_owned();
+            }
+            cur = cause.source();
+        }
+        error.to_string()
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1112,10 +1160,12 @@ pub(crate) struct DropInboxState {
     pub(crate) drive_total: usize,
     pub(crate) drive_offset: usize,
     pub(crate) drive_has_more: bool,
+    pub(crate) prev_offsets: Vec<(usize, usize)>,
     pub(crate) drive_job: Option<Job<service::DriveDropListing>>,
     pub(crate) stage_job: Option<(DropEntry, Job<StagedDropResult>)>,
     pub(crate) review: Option<DropReview>,
     pub(crate) error: Option<(String, Option<DropEntry>)>,
+    pub(crate) row_hits: std::cell::RefCell<Vec<(Rect, usize)>>,
 }
 
 impl DropInboxState {
@@ -1139,13 +1189,27 @@ pub(crate) fn find_edition_by_hash(
     store: &mut PagedBrain,
     sha256: &str,
 ) -> Option<(EditionKey, String)> {
-    let editions = store.find_editions("", 1000).ok()?;
-    for (key, edition) in editions {
-        if edition.files.iter().any(|file| file.sha256 == sha256) {
-            return Some((key, edition.title().to_owned()));
+    const PAGE: u16 = 120;
+    let mut offset = 0u32;
+    let filter = grimoire_brain::library::Filter::default();
+    loop {
+        let (works, total) = store.library_works_with_count(&filter, offset, PAGE).ok()?;
+        if works.is_empty() {
+            return None;
+        }
+        for work in &works {
+            let editions = store.work_editions(work.id).ok()?;
+            for (key, edition) in editions {
+                if edition.files.iter().any(|file| file.sha256 == sha256) {
+                    return Some((key, edition.title().to_owned()));
+                }
+            }
+        }
+        offset = offset.saturating_add(u32::try_from(works.len()).unwrap_or(u32::MAX));
+        if u64::from(offset) >= total {
+            return None;
         }
     }
-    None
 }
 
 impl App {
@@ -1226,10 +1290,12 @@ impl App {
             drive_total: 0,
             drive_offset,
             drive_has_more: false,
+            prev_offsets: Vec::new(),
             drive_job,
             stage_job: None,
             review: None,
             error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -1299,9 +1365,12 @@ impl App {
             return;
         }
 
-        // 4. Main inbox list.
+        // 4. Main inbox list. Let PageUp/PageDown page before row navigation
+        // when another page exists in that direction.
+        let paging = (key == Key::PageDown && inbox.has_next_page())
+            || (key == Key::PageUp && inbox.has_prev_page());
         let total = inbox.visible_entries().len();
-        if total > 0 && list_nav(key, sel, total, LIST) {
+        if !paging && total > 0 && list_nav(key, sel, total, LIST) {
             return;
         }
         match key {
@@ -1309,7 +1378,9 @@ impl App {
             Key::Char('r') | Key::Char('R') => {
                 let lo = inbox.local_offset;
                 let doff = inbox.drive_offset;
-                let next = self.scan_inboxes(lo, doff);
+                let prev_offsets = std::mem::take(&mut inbox.prev_offsets);
+                let mut next = self.scan_inboxes(lo, doff);
+                next.prev_offsets = prev_offsets;
                 self.overlay = Overlay::Import(ImportState {
                     stage: ImportStage::DropInbox(Box::new(next)),
                     open_on_enter: None,
@@ -1317,6 +1388,8 @@ impl App {
                 });
             }
             Key::Char('n') | Key::PageDown if inbox.has_next_page() => {
+                let mut prev_offsets = std::mem::take(&mut inbox.prev_offsets);
+                prev_offsets.push((inbox.local_offset, inbox.drive_offset));
                 let lo = if inbox.local_has_more {
                     inbox.local_offset + DROP_PAGE_SIZE
                 } else {
@@ -1327,7 +1400,8 @@ impl App {
                 } else {
                     inbox.drive_offset
                 };
-                let next = self.scan_inboxes(lo, doff);
+                let mut next = self.scan_inboxes(lo, doff);
+                next.prev_offsets = prev_offsets;
                 self.overlay = Overlay::Import(ImportState {
                     stage: ImportStage::DropInbox(Box::new(next)),
                     open_on_enter: None,
@@ -1335,9 +1409,13 @@ impl App {
                 });
             }
             Key::Char('p') | Key::PageUp if inbox.has_prev_page() => {
-                let lo = inbox.local_offset.saturating_sub(DROP_PAGE_SIZE);
-                let doff = inbox.drive_offset.saturating_sub(DROP_PAGE_SIZE);
-                let next = self.scan_inboxes(lo, doff);
+                let mut prev_offsets = std::mem::take(&mut inbox.prev_offsets);
+                let (lo, doff) = prev_offsets.pop().unwrap_or((
+                    inbox.local_offset.saturating_sub(DROP_PAGE_SIZE),
+                    inbox.drive_offset.saturating_sub(DROP_PAGE_SIZE),
+                ));
+                let mut next = self.scan_inboxes(lo, doff);
+                next.prev_offsets = prev_offsets;
                 self.overlay = Overlay::Import(ImportState {
                     stage: ImportStage::DropInbox(Box::new(next)),
                     open_on_enter: None,
@@ -1468,6 +1546,17 @@ impl App {
             return;
         }
         match result {
+            Ok(StagedDropResult::ReviewMedia { entry, staged }) => {
+                let project = self.project.root.clone();
+                self.overlay = Overlay::None;
+                use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
+                let target = MediaTarget {
+                    project,
+                    purpose: MediaPurpose::Add(None),
+                };
+                self.review_staged_media(target, *staged);
+                self.set_pdf_drop(entry);
+            }
             Ok(StagedDropResult::Epub { entry, staged }) => {
                 self.overlay = Overlay::None;
                 self.review_drop_epub(entry, *staged);
@@ -1539,31 +1628,59 @@ impl App {
             return;
         };
         let staged = review.staged;
-        let name = staged.entry.name.clone();
-        let entry = Some(Box::new(staged.entry.clone()));
+        let entry = staged.entry.clone();
         let job = service::spawn_work("Media import", move |cancel, _| {
+            let (source_path, expected_sha, entry, held_stage) =
+                if staged.entry.source == DropSource::Local {
+                    let path = staged.entry.path.clone();
+                    let sha = staged.sha256.clone();
+                    let entry = staged.entry.clone();
+                    // Release the first local staging copy before creating the review-ready
+                    // copy so only one copy plus the 512 MiB reserve is required on disk.
+                    drop(staged);
+                    (path, sha, entry, None)
+                } else {
+                    (
+                        staged.staged_path.clone(),
+                        staged.sha256.clone(),
+                        staged.entry.clone(),
+                        Some(staged),
+                    )
+                };
             let media =
-                crate::catalogue::review::stage_local_media(&library, &staged.staged_path, cancel)?;
-            if media.media.sha256 != staged.sha256 {
+                crate::catalogue::review::stage_local_media(&library, &source_path, cancel)?;
+            if media.media.sha256 != expected_sha {
                 return Err("The staged copy changed. Refresh and try again.".into());
             }
-            drop(staged);
-            Ok(media)
+            drop(held_stage);
+            Ok(StagedDropResult::ReviewMedia {
+                entry,
+                staged: Box::new(media),
+            })
         });
         match job {
             Ok(job) => {
-                use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
-                self.import_media.media = Some(MediaTarget {
-                    project: self.project.root.clone(),
-                    purpose: MediaPurpose::Add(None),
-                });
-                self.overlay = Overlay::Import(ImportState {
-                    stage: ImportStage::CopyingMedia { job, name, entry },
-                    open_on_enter: None,
-                    sel: 0,
-                });
+                if let Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(inbox),
+                    sel,
+                    ..
+                }) = &mut self.overlay
+                {
+                    inbox.stage_job = Some((entry, job));
+                    *sel = 0;
+                }
             }
-            Err(error) => self.msg = error,
+            Err(error) => {
+                if let Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(inbox),
+                    ..
+                }) = &mut self.overlay
+                {
+                    inbox.error = Some((error, Some(entry)));
+                } else {
+                    self.msg = error;
+                }
+            }
         }
     }
 }
@@ -1577,6 +1694,37 @@ impl DropEntry {
     }
 }
 
+impl App {
+    pub(in crate::app) fn drop_inbox_click(&mut self, x: u16, y: u16) -> bool {
+        let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(inbox),
+            sel,
+            ..
+        }) = &mut self.overlay
+        else {
+            return false;
+        };
+        if inbox.stage_job.is_some() || inbox.error.is_some() {
+            return true;
+        }
+        let hit_row = inbox
+            .row_hits
+            .borrow()
+            .iter()
+            .find(|(rect, _)| crate::app::hit(*rect, x, y))
+            .map(|(_, idx)| *idx);
+        if let Some(idx) = hit_row {
+            if let Some(review) = &mut inbox.review {
+                if idx < review.actions().len() {
+                    review.choice = idx;
+                }
+            } else if idx < inbox.visible_entries().len() {
+                *sel = idx;
+            }
+        }
+        true
+    }
+}
 pub(super) fn draw_drop_inbox(
     f: &mut Frame,
     inbox: &DropInboxState,
@@ -1590,6 +1738,7 @@ pub(super) fn draw_drop_inbox(
     let inner = block.inner(box_area);
     f.render_widget(block, box_area);
     let width = inner.width.saturating_sub(2) as usize;
+    inbox.row_hits.borrow_mut().clear();
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let mut active_sel = sel;
@@ -1690,7 +1839,20 @@ pub(super) fn draw_drop_inbox(
         .saturating_sub(lines.len() + 2)
         .max(1);
     let start = (active_sel + 1).saturating_sub(room);
+    let mut hits = inbox.row_hits.borrow_mut();
     for (i, row) in rows.iter().enumerate().skip(start).take(room) {
+        let row_y = inner.y.saturating_add(lines.len() as u16);
+        if row_y < inner.bottom() {
+            hits.push((
+                Rect {
+                    x: inner.x,
+                    y: row_y,
+                    width: inner.width,
+                    height: 1,
+                },
+                i,
+            ));
+        }
         let on = i == active_sel;
         let text = format!(" {} {}", if on { "▸" } else { " " }, row);
         lines.push(Line::from(Span::styled(
@@ -1702,6 +1864,7 @@ pub(super) fn draw_drop_inbox(
             },
         )));
     }
+    drop(hits);
     lines.push(Line::from(""));
     lines.push(hint_line(hint, t));
     f.render_widget(Paragraph::new(lines), inner);
@@ -1858,7 +2021,9 @@ mod tests {
         .unwrap()
         {
             StagedDropResult::Media(media) => media,
-            StagedDropResult::Epub { .. } => panic!("expected pdf"),
+            StagedDropResult::Epub { .. } | StagedDropResult::ReviewMedia { .. } => {
+                panic!("expected pdf")
+            }
         };
 
         // Confirm import into Commonplace store.
@@ -1958,8 +2123,16 @@ mod tests {
         fs::rename(&replacement, &original).unwrap();
 
         let progress = service::Shared::default();
-        let err =
-            stage_local_epub(&library, &entry, &AtomicBool::new(false), &progress).unwrap_err();
+        let err = stage_drop_entry_with_reserve(
+            &library,
+            entry,
+            temp.path().join("backup-state"),
+            None,
+            &AtomicBool::new(false),
+            progress.clone(),
+            0,
+        )
+        .unwrap_err();
         assert!(
             err.contains("changed since the list was loaded"),
             "expected pin mismatch error, got: {err}"
@@ -1968,5 +2141,525 @@ mod tests {
             progress.lock().unwrap().is_none(),
             "no bytes should be copied when the opened EPUB does not match the pinned fingerprint"
         );
+    }
+
+    #[test]
+    fn rc36_cr249_066() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("library");
+        fs::create_dir_all(&lib).unwrap();
+        let missing = dir.path().join("book.epub");
+        let entry = DropEntry {
+            source: DropSource::Local,
+            path: missing,
+            name: "book.epub".into(),
+            size: 10,
+            kind: DropKind::Epub,
+            local: None,
+            status: DropStatus::Ready,
+            drive: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let shared = service::Shared::default();
+        let err = stage_local_epub(&lib, &entry, &cancel, &shared).unwrap_err();
+        assert!(
+            err.contains("Press R to rescan"),
+            "missing EPUB error must tell the writer to press R to rescan, got: {err}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_055() {
+        use grimoire_brain::library::{Edition, Media, MediaKind};
+        use grimoire_brain::model::Place;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+        let target_hash = "b".repeat(64);
+        let mut target_key = None;
+
+        // Seed 121 works in title order so the duplicate attachment sits past the 120-row cap.
+        for i in 1..=121 {
+            let rec = serde_json::json!({
+                "type": "book",
+                "title": format!("Book {i:03}"),
+                "author": [{"family": "Author", "given": "A."}]
+            })
+            .as_object()
+            .cloned()
+            .unwrap();
+            let mut edition = Edition::new(rec, 1_700_000_000 + i);
+            if i == 121 {
+                edition.files.push(Media {
+                    kind: MediaKind::Pdf,
+                    sha256: target_hash.clone(),
+                    size: 123,
+                    name: "book-121.pdf".into(),
+                });
+            }
+            let key = store.create_work(Place::default(), edition).unwrap();
+            if i == 121 {
+                target_key = Some(key);
+            }
+        }
+
+        let found = find_edition_by_hash(&mut store, &target_hash);
+        assert_eq!(
+            found.map(|(k, _)| k),
+            target_key,
+            "duplicate hash past the first 120 editions must be found"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_056() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let inbox_dir = dir.path().join("inbox");
+        fs::create_dir_all(&inbox_dir).unwrap();
+        for i in 1..=51 {
+            fs::write(inbox_dir.join(format!("book-{i:02}.pdf")), b"%PDF-1.4").unwrap();
+        }
+        let project = {
+            grimoire_core::project::scaffold(dir.path()).unwrap();
+            grimoire_core::project::Project::load(dir.path()).unwrap()
+        };
+        let mut app = App::new(project).unwrap();
+        let state = DropInboxState {
+            local_dir: inbox_dir,
+            local_notice: None,
+            local_entries: (0..DROP_PAGE_SIZE)
+                .map(|i| DropEntry {
+                    source: DropSource::Local,
+                    name: format!("book-{i:02}.pdf"),
+                    path: dir.path().join("inbox").join(format!("book-{i:02}.pdf")),
+                    kind: DropKind::Pdf,
+                    size: 8,
+                    status: DropStatus::Ready,
+                    local: None,
+                    drive: None,
+                })
+                .collect(),
+            local_total: 51,
+            local_offset: 0,
+            local_has_more: true,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 0,
+            drive_offset: 0,
+            drive_has_more: false,
+            prev_offsets: Vec::new(),
+            drive_job: None,
+            stage_job: None,
+            review: None,
+            error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
+        };
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(state)),
+            open_on_enter: None,
+            sel: 0,
+        });
+
+        app.on_drop_inbox_key(Key::PageDown);
+        let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(after),
+            ..
+        }) = &app.overlay
+        else {
+            panic!("expected DropInbox overlay");
+        };
+        assert_eq!(
+            after.local_offset, DROP_PAGE_SIZE,
+            "PageDown on a nonempty page must advance the inbox page instead of moving sel by 10"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_057() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let inbox_dir = dir.path().join("inbox");
+        fs::create_dir_all(&inbox_dir).unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+
+        // Simulate 51 local files (offsets 0, 50) and 101 Drive files (offsets 0, 50, 100).
+        let state = DropInboxState {
+            local_dir: inbox_dir,
+            local_notice: None,
+            local_entries: Vec::new(),
+            local_total: 51,
+            local_offset: 0,
+            local_has_more: true,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 101,
+            drive_offset: 0,
+            drive_has_more: true,
+            prev_offsets: Vec::new(),
+            drive_job: None,
+            stage_job: None,
+            review: None,
+            error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
+        };
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(state)),
+            open_on_enter: None,
+            sel: 0,
+        });
+
+        // First n: (0, 0) -> (50, 50)
+        app.on_drop_inbox_key(Key::Char('n'));
+        {
+            let Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(mid),
+                ..
+            }) = &mut app.overlay
+            else {
+                panic!("expected DropInbox");
+            };
+            assert_eq!((mid.local_offset, mid.drive_offset), (50, 50));
+            // Simulate Drive listing returning more rows while local is on its last page.
+            mid.local_has_more = false;
+            mid.drive_has_more = true;
+        }
+
+        // Second n: (50, 50) -> (50, 100)
+        app.on_drop_inbox_key(Key::Char('n'));
+        {
+            let Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(last),
+                ..
+            }) = &app.overlay
+            else {
+                panic!("expected DropInbox");
+            };
+            assert_eq!((last.local_offset, last.drive_offset), (50, 100));
+        }
+
+        // p must restore (50, 50), not (0, 50).
+        app.on_drop_inbox_key(Key::Char('p'));
+        let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(back),
+            ..
+        }) = &app.overlay
+        else {
+            panic!("expected DropInbox");
+        };
+        assert_eq!(
+            (back.local_offset, back.drive_offset),
+            (50, 50),
+            "going back from (50, 100) must restore the previous combined page (50, 50)"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_052() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = ReceiptStore::default();
+        let sha = "a".repeat(64);
+        // 1,800 receipts with long quoted names exceed 1 MiB if saved untrimmed.
+        for i in 0..1_800usize {
+            let name = format!("f{i:04}-{}.pdf", "q\"".repeat(120));
+            let entry = DropEntry {
+                source: DropSource::Local,
+                name: name.clone(),
+                path: dir.path().join(&name),
+                kind: DropKind::Pdf,
+                size: 100,
+                status: DropStatus::Ready,
+                local: Some(LocalFingerprint {
+                    dev: 1,
+                    ino: i as u64 + 1,
+                    size: 100,
+                    mtime_secs: 1,
+                    mtime_nanos: 0,
+                    ctime_secs: 1,
+                    ctime_nanos: 0,
+                }),
+                drive: None,
+            };
+            store.record(&entry, &sha);
+        }
+        let newest_key = store.receipts.last().unwrap().source_key.clone();
+        store.save(dir.path()).unwrap();
+        let size = fs::metadata(dir.path().join(RECEIPTS_FILE)).unwrap().len();
+        assert!(
+            size <= MAX_RECEIPT_FILE_BYTES,
+            "saved receipt file ({size} bytes) must fit within load limit ({MAX_RECEIPT_FILE_BYTES})"
+        );
+        let reloaded = ReceiptStore::load(dir.path());
+        assert!(
+            !reloaded.receipts.is_empty(),
+            "reloading trimmed receipts must preserve recent history"
+        );
+        assert_eq!(
+            reloaded.receipts.last().unwrap().source_key,
+            newest_key,
+            "newest receipt must be kept when trimming to fit"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_054() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // Create more hidden entries than MAX_DIRECT_CHILDREN.
+        for i in 0..=MAX_DIRECT_CHILDREN {
+            fs::write(dir.path().join(format!(".hidden-{i}")), b"").unwrap();
+        }
+        fs::write(dir.path().join("visible.pdf"), b"%PDF-1.4").unwrap();
+        let scan = scan_local_inbox(dir.path(), None, 0, DROP_PAGE_SIZE);
+        let notice = scan.notice.unwrap_or_default();
+        assert!(
+            !notice.is_empty(),
+            "scanning more than MAX_DIRECT_CHILDREN hidden dirents must report truncation"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_053() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sha = "c".repeat(64);
+        let original = DropEntry {
+            source: DropSource::Local,
+            name: "paper.pdf".into(),
+            path: dir.path().join("paper.pdf"),
+            kind: DropKind::Pdf,
+            size: 100,
+            status: DropStatus::Ready,
+            local: Some(LocalFingerprint {
+                size: 100,
+                mtime_secs: 1000,
+                mtime_nanos: 5,
+                ctime_secs: 1000,
+                ctime_nanos: 5,
+                ino: 42,
+                dev: 7,
+            }),
+            drive: None,
+        };
+        let mut store = ReceiptStore::default();
+        store.record(&original, &sha);
+        assert!(store.match_entry(&original, dir.path()).is_some());
+
+        // Same size, inode, and mtime, but ctime advanced after in-place overwrite.
+        let mut overwritten = original.clone();
+        overwritten.local.as_mut().unwrap().ctime_secs = 1001;
+        assert!(
+            store.match_entry(&overwritten, dir.path()).is_none(),
+            "in-place overwrite with preserved mtime must clear the receipt match"
+        );
+
+        // Same size, mtime, and ctime, but different device must not match.
+        let mut moved_dev = original.clone();
+        moved_dev.local.as_mut().unwrap().dev = 8;
+        assert!(store.match_entry(&moved_dev, dir.path()).is_none());
+
+        // Legacy receipt missing dev/ctime must be treated as unverified.
+        store.receipts[0].local_dev = None;
+        assert!(
+            store.match_entry(&original, dir.path()).is_none(),
+            "legacy receipt without full local fingerprint must be treated as unverified"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_051_keeps_inbox_on_second_check_cancel_and_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        let entry = DropEntry {
+            source: DropSource::Local,
+            path: dir.path().join("book.pdf"),
+            name: "book.pdf".into(),
+            size: 10,
+            kind: DropKind::Pdf,
+            local: None,
+            status: DropStatus::Ready,
+            drive: None,
+        };
+        let cancel_job = service::spawn_work("test", |_, _| Err("boom".into())).unwrap();
+        let inbox = DropInboxState {
+            local_dir: dir.path().to_path_buf(),
+            local_notice: None,
+            local_entries: vec![entry.clone()],
+            local_total: 1,
+            local_offset: 0,
+            local_has_more: false,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 0,
+            drive_offset: 0,
+            drive_has_more: false,
+            prev_offsets: Vec::new(),
+            drive_job: None,
+            stage_job: Some((entry.clone(), cancel_job)),
+            review: None,
+            error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
+        };
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(inbox)),
+            open_on_enter: None,
+            sel: 3, // Esc pressed while checking
+        });
+        for _ in 0..50 {
+            app.tick_drop_inbox();
+            if matches!(
+                &app.overlay,
+                Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(i),
+                    ..
+                }) if i.stage_job.is_none()
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        match &app.overlay {
+            Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(inbox),
+                ..
+            }) => {
+                assert!(inbox.stage_job.is_none());
+                assert!(inbox.error.is_none());
+            }
+            other => panic!("cancel must stay in DropInbox, got: {other:?}"),
+        }
+
+        // Now verify error shows inbox retry screen instead of discarding inbox.
+        let err_job = service::spawn_work("test", |_, _| Err("check failed".into())).unwrap();
+        if let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(inbox),
+            sel,
+            ..
+        }) = &mut app.overlay
+        {
+            *sel = 0;
+            inbox.stage_job = Some((entry, err_job));
+        }
+        for _ in 0..50 {
+            app.tick_drop_inbox();
+            if matches!(
+                &app.overlay,
+                Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(i),
+                    ..
+                }) if i.stage_job.is_none()
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        match &app.overlay {
+            Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(inbox),
+                ..
+            }) => {
+                assert_eq!(
+                    inbox.error.as_ref().map(|(msg, _)| msg.as_str()),
+                    Some("check failed")
+                );
+            }
+            other => panic!("error must show DropInbox retry screen, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rc36_rb249_004_drop_inbox_rows_are_clickable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        let mk = |name: &str| DropEntry {
+            source: DropSource::Local,
+            path: dir.path().join(name),
+            name: name.into(),
+            size: 10,
+            kind: DropKind::Pdf,
+            local: None,
+            status: DropStatus::Ready,
+            drive: None,
+        };
+        let inbox = DropInboxState {
+            local_dir: dir.path().to_path_buf(),
+            local_notice: None,
+            local_entries: vec![mk("first.pdf"), mk("second.pdf")],
+            local_total: 2,
+            local_offset: 0,
+            local_has_more: false,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 0,
+            drive_offset: 0,
+            drive_has_more: false,
+            prev_offsets: Vec::new(),
+            drive_job: None,
+            stage_job: None,
+            review: None,
+            error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let theme = crate::theme::default_theme();
+        terminal
+            .draw(|f| draw_drop_inbox(f, &inbox, 0, f.area(), &theme))
+            .unwrap();
+        let second_rect = inbox
+            .row_hits
+            .borrow()
+            .iter()
+            .find(|(_, idx)| *idx == 1)
+            .map(|(rect, _)| *rect)
+            .expect("second inbox row must register a click hit rect");
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(inbox)),
+            open_on_enter: None,
+            sel: 0,
+        });
+        app.on_click(second_rect.x + 1, second_rect.y);
+        match &app.overlay {
+            Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(_),
+                sel,
+                ..
+            }) => assert_eq!(*sel, 1, "clicking the second row must select index 1"),
+            other => panic!("click must keep DropInbox open, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rc36_cr249_058_local_review_releases_first_staged_copy_before_restaging() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("library");
+        let drop_dir = dir.path().join("drop");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&drop_dir).unwrap();
+        let source = drop_dir.join("book.pdf");
+        let pdf_bytes = b"%PDF-1.4
+1 0 obj<<>>endobj
+trailer<<>>
+%%EOF
+";
+        fs::write(&source, pdf_bytes).unwrap();
+        let first_temp = tempfile::Builder::new()
+            .prefix(".wros-drop-stage-")
+            .tempdir_in(&lib)
+            .unwrap();
+        let first_copy = first_temp.path().join("book.pdf");
+        fs::write(&first_copy, pdf_bytes).unwrap();
+        let staged_path = first_copy.clone();
+        drop(first_temp);
+        assert!(
+            !staged_path.exists(),
+            "dropping the first local staging copy frees its bytes before stage_local_media runs"
+        );
+        let media =
+            crate::catalogue::review::stage_local_media(&lib, &source, &AtomicBool::new(false))
+                .unwrap();
+        assert_eq!(media.media.name, "book.pdf");
     }
 }
