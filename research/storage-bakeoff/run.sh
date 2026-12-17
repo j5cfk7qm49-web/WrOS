@@ -8,7 +8,9 @@ SRC="$HOME/bakeoff-src"
 OUT="${OUT:-$HOME/bakeoff-out}"
 export CARGO_TARGET_DIR="$HOME/rc36-target-bakeoff"
 export NIX_CONFIG="experimental-features = nix-command flakes"
-FLAKE=/mnt/c/Users/lettuce/Documents/ChatGPT/WrOS/storage-bakeoff
+# The worktree's .git points at a Windows path Nix can't follow, so use a plain copy (as check.sh does).
+FLAKE_WIN=/mnt/c/Users/lettuce/Documents/ChatGPT/WrOS/storage-bakeoff
+FLAKE="$HOME/bakeoff-flake"
 BIN="$CARGO_TARGET_DIR/release/storage-bakeoff"
 mkdir -p "$OUT"
 
@@ -52,6 +54,8 @@ case "$1" in
     ;;
   build)
     rsync -a --delete --exclude target "$SRC_WIN/" "$SRC/"
+    rsync -a --delete --exclude /.git --exclude /target --exclude /build --exclude /result \
+      --exclude __pycache__ "$FLAKE_WIN/" "$FLAKE/"
     cd "$SRC" || exit 2
     FEATURES="${FEATURES:-text,graph-sqlite,graph-grafeo,graph-lbug}"
     # LadybugDB links against our own build from `ladybug`; never fetch a prebuilt archive.
