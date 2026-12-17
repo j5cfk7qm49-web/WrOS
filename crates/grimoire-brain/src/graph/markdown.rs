@@ -228,6 +228,9 @@ pub fn export_markdown_with_options_tracking_commit<R: ReadRevision>(
 /// been requested. On cancellation or write failure, the staging directory is
 /// removed and any prior complete export in `output_dir` remains available and
 /// unchanged.
+///
+/// A successful [`ExportSink::write_file`] call must write and sync the
+/// supplied contents to the requested file in the staging directory.
 pub fn export_markdown_with_sink<R: ReadRevision, S: ExportSink>(
     read: &R,
     output_dir: &Path,
@@ -265,6 +268,27 @@ fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
             return Err(ExportError::Cancelled);
         }
         staging.write_file(sink, &file.filename, file.contents.as_bytes())?;
+        let staged_file = staging.path().join(&file.filename);
+        let meta = std::fs::symlink_metadata(&staged_file).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("export sink did not write staged file '{}'", file.filename),
+                )
+            } else {
+                err
+            }
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "export sink did not write regular staged file '{}'",
+                    file.filename
+                ),
+            )
+            .into());
+        }
     }
 
     let published_dir = staging.publish_tracking_commit(cancel, committing)?;
@@ -291,4 +315,57 @@ fn export_markdown_with_sink_tracking_commit<R: ReadRevision, S: ExportSink>(
         unresolved_targets: rendered.stats.unresolved_targets,
         cycles_broken: rendered.stats.cycles_broken,
     })
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::LibraryId;
+    use crate::graph::projection::{Projection, ReferenceProjection};
+    use std::collections::BTreeSet;
+
+    struct NoOpSink;
+
+    impl ExportSink for NoOpSink {
+        fn write_file(
+            &mut self,
+            _dir: &Path,
+            _filename: &str,
+            _contents: &[u8],
+        ) -> (Option<CreatedFileIdentity>, io::Result<()>) {
+            (None, Ok(()))
+        }
+    }
+
+    #[test]
+    fn rc36_cr250_066() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let projection = ReferenceProjection::new(Revision {
+            library: LibraryId(1),
+            frontier: BTreeSet::new(),
+            schema: 1,
+        });
+        let read = projection.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let mut sink = NoOpSink;
+
+        let res = export_markdown_with_sink(
+            &read,
+            dir.path(),
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+            &mut sink,
+        );
+        assert!(
+            res.is_err(),
+            "publishing a stage missing files reported by ExportSink must fail, got {res:?}"
+        );
+        assert!(
+            latest_markdown_export(dir.path())
+                .expect("read latest")
+                .is_none(),
+            "no export should be published when sink skipped writing files"
+        );
+    }
 }
