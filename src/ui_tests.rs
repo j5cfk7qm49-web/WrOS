@@ -4329,6 +4329,166 @@ fn deleting_a_scene_takes_its_copies_to_the_trash_and_undo_brings_all_back() {
     assert!(scene.exists() && copy.exists(), "one undo brings both back");
 }
 
+#[test]
+fn merge_preserves_both_inputs_through_undo() {
+    let root = book("merge-undo", true);
+    let scene = first_scene(&root);
+    let base = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at dawn.\n";
+    let mine = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at dusk, under rain.\n";
+    let theirs = "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at noon, from Drive.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_path = root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(base_path.parent().unwrap()).unwrap();
+    fs::write(&base_path, base).unwrap();
+
+    let pending = || crate::sync_service::Pending {
+        path: scene
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        parked: copy
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        merge_base: Some(base_path.to_string_lossy().into_owned()),
+    };
+
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app.deck.shell.backup.sync.pending.push(pending());
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    assert!(d.app.beside.as_ref().is_some_and(|b| b.path == copy));
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    d.key(KeyCode::Char('1')); // choose Yours
+
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert!(!copy.exists(), "unchanged Drive copy moved to Trash");
+    assert!(
+        in_trash(&root, "from Drive"),
+        "Trash holds the unchanged Drive copy"
+    );
+    assert!(d.app.beside.is_none(), "secondary pane closes after merge");
+    assert!(d.app.deck.shell.backup.sync.pending.is_empty());
+
+    d.ctrl('z');
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert!(copy.exists(), "undo brings the Drive copy back");
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        theirs,
+        "undo must restore the exact original Drive paragraph"
+    );
+
+    // Stale copy changed on disk while the merge overlay is open.
+    d.app.deck.shell.backup.sync.pending.push(pending());
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    let changed_theirs =
+        "---\ntitle: \"Scene One\"\n---\n\nThe ferry left at midnight, revised on Drive.\n";
+    fs::write(&copy, changed_theirs).unwrap();
+    d.key(KeyCode::Char('1'));
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), changed_theirs);
+    assert!(
+        !d.app.deck.shell.backup.sync.pending.is_empty(),
+        "failed merge must keep pending state"
+    );
+    assert!(
+        d.app.msg.contains("left both as they were"),
+        "unexpected message: {}",
+        d.app.msg
+    );
+
+    // Automatic merge: failed Trash move rolls back scene, retains pending, and retries cleanly.
+    let auto_root = book("merge-auto-fail", true);
+    let auto_scene = first_scene(&auto_root);
+    let auto_base = "First.\n\nSecond.\n";
+    let auto_mine = "First local.\n\nSecond.\n";
+    let auto_theirs = "First.\n\nSecond drive.\n";
+    let auto_merged = "First local.\n\nSecond drive.\n";
+    fs::write(&auto_scene, auto_mine).unwrap();
+    let auto_copy = auto_scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&auto_copy, auto_theirs).unwrap();
+    let auto_base_path = auto_root.join(".grimoire/merge-base.md");
+    fs::create_dir_all(auto_base_path.parent().unwrap()).unwrap();
+    fs::write(&auto_base_path, auto_base).unwrap();
+
+    let trash_path = auto_root.join(".grimoire/trash");
+    let _ = fs::remove_dir_all(&trash_path);
+    fs::write(&trash_path, "blocker").unwrap();
+
+    let mut auto_d = Desk::open(auto_root.clone(), 140, 42);
+    auto_d
+        .app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: auto_scene
+                .strip_prefix(&auto_root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: auto_copy
+                .strip_prefix(&auto_root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(auto_base_path.to_string_lossy().into_owned()),
+        });
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    assert_eq!(
+        fs::read_to_string(&auto_scene).unwrap(),
+        auto_mine,
+        "failed Trash move must roll back the scene"
+    );
+    assert_eq!(
+        fs::read_to_string(&auto_copy).unwrap(),
+        auto_theirs,
+        "failed Trash move must leave the Drive copy intact"
+    );
+    assert!(
+        !auto_d.app.deck.shell.backup.sync.pending.is_empty(),
+        "failed automatic merge must keep pending for retry"
+    );
+    assert!(
+        auto_d.app.msg.contains("left both as they were"),
+        "unexpected message: {}",
+        auto_d.app.msg
+    );
+
+    fs::remove_file(&trash_path).unwrap();
+    auto_d
+        .app
+        .finish_merge(auto_copy.clone(), auto_merged.into(), true);
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_merged);
+    assert!(!auto_copy.exists() && in_trash(&auto_root, "Second drive."));
+    assert!(auto_d.app.deck.shell.backup.sync.pending.is_empty());
+    auto_d.ctrl('z');
+    assert_eq!(fs::read_to_string(&auto_scene).unwrap(), auto_mine);
+    assert_eq!(fs::read_to_string(&auto_copy).unwrap(), auto_theirs);
+
+    // Merge practice still works without touching project files.
+    auto_d.app.open_merge_practice();
+    assert!(matches!(
+        auto_d.app.overlay,
+        Overlay::Merge { copy: None, .. }
+    ));
+    auto_d.key(KeyCode::Char('1'));
+    assert!(auto_d.app.msg.contains("Practice result:"));
+}
+
 // ---- files a sync client hasn't delivered -----------------------------------
 
 #[cfg(unix)]
