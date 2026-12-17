@@ -32,7 +32,7 @@ enum FilingDialog {
         EditionKey,
         EditionKey,
         String,
-        Option<crate::app::overlays::import::inbox::DropEntry>,
+        Option<Box<crate::app::overlays::import::inbox::DropEntry>>,
     ),
 }
 
@@ -182,7 +182,11 @@ impl ReadDesk {
         drop_entry: Option<crate::app::overlays::import::inbox::DropEntry>,
     ) {
         self.filing.show(FilingDialog::Duplicate(
-            staged, target, existing, title, drop_entry,
+            staged,
+            target,
+            existing,
+            title,
+            drop_entry.map(Box::new),
         ));
     }
 

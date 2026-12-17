@@ -2604,7 +2604,7 @@ mod tests {
         };
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
-        let theme = crate::theme::Theme::default();
+        let theme = crate::theme::default_theme();
         terminal
             .draw(|f| draw_drop_inbox(f, &inbox, 0, f.area(), &theme))
             .unwrap();
