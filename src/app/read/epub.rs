@@ -487,6 +487,10 @@ impl App {
         if self.commonplace.store.is_none() {
             return;
         }
+        if self.pdf_book_open() {
+            self.msg = "Return to Library before adding an EPUB.".into();
+            return;
+        }
         if let Some(notice) = self.commonplace.read.suspend_epub() {
             self.msg = notice;
             return;
