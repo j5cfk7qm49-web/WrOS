@@ -2795,8 +2795,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn nrev_141_004_overlong_xmp_identifier_does_not_populate_clipped_doi_in_review_form() {
-        use crate::pdf_reader::{Reply, Request, Session};
+        use crate::pdf_reader::{Error, Failure, Reply, Request, Session};
         use std::fmt::Write as _;
+
+        let _serial = crate::pdf_reader::PDF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         // Build a minimal valid 1-page PDF with an XMP stream containing an overlong
         // dc:identifier (4084 'x' + " 10.1000/abc-rest") and a separate intact DOI.
@@ -2840,8 +2844,10 @@ mod tests {
         let path1 = dir.path().join("clipped-only.pdf");
         std::fs::write(&path1, build_pdf(&xmp_clipped_only)).unwrap();
         let file1 = File::open(&path1).unwrap();
-        let Ok(mut session1) = Session::open(&file1, || false) else {
-            return;
+        let mut session1 = match Session::open(&file1, || false) {
+            Ok(session) => session,
+            Err(Error::Unavailable | Error::Pdf(Failure::Unavailable)) => return,
+            Err(err) => panic!("unexpected PDF helper open error on first fixture: {err:?}"),
         };
         let Reply::Metadata(meta1) = session1.request(Request::Metadata, || false).unwrap() else {
             panic!("expected metadata reply");
