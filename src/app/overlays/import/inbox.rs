@@ -1149,13 +1149,27 @@ pub(crate) fn find_edition_by_hash(
     store: &mut PagedBrain,
     sha256: &str,
 ) -> Option<(EditionKey, String)> {
-    let editions = store.find_editions("", 1000).ok()?;
-    for (key, edition) in editions {
-        if edition.files.iter().any(|file| file.sha256 == sha256) {
-            return Some((key, edition.title().to_owned()));
+    const PAGE: u32 = 120;
+    let mut offset = 0u32;
+    let filter = grimoire_brain::model::Filter::default();
+    loop {
+        let (works, total) = store.library_works_with_count(&filter, offset, PAGE).ok()?;
+        if works.is_empty() {
+            return None;
+        }
+        for work in &works {
+            let editions = store.work_editions(work.id).ok()?;
+            for (key, edition) in editions {
+                if edition.files.iter().any(|file| file.sha256 == sha256) {
+                    return Some((key, edition.title().to_owned()));
+                }
+            }
+        }
+        offset = offset.saturating_add(u32::try_from(works.len()).unwrap_or(u32::MAX));
+        if u64::from(offset) >= total {
+            return None;
         }
     }
-    None
 }
 
 impl App {
@@ -2002,6 +2016,49 @@ mod tests {
         assert!(
             err.contains("Press R to rescan"),
             "missing EPUB error must tell the writer to press R to rescan, got: {err}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_055() {
+        use grimoire_brain::library::{Edition, Media, MediaKind};
+        use grimoire_brain::model::Place;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+        let target_hash = "b".repeat(64);
+        let mut target_key = None;
+
+        // Seed 121 works in title order so the duplicate attachment sits past the 120-row cap.
+        for i in 1..=121 {
+            let rec = serde_json::json!({
+                "type": "book",
+                "title": format!("Book {i:03}"),
+                "author": [{"family": "Author", "given": "A."}]
+            })
+            .as_object()
+            .cloned()
+            .unwrap();
+            let mut edition = Edition::new(rec, 1_700_000_000 + i);
+            if i == 121 {
+                edition.files.push(Media {
+                    kind: MediaKind::Pdf,
+                    sha256: target_hash.clone(),
+                    size: 123,
+                    name: "book-121.pdf".into(),
+                });
+            }
+            let (_, key) = store.create_work(Place::default(), edition).unwrap();
+            if i == 121 {
+                target_key = Some(key);
+            }
+        }
+
+        let found = find_edition_by_hash(&mut store, &target_hash);
+        assert_eq!(
+            found.map(|(k, _)| k),
+            target_key,
+            "duplicate hash past the first 120 editions must be found"
         );
     }
 }
