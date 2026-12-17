@@ -357,50 +357,68 @@ enum PageTextProbe {
 fn spawn_image_only_scan<F>(
     start_page: u32,
     pages: u32,
-    mut check_page: F,
+    check_page: F,
 ) -> (FileStatus, Option<std::thread::JoinHandle<()>>)
 where
     F: FnMut(u32, &ImageOnlyWatch) -> PageTextProbe + Send + 'static,
+{
+    spawn_image_only_scan_with(start_page, pages, check_page, |task| {
+        std::thread::Builder::new()
+            .name("pdf-image-check".into())
+            .spawn(task)
+    })
+}
+
+fn spawn_image_only_scan_with<F, S>(
+    start_page: u32,
+    pages: u32,
+    mut check_page: F,
+    spawn_thread: S,
+) -> (FileStatus, Option<std::thread::JoinHandle<()>>)
+where
+    F: FnMut(u32, &ImageOnlyWatch) -> PageTextProbe + Send + 'static,
+    S: FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
 {
     if start_page >= pages {
         return (FileStatus::ImageOnly { pages }, None);
     }
     let watch = ImageOnlyWatch::new();
     let worker_watch = watch.clone();
-    let handle = std::thread::Builder::new()
-        .name("pdf-image-check".into())
-        .spawn(move || {
-            let mut had_error = false;
-            for page in start_page..pages {
-                if worker_watch.is_cancelled() {
+    let handle = spawn_thread(Box::new(move || {
+        let mut had_error = false;
+        for page in start_page..pages {
+            if worker_watch.is_cancelled() {
+                break;
+            }
+            match check_page(page, &worker_watch) {
+                PageTextProbe::FoundText => {
+                    if !worker_watch.is_cancelled() {
+                        worker_watch.incomplete.store(false, Ordering::Release);
+                        worker_watch.found_text.store(true, Ordering::Release);
+                    }
+                    return;
+                }
+                PageTextProbe::NoText => {}
+                PageTextProbe::PageError => {
+                    had_error = true;
+                }
+                PageTextProbe::SessionLost => {
+                    had_error = true;
                     break;
                 }
-                match check_page(page, &worker_watch) {
-                    PageTextProbe::FoundText => {
-                        if !worker_watch.is_cancelled() {
-                            worker_watch.incomplete.store(false, Ordering::Release);
-                            worker_watch.found_text.store(true, Ordering::Release);
-                        }
-                        return;
-                    }
-                    PageTextProbe::NoText => {}
-                    PageTextProbe::PageError => {
-                        had_error = true;
-                    }
-                    PageTextProbe::SessionLost => {
-                        had_error = true;
-                        break;
-                    }
-                }
             }
-            if had_error && !worker_watch.is_cancelled() {
-                worker_watch.incomplete.store(true, Ordering::Release);
-            }
-        })
-        .ok();
+        }
+        if had_error && !worker_watch.is_cancelled() {
+            worker_watch.incomplete.store(true, Ordering::Release);
+        }
+    }))
+    .ok();
     match handle {
         Some(handle) => (FileStatus::CheckingImageOnly { pages, watch }, Some(handle)),
-        None => (FileStatus::ImageOnly { pages }, None),
+        None => {
+            watch.incomplete.store(true, Ordering::Release);
+            (FileStatus::CheckingImageOnly { pages, watch }, None)
+        }
     }
 }
 
@@ -2647,5 +2665,20 @@ mod tests {
         let extracted2 = ExtractedMetadata::from(*meta2);
         let form2 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&extracted2));
         assert_eq!(form2.doi.value, "10.1000/intact");
+    }
+
+    #[test]
+    fn nrev_141_006_spawn_failure_reports_unfinished_check_not_image_only() {
+        let (status, handle) = spawn_image_only_scan_with(
+            3,
+            6,
+            |_page, _watch| PageTextProbe::NoText,
+            |_task| Err(std::io::Error::other("simulated thread launch failure")),
+        );
+        assert!(handle.is_none());
+        assert_eq!(
+            status.summary(),
+            "PDF · 6 pages · text check did not finish"
+        );
     }
 }
