@@ -16,6 +16,7 @@ use super::{Chapter, Worker, to_u16};
 
 const RECENT: usize = 256;
 const SETTLE: Duration = Duration::from_millis(100);
+const TRANSIENT_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub(super) struct Request {
@@ -33,6 +34,7 @@ struct Probe {
     path: String,
     source: Option<Size>,
     failed_at: Option<Size>,
+    retry_after: Option<Instant>,
 }
 
 // There is one open book. Dropping it releases its cache, and the presenter
@@ -62,6 +64,9 @@ impl Pictures {
 
     pub fn new_chapter(&mut self) {
         self.reflow = true;
+        for probe in &mut self.probes {
+            probe.retry_after = None;
+        }
     }
 
     pub fn complete(&mut self, job: Request, result: Decoded) {
@@ -75,11 +80,14 @@ impl Pictures {
         self.pending = None;
         let failed_at = (result.bitmap.is_none() && !result.cache_full && !result.transient)
             .then_some(job.bounds);
+        let retry_after =
+            (result.bitmap.is_none() && result.transient).then(|| Instant::now() + TRANSIENT_RETRY);
         let source = result.source.or_else(|| self.source(&job.path));
         self.remember(Probe {
             path: job.path.clone(),
             source,
             failed_at,
+            retry_after,
         });
         if let Some(bitmap) = result.bitmap {
             if self.cache.len() == RECENT {
@@ -102,6 +110,7 @@ impl Pictures {
                 path: job.path.clone(),
                 source: Some(source),
                 failed_at: None,
+                retry_after: None,
             });
         }
     }
@@ -125,6 +134,10 @@ impl Pictures {
         self.probes.iter().find(|p| p.path == path)?.failed_at
     }
 
+    fn retry_after(&self, path: &str) -> Option<Instant> {
+        self.probes.iter().find(|p| p.path == path)?.retry_after
+    }
+
     pub fn frame(
         &mut self,
         chapter: &mut Chapter,
@@ -142,6 +155,9 @@ impl Pictures {
             self.geometry = Some((body, Instant::now()));
             self.cancel();
             self.reflow = true;
+            for probe in &mut self.probes {
+                probe.retry_after = None;
+            }
         }
         let fixed_page = matches!(
             chapter.model.layout,
@@ -256,20 +272,15 @@ impl Pictures {
             && self
                 .geometry
                 .is_some_and(|(_, since)| since.elapsed() >= SETTLE)
+            && let Some(path) = self.select_candidate(&missing, layer, Instant::now())
         {
-            for (path, want) in missing {
-                if !self.make_room(want, layer) {
-                    continue;
-                }
-                let job = Request {
-                    path: path.clone(),
-                    bounds,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                };
-                if worker.picture(job.clone()) {
-                    self.pending = Some(job);
-                }
-                break;
+            let job = Request {
+                path,
+                bounds,
+                cancel: Arc::new(AtomicBool::new(false)),
+            };
+            if worker.picture(job.clone()) {
+                self.pending = Some(job);
             }
         }
     }
@@ -279,6 +290,24 @@ impl Pictures {
     /// Free cached bitmaps until a picture of the wanted size fits. A picture
     /// of unknown size is probed first: the worker reports its dimensions, and
     /// the bitmap cap is enforced when it allocates, so nothing is estimated here.
+    fn select_candidate(
+        &mut self,
+        missing: &[(&String, Option<Size>)],
+        layer: &[Placement],
+        now: Instant,
+    ) -> Option<String> {
+        for &(path, want) in missing {
+            if self.retry_after(path).is_some_and(|until| now < until) {
+                continue;
+            }
+            if !self.make_room(want, layer) {
+                continue;
+            }
+            return Some(path.clone());
+        }
+        None
+    }
+
     fn make_room(&mut self, want: Option<Size>, layer: &[Placement]) -> bool {
         let Some((w, h)) = want else {
             return true;
@@ -386,5 +415,43 @@ mod tests {
             assert!(!pictures.make_room(Some((big_w, big_h)), &[]));
         }
         assert!(pictures.make_room(Some((16, 16)), &[]));
+    }
+
+    #[test]
+    fn cr259_4955345464_transient_timeout_does_not_starve_later_picture() {
+        let mut pictures = Pictures::default();
+        let slow_path = String::from("slow.png");
+        let fast_path = String::from("fast.png");
+        let job = Request {
+            path: slow_path.clone(),
+            bounds: (600, 400),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        pictures.pending = Some(job.clone());
+        pictures.complete(
+            job,
+            Decoded {
+                source: None,
+                bitmap: None,
+                cache_full: false,
+                transient: true,
+            },
+        );
+        assert_eq!(pictures.failed_at("slow.png"), None);
+        let missing = vec![(&slow_path, None), (&fast_path, None)];
+        assert_eq!(
+            pictures.select_candidate(&missing, &[], Instant::now()),
+            Some(fast_path.clone()),
+            "later visible picture must be scheduled while timed-out picture backs off"
+        );
+        assert_eq!(
+            pictures.select_candidate(
+                &[(&slow_path, None)],
+                &[],
+                Instant::now() + TRANSIENT_RETRY + Duration::from_millis(1),
+            ),
+            Some(slow_path),
+            "timed-out picture must remain retryable once its backoff expires"
+        );
     }
 }
