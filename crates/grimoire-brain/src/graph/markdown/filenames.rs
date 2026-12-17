@@ -129,7 +129,21 @@ pub fn sanitize_link_label(label: &str) -> String {
         .unwrap_or("")
         .trim();
     first_line
-        .replace(['[', ']'], "")
+        .replace('\\', r"\\")
+        .replace('[', r"\[")
+        .replace(']', r"\]")
         .replace('\r', "")
         .replace('\n', " ")
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr250_067() {
+        assert_eq!(sanitize_link_label("Path\\"), "Path\\\\");
+        assert_eq!(sanitize_link_label("[a]"), r"\[a\]");
+        assert_eq!(sanitize_link_label("a\\[b]\\"), "a\\\\\\[b\\]\\\\");
+    }
 }
