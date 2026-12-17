@@ -1150,6 +1150,22 @@ fn bounded_rebuilder_equivalence_across_batch_sizes_reference_and_sqlite() {
     run_checked_rebuild(journal_dir.path(), &base_mgr, 100_000);
     let baseline = base_mgr.open_read().unwrap();
 
+    assert!(
+        !meta.editions.is_empty(),
+        "fixture must include at least one edition"
+    );
+    for &key in &meta.editions {
+        let edition = baseline
+            .edition(key)
+            .unwrap()
+            .unwrap_or_else(|| panic!("fixture edition {key:?} missing from baseline rebuild"));
+        assert_eq!(
+            edition.bibliography.get("edition").map(String::as_str),
+            Some("1st"),
+            "fixture edition bibliography mismatch for {key:?}"
+        );
+    }
+
     for batch in [1usize, 2, 7, 128] {
         let cache_dir = tempfile::tempdir().unwrap();
         let manager = GenerationManager::open(cache_dir.path(), ReferenceBackend::new()).unwrap();
