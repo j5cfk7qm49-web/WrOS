@@ -569,6 +569,13 @@ impl CommonplaceDesk {
             self.notice = Some(notice);
             return;
         }
+        if self
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.panel.is_some())
+        {
+            return;
+        }
         if let Some(editor) = self.outline.as_mut().and_then(|outline| {
             if let Some(prompt) = &mut outline.prompt {
                 Some(&mut prompt.editor)
@@ -3460,4 +3467,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rc36_cr258_4958175098_undo_during_running_query_does_not_undo_placement() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let undo = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            let note = store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Moved note",
+                )
+                .unwrap();
+            store.place_existing(note, Some(today), None).unwrap().undo
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            outline.last_change = undo.map(|u| (u, "placing Moved note".to_owned()));
+        }
+        app.run_connection_action(ConnectionAction::EditQuery);
+        if let connections::View::Query(query) = &mut app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .panel
+            .as_mut()
+            .unwrap()
+            .view
+        {
+            query.set_running_for_test();
+        } else {
+            panic!("expected query view");
+        }
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "precondition: background placement undo is recorded"
+        );
+        app.undo_desk_input(false);
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "Ctrl-Z during a running query must not fall through and undo a saved placement"
+        );
+    }
 }
