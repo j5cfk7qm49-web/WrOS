@@ -36,6 +36,19 @@ pub struct Graph {
     pub tags: Vec<(i64, i64)>,
 }
 
+/// A rarer word, like a name or a term: about 20,000 of them, a few far more common than most.
+pub fn rare(rng: &mut Rng) -> String {
+    let mut n = rng.below(rng.below(20_000) + 1);
+    let mut w = String::from("zq");
+    loop {
+        w.push((b'a' + (n % 26) as u8) as char);
+        n /= 26;
+        if n == 0 {
+            return w;
+        }
+    }
+}
+
 pub fn graph() -> Graph {
     let mut rng = Rng::new(38_038);
     let notes = (0..NOTES)
@@ -45,7 +58,10 @@ pub fn graph() -> Graph {
             title: (0..3).map(|_| word(&mut rng)).collect::<Vec<_>>().join(" "),
             year: 1900 + rng.below(125) as i64,
             status: STATUSES[rng.below(STATUSES.len() as u64) as usize],
-            body: (0..60).map(|_| word(&mut rng)).collect::<Vec<_>>().join(" "),
+            body: (0..60)
+                .map(|i| if i % 10 == 9 { rare(&mut rng) } else { word(&mut rng).to_string() })
+                .collect::<Vec<_>>()
+                .join(" "),
         })
         .collect();
     let mut links = Vec::with_capacity(LINKS);
@@ -78,9 +94,9 @@ fn inputs() -> Vec<(i64, i64, i64, String)> {
         .map(|_| {
             (
                 rng.below(NOTES as u64) as i64,
-                rng.below(NOTES as u64) as i64,
+                rng.below(500) as i64,
                 rng.below(TAGS as u64) as i64,
-                format!("{} {}", word(&mut rng), word(&mut rng)),
+                rare(&mut rng),
             )
         })
         .collect()
@@ -128,7 +144,7 @@ mod sqlite {
              CREATE TABLE note(id INTEGER PRIMARY KEY, type TEXT, title TEXT, year INTEGER, status TEXT, body TEXT);
              CREATE TABLE link(src INTEGER, dst INTEGER, rel TEXT);
              CREATE TABLE note_tag(note INTEGER, tag INTEGER);
-             CREATE VIRTUAL TABLE note_fts USING fts5(title, body, content='note', content_rowid='id');",
+             CREATE VIRTUAL TABLE note_fts USING fts5(body, content='note', content_rowid='id');",
         )?;
         let tx = c.transaction()?;
         {
@@ -149,7 +165,8 @@ mod sqlite {
             "CREATE INDEX link_src ON link(src, dst); CREATE INDEX link_dst ON link(dst, src);
              CREATE INDEX note_tag_tag ON note_tag(tag, note); CREATE INDEX note_tag_note ON note_tag(note);
              CREATE INDEX note_type ON note(type, status);
-             INSERT INTO note_fts(note_fts) VALUES ('rebuild');",
+             INSERT INTO note_fts(note_fts) VALUES ('rebuild');
+             ANALYZE;",
         )?;
         tx.commit()?;
         c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
@@ -174,9 +191,9 @@ mod sqlite {
         }));
         results.push(time_query("two_hop", |i| {
             let mut s = c.prepare_cached(
-                "SELECT count(DISTINCT l2.dst) FROM link l1 JOIN link l2 ON l2.src=l1.dst WHERE l1.src=?1",
+                "SELECT DISTINCT l2.dst FROM link l1 JOIN link l2 ON l2.src=l1.dst WHERE l1.src=?1",
             )?;
-            Ok(s.query_row([inputs[i].0], |r| r.get::<_, i64>(0))? as usize)
+            Ok(s.query_map([inputs[i].0], |_| Ok(()))?.count())
         }));
         results.push(time_query("typed_filter", |i| {
             let mut s = c.prepare_cached(
@@ -197,7 +214,8 @@ mod sqlite {
                     for d in s.query_map([n], |r| r.get::<_, i64>(0))? {
                         let d = d?;
                         if d == to {
-                            return Ok(depth);
+                            let _ = depth;
+                            return Ok(1); // one path found, counted like the graph engines' one row
                         }
                         if seen.insert(d) {
                             next.push(d);
@@ -282,7 +300,7 @@ mod ladybug {
             c.query(&q)?;
         }
         if fts.is_some() {
-            c.query("CALL CREATE_FTS_INDEX('Note', 'note_fts', ['title', 'body'])")?;
+            c.query("CALL CREATE_FTS_INDEX('Note', 'note_fts', ['body'])")?;
         }
         drop(c);
         drop(db);
@@ -316,7 +334,7 @@ mod ladybug {
                 vec![("x", Value::Int64(inputs[i].0))])
         }));
         results.push(time_query("two_hop", |i| {
-            run("MATCH (a:Note)-[:Link]->(:Note)-[:Link]->(c:Note) WHERE a.id = $x RETURN count(DISTINCT c.id)",
+            run("MATCH (a:Note)-[:Link]->(:Note)-[:Link]->(c:Note) WHERE a.id = $x RETURN DISTINCT c.id",
                 vec![("x", Value::Int64(inputs[i].0))])
         }));
         results.push(time_query("typed_filter", |i| {
@@ -394,6 +412,7 @@ mod grafeo_db {
             db.create_edge(ids[*n as usize], tag_ids[*t as usize], "HasTag")?;
         }
         db.create_property_index("id")?;
+        db.create_text_index("Note", "body")?;
         db.close()?;
         emit(json!({"axis": "graph", "engine": "grafeo", "phase": "build", "load_ms": ms(start),
                     "disk_bytes": disk_bytes(dir)}));
@@ -418,7 +437,7 @@ mod grafeo_db {
                 vec![("x", Value::from(inputs[i].0))])
         }));
         results.push(time_query("two_hop", |i| {
-            run("MATCH (a:Note)-[:Link]->(:Note)-[:Link]->(c:Note) WHERE a.id = $x RETURN count(DISTINCT c.id)",
+            run("MATCH (a:Note)-[:Link]->(:Note)-[:Link]->(c:Note) WHERE a.id = $x RETURN DISTINCT c.id",
                 vec![("x", Value::from(inputs[i].0))])
         }));
         results.push(time_query("typed_filter", |i| {
@@ -429,13 +448,20 @@ mod grafeo_db {
             run("MATCH p = ANY SHORTEST (a:Note)-[:Link]->{1,4}(b:Note) WHERE a.id = $x AND b.id = $y RETURN length(p)",
                 vec![("x", Value::from(inputs[i].0)), ("y", Value::from(inputs[i].1))])
         }));
-        results.push((
-            "full_text".into(),
-            json!({"error": "not tested: needs Grafeo's text-index feature, left out of this build"}),
-        ));
+        results.push(time_query("full_text", |i| Ok(db.text_search("Note", "body", &inputs[i].3, 20, None)?.len())));
         let mut next_id = NOTES + 1;
         results.push(time_query("write_note_and_4_links", |i| {
-            let n = db.create_node_with_props(&["Note"], [("id", Value::from(next_id)), ("type", Value::from("Idea"))])?;
+            let n = db.create_node_with_props(
+                &["Note"],
+                [
+                    ("id", Value::from(next_id)),
+                    ("type", Value::from("Idea")),
+                    ("title", Value::from("new note")),
+                    ("year", Value::from(2026i64)),
+                    ("status", Value::from("draft")),
+                    ("body", Value::from("body")),
+                ],
+            )?;
             for k in 0..4 {
                 let target = inputs[(i + k) % SAMPLES].0;
                 run("MATCH (a:Note), (b:Note) WHERE a.id = $n AND b.id = $d INSERT (a)-[:Link {rel: 'mentions'}]->(b)",

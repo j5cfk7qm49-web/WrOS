@@ -207,14 +207,24 @@ impl Engine for Loro {
 struct Yrs<const GC: bool> {
     doc: yrs::Doc,
     fork_sv: Option<yrs::StateVector>,
-    inc_sv: yrs::StateVector,
+    /// Each transaction's own update, as an app saving edits would take it from Yrs. A diff
+    /// against a state vector instead re-sends the whole delete set every time.
+    updates: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
 
 impl<const GC: bool> Yrs<GC> {
     fn with_client(id: u64) -> Self {
         let options = yrs::Options { client_id: yrs::ClientID::new(id), skip_gc: !GC, ..Default::default() };
         let doc = yrs::Doc::with_options(options);
-        Yrs { doc, fork_sv: None, inc_sv: yrs::StateVector::default() }
+        let updates = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = updates.clone();
+        doc.observe_update_v1("bakeoff", move |_, e| {
+            if let Ok(mut u) = sink.lock() {
+                u.push(e.update.clone());
+            }
+        })
+        .expect("observe updates");
+        Yrs { doc, fork_sv: None, updates }
     }
     fn t(&self, ch: usize) -> yrs::TextRef {
         self.doc.get_or_insert_text(format!("c{ch}").as_str())
@@ -293,11 +303,12 @@ impl<const GC: bool> Engine for Yrs<GC> {
         Ok(t.len(&txn) as usize)
     }
     fn incremental(&mut self) -> Res<Vec<u8>> {
-        use yrs::{ReadTxn, Transact};
-        let txn = self.doc.transact();
-        let b = txn.encode_diff_v1(&self.inc_sv);
-        self.inc_sv = txn.state_vector();
-        Ok(b)
+        let parts = std::mem::take(&mut *self.updates.lock().map_err(|_| "update sink poisoned")?);
+        match parts.len() {
+            0 => Ok(Vec::new()),
+            1 => Ok(parts.into_iter().next().unwrap_or_default()),
+            _ => Ok(yrs::merge_updates_v1(parts.iter().map(Vec::as_slice))?),
+        }
     }
 }
 
@@ -500,6 +511,12 @@ fn edit<E: Engine>(name: &str, dir: &Path) -> Res<()> {
 }
 
 fn dispatch<E: Engine>(name: &str, phase: &str, dir: &Path) -> Res<()> {
+    if phase.ends_with("-trim") && !dir.join("trim.bin").exists() {
+        // Yrs (GC drops deleted text instead) and Automerge have no history trimming.
+        emit(json!({"axis": "text", "engine": name, "phase": phase,
+                    "not_applicable": "this engine has no history trimming"}));
+        return Ok(());
+    }
     match phase {
         "build" => build::<E>(name, dir),
         "open" => open::<E>(name, dir, "full.bin"),
