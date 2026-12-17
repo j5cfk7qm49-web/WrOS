@@ -287,28 +287,12 @@ impl EdgeState {
     /// Return all live edges where either endpoint is currently unavailable
     /// (deleted, pending, or missing), sorted deterministically by `EdgeId`.
     pub fn unresolved_edges(&self, directory: &EndpointDirectory) -> Vec<DirectedEdge> {
-        let mut results: Vec<_> = self
-            .edges
+        self.edges
             .values()
             .filter(|record| record.is_live())
             .map(|record| self.build_directed(record, Direction::Outgoing, directory))
             .filter(DirectedEdge::is_unresolved)
-            .collect();
-        results.sort_by(|left, right| {
-            (
-                left.record.edge.kind,
-                left.from.resolved,
-                left.to.resolved,
-                left.record.edge.id,
-            )
-                .cmp(&(
-                    right.record.edge.kind,
-                    right.from.resolved,
-                    right.to.resolved,
-                    right.record.edge.id,
-                ))
-        });
-        results
+            .collect()
     }
 
     /// Return all edges (live or removed) that currently carry concurrent
@@ -1686,5 +1670,88 @@ mod rc36_tests {
             !state.edge(edge_id).expect("edge exists").is_live(),
             "deleting a replayed edge via apply_edge must supersede the create"
         );
+    }
+
+    #[test]
+    fn rc36_cr250_011() {
+        let mut state = EdgeState::default();
+        let a = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let missing = NodeId::Note(OpId {
+            clock: 99,
+            device: 1,
+        });
+        let kind_op = GraphOpId {
+            clock: 1,
+            device: 1,
+        };
+        let kind_id = Creation {
+            operation: kind_op,
+            slot: 0,
+        };
+        state
+            .apply_edge(
+                OperationId::Graph(kind_op),
+                &EdgeCommand::CreateKind {
+                    id: kind_id,
+                    label: "cites".into(),
+                },
+            )
+            .expect("create kind");
+
+        // Lower EdgeId with Named kind (higher in EdgeKind ordering than Plain).
+        let op_low = GraphOpId {
+            clock: 2,
+            device: 1,
+        };
+        let edge_low = EdgeId::Created(Creation {
+            operation: op_low,
+            slot: 0,
+        });
+        state
+            .apply_edge(
+                OperationId::Graph(op_low),
+                &EdgeCommand::CreateEdge {
+                    id: edge_low,
+                    from: a,
+                    to: missing,
+                    kind: EdgeKind::Named(kind_id),
+                    details: None,
+                },
+            )
+            .expect("create named edge");
+
+        // Higher EdgeId with Plain kind (lower in EdgeKind ordering than Named).
+        let op_high = GraphOpId {
+            clock: 3,
+            device: 1,
+        };
+        let edge_high = EdgeId::Created(Creation {
+            operation: op_high,
+            slot: 0,
+        });
+        state
+            .apply_edge(
+                OperationId::Graph(op_high),
+                &EdgeCommand::CreateEdge {
+                    id: edge_high,
+                    from: a,
+                    to: missing,
+                    kind: EdgeKind::Plain,
+                    details: None,
+                },
+            )
+            .expect("create plain edge");
+
+        assert!(edge_low < edge_high);
+        let dir = EndpointDirectory::default();
+        let ids: Vec<EdgeId> = state
+            .unresolved_edges(&dir)
+            .into_iter()
+            .map(|e| e.record.edge.id)
+            .collect();
+        assert_eq!(ids, vec![edge_low, edge_high]);
     }
 }
