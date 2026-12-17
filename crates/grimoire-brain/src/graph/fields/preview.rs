@@ -217,8 +217,17 @@ pub fn preview_schema(
         }
     }
 
-    let dependent_queries =
-        find_dependent_queries(store.saved_queries(), &touched_fields, &touched_types);
+    let dependent_queries = find_dependent_queries(
+        store.saved_queries(),
+        &touched_fields,
+        &touched_types,
+        cancel,
+        started,
+        limits,
+        candidates_checked,
+    )?;
+
+    check_budget(cancel, started, limits, candidates_checked)?;
 
     let preview = SchemaPreview {
         affected: summary.affected_items.len(),
@@ -296,15 +305,23 @@ fn find_dependent_queries(
     queries: &BTreeMap<NodeId, SavedDefinition>,
     touched_fields: &BTreeSet<FieldId>,
     touched_types: &BTreeSet<TypeId>,
-) -> Vec<NodeId> {
+    cancel: &CancelHandle,
+    started: Instant,
+    limits: Limits,
+    candidates_checked: usize,
+) -> Result<Vec<NodeId>, ProjectionError> {
+    check_budget(cancel, started, limits, candidates_checked)?;
     if touched_fields.is_empty() && touched_types.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    queries
-        .iter()
-        .filter(|(_, saved)| query_depends_on(&saved.definition, touched_fields, touched_types))
-        .map(|(&node, _)| node)
-        .collect()
+    let mut dependent = Vec::new();
+    for (&node, saved) in queries {
+        check_budget(cancel, started, limits, candidates_checked)?;
+        if query_depends_on(&saved.definition, touched_fields, touched_types) {
+            dependent.push(node);
+        }
+    }
+    Ok(dependent)
 }
 
 fn query_depends_on(
@@ -580,5 +597,129 @@ mod rc36_tests {
         )
         .expect("preview unknown entry deletion");
         assert!(unknown_result.preview.dependent_queries.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr250_017() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CancelDuringLastValidation {
+            inner: StaticTaxonomy,
+            cancel: CancelHandle,
+            calls: AtomicUsize,
+            cancel_on_call: usize,
+        }
+
+        impl TaxonomyView for CancelDuringLastValidation {
+            fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if n >= self.cancel_on_call {
+                    self.cancel.cancel();
+                }
+                self.inner.effective_types(item)
+            }
+
+            fn is_type_live(&self, ty: TypeId) -> bool {
+                self.inner.is_type_live(ty)
+            }
+
+            fn is_item_live(&self, item: NodeId) -> bool {
+                self.inner.is_item_live(item)
+            }
+
+            fn type_display_name(&self, ty: TypeId) -> Option<String> {
+                self.inner.type_display_name(ty)
+            }
+        }
+
+        let mut store = FieldStore::default();
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let query_node = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let field = FieldId::Custom(OpId {
+            clock: 3,
+            device: 1,
+        });
+        let setup_op = OperationId::Graph(GraphOpId {
+            clock: 3,
+            device: 1,
+        });
+        let def = FieldDefinition {
+            id: field,
+            name: "Status".into(),
+            kind: ValueKind::Text,
+            restrictions: Restrictions::default(),
+            choices: Vec::new(),
+            lifecycle: Lifecycle::Live,
+        };
+        use crate::graph::fields::{EntryId, FieldEntry, StoredValue, Value};
+        use crate::graph::{Creation, Version};
+        store.apply_fact_change(setup_op, &FactChange::Field(field, Some(def.clone())));
+        let entry_id = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 4,
+                device: 1,
+            },
+            slot: 0,
+        });
+        store.apply_fact_change(
+            setup_op,
+            &FactChange::Entry(
+                entry_id,
+                Some(FieldEntry {
+                    id: entry_id,
+                    item,
+                    field,
+                    versions: vec![Version {
+                        origin: setup_op,
+                        value: Some(StoredValue {
+                            typed: Some(Value::Text("open".into())),
+                            original: Some("open".into()),
+                        }),
+                    }],
+                }),
+            ),
+        );
+        store.set_saved_query(
+            query_node,
+            Some(SavedDefinition::from(SavedQuery::Field {
+                field,
+                value: "open".into(),
+            })),
+        );
+
+        let cancel = CancelHandle::default();
+        // Calls to effective_types: 2 during relevant_field_ids (before/after),
+        // then during before/after validate_field_detailed. Trigger on call 4
+        // (during the last field validation, after the loop's check_budget).
+        let taxonomy = CancelDuringLastValidation {
+            inner: StaticTaxonomy::default(),
+            cancel: cancel.clone(),
+            calls: AtomicUsize::new(0),
+            cancel_on_call: 4,
+        };
+
+        let res = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &[FactChange::Field(field, Some(def))],
+            Limits::default(),
+            &cancel,
+        );
+        assert!(
+            cancel.is_cancelled(),
+            "hook must have triggered cancellation"
+        );
+        assert!(
+            matches!(res, Err(ProjectionError::Cancelled)),
+            "cancellation during last field validation must abort before returning, got {res:?}"
+        );
     }
 }
