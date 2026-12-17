@@ -1613,6 +1613,41 @@ fn evaluate_candidate(
                 current: current.to_owned(),
                 suggested: suggested.clone(),
             });
+        } else if *kind == FieldKind::Publisher {
+            let new_role = if hit
+                .record
+                .get("container-title")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                PublisherRole::Container
+            } else {
+                PublisherRole::Publisher
+            };
+            if new_role != form.publisher_role {
+                let role_label = match new_role {
+                    PublisherRole::Container => "container",
+                    PublisherRole::Publisher => "publisher",
+                };
+                differences.push(FieldDiff {
+                    field: *kind,
+                    current: current.to_owned(),
+                    suggested: format!("{suggested} ({role_label})"),
+                });
+            }
+        } else if *kind == FieldKind::Author {
+            let new_structured = hit
+                .record
+                .get("author")
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                .and_then(|v| serde_json::to_string(v).ok());
+            if new_structured != form.author_structured_json {
+                differences.push(FieldDiff {
+                    field: *kind,
+                    current: current.to_owned(),
+                    suggested: format!("{suggested} (structured)"),
+                });
+            }
         }
     }
 
@@ -2985,5 +3020,42 @@ mod tests {
         let valid_aac = dir.path().join("valid.aac");
         std::fs::write(&valid_aac, &id3_aac).unwrap();
         assert!(validate_audio_header(&File::open(&valid_aac).unwrap(), "valid.aac").is_ok());
+    }
+
+    #[test]
+    fn cr258_4964284279_candidate_diff_detects_container_role_and_author_structure_changes() {
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        form.source_type.value = "article-journal".into();
+        form.title.value = "Paper".into();
+        form.publisher.value = "Nature".into();
+        form.publisher_role = PublisherRole::Publisher;
+        form.author.value = "Lovelace, Ada".into();
+        form.author_structured_json = None;
+
+        let mut rec = sources::Record::new();
+        rec.insert("title".into(), serde_json::json!("Paper"));
+        rec.insert("type".into(), serde_json::json!("article-journal"));
+        rec.insert("container-title".into(), serde_json::json!("Nature"));
+        rec.insert(
+            "author".into(),
+            serde_json::json!([{"given": "Ada", "family": "Lovelace"}]),
+        );
+        let hit = Hit {
+            record: rec,
+            work: None,
+            authors: Vec::new(),
+            editions: None,
+        };
+        let eval = evaluate_candidate(&hit, &form, &LookupQueryKind::TitleAuthor("Paper".into()));
+        assert!(
+            eval.differences.iter().any(|d| d.field == FieldKind::Publisher),
+            "changing publisher->container-title role must show as a Publisher diff: {:?}",
+            eval.differences
+        );
+        assert!(
+            eval.differences.iter().any(|d| d.field == FieldKind::Author),
+            "replacing flat author text with structured authors must show as an Author diff: {:?}",
+            eval.differences
+        );
     }
 }
