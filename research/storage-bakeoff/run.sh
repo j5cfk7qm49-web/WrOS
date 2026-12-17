@@ -48,8 +48,11 @@ case "$1" in
     ext=$(find "$LB" -name 'libfts.lbug_extension' | head -1)
     echo "lib=$lib hdr=$hdr ext=$ext"
     [ -n "$lib" ] && [ -n "$hdr" ] && [ -n "$ext" ] || exit 1
+    # The Rust crate expects the release package's layout: lbug.hpp and the C API's lbug.h together.
+    inc="$OUT/lbug-include"; mkdir -p "$inc"
+    cp "$hdr" "$inc/lbug.hpp" && cp "$LB/src/include/c_api/lbug.h" "$inc/lbug.h" || exit 1
     printf 'export LBUG_SHARED=1 LBUG_LIBRARY_DIR=%s LBUG_INCLUDE_DIR=%s LBUG_FTS_EXT=%s LD_LIBRARY_PATH=%s\n' \
-      "$(dirname "$lib")" "$(dirname "$hdr")" "$ext" "$(dirname "$lib")" > "$OUT/ladybug.env"
+      "$(dirname "$lib")" "$inc" "$ext" "$(dirname "$lib")" > "$OUT/ladybug.env"
     du -sh "$lib" "$ext"
     ;;
   build)
