@@ -2,6 +2,8 @@
 
 ## 0.1.0~rc36 · Read EPUBs beside your draft, and WrOS's own lock
 
+- Scene variants (`variants.json`) now allow up to 64 MiB instead of 1 MiB so restores stay available as versions accumulate. WrOS rc35 cannot open `variants.json` once it grows past rc35's 1 MiB limit.
+
 - Read PDFs offline, zoom in on the original page or fit the words beside
   your draft. Find a passage, bookmark it, save a highlight or note to Brain,
   or quote and cite it in Write. Review PDFs, audio and EPUBs from Library
