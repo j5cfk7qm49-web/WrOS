@@ -1407,7 +1407,7 @@ impl Git {
         self
     }
 
-    fn timeout(mut self, timeout: Duration) -> Self {
+    pub(crate) fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
@@ -1443,7 +1443,7 @@ impl Git {
 
     /// A question git answers by exiting non-zero for "no": trimmed stdout, or
     /// `None`. Only a git that couldn't run at all is an error.
-    fn lookup(self) -> Result<Option<String>> {
+    pub(crate) fn lookup(self) -> Result<Option<String>> {
         let what = self.subcommand();
         let out = self.run().map_err(|f| anyhow!(f.describe(&what)))?;
         Ok(out

@@ -250,15 +250,51 @@ fn retire_superseded_markers(root: &Path, full_number: u32) {
     }
 }
 
-/// Whether the local timeline's HEAD or the objects it references are unreadable.
+/// Check whether the local timeline repository is confirmed damaged (`Ok(true)`),
+/// healthy (`Ok(false)`), or could not be probed conclusively (`Err`, such as a
+/// timeout, launch failure, or I/O error).
+pub fn probe_damaged(root: &Path) -> Result<bool> {
+    probe_damaged_inner(root, None)
+}
+
+#[doc(hidden)]
+pub fn probe_damaged_with_fsck_timeout(
+    root: &Path,
+    fsck_timeout: std::time::Duration,
+) -> Result<bool> {
+    probe_damaged_inner(root, Some(fsck_timeout))
+}
+
+fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -> Result<bool> {
+    let root = std::path::absolute(root)?;
+    if !root.join(".git").exists() {
+        let Some(repo) = sessions::outside_dir(&root) else {
+            return Ok(false);
+        };
+        if !repo.try_exists()? || !sessions::claims(&repo, &root) {
+            return Ok(false);
+        }
+        let head_file = repo.join("HEAD");
+        if !head_file.try_exists()? || !head_file.is_file() {
+            return Ok(true);
+        }
+    }
+    if git(&root, ["rev-parse", "--verify", "HEAD^{commit}"])
+        .lookup()?
+        .is_none()
+    {
+        return Ok(true);
+    }
+    let mut fsck = git(&root, ["fsck", "--connectivity-only", "--no-dangling"]);
+    if let Some(limit) = fsck_timeout {
+        fsck = fsck.timeout(limit);
+    }
+    Ok(fsck.lookup()?.is_none())
+}
+
+/// Whether the local timeline's HEAD or the objects it references are confirmed unreadable.
 pub fn is_damaged(root: &Path) -> bool {
-    let Ok(root) = std::path::absolute(root) else {
-        return true;
-    };
-    timeline_head(&root).is_err()
-        || git(&root, ["fsck", "--connectivity-only", "--no-dangling"])
-            .stdout()
-            .is_err()
+    matches!(probe_damaged(root), Ok(true))
 }
 
 /// Rebuild the timeline from each machine's bundles, in number order within its series.
@@ -800,6 +836,49 @@ mod tests {
             .find(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
             .unwrap()
             .path()
+    }
+
+    #[test]
+    fn probe_damaged_distinguishes_timeout_from_confirmed_corruption() {
+        let Some(dir) = book("timeline-probe-damaged") else {
+            return;
+        };
+        let root = dir.join("book");
+        save(
+            &root,
+            "Second draft.
+",
+        );
+        let repo = sessions::outside_dir(&root).unwrap();
+
+        // Healthy repo probes as Ok(false).
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Immediate timeout at fsck is inconclusive (Err), not confirmed damage.
+        let err = probe_damaged_with_fsck_timeout(&root, std::time::Duration::ZERO).unwrap_err();
+        assert!(
+            err.to_string().contains("didn't finish"),
+            "expected timeout error, got: {err:#}"
+        );
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Confirmed missing tree object -> Ok(true).
+        let tree = git(&root, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
+        let object = repo.join("objects").join(&tree[..2]).join(&tree[2..]);
+        let bytes = fs::read(&object).unwrap();
+        fs::remove_file(&object).unwrap();
+        assert!(probe_damaged(&root).unwrap());
+        fs::write(&object, bytes).unwrap();
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Confirmed missing HEAD -> Ok(true).
+        let head_bytes = fs::read(repo.join("HEAD")).unwrap();
+        fs::remove_file(repo.join("HEAD")).unwrap();
+        assert!(probe_damaged(&root).unwrap());
+        fs::write(repo.join("HEAD"), head_bytes).unwrap();
+        assert!(!probe_damaged(&root).unwrap());
+
+        clean_book(&root, &dir);
     }
 
     #[test]
