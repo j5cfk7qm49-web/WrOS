@@ -2008,6 +2008,10 @@ impl App {
 
     #[cfg(target_os = "linux")]
     fn open_selected_pdf_source(&mut self, reattach: bool) {
+        if self.commonplace.read.pdf.has_review() {
+            self.msg = "Finish or cancel the open PDF review first.".into();
+            return;
+        }
         let selected = self
             .commonplace
             .outline
@@ -3329,4 +3333,131 @@ mod tests {
             "paste must not mutate the query text while a query is running"
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr258_4958175119_open_pdf_source_keeps_open_pdf_review() {
+        use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
+        use crate::catalogue::review::stage_local_media;
+        use grimoire_brain::bounded_store::{MediaDestination, MediaImport};
+        use grimoire_brain::library::{Edition, bibliography_for_work};
+        use grimoire_brain::pdf_reference::compose_note_body;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+
+        let valid_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n";
+        let pdf_note = dir.path().join("note_source.pdf");
+        let mut pdf_review_bytes = valid_pdf.to_vec();
+        pdf_review_bytes.extend_from_slice(b"% review\n");
+        let pdf_review = dir.path().join("review.pdf");
+        std::fs::write(&pdf_note, valid_pdf).unwrap();
+        std::fs::write(&pdf_review, &pdf_review_bytes).unwrap();
+
+        let library = app.commonplace.commonplace_path();
+        let staged_note = grimoire_brain::library::filing::stage_local_media(
+            &library,
+            dir.path(),
+            &pdf_note,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let (key, sha) = {
+            let store = app.commonplace.open_store().unwrap();
+            let ed = Edition::new(
+                bibliography_for_work(grimoire_brain::model::Builtin::Book, "Note Book", &[]),
+                0,
+            );
+            let MediaImport::Saved { key, media, .. } = store
+                .import_media_staged(MediaDestination::New(ed), &staged_note, false)
+                .unwrap()
+            else {
+                panic!("expected saved PDF");
+            };
+            drop(staged_note);
+            let today = store.ensure_today(date).unwrap();
+            let reference = sample_pdf_reference(key, &media.sha256);
+            let body = compose_note_body("PDF capture note", &reference).unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    &body,
+                )
+                .unwrap();
+            (key, media.sha256)
+        };
+        let _ = (key, sha);
+
+        // Open a PDF review in Read and type unsaved text into its filter/editor.
+        let staged_review =
+            stage_local_media(&library, &pdf_review, &AtomicBool::new(false)).unwrap();
+        app.switch_desk_view(DeskView::Read);
+        app.review_staged_media(
+            MediaTarget {
+                project: app.project.root.clone(),
+                purpose: MediaPurpose::Add(None),
+            },
+            staged_review,
+        );
+        app.commonplace.read.paste("Unsaved Review Draft");
+        assert!(
+            app.commonplace.read.has_panel(),
+            "precondition: PDF review should be open"
+        );
+
+        let render_read = |app: &mut App| -> String {
+            let backend = ratatui::backend::TestBackend::new(120, 35);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let theme = app.theme.clone();
+            terminal
+                .draw(|f| {
+                    let area = f.area();
+                    crate::app::read::draw(f, app, area, &theme, None, true);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    out.push_str(buf[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+        assert!(
+            render_read(&mut app).contains("Unsaved Review Draft"),
+            "precondition: typed text is visible in the open PDF review"
+        );
+
+        // Switch to Outline and try opening the PDF note source.
+        app.switch_desk_view(DeskView::Outline);
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+        }
+        app.open_selected_pdf_source(false);
+        assert!(
+            app.msg.contains("review"),
+            "expected a notice telling the writer to finish or cancel the open PDF review, got: {}",
+            app.msg
+        );
+        assert!(
+            render_read(&mut app).contains("Unsaved Review Draft"),
+            "opening a PDF note from Outline must keep the open PDF review and its unsaved text"
+        );
+    }
+
 }

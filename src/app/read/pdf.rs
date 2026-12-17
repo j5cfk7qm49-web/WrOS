@@ -42,6 +42,10 @@ struct Attachments {
 }
 
 impl ReadPdf {
+    pub(in crate::app) fn has_review(&self) -> bool {
+        self.review.is_some()
+    }
+
     pub(super) fn active(&self) -> bool {
         self.review.is_some() || self.book.is_some() || self.chooser.is_some()
     }
