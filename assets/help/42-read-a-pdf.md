@@ -141,6 +141,9 @@ link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
 
+If a PDF review is open in Read, finish or cancel it first. Until then,
+**Open source** and reattach say so and leave the review as it is.
+
 If the backup link in `files/` is missing while the filed copy under
 `Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)
 recovers the missing link from that filed copy and opens the PDF.
