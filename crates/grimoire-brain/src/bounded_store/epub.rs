@@ -436,7 +436,7 @@ impl PagedBrain {
             .ok_or("This Library edition is no longer available")?;
         if !current.bibliography.contains_key(EPUB_FILING_FIELD) {
             return Ok(EpubPaths {
-                version: None,
+                version: Some(fingerprint(&current)?),
                 moves: Vec::new(),
             });
         }
@@ -506,12 +506,13 @@ impl PagedBrain {
     }
 
     fn plan_epub_moves(&self, current: &Edition, updated: &Edition) -> Result<EpubPaths> {
+        let version = Some(fingerprint(current)?);
         if !current.bibliography.contains_key(EPUB_FILING_FIELD)
             || (current.title() == updated.title()
                 && filing_details(current) == filing_details(updated))
         {
             return Ok(EpubPaths {
-                version: None,
+                version,
                 moves: Vec::new(),
             });
         }
@@ -546,10 +547,7 @@ impl PagedBrain {
                 });
             }
         }
-        Ok(EpubPaths {
-            version: Some(fingerprint(current)?),
-            moves,
-        })
+        Ok(EpubPaths { version, moves })
     }
 
     fn epub_owner(&self, hash: &str, filed_only: bool) -> Result<Option<(EditionKey, Edition)>> {
@@ -2392,5 +2390,125 @@ mod tests {
         assert_eq!(fs::read(&occupant).unwrap(), b"occupant");
         assert_eq!(brain.edition(key).unwrap(), None);
         assert_eq!(brain.edition_with_epub(&media.sha256).unwrap(), None);
+    }
+
+    #[test]
+    fn empty_epub_preview_rejects_intervening_attachment() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let file = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let key = brain
+            .create_work(Place::default(), edition("Along the Estuary", "Rao"))
+            .unwrap();
+
+        // Preview a metadata-only publisher edit while the edition has no EPUB yet.
+        let mut stale_edit = brain.edition(key).unwrap().unwrap();
+        stale_edit
+            .bibliography
+            .insert("publisher".into(), json!("North Press"));
+        let stale_preview = brain.preview_epub_edition(key, &stale_edit).unwrap();
+        assert_eq!(stale_preview.proposed().count(), 0);
+
+        // Intervening import attaches a filed EPUB to the same edition.
+        let staged = stage(&library, &file);
+        let (_, media) = saved(
+            brain
+                .import_epub(EpubDestination::Existing(key), &staged, false)
+                .unwrap(),
+        );
+        drop(staged);
+
+        // Confirming the stale empty preview must fail without dropping the new attachment.
+        assert!(
+            brain
+                .confirm_epub_edition(key, stale_edit, stale_preview)
+                .is_err(),
+            "stale empty preview must be rejected after an intervening EPUB attachment"
+        );
+
+        // Reopen the store and verify the attachment is still intact and readable.
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let attachments = brain.epub_attachments(key).unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].media.sha256, media.sha256);
+        assert!(attachments[0].filed_path.is_some());
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+
+        // A fresh preview on the current edition succeeds and keeps the attachment.
+        let mut fresh_edit = brain.edition(key).unwrap().unwrap();
+        fresh_edit
+            .bibliography
+            .insert("publisher".into(), json!("North Press"));
+        let fresh_preview = brain.preview_epub_edition(key, &fresh_edit).unwrap();
+        assert_eq!(fresh_preview.proposed().count(), 0);
+        brain
+            .confirm_epub_edition(key, fresh_edit, fresh_preview)
+            .unwrap();
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("North Press"))
+        );
+        assert_eq!(brain.epub_attachments(key).unwrap().len(), 1);
+
+        // Repeat for a metadata-only intervening change on the filed edition.
+        let mut stale_meta = brain.edition(key).unwrap().unwrap();
+        stale_meta
+            .bibliography
+            .insert("publisher".into(), json!("West Press"));
+        let stale_meta_preview = brain.preview_epub_edition(key, &stale_meta).unwrap();
+        assert_eq!(stale_meta_preview.proposed().count(), 0);
+
+        let mut intervening = brain.edition(key).unwrap().unwrap();
+        intervening
+            .bibliography
+            .insert("publisher".into(), json!("South Press"));
+        let intervening_preview = brain.preview_epub_edition(key, &intervening).unwrap();
+        brain
+            .confirm_epub_edition(key, intervening, intervening_preview)
+            .unwrap();
+
+        assert!(
+            brain
+                .confirm_epub_edition(key, stale_meta, stale_meta_preview)
+                .is_err(),
+            "stale empty preview must be rejected after an intervening metadata edit"
+        );
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("South Press"))
+        );
+
+        let mut final_edit = brain.edition(key).unwrap().unwrap();
+        final_edit
+            .bibliography
+            .insert("publisher".into(), json!("East Press"));
+        let final_preview = brain.preview_epub_edition(key, &final_edit).unwrap();
+        brain
+            .confirm_epub_edition(key, final_edit, final_preview)
+            .unwrap();
+        assert_eq!(
+            brain
+                .edition(key)
+                .unwrap()
+                .unwrap()
+                .bibliography
+                .get("publisher"),
+            Some(&json!("East Press"))
+        );
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
     }
 }
