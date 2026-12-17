@@ -1,0 +1,28 @@
+[package]
+name = "storage-bakeoff"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Throwaway comparison of storage engines for the merged rc37/rc38 editor update"
+
+# Its own workspace, so the spike never touches WrOS's Cargo.lock or CI.
+[workspace]
+
+[features]
+default = ["text", "graph-sqlite"]
+text = ["dep:loro", "dep:yrs", "dep:automerge", "dep:rusqlite"]
+graph-sqlite = ["dep:rusqlite"]
+graph-lbug = ["dep:lbug"]
+graph-grafeo = ["dep:grafeo"]
+
+[dependencies]
+loro = { version = "=1.21.1", optional = true }
+yrs = { version = "=0.28.2", optional = true }
+automerge = { version = "=0.12.0", optional = true }
+rusqlite = { version = "=0.44.0", features = ["bundled"], optional = true }
+lbug = { version = "=0.23.1", optional = true }
+grafeo = { version = "=0.6.3", default-features = false, features = ["lpg"], optional = true }
+serde_json = "1"
+
+[profile.release]
+debug = false
