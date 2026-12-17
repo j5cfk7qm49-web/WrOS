@@ -324,6 +324,49 @@ fn dehyphenated_prefix(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn fit_reattach_highlight(
+    reference: &mut PdfSourceReference,
+    snap: SelectionSnapshot,
+) -> bool {
+    let original_len = snap.raw_quote.len();
+    let mut quote_str = truncate_utf8(&snap.raw_quote, MAX_QUOTE_BYTES);
+    let mut anchor = Some(PdfHighlightAnchor {
+        anchor_version: ANCHOR_VERSION,
+        text_layer_version: TEXT_LAYER_VERSION,
+        crop: snap.crop,
+        rotation: snap.rotation,
+        rects: snap.rects,
+        char_span: snap.char_span,
+        char_spans: snap.char_spans,
+        exact_quote: snap.exact_quote,
+        prefix: snap.prefix,
+        suffix: snap.suffix,
+    });
+    if let Some(label) = reference.display.page_label.as_mut() {
+        *label = truncate_utf8(label, MAX_LABEL_BYTES);
+    }
+    let page_label = reference.display.page_label.as_deref().unwrap_or("");
+    let mut raw_quote = None;
+    let mut dehyphenated_quote = None;
+    fit_capture_to_record_budget(
+        &reference.target,
+        &reference.display.title,
+        &reference.display.credits,
+        page_label,
+        reference.display.page_count,
+        &mut quote_str,
+        &mut raw_quote,
+        &mut dehyphenated_quote,
+        &[],
+        &mut anchor,
+    );
+    let shortened = quote_str.len() < original_len;
+    reference.display.quote = (!quote_str.trim().is_empty()).then_some(quote_str);
+    reference.anchor = anchor;
+    shortened
+}
+
+#[allow(clippy::too_many_arguments)]
 fn fit_capture_to_record_budget(
     target: &PdfSourceTarget,
     title: &str,

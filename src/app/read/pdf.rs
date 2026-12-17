@@ -2297,29 +2297,21 @@ fn commit_pdf_reattach(
     updated.target.page_index = page_index;
     updated.display.page_label = page_label;
     updated.display.page_count = page_count;
-    if let Some(snap) = selection {
-        updated.display.quote = Some(snap.raw_quote);
-        updated.anchor = Some(PdfHighlightAnchor {
-            anchor_version: ANCHOR_VERSION,
-            text_layer_version: TEXT_LAYER_VERSION,
-            crop: snap.crop,
-            rotation: snap.rotation,
-            rects: snap.rects,
-            char_span: snap.char_span,
-            char_spans: snap.char_spans,
-            exact_quote: snap.exact_quote,
-            prefix: snap.prefix,
-            suffix: snap.suffix,
-        });
+    let quote_shortened = if let Some(snap) = selection {
+        capture::fit_reattach_highlight(&mut updated, snap)
     } else {
         updated.anchor = None;
-    }
+        false
+    };
     store
         .update_pdf_capture(reattach.node, &user_note, &updated)
         .map_err(anyhow::Error::msg)?;
-    Ok(ReattachOutcome::Saved(
-        "Reattached Brain note to this PDF.".into(),
-    ))
+    let notice = if quote_shortened {
+        "Reattached Brain note to this PDF (quote shortened to fit the record limit).".into()
+    } else {
+        "Reattached Brain note to this PDF.".into()
+    };
+    Ok(ReattachOutcome::Saved(notice))
 }
 
 fn reattach_selection(
@@ -3509,5 +3501,134 @@ mod overlay_tests {
         };
         assert_eq!(after.target.media_sha256, new_sha);
         assert_eq!(after.target.page_index, 3);
+    }
+
+    #[test]
+    fn nrev_141_003_reattach_applies_capture_budget_to_overlong_cjk_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "CJK Book",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        let old_ref = PdfSourceReference {
+            version: RECORD_VERSION,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: "1".repeat(64),
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "CJK Book".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: Some(5),
+                quote: None,
+            },
+            anchor: None,
+        };
+        let today = store.ensure_today(Local::now().date_naive()).unwrap();
+        let node = store
+            .save_pdf_capture(
+                grimoire_brain::model::Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "My note",
+                &old_ref,
+            )
+            .unwrap();
+        let pending = capture::ReattachPending {
+            node,
+            user_note: "My note".into(),
+            old_reference: old_ref,
+        };
+
+        // 1,400 Chinese characters = 4,200 UTF-8 bytes (> MAX_QUOTE_BYTES = 4,096).
+        let crop = grimoire_brain::pdf_reference::PdfRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 612.0,
+            top: 792.0,
+        };
+        let chars: Vec<capture::MappedChar> = (0..1400u32)
+            .map(|i| {
+                let row = i / 40;
+                let col = i % 40;
+                let y = 760.0 - (row as f32) * 14.0;
+                capture::MappedChar {
+                    ch: '中',
+                    offset: i,
+                    bounds: Some(grimoire_brain::pdf_reference::PdfRect {
+                        left: 40.0 + (col as f32) * 12.0,
+                        bottom: y,
+                        right: 51.0 + (col as f32) * 12.0,
+                        top: y + 12.0,
+                    }),
+                    discretionary_hyphen: false,
+                }
+            })
+            .collect();
+        let mapped = capture::MappedPage {
+            crop,
+            rotation: 0,
+            chars,
+        };
+        let snap = mapped
+            .selection_snapshot(
+                capture::TextSelection {
+                    anchor: 0,
+                    focus: 1400,
+                },
+                &[(0, 1399)],
+            )
+            .expect("snapshot succeeds");
+        assert_eq!(snap.raw_quote.len(), 4200);
+
+        let new_sha = "4".repeat(64);
+        let outcome = commit_pdf_reattach(
+            &mut store,
+            &pending,
+            &new_sha,
+            1,
+            Some("2".into()),
+            Some(5),
+            Some(snap),
+        )
+        .expect("reattach must fit budget and save");
+        let ReattachOutcome::Saved(notice) = outcome else {
+            panic!("expected Saved outcome");
+        };
+        assert!(
+            notice.contains("shortened"),
+            "notice should mention quote shortening: {notice}"
+        );
+
+        let body = store.note(node).unwrap().unwrap();
+        let grimoire_brain::pdf_reference::ParsedNote::Valid { reference, .. } =
+            grimoire_brain::pdf_reference::parse_note_body(&body)
+        else {
+            panic!("stored reference must parse cleanly");
+        };
+        let quote = reference.display.quote.as_deref().expect("shortened quote");
+        assert!(!quote.is_empty());
+        assert!(quote.len() <= grimoire_brain::pdf_reference::MAX_QUOTE_BYTES);
+        assert!(quote.chars().all(|c| c == '中'));
+        assert_eq!(
+            mapped.resolve_mark_spans(&reference),
+            Some(vec![(0, 1399)]),
+            "whole highlight span must still resolve"
+        );
     }
 }
