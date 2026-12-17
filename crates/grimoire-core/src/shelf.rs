@@ -211,7 +211,7 @@ pub fn save_copy(
     into: &Path,
     today: chrono::NaiveDate,
 ) -> Result<PathBuf> {
-    save_copy_with(root, title, into, today, &default_read_dir)
+    save_copy_with(root, title, into, today, MOST, &default_read_dir)
 }
 
 fn save_copy_with<F>(
@@ -219,6 +219,7 @@ fn save_copy_with<F>(
     title: &str,
     into: &Path,
     today: chrono::NaiveDate,
+    max_unpacked: u64,
     read_dir: &F,
 ) -> Result<PathBuf>
 where
@@ -249,6 +250,7 @@ where
     {
         let mut z = zip::ZipWriter::new(io::BufWriter::new(tmp.as_file_mut()));
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut written_total: u64 = 0;
         for (path, inside, directory) in &entries {
             let name = format!("{folder}/{inside}");
             if *directory {
@@ -257,18 +259,43 @@ where
                 let mut file =
                     fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
                 z.start_file(name, opts)?;
-                io::copy(&mut file, &mut z)?;
+                let copied = io::copy(&mut file, &mut z)?;
+                written_total = written_total
+                    .checked_add(copied)
+                    .filter(|&sum| sum <= max_unpacked)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "this project is too big to save as a single copy (exceeds the {} byte unpacked limit)",
+                            max_unpacked
+                        )
+                    })?;
             }
         }
         z.finish()?.flush()?;
     }
-    // Checked before it's given its name: every entry is in it.
-    let kept = fs::File::open(tmp.path())
+    // Checked before it's given its name: every entry is in it, and the actual
+    // unpacked ZIP total stays within the same budget `open_copy` enforces.
+    let mut archive = fs::File::open(tmp.path())
         .ok()
         .and_then(|f| zip::ZipArchive::new(f).ok())
-        .map(|z| z.len());
-    if kept != Some(entries.len()) {
+        .ok_or_else(|| anyhow::anyhow!("the copy came out incomplete, so it wasn't kept"))?;
+    if archive.len() != entries.len() {
         bail!("the copy came out incomplete, so it wasn't kept");
+    }
+    let mut unpacked_total: u64 = 0;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .with_context(|| "the copy came out incomplete, so it wasn't kept")?;
+        unpacked_total = unpacked_total
+            .checked_add(entry.size())
+            .filter(|&sum| sum <= max_unpacked)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "this project is too big to save as a single copy (exceeds the {} byte unpacked limit)",
+                    max_unpacked
+                )
+            })?;
     }
     // The temporary name is removed on drop, after the copy is published.
     publish_copy(
@@ -902,7 +929,7 @@ mod tests {
 
         let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
         let chapter_err = chapter.clone();
-        let err = save_copy_with(&root, "Ash and Ember", &into, today, &|dir| {
+        let err = save_copy_with(&root, "Ash and Ember", &into, today, MOST, &|dir| {
             let mut items: Vec<io::Result<fs::DirEntry>> = fs::read_dir(dir)?.collect();
             if dir == chapter_err {
                 let mid = items.len() / 2;
@@ -924,6 +951,62 @@ mod tests {
         assert!(
             zips.is_empty(),
             "no named ZIP may be published on error: {zips:?}"
+        );
+    }
+
+    #[test]
+    fn rc36_risk_c_001() {
+        let d = tmp("risk-c-001");
+        let root = book(&d, "Budget Book");
+        let into = d.join("Copies");
+        let home = d.join("Opened");
+        let ch = root.join("manuscript/01-Act-One/01-Chapter-One");
+        fs::write(ch.join("02-Extra.md"), "1234567890").unwrap();
+
+        let exact_bytes = facts(&root).bytes;
+        let today = day();
+
+        // Exact budget: accepted and reopens cleanly.
+        let ok_zip = save_copy_with(
+            &root,
+            "Budget Book",
+            &into,
+            today,
+            exact_bytes,
+            &default_read_dir,
+        )
+        .expect("copy at exact budget must succeed");
+        let reopened = open_copy(&ok_zip, &home).expect("accepted copy must reopen");
+        assert!(
+            reopened
+                .join("manuscript/01-Act-One/01-Chapter-One/02-Extra.md")
+                .is_file()
+        );
+
+        // One byte over budget (across the two files): refused and nothing new published.
+        let into_over = d.join("CopiesOver");
+        let err = save_copy_with(
+            &root,
+            "Budget Book",
+            &into_over,
+            today,
+            exact_bytes - 1,
+            &default_read_dir,
+        );
+        assert!(
+            err.is_err(),
+            "copy exceeding unpacked budget by one byte must be refused"
+        );
+        let zips: Vec<_> = fs::read_dir(&into_over)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "zip"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            zips.is_empty(),
+            "oversized copy must not be published: {zips:?}"
         );
     }
 }
