@@ -267,6 +267,8 @@ struct PendingFigure {
     in_caption: bool,
     pictures: usize,
     caption_runs: Vec<Run>,
+    slot: usize,
+    in_note: bool,
 }
 
 struct PendingNote {
@@ -614,6 +616,22 @@ fn parse_in_archive_measured(
                     flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
                     figure_counter += 1;
                     let figure_id = elem_id.unwrap_or_else(|| format!("fig-{figure_counter}"));
+                    let in_note = active_note.is_some();
+                    let target = if let Some(note) = active_note.as_mut() {
+                        &mut note.blocks
+                    } else {
+                        &mut blocks
+                    };
+                    let slot = target.len();
+                    target.push(Block {
+                        anchor: anchor.clone(),
+                        kind: BlockKind::Figure(FigureBlock {
+                            figure_id: figure_id.clone(),
+                            image_path: None,
+                            caption: Vec::new(),
+                            alt: None,
+                        }),
+                    });
                     figure_stack.push(PendingFigure {
                         anchor,
                         figure_id,
@@ -622,6 +640,8 @@ fn parse_in_archive_measured(
                         in_caption: false,
                         pictures: 0,
                         caption_runs: Vec::new(),
+                        slot,
+                        in_note,
                     });
                     continue;
                 }
@@ -1122,19 +1142,27 @@ fn parse_in_archive_measured(
                     b"figure" => {
                         if let Some(mut fig) = figure_stack.pop() {
                             trim_edge_spaces(&mut fig.caption_runs);
-                            push_block(
-                                Block {
-                                    anchor: fig.anchor,
-                                    kind: BlockKind::Figure(FigureBlock {
-                                        figure_id: fig.figure_id,
-                                        image_path: fig.image_path.filter(|_| fig.pictures == 1),
-                                        caption: fig.caption_runs,
-                                        alt: fig.alt,
-                                    }),
-                                },
-                                &mut active_note,
-                                &mut blocks,
-                            );
+                            let completed = Block {
+                                anchor: fig.anchor,
+                                kind: BlockKind::Figure(FigureBlock {
+                                    figure_id: fig.figure_id,
+                                    image_path: fig.image_path.filter(|_| fig.pictures == 1),
+                                    caption: fig.caption_runs,
+                                    alt: fig.alt,
+                                }),
+                            };
+                            let target = if fig.in_note {
+                                active_note.as_mut().map(|note| &mut note.blocks)
+                            } else {
+                                Some(&mut blocks)
+                            };
+                            if let Some(target) = target
+                                && let Some(slot) = target.get_mut(fig.slot)
+                            {
+                                *slot = completed;
+                            } else {
+                                push_block(completed, &mut active_note, &mut blocks);
+                            }
                         }
                     }
                     b"figcaption" => {
@@ -1930,6 +1958,16 @@ mod rc36_chapter_tests {
                     == "Inner cap"),
             "inner figure lost its image or caption: {figs:?}"
         );
+        assert_eq!(
+            figs[0].alt.as_deref(),
+            Some("Outer"),
+            "outer figure should precede inner figure in document order: {figs:?}"
+        );
+        assert_eq!(
+            figs[1].alt.as_deref(),
+            Some("Inner"),
+            "inner figure should follow outer figure in document order: {figs:?}"
+        );
     }
 
     #[test]
@@ -1984,7 +2022,12 @@ mod rc36_chapter_tests {
   </li>
 </ol>",
         );
-        assert_eq!(ch.blocks.len(), 2, "expected 2 list items, got {:?}", ch.blocks);
+        assert_eq!(
+            ch.blocks.len(),
+            2,
+            "expected 2 list items, got {:?}",
+            ch.blocks
+        );
         assert!(matches!(
             &ch.blocks[0].kind,
             BlockKind::ListItem {
