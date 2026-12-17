@@ -166,6 +166,9 @@ impl StudySession {
         filter: StudyFilter,
     ) -> Result<Self, StudyError> {
         let revision = read.stamp().revision.clone();
+        if study.tips() != &revision.frontier {
+            return Err(StudyError::StudyStateStale);
+        }
         let filter_items = resolve_filter(filter, &revision)?;
         let due_keys = read.due_cards(now, filter_items.as_ref())?;
 
@@ -308,5 +311,80 @@ fn resolve_filter(
             item_column,
             expected_revision,
         )?)),
+    }
+}
+
+#[cfg(test)]
+mod rc36_r158b_tests {
+    use super::*;
+    use crate::graph::LibraryId;
+    use crate::graph::projection::{IndexStatus, Page, ReadStamp, Revision};
+
+    struct EmptyRead {
+        stamp: ReadStamp,
+    }
+
+    impl ReadRevision for EmptyRead {
+        fn stamp(&self) -> &ReadStamp {
+            &self.stamp
+        }
+
+        fn item(
+            &self,
+            _id: NodeId,
+        ) -> Result<crate::graph::projection::ItemRead, ProjectionError> {
+            unimplemented!()
+        }
+
+        fn children(
+            &self,
+            _parent: Parent,
+            _cursor: Option<&crate::graph::projection::Cursor>,
+            _count: usize,
+        ) -> Result<Page<crate::graph::items::Placement>, ProjectionError> {
+            unimplemented!()
+        }
+
+        fn connections(
+            &self,
+            _item: NodeId,
+            _direction: crate::graph::projection::Direction,
+            _cursor: Option<&crate::graph::projection::Cursor>,
+            _count: usize,
+        ) -> Result<Page<crate::graph::edges::EdgeRecord>, ProjectionError> {
+            unimplemented!()
+        }
+
+        fn due_cards(
+            &self,
+            _now: i64,
+            _filter: Option<&BTreeSet<NodeId>>,
+        ) -> Result<Vec<CardKey>, ProjectionError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn rc36_cr250_058() {
+        let history = crate::graph::publication::History::new(BTreeMap::new(), BTreeMap::new()).expect("empty history");
+        let study = StudyState::replay(&history).expect("replay empty history");
+        let mut stale_frontier = BTreeSet::new();
+        stale_frontier.insert(crate::graph::OperationId::Legacy(crate::graph::OpId {
+            clock: 99,
+            device: 1,
+        }));
+        let read = EmptyRead {
+            stamp: ReadStamp {
+                revision: Revision {
+                    library: LibraryId(1),
+                    frontier: stale_frontier,
+                    schema: 1,
+                },
+                status: IndexStatus::Current,
+            },
+        };
+        let err = StudySession::open_from_read(&read, &study, 0, StudyFilter::All)
+            .expect_err("mismatched StudyState tips and read frontier must be rejected");
+        assert!(matches!(err, StudyError::StudyStateStale));
     }
 }
