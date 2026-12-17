@@ -1535,7 +1535,8 @@ fn decode_hash(raw: &str) -> Option<[u8; 32]> {
 fn encode_stable_cell_ref(cell: &Cell) -> String {
     match cell {
         Cell::Item(id) => format!("item:{}", id.external_id()),
-        Cell::Parent(parent) => format!("parent:{}", encode_parent(*parent)),
+        Cell::Parent(Parent::Root) => "parent:root".to_string(),
+        Cell::Parent(Parent::Item(id)) => format!("parent:{}", id.external_id()),
         Cell::Placement(id) => format!("placement:{}", encode_placement_id(*id)),
         Cell::Edge(id) => format!("edge:{}", encode_edge_id(*id)),
         Cell::EdgeKind(kind) => format!("kind:{}", encode_edge_kind(*kind)),
@@ -1568,5 +1569,22 @@ mod tests {
         let valid = "a0".repeat(32);
         let decoded = decode_hash(&valid).expect("valid hex hash");
         assert_eq!(encode_hash(&decoded), valid);
+    }
+
+    #[test]
+    fn rc36_cr250_045() {
+        let book = NodeId::from_str("b-book").expect("valid builtin node id");
+        let cell = Cell::Parent(Parent::Item(book));
+        let rendered = encode_stable_cell_ref(&cell);
+        assert_eq!(rendered, "parent:b-book");
+        assert_eq!(parse_direct_bound_id(&rendered, BindingTarget::Any), Some(cell));
+
+        let root = Cell::Parent(Parent::Root);
+        let rendered_root = encode_stable_cell_ref(&root);
+        assert_eq!(rendered_root, "parent:root");
+        assert_eq!(
+            parse_direct_bound_id(&rendered_root, BindingTarget::Any),
+            Some(root)
+        );
     }
 }
