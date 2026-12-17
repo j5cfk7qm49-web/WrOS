@@ -830,9 +830,9 @@ impl App {
             let run = || -> anyhow::Result<ImportDone> {
                 let drive = incoming.source == ImportSource::Drive;
                 fs::create_dir_all(&documents)?;
-                // Replace and Merge need a checked source beside the destination; the
-                // temporary directory removes it on success, failure or cancellation.
-                let stage = if drive && matches!(&how, How::Replace(_) | How::Merge(_)) {
+                // Stage Drive imports privately so sync identity is validated and cleaned
+                // before publication; TempDir removes it on failure or cancellation.
+                let stage = if drive {
                     Some(
                         tempfile::Builder::new()
                             .prefix(".wros-import-drive-")
@@ -946,27 +946,37 @@ impl App {
                     let fresh = !matches!(how, How::Merge(_));
                     let (path, merge) = match how {
                         How::New | How::KeepBoth => {
-                            let path = if drive {
-                                source.to_path_buf()
+                            let path = free_destination(&documents, &incoming.name);
+                            if drive {
+                                book_copy::rename_new(source, &path)?;
                             } else {
-                                let path = free_destination(&documents, &incoming.name);
-                                book_copy::copy_book(source, &path, cancel, &mut progress)?;
-                                drop_sync_identity(&path)?;
-                                path
-                            };
+                                book_copy::copy_book_without_sync_identity(
+                                    source,
+                                    &path,
+                                    cancel,
+                                    &mut progress,
+                                )?;
+                            }
                             (path, None)
                         }
                         How::Replace(path) => {
-                            let replaced = book_copy::replace_with_copy(
-                                source,
-                                &path,
-                                now.date(),
-                                cancel,
-                                &mut progress,
-                            )?;
-                            if !drive {
-                                drop_sync_identity(&path)?;
-                            }
+                            let replaced = if drive {
+                                book_copy::replace_with_copy(
+                                    source,
+                                    &path,
+                                    now.date(),
+                                    cancel,
+                                    &mut progress,
+                                )?
+                            } else {
+                                book_copy::replace_with_copy_without_sync_identity(
+                                    source,
+                                    &path,
+                                    now.date(),
+                                    cancel,
+                                    &mut progress,
+                                )?
+                            };
                             settle_replaced_identity(&path, &replaced)?;
                             (path, None)
                         }
