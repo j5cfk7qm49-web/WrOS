@@ -3191,7 +3191,7 @@ impl App {
             .split('\n')
             .nth(hit.line)
             .is_some_and(|l| {
-                l == hit.text.as_str()
+                l == &*hit.text
                     && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
             });
         if !still {
@@ -3204,7 +3204,7 @@ impl App {
             Some(&hit.path),
             |editor| {
                 let valid = editor.lines.get(hit.line).is_some_and(|l| {
-                    l.as_str() == hit.text.as_str()
+                    l.as_str() == &*hit.text
                         && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
                 });
                 if !valid {
@@ -3270,7 +3270,7 @@ impl App {
         }
         let live_line = self.editor.lines.get(hit.line);
         let still_valid = live_line.is_some_and(|line| {
-            line.as_str() == hit.text.as_str()
+            line.as_str() == &*hit.text
                 && query.as_deref().is_none_or(|q| {
                     q.is_empty()
                         || search::matches_with(line, q, self.find_opts)
