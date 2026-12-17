@@ -491,14 +491,12 @@ pub(crate) fn scan_local_inbox(
     };
     let receipts = library.map(ReceiptStore::load).unwrap_or_default();
     let mut entries = Vec::new();
-    let mut inspected = 0usize;
     let mut truncated = false;
-    for item in read {
+    for (inspected, item) in read.enumerate() {
         if inspected >= MAX_DIRECT_CHILDREN {
             truncated = true;
             break;
         }
-        inspected += 1;
         let Ok(item) = item else {
             continue;
         };
@@ -939,17 +937,7 @@ fn stage_drop_entry_with_reserve(
             let temp = tempfile::Builder::new()
                 .prefix(".wros-drop-stage-")
                 .tempdir_in(library)
-                .map_err(|error| {
-        if error.chain().any(|cause| {
-            cause
-                .downcast_ref::<io::Error>()
-                .is_some_and(|io_err| io_err.kind() == io::ErrorKind::NotFound)
-        }) {
-            "That EPUB file is no longer there. Press R to rescan.".to_owned()
-        } else {
-            error.to_string()
-        }
-    })?;
+                .map_err(|error| error.to_string())?;
             let staged_path = temp.path().join(&entry.name);
             let mut dest = OpenOptions::new()
                 .write(true)
@@ -1123,7 +1111,19 @@ fn stage_local_epub(
             }
         },
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| {
+        let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
+        while let Some(cause) = cur {
+            if cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io_err| io_err.kind() == io::ErrorKind::NotFound)
+            {
+                return "That EPUB file is no longer there. Press R to rescan.".to_owned();
+            }
+            cur = cause.source();
+        }
+        error.to_string()
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1184,9 +1184,9 @@ pub(crate) fn find_edition_by_hash(
     store: &mut PagedBrain,
     sha256: &str,
 ) -> Option<(EditionKey, String)> {
-    const PAGE: u32 = 120;
+    const PAGE: u16 = 120;
     let mut offset = 0u32;
-    let filter = grimoire_brain::model::Filter::default();
+    let filter = grimoire_brain::library::Filter::default();
     loop {
         let (works, total) = store.library_works_with_count(&filter, offset, PAGE).ok()?;
         if works.is_empty() {
@@ -2096,7 +2096,7 @@ mod tests {
                     name: "book-121.pdf".into(),
                 });
             }
-            let (_, key) = store.create_work(Place::default(), edition).unwrap();
+            let key = store.create_work(Place::default(), edition).unwrap();
             if i == 121 {
                 target_key = Some(key);
             }
