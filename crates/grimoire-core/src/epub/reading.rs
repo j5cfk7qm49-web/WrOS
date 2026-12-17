@@ -212,9 +212,27 @@ fn context(text: &str, byte: usize) -> Option<(String, String, String)> {
 }
 
 fn position(block: &Block, block_index: usize, byte_offset: usize) -> LogicalPosition {
+    let anchor = match &block.kind {
+        BlockKind::Figure(fig) => {
+            let mut offset = byte_offset;
+            fig.caption
+                .iter()
+                .find(|run| {
+                    if offset < run.text.len() {
+                        true
+                    } else {
+                        offset -= run.text.len();
+                        false
+                    }
+                })
+                .or_else(|| fig.caption.first())
+                .map_or_else(|| block.anchor.clone(), |run| run.anchor.clone())
+        }
+        _ => block.anchor.clone(),
+    };
     LogicalPosition {
         block_index,
-        anchor: block.anchor.clone(),
+        anchor,
         byte_offset,
     }
 }
@@ -984,6 +1002,48 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(2),
             "scan took {:?} on dotted-I chain",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn cr259_4955345442_resolved_figure_caption_keeps_caption_identity_on_recapture() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <figure>
+    <img src="map.png" alt="Map of the estuary at low tide"/>
+    <figcaption>Figure 1. West bank sounding.</figcaption>
+  </figure>
+</body>
+</html>"#;
+        let chapter = crate::epub::chapter::parse_xhtml_chapter(
+            "OEBPS/ch1.xhtml",
+            xhtml,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let fig_block = &chapter.blocks[0];
+        let BlockKind::Figure(fig) = &fig_block.kind else {
+            panic!("expected figure block");
+        };
+        let cap_pos = LogicalPosition {
+            block_index: 0,
+            anchor: fig.caption[0].anchor.clone(),
+            byte_offset: 0,
+        };
+        let saved = Place::capture(&chapter, &cap_pos).expect("capture caption");
+        assert!(saved.excerpt().starts_with("Figure 1."));
+        let resolved = saved.resolve(&chapter).expect("resolve caption");
+        assert_ne!(
+            resolved.anchor, fig_block.anchor,
+            "resolved caption position must keep caption anchor, not figure anchor"
+        );
+        let recaptured = Place::capture(&chapter, &resolved).expect("recapture caption");
+        assert_eq!(
+            recaptured.excerpt(),
+            saved.excerpt(),
+            "re-saving an opened caption highlight must keep caption text, not alt text"
         );
     }
 }
