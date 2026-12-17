@@ -1426,8 +1426,26 @@ fn count_phase_steps(journal_dir: &Path, batch_size: usize) -> (usize, usize) {
                     p.units_processed
                 );
                 match p.phase {
-                    RebuildPhase::ReplayingDomains => replay_steps += 1,
-                    RebuildPhase::StagingFacts => staging_steps += 1,
+                    RebuildPhase::ReplayingDomains => {
+                        if replay_steps == 0 && batch_size == 1 {
+                            assert_eq!(
+                                rebuilder.phase(),
+                                RebuildPhase::ReplayingDomains,
+                                "first batch-1 replay step must leave work for the next call"
+                            );
+                        }
+                        replay_steps += 1;
+                    }
+                    RebuildPhase::StagingFacts => {
+                        if staging_steps == 0 && batch_size == 1 {
+                            assert_eq!(
+                                rebuilder.phase(),
+                                RebuildPhase::StagingFacts,
+                                "first batch-1 staging step must leave work for the next call"
+                            );
+                        }
+                        staging_steps += 1;
+                    }
                     _ => {}
                 }
             }
