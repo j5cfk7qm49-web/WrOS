@@ -11,7 +11,8 @@ use crate::graph::fields::validate::TaxonomyView;
 use crate::graph::fields::{Diagnostic, DiagnosticKind};
 use crate::graph::projection::{FactChange, ProjectionError, Revision, SchemaPreview};
 use crate::graph::query::{
-    Atom, CancelHandle, Cell, Clause, Limit, Limits, Query, QueryDefinition, SavedDefinition, Term,
+    Atom, CancelHandle, Cell, Clause, Limit, Limits, Query, QueryDefinition, Relation,
+    SavedDefinition, Term,
 };
 use crate::graph::taxonomy::TypeId;
 use crate::graph::{GraphOpId, Lifecycle, OperationId};
@@ -382,6 +383,12 @@ fn atom_depends_on(
     touched_fields: &BTreeSet<FieldId>,
     touched_types: &BTreeSet<TypeId>,
 ) -> bool {
+    if atom.relation == Relation::Value
+        && !touched_fields.is_empty()
+        && matches!(atom.terms.get(1), Some(Term::Variable(_) | Term::Wildcard))
+    {
+        return true;
+    }
     atom.terms
         .iter()
         .any(|t| term_depends_on(t, touched_fields, touched_types))
@@ -721,5 +728,98 @@ mod rc36_tests {
             matches!(res, Err(ProjectionError::Cancelled)),
             "cancellation during last field validation must abort before returning, got {res:?}"
         );
+    }
+
+    #[test]
+    fn rc36_cr250_018() {
+        use crate::graph::query::{QUERY_VERSION, Relation};
+
+        let mut store = FieldStore::default();
+        let touched_field = FieldId::Custom(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let other_field = FieldId::Custom(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let var_query_node = NodeId::Note(OpId {
+            clock: 3,
+            device: 1,
+        });
+        let lit_other_node = NodeId::Note(OpId {
+            clock: 4,
+            device: 1,
+        });
+
+        let var_query = Query {
+            columns: vec![
+                Term::Variable("item".into()),
+                Term::Variable("field".into()),
+                Term::Variable("val".into()),
+            ],
+            body: vec![Clause::Positive(Atom {
+                relation: Relation::Value,
+                terms: vec![
+                    Term::Variable("item".into()),
+                    Term::Variable("field".into()),
+                    Term::Variable("val".into()),
+                ],
+            })],
+            rules: Vec::new(),
+        };
+        let lit_other_query = Query {
+            columns: vec![Term::Variable("item".into())],
+            body: vec![Clause::Positive(Atom {
+                relation: Relation::Value,
+                terms: vec![
+                    Term::Variable("item".into()),
+                    Term::Literal(Cell::Field(other_field)),
+                    Term::Variable("val".into()),
+                ],
+            })],
+            rules: Vec::new(),
+        };
+
+        store.set_saved_query(
+            var_query_node,
+            Some(SavedDefinition {
+                version: QUERY_VERSION,
+                definition: QueryDefinition::Advanced(var_query),
+            }),
+        );
+        store.set_saved_query(
+            lit_other_node,
+            Some(SavedDefinition {
+                version: QUERY_VERSION,
+                definition: QueryDefinition::Advanced(lit_other_query),
+            }),
+        );
+
+        let taxonomy = StaticTaxonomy::default();
+        let cancel = CancelHandle::default();
+        let proposal = vec![FactChange::Field(
+            touched_field,
+            Some(FieldDefinition {
+                id: touched_field,
+                name: "Status".into(),
+                kind: ValueKind::Text,
+                restrictions: Restrictions::default(),
+                choices: Vec::new(),
+                lifecycle: Lifecycle::Live,
+            }),
+        )];
+
+        let res = preview_schema(
+            &store,
+            &taxonomy,
+            &[],
+            test_revision(),
+            &proposal,
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview");
+        assert_eq!(res.preview.dependent_queries, vec![var_query_node]);
     }
 }
