@@ -808,21 +808,24 @@ fn usable_navigation<R: Read + Seek>(
     let mut kept = vec![false; toc.len()];
     let mut kept_depths: Vec<usize> = Vec::new();
     for (idx, point) in toc.iter().enumerate().rev() {
+        let mut has_descendant = false;
+        while kept_depths.last().is_some_and(|&d| d > point.depth) {
+            kept_depths.pop();
+            has_descendant = true;
+        }
         if let Some(target) = point.path.as_deref() {
             if archive.contains(target) {
                 kept[idx] = true;
                 kept_depths.push(point.depth);
-            }
-        } else {
-            let mut has_descendant = false;
-            while kept_depths.last().is_some_and(|&d| d > point.depth) {
-                kept_depths.pop();
-                has_descendant = true;
-            }
-            if has_descendant {
-                kept[idx] = true;
+            } else if has_descendant {
+                // Keep a subtree boundary at `point.depth` so an earlier sibling
+                // cannot adopt descendants of this discarded entry, while a true
+                // ancestor at a shallower depth still sees them.
                 kept_depths.push(point.depth);
             }
+        } else if has_descendant {
+            kept[idx] = true;
+            kept_depths.push(point.depth);
         }
     }
     let mut keep_iter = kept.into_iter();
@@ -1212,5 +1215,49 @@ mod rc36_package_tests {
         assert_eq!(toc[1].label, "Chapter 1");
         assert_eq!(toc[1].path.as_deref(), Some("OEBPS/ch1.xhtml"));
         assert_eq!(toc[1].depth, 1);
+    }
+
+    #[test]
+    fn cr259_4955345430_discarded_linked_nav_does_not_leak_descendants_to_sibling() {
+        use std::io::Cursor;
+        let nav_xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li><span>Empty Sibling</span></li>
+      <li>
+        <a href="missing.xhtml">Missing Parent</a>
+        <ol>
+          <li><a href="real.xhtml">Real Child</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#;
+        // Build a minimal ZIP archive containing nav.xhtml and real.xhtml (not missing.xhtml).
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("mimetype", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"application/epub+zip").unwrap();
+            zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, nav_xhtml.as_bytes()).unwrap();
+            zip.start_file("OEBPS/real.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"<html/>").unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = SafeArchive::open(Cursor::new(buf)).expect("valid archive");
+        let (toc, _) = usable_navigation(&mut archive, "OEBPS/nav.xhtml", parse_epub3_nav)
+            .expect("usable navigation");
+        let labels: Vec<&str> = toc.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["Real Child"],
+            "empty sibling must not adopt descendants of a discarded linked entry: {toc:?}"
+        );
     }
 }
