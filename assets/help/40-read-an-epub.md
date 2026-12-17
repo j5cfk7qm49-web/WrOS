@@ -138,12 +138,14 @@ title, author or section. `Ctrl-Z` and `Ctrl-Y` undo and redo in the active
 field. The saved passage stays where it is. Shift-R
 opens the book at the saved passage so you can **Choose a new target**.
 Nothing changes until you press Enter, and Esc keeps the old one. Edits
-you make to the note meanwhile stay. If the note's target changed some
+you make to the note meanwhile stay. If the note text, section or quote
+changed somewhere else while your Shift-E form was open, WrOS keeps the
+form open so you do not lose your draft. If the note's target changed some
 other way while you chose, WrOS keeps that one and asks you to start
-again. If the
-selection can't be saved as a highlight, WrOS says so and keeps the old
-target. Select other words, or press Esc to clear the selection and save
-the place only.
+again. A highlight cannot cross from an image description into its caption
+or another block. If the selection can't be saved as a highlight, WrOS
+says so and keeps the old target. Select words inside one block, or press
+Esc to clear the selection and save the place only.
 
 ## See your Brain marks
 
