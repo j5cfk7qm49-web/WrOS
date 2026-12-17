@@ -1026,16 +1026,19 @@ fn parse_epub3_nav_raw(nav_path: &str, xml: &str) -> Result<RawNavigation, EpubE
                     {
                         if let Some((_, raw_label)) = active_span.take() {
                             let label = sanitize_label(&raw_label);
+                            let depth = ol_depth.saturating_sub(1);
+                            if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
+                                return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
+                            }
                             if !label.is_empty() {
-                                if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
-                                    return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
-                                }
                                 toc.push(RawTocItem::Point(NavPoint {
                                     label,
                                     path: None,
                                     fragment: None,
-                                    depth: ol_depth.saturating_sub(1),
+                                    depth,
                                 }));
+                            } else {
+                                toc.push(RawTocItem::Boundary(depth));
                             }
                         }
                     } else if name == b"ol" {
@@ -1045,6 +1048,19 @@ fn parse_epub3_nav_raw(nav_path: &str, xml: &str) -> Result<RawNavigation, EpubE
                     }
                 }
                 xml_depth = xml_depth.saturating_sub(1);
+            }
+            Event::Empty(e) => {
+                if active_nav.is_some_and(|(kind, _)| kind == NavKind::Toc)
+                    && ol_depth > 0
+                    && active_link.is_none()
+                    && active_span.is_none()
+                    && matches!(local_name(e.name().as_ref()), b"span" | b"a")
+                {
+                    if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
+                        return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
+                    }
+                    toc.push(RawTocItem::Boundary(ol_depth.saturating_sub(1)));
+                }
             }
             Event::Eof => break,
             _ => {}
@@ -1381,5 +1397,97 @@ mod rc36_package_tests {
                 "empty sibling must not adopt descendants of unresolved anchor {bad_anchor}: {toc:?}"
             );
         }
+    }
+
+    #[test]
+    fn cr259_4961675002_empty_and_self_closing_span_labels_preserve_boundary() {
+        use std::io::Cursor;
+        for empty_label in ["<span> </span>", "<span></span>", "<span/>", "<a/>"] {
+            let nav_xhtml = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li><span>Empty Sibling</span></li>
+      <li>
+        {empty_label}
+        <ol>
+          <li><a href="real.xhtml">Real Child</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#
+            );
+            let mut buf = Vec::new();
+            {
+                let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                zip.start_file("mimetype", opts).unwrap();
+                std::io::Write::write_all(&mut zip, b"application/epub+zip").unwrap();
+                zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+                std::io::Write::write_all(&mut zip, nav_xhtml.as_bytes()).unwrap();
+                zip.start_file("OEBPS/real.xhtml", opts).unwrap();
+                std::io::Write::write_all(&mut zip, b"<html/>").unwrap();
+                zip.finish().unwrap();
+            }
+            let mut archive = SafeArchive::open(Cursor::new(buf)).expect("valid archive");
+            let (toc, _) = usable_navigation(&mut archive, "OEBPS/nav.xhtml", parse_epub3_nav_raw)
+                .expect("usable navigation");
+            let labels: Vec<&str> = toc.iter().map(|p| p.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                vec!["Real Child"],
+                "empty sibling must not adopt descendants of {empty_label}: {toc:?}"
+            );
+        }
+
+        // Enclosing nonempty heading with a real descendant is still preserved.
+        let nav_with_ancestor = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li>
+        <span>Part I</span>
+        <ol>
+          <li><span>Empty Sibling</span></li>
+          <li>
+            <span> </span>
+            <ol>
+              <li><a href="real.xhtml">Real Child</a></li>
+            </ol>
+          </li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("mimetype", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"application/epub+zip").unwrap();
+            zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, nav_with_ancestor.as_bytes()).unwrap();
+            zip.start_file("OEBPS/real.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"<html/>").unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = SafeArchive::open(Cursor::new(buf)).expect("valid archive");
+        let (toc, _) = usable_navigation(&mut archive, "OEBPS/nav.xhtml", parse_epub3_nav_raw)
+            .expect("usable navigation");
+        let labels: Vec<&str> = toc.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["Part I", "Real Child"],
+            "nonempty ancestor heading must be preserved while empty sibling is dropped: {toc:?}"
+        );
     }
 }
