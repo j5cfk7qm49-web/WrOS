@@ -128,8 +128,8 @@ pub(crate) fn resolve(chapter: &ChapterStream, locator: &EpubLocator) -> Resolut
             None => Resolution::Unresolved,
         };
     };
-    let mut exact = None;
-    for first in direct_points(chapter, &locator.start) {
+    let mut exact: Option<(SpanPoint, SpanPoint)> = None;
+    'search: for first in direct_points(chapter, &locator.start) {
         for last in direct_points(chapter, &span.end) {
             if first <= last
                 && span_text(chapter, first, last).as_deref() == Some(span.exact_quote.as_str())
@@ -144,9 +144,24 @@ pub(crate) fn resolve(chapter: &ChapterStream, locator: &EpubLocator) -> Resolut
                 {
                     continue;
                 }
-                if exact.is_some() {
+                if let Some((prev_first, prev_last)) = exact {
+                    // When a figure's caption and description both match the complete
+                    // highlight, prefer the caption without changing the saved format.
+                    let same_block =
+                        prev_first.0 == prev_last.0 && first.0 == last.0 && prev_first.0 == first.0;
+                    let prev_is_caption = same_block && prev_first.1 && prev_last.1;
+                    let prev_is_desc = same_block && !prev_first.1 && !prev_last.1;
+                    let cur_is_caption = same_block && first.1 && last.1;
+                    let cur_is_desc = same_block && !first.1 && !last.1;
+                    if prev_is_caption && cur_is_desc {
+                        continue;
+                    }
+                    if prev_is_desc && cur_is_caption {
+                        exact = Some((first, last));
+                        continue;
+                    }
                     exact = None;
-                    break;
+                    break 'search;
                 }
                 exact = Some((first, last));
             }
@@ -197,9 +212,6 @@ fn direct_points(chapter: &ChapterStream, place: &EpubPlace) -> Vec<SpanPoint> {
     let text = block_text(block);
     if let Some(byte) = matches(&text) {
         out.push((index, true, byte));
-        // When a figure's caption repeats its generated description, resolve
-        // to the caption without changing the saved highlight format.
-        return out;
     }
     if let BlockKind::Figure(fig) = &block.kind
         && let Some(desc) = figure_description(fig)
@@ -1305,6 +1317,39 @@ mod tests {
                 assert_eq!(resolved_start.anchor, caption_anchor);
             }
             other => panic!("expected recovered caption resolution, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rc36_cr260_caption_prefix_keeps_description_candidate() {
+        let prefix_a = "a".repeat(24);
+        let alt = format!("{prefix_a}X");
+        let caption_one = format!("[Image: {prefix_a}Y]");
+        let xhtml = format!(
+            r#"<figure id="f1"><img src="one.png" alt="{alt}"/><figcaption>{caption_one}</figcaption></figure><figure id="f2"><img src="two.png" alt="{alt}"/><figcaption>Other</figcaption></figure>"#,
+        );
+        let book = chapter(&xhtml);
+        let fig = match &book.blocks[0].kind {
+            grimoire_core::epub::BlockKind::Figure(fig) => fig,
+            other => panic!("expected figure block, got {other:?}"),
+        };
+        let caption_anchor = fig.caption[0].anchor.clone();
+        let desc_start = description_position(&book.blocks[0], 0, "[Image: ".len());
+        let desc_end = description_position(&book.blocks[0], 0, "[Image: ".len() + alt.len() - 1);
+        let (locator, quote) =
+            capture_span(&book, &desc_start, &desc_end).expect("capture description");
+        assert_eq!(quote, alt);
+
+        match resolve(&book, &locator) {
+            Resolution::Exact {
+                start: resolved_start,
+                end: Some(resolved_end),
+            } => {
+                assert_eq!(resolved_start.anchor, desc_start.anchor);
+                assert_eq!(resolved_end.anchor, desc_end.anchor);
+                assert_ne!(resolved_start.anchor, caption_anchor);
+            }
+            other => panic!("expected exact description resolution, got {other:?}"),
         }
     }
 }
