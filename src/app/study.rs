@@ -73,6 +73,24 @@ struct ConflictReview {
     multi_token: bool,
 }
 
+fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
+    let draft_text = prev.editor.text();
+    let keep_picked = prev.picked_text.as_deref() == Some(draft_text.as_str())
+        && prev.preferred_cards.is_some()
+        && updated
+            .options
+            .iter()
+            .any(|opt| opt.text == draft_text && opt.preferred_cards == prev.preferred_cards);
+    updated.editor = prev.editor;
+    if keep_picked {
+        updated.picked_text = prev.picked_text;
+        updated.preferred_cards = prev.preferred_cards;
+    } else {
+        updated.picked_text = None;
+        updated.preferred_cards = None;
+    }
+}
+
 impl ConflictReview {
     fn from_conflict(conflict: &CardConflict) -> Self {
         let mut options = Vec::new();
@@ -146,6 +164,10 @@ impl ConflictReview {
                 .unwrap_or_default(),
         );
         let preferred_cards = options.first().and_then(|opt| opt.preferred_cards.clone());
+        let picked_text = preferred_cards
+            .is_some()
+            .then(|| options.first().map(|opt| opt.text.clone()))
+            .flatten();
         Self {
             item: conflict.item,
             versions: conflict.versions(),
@@ -153,7 +175,7 @@ impl ConflictReview {
             attached_reviews: conflict.attached_events.len(),
             editor,
             preferred_cards,
-            picked_text: None,
+            picked_text,
             editing: false,
             multi_token: conflict.multi_token,
         }
@@ -256,9 +278,14 @@ impl StudyDesk {
             Some(filter) => self.open_session(store, now, Some(filter))?,
             None => all.clone(),
         };
-        let next_key = current.next_due().map(|c| c.key);
-        let prev_key = self.due.first().map(|c| c.key);
-        if prev_key != next_key {
+        let next_card = current
+            .next_due()
+            .map(|c| (c.key, c.prompt.as_str(), c.answer.as_str()));
+        let prev_card = self
+            .due
+            .first()
+            .map(|c| (c.key, c.prompt.as_str(), c.answer.as_str()));
+        if prev_card != next_card {
             self.revealed = false;
             self.scroll = 0;
         }
@@ -278,9 +305,19 @@ impl StudyDesk {
             .find(|c| !self.deferred_conflicts.contains_key(&c.item));
         match next_conflict {
             Some(first) => {
-                if self.conflict.as_ref().is_none_or(|existing| {
-                    existing.item != first.item || existing.versions != first.versions()
-                }) {
+                if let Some(existing) = &mut self.conflict
+                    && existing.item == first.item
+                {
+                    if existing.versions == first.versions() {
+                        existing.attached_reviews = first.attached_events.len();
+                    } else {
+                        let prev =
+                            std::mem::replace(existing, ConflictReview::from_conflict(first));
+                        preserve_conflict_draft(prev, existing);
+                        self.revealed = false;
+                        self.scroll = 0;
+                    }
+                } else {
                     self.conflict = Some(ConflictReview::from_conflict(first));
                     self.scroll = 0;
                 }
@@ -293,12 +330,22 @@ impl StudyDesk {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(input) = &mut self.input {
+            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
             input.insert_str(&clean);
         } else if let Some(conflict) = &mut self.conflict
             && conflict.editing
         {
+            let clean: String = text
+                .replace("\r\n", "\n")
+                .chars()
+                .filter_map(|c| match c {
+                    '\n' | '\r' => Some('\n'),
+                    '\t' => Some(' '),
+                    c if c.is_control() => None,
+                    c => Some(c),
+                })
+                .collect();
             conflict.editor.insert_str(&clean);
         }
     }
@@ -380,7 +427,16 @@ impl StudyDesk {
             return Ok(String::new());
         };
         let text = conflict.editor.text();
-        if text.trim().is_empty() {
+        let exact_card_set_pick = matches!(
+            (&conflict.picked_text, &conflict.preferred_cards),
+            (Some(picked), Some(_)) if *picked == text
+        );
+        let matches_blank_option = text.trim().is_empty()
+            && conflict
+                .options
+                .iter()
+                .any(|opt| opt.text.trim().is_empty() && opt.text == text);
+        if text.trim().is_empty() && !exact_card_set_pick && !matches_blank_option {
             anyhow::bail!("Card text cannot be blank");
         }
         let outcome = match (&conflict.picked_text, &conflict.preferred_cards) {
@@ -403,10 +459,15 @@ impl StudyDesk {
                 error.downcast_ref::<StudyError>(),
                 Some(StudyError::ConflictVersionsChanged(_))
             ) {
-                self.conflict = None;
+                let previous = self.conflict.take();
                 self.revealed = false;
                 self.scroll = 0;
                 self.refresh(store)?;
+                if let (Some(prev), Some(updated)) = (previous, &mut self.conflict)
+                    && updated.item == prev.item
+                {
+                    preserve_conflict_draft(prev, updated);
+                }
                 anyhow::bail!("Newer versions arrived; review the updated conflict before saving");
             }
             return Err(anyhow::Error::msg(error));
@@ -489,7 +550,7 @@ impl StudyDesk {
                     conflict.editing = true;
                     return Ok(None);
                 }
-                KeyCode::Char('s') => {
+                KeyCode::Char('s') if key.kind == KeyEventKind::Press => {
                     let item = conflict.item;
                     let versions = conflict.versions.clone();
                     self.deferred_conflicts.insert(item, versions);
@@ -521,8 +582,23 @@ impl StudyDesk {
             return Ok(None);
         }
         match key.code {
-            KeyCode::Char('s') if !self.deferred_conflicts.is_empty() => {
-                self.deferred_conflicts.clear();
+            KeyCode::Char('s')
+                if key.kind == KeyEventKind::Press && !self.deferred_conflicts.is_empty() =>
+            {
+                let in_view: BTreeSet<NodeId> = self.conflicted.iter().map(|c| c.item).collect();
+                let restored = in_view
+                    .iter()
+                    .filter(|id| self.deferred_conflicts.remove(id).is_some())
+                    .count();
+                if restored == 0 {
+                    let outside = self.deferred_conflicts.len();
+                    let msg = if outside == 1 {
+                        "1 set-aside conflict is outside the current filter".to_owned()
+                    } else {
+                        format!("{outside} set-aside conflicts are outside the current filter")
+                    };
+                    return Ok(Some(msg));
+                }
                 self.revealed = false;
                 self.scroll = 0;
                 self.refresh(store)?;

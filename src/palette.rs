@@ -573,9 +573,19 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         );
     }
     if app.outline_actions_available() {
+        let placing = app.outline_is_placing();
         v.extend(
             crate::app::outline::OutlineAction::ALL
                 .into_iter()
+                .filter(|action| {
+                    !placing
+                        || !matches!(
+                            action,
+                            crate::app::outline::OutlineAction::Locations
+                                | crate::app::outline::OutlineAction::RemovePlacement
+                                | crate::app::outline::OutlineAction::DeleteEverywhere
+                        )
+                })
                 .map(|action| Entry::new(action.label(), action.key(), Action::Outline(action))),
         );
         v.extend(
@@ -923,5 +933,79 @@ mod tests {
         let got = filter(&all, "  ");
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].action, Action::Save);
+    }
+
+    #[test]
+    fn rc36_cr250_082_placing_gates_incompatible_outline_actions_in_palette_and_dispatcher() {
+        use crate::app::outline::{DeskView, OutlineAction};
+        use grimoire_brain::model::{NodeId, Place};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = crate::app::App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.path().join("Commonplace"), dir.path().join("cache"));
+        app.switch_desk_view(DeskView::Outline);
+        let date = chrono::Local::now().date_naive();
+        let today = NodeId::Today(date);
+        {
+            let store = app.outline_store_for_test().unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Alpha",
+                )
+                .unwrap();
+        }
+        app.open_outline_for_date_for_test(date).unwrap();
+        app.run_outline_action(OutlineAction::PlaceExisting);
+        app.on_desk_key(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Enter,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(
+            app.msg.contains("Choose where"),
+            "expected placing prompt, got: {}",
+            app.msg
+        );
+
+        let during = entries(&app);
+        for blocked in [
+            OutlineAction::Locations,
+            OutlineAction::RemovePlacement,
+            OutlineAction::DeleteEverywhere,
+        ] {
+            assert!(
+                !during.iter().any(|e| e.action == Action::Outline(blocked)),
+                "palette must not offer {blocked:?} while placing"
+            );
+            app.run_outline_action(blocked);
+            assert!(
+                app.msg.contains("Finish or cancel placing"),
+                "dispatcher must reject {blocked:?} while placing, got: {}",
+                app.msg
+            );
+        }
+
+        // Cancel placing with Esc and verify the three actions return.
+        app.on_desk_key(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Esc,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        let after = entries(&app);
+        for allowed in [
+            OutlineAction::Locations,
+            OutlineAction::RemovePlacement,
+            OutlineAction::DeleteEverywhere,
+        ] {
+            assert!(
+                after.iter().any(|e| e.action == Action::Outline(allowed)),
+                "palette must restore {allowed:?} after cancelling placement"
+            );
+        }
     }
 }

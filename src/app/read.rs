@@ -201,8 +201,13 @@ impl ReadDesk {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn suspend_epub(&mut self) -> Option<String> {
+    pub(in crate::app) fn suspend_epub(&mut self) -> Option<String> {
         self.epub.book.as_mut()?.suspend()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) fn flush_pdf(&mut self) -> Option<String> {
+        self.pdf.flush()
     }
 
     pub(super) fn has_input(&self) -> bool {
@@ -754,10 +759,6 @@ impl ReadDesk {
         store: &mut PagedBrain,
         visible: bool,
     ) -> Option<anyhow::Result<String>> {
-        #[cfg(target_os = "linux")]
-        if let Some(result) = self.poll_filing(store) {
-            return Some(result);
-        }
         #[cfg(target_os = "linux")]
         if let Some(notice) = self.pdf.poll(store) {
             return Some(Ok(notice));
@@ -1408,5 +1409,168 @@ mod tests {
             .unwrap();
         assert_eq!(library.catalogue.as_ref().unwrap().search.hits().len(), 1);
         assert_eq!(fetch.requests(), [url]);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rc36_cr214_061_failed_epub_record_save_blocks_project_switch_and_keeps_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let book_a = dir.path().join("book-a");
+        let book_b = dir.path().join("book-b");
+        std::fs::create_dir_all(&book_a).unwrap();
+        std::fs::create_dir_all(&book_b).unwrap();
+        grimoire_core::project::Template::Blank
+            .scaffold(&book_a, None)
+            .unwrap();
+        grimoire_core::project::Template::Blank
+            .scaffold(&book_b, None)
+            .unwrap();
+
+        let proj_a = grimoire_core::project::Project::load(&book_a).unwrap();
+        let mut app = App::with(
+            proj_a,
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+
+        // Write a minimal valid stored-ZIP EPUB so Reader loads chapter 0 cleanly.
+        let epub_path = dir.path().join("sample.epub");
+        {
+            fn crc32(data: &[u8]) -> u32 {
+                let mut crc = 0xFFFF_FFFFu32;
+                for &b in data {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        crc = if crc & 1 != 0 {
+                            (crc >> 1) ^ 0xEDB8_8320
+                        } else {
+                            crc >> 1
+                        };
+                    }
+                }
+                !crc
+            }
+            let entries: &[(&str, &[u8])] = &[
+                ("mimetype", b"application/epub+zip"),
+                (
+                    "META-INF/container.xml",
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                ),
+                (
+                    "content.opf",
+                    br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Sample</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+                ),
+                (
+                    "ch1.xhtml",
+                    br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello world.</p></body></html>"#,
+                ),
+            ];
+            let mut out = Vec::new();
+            let mut central = Vec::new();
+            for (name, data) in entries {
+                let offset = out.len() as u32;
+                let name_bytes = name.as_bytes();
+                let crc = crc32(data);
+                let size = data.len() as u32;
+                out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+                out.extend_from_slice(&20u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&crc.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(name_bytes);
+                out.extend_from_slice(data);
+                central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&crc.to_le_bytes());
+                central.extend_from_slice(&size.to_le_bytes());
+                central.extend_from_slice(&size.to_le_bytes());
+                central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u32.to_le_bytes());
+                central.extend_from_slice(&offset.to_le_bytes());
+                central.extend_from_slice(name_bytes);
+            }
+            let cd_offset = out.len() as u32;
+            let cd_size = central.len() as u32;
+            out.extend_from_slice(&central);
+            out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_offset.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            std::fs::write(&epub_path, out).unwrap();
+        }
+
+        let hash = "c".repeat(64);
+        // Make the EPUB sidecar unreadable/corrupt so saving fails and preserves pending bookmarks.
+        let data = dir.path().join("epub-data");
+        let sidecar_dir = data.join("reader");
+        std::fs::create_dir_all(&sidecar_dir).unwrap();
+        std::fs::write(sidecar_dir.join(format!("{hash}.json")), b"{corrupt").unwrap();
+
+        let file = std::fs::File::open(&epub_path).unwrap();
+        let mut epub_reader = reader::Reader::open(
+            EditionKey {
+                work: NodeId::Note(grimoire_brain::model::OpId {
+                    clock: 1,
+                    device: 1,
+                }),
+                edition: grimoire_brain::model::OpId {
+                    clock: 2,
+                    device: 1,
+                },
+            },
+            file,
+            hash,
+            "Sample EPUB".into(),
+            &data,
+        )
+        .unwrap();
+        let start = Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(3) {
+            let _ = epub_reader.tick();
+            if epub_reader.suspend().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            epub_reader.suspend().is_some(),
+            "fixture must fail EPUB record save on suspend"
+        );
+        app.commonplace.read.epub.book = Some(epub_reader);
+
+        let err = app.load_book(&book_b).unwrap_err();
+        assert!(
+            err.contains("stays open"),
+            "project switch must be refused when EPUB save fails: {err}"
+        );
+        assert!(
+            app.commonplace.read.epub.book.is_some(),
+            "open EPUB and its pending bookmarks must not be discarded on failed switch"
+        );
     }
 }

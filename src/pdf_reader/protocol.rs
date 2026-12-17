@@ -12,6 +12,7 @@ pub const PAGE: u32 = 1;
 pub const TEXT: u32 = 2;
 pub const TILE: u32 = 3;
 pub const METADATA: u32 = 4;
+pub const PAGE_HAS_TEXT: u32 = 5;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_PAGES: u32 = u16::MAX as u32;
 pub const MAX_LABEL_BYTES: usize = 1024;
@@ -70,10 +71,36 @@ pub struct XmpMetadata {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ShortenedMetadata {
+    pub reply: bool,
+    pub info_subject: bool,
+    pub info_keywords: bool,
+    pub xmp_doi: bool,
+    pub xmp_isbn: bool,
+    pub xmp_identifiers: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DocumentMetadata {
     pub info: InfoMetadata,
     pub xmp: XmpMetadata,
     pub image_only: bool,
+    pub shortened: ShortenedMetadata,
+}
+
+pub fn is_forbidden_metadata_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200B}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
 }
 
 impl DocumentMetadata {
@@ -81,7 +108,7 @@ impl DocumentMetadata {
         let ok = |value: &str| {
             !value.is_empty()
                 && value.len() <= MAX_METADATA_FIELD_BYTES
-                && !value.chars().any(char::is_control)
+                && !value.chars().any(is_forbidden_metadata_char)
         };
         let opt = |field: &Option<String>| field.as_deref().is_none_or(ok);
         opt(&self.info.title)
@@ -190,6 +217,7 @@ pub enum Request {
     Text(u32),
     Tile(u32, Tile),
     Metadata,
+    PageHasText(u32),
 }
 
 impl Request {
@@ -209,6 +237,7 @@ impl Request {
                 tile.height,
             ],
             Self::Metadata => [VERSION, METADATA, 0, 0, 0, 0, 0, 0, 0],
+            Self::PageHasText(index) => [VERSION, PAGE_HAS_TEXT, index, 0, 0, 0, 0, 0, 0],
         }
     }
 
@@ -238,6 +267,7 @@ impl Request {
                 },
             ),
             [VERSION, METADATA, 0, 0, 0, 0, 0, 0, 0] => Self::Metadata,
+            [VERSION, PAGE_HAS_TEXT, index, 0, 0, 0, 0, 0, 0] => Self::PageHasText(index),
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
     }
@@ -274,4 +304,25 @@ pub fn write_words(writer: &mut impl Write, words: &[u32]) -> io::Result<()> {
         writer.write_all(&word.to_le_bytes())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_i246_8() {
+        let mut accented = DocumentMetadata::default();
+        accented.info.title = Some("L'Étranger — Café & naïve résumé".to_string());
+        accented.xmp.title = Some("Über die Pflichten".to_string());
+        assert!(accented.valid());
+
+        let mut bidi_override = DocumentMetadata::default();
+        bidi_override.info.title = Some("Safe\u{202E}fdp.exe".to_string());
+        assert!(!bidi_override.valid());
+
+        let mut xmp_bidi = DocumentMetadata::default();
+        xmp_bidi.xmp.creators.push("Jane\u{2066}Doe".to_string());
+        assert!(!xmp_bidi.valid());
+    }
 }

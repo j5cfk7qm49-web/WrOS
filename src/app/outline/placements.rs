@@ -641,10 +641,16 @@ impl Outline {
             chain.push(location);
         }
         for (location, step) in chain.iter_mut().zip(rest) {
-            if let Some((offset, selected)) = find_row(store, location.parent, step.placement)? {
-                location.offset = offset;
-                location.selected = selected;
-            }
+            let Some((offset, selected)) = find_row(store, location.parent, step.placement)? else {
+                if let Some(node) = self.details_node {
+                    self.show_details_page(store, node, self.details_page)?;
+                }
+                return Ok(Some(
+                    "That placement is no longer there. Locations refreshed.".into(),
+                ));
+            };
+            location.offset = offset;
+            location.selected = selected;
         }
         let Some(last) = chain.pop() else {
             return Ok(None);
@@ -718,9 +724,12 @@ impl Outline {
             Ok(change) => change,
             Err(error) => return Ok(format!("{}.", friendly(error))),
         };
+        if let Some(undo) = change.undo {
+            self.last_change = Some((undo, format!("placing {}", placing.title)));
+        }
         self.placing = None;
         let location = self.location.clone();
-        self.load(store, location)?;
+        self.reload_after_place(store, location)?;
         if let Some(index) = self
             .placements
             .iter()
@@ -728,14 +737,23 @@ impl Outline {
         {
             self.location.selected = index;
         }
-        if let Some(undo) = change.undo {
-            self.last_change = Some((undo, format!("placing {}", placing.title)));
-        }
         let count = brain(store.delete_preview(placing.item))?.placements;
         Ok(format!(
             "Placed {} here. It's in {count} places now, and editing one changes them all. Ctrl-Z undoes it.",
             placing.title
         ))
+    }
+
+    fn reload_after_place(
+        &mut self,
+        store: &mut PagedBrain,
+        location: Location,
+    ) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if r142_tests::take_fail_reload_after_place() {
+            anyhow::bail!("simulated reload failure");
+        }
+        self.load(store, location)
     }
 
     /// `Delete`: take the selected row out of this place only.
@@ -966,6 +984,13 @@ impl App {
             || (self.desk_view == DeskView::Write && self.commonplace.active_side)
     }
 
+    pub(crate) fn outline_is_placing(&self) -> bool {
+        self.commonplace
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.placing.is_some())
+    }
+
     pub(crate) fn run_outline_action(&mut self, action: OutlineAction) {
         if !self.outline_actions_available() {
             self.msg = "Open Outline first (Super+3 or the O tile).".into();
@@ -980,8 +1005,21 @@ impl App {
             || outline.card_draft.is_some()
             || outline.prompt.is_some()
             || outline.confirm.is_some()
+            || outline.panel.is_some()
+            || outline.has_source_edit()
         {
             self.msg = "Save or cancel what's open first.".into();
+            return;
+        }
+        if outline.placing.is_some()
+            && matches!(
+                action,
+                OutlineAction::Locations
+                    | OutlineAction::RemovePlacement
+                    | OutlineAction::DeleteEverywhere
+            )
+        {
+            self.msg = "Finish or cancel placing first.".into();
             return;
         }
         let result = match action {
@@ -1032,5 +1070,168 @@ impl App {
     /// pane would while a draft or a route is open.
     pub(crate) fn outline_store_for_test(&mut self) -> Option<&mut PagedBrain> {
         self.commonplace.store.as_mut()
+    }
+}
+
+#[cfg(test)]
+mod r142_tests {
+    use super::*;
+    use crate::app::outline::connections::ConnectionAction;
+    use grimoire_brain::model::Place;
+
+    #[test]
+    fn rc36_cr252_005_run_outline_action_blocked_while_panel_is_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.commonplace
+            .set_paths(dir.path().join("Commonplace"), dir.path().join("cache"));
+        app.switch_desk_view(DeskView::Outline);
+        let date = chrono::Local::now().date_naive();
+        let today = NodeId::Today(date);
+        {
+            let store = app.commonplace.store.as_mut().unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Alpha note",
+                )
+                .unwrap();
+        }
+        app.commonplace.open_today(date).unwrap();
+        app.run_connection_action(ConnectionAction::Connections);
+        assert!(app.commonplace.outline.as_ref().unwrap().panel.is_some());
+
+        app.run_outline_action(OutlineAction::MakeCard);
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .card_draft
+                .is_none(),
+            "run_outline_action must not open card_draft while Connections panel is open"
+        );
+        assert!(
+            app.msg.contains("Save or cancel"),
+            "expected busy-guard message, got: {}",
+            app.msg
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_080_open_route_rejects_removed_placement_and_refreshes_locations() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let today = store.ensure_today(date).unwrap();
+        let alpha = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Alpha",
+            )
+            .unwrap();
+        let beta = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Beta",
+            )
+            .unwrap();
+        let placed = store.place_existing(alpha, Some(beta), None).unwrap();
+
+        let mut outline = Outline::open(&mut store, date, Location::today(date), None).unwrap();
+        outline.show_details_page(&mut store, alpha, 0).unwrap();
+        let beta_route = outline
+            .routes
+            .iter()
+            .find(|r| r.iter().any(|step| step.item == beta))
+            .cloned()
+            .expect("expected route through Beta");
+
+        // Remove the placement under Beta before trying to open the stale route.
+        store
+            .remove_placement(placed.placement.expect("placement"))
+            .unwrap();
+
+        let notice = outline.open_route(&mut store, &beta_route).unwrap();
+        assert!(
+            notice.is_some(),
+            "open_route must explain when the target placement is gone"
+        );
+        assert_eq!(
+            outline.location.parent,
+            Some(today),
+            "open_route must not navigate into a stale route"
+        );
+        assert!(
+            outline
+                .routes
+                .iter()
+                .all(|r| r.iter().all(|step| step.item != beta)),
+            "open_route must refresh the open locations list"
+        );
+    }
+
+    std::thread_local! {
+        static FAIL_RELOAD_AFTER_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn take_fail_reload_after_place() -> bool {
+        FAIL_RELOAD_AFTER_PLACE.with(|flag| flag.replace(false))
+    }
+
+    #[test]
+    fn rc36_cr250_081_place_here_records_undo_even_if_reload_fails() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("Commonplace"), &dir.path().join("cache"))
+                .unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let today = store.ensure_today(date).unwrap();
+        let alpha = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Alpha",
+            )
+            .unwrap();
+        let beta = store
+            .create_note_with_text(
+                Place {
+                    parent: Some(today),
+                    after: None,
+                },
+                "Beta",
+            )
+            .unwrap();
+
+        let mut outline = Outline::open(&mut store, date, Location::today(date), None).unwrap();
+        outline.placing = Some(Placing {
+            item: alpha,
+            title: "Alpha".into(),
+        });
+        outline.location = Location::new(Some(beta), "Beta".into());
+
+        FAIL_RELOAD_AFTER_PLACE.with(|flag| flag.set(true));
+        let result = outline.place_here(&mut store);
+        assert!(result.is_err(), "expected simulated reload error");
+        assert!(
+            outline.last_change.is_some(),
+            "place_here must record undo handle as soon as store.place_existing commits, before reload"
+        );
     }
 }

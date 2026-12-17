@@ -410,6 +410,32 @@ fn pdf_search_selection_copy_and_eviction_in_the_terminal() {
         desk.app.pdf_selection_copy().as_deref(),
         Some(selected.as_str())
     );
+    assert_eq!(desk.app.pdf_selection_anchor(), Some(anchor_before.clone()));
+
+    // CR249-046: evict the page that owns the selection too and reload it so
+    // selection rehydration from source offsets is genuinely exercised.
+    desk.app.pdf_evict_all_pages_and_reload();
+    assert_eq!(desk.app.pdf_cache_len(), 0);
+    // The selection keeps its own copy of the text, so Ctrl-C still works while the
+    // page reloads.
+    assert_eq!(
+        desk.app.pdf_selection_copy().as_deref(),
+        Some(selected.as_str())
+    );
+    // The screen still holds the old frame, so wait for the page itself to come back.
+    let until = Instant::now() + Duration::from_secs(8);
+    while desk.app.pdf_cache_len() == 0 {
+        desk.app.tick_deck();
+        desk.draw();
+        assert!(Instant::now() < until, "page never reloaded");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_for(&mut desk, "self-contained");
+    assert_eq!(desk.app.pdf_cache_len(), 1);
+    assert_eq!(
+        desk.app.pdf_selection_copy().as_deref(),
+        Some(selected.as_str())
+    );
     assert_eq!(desk.app.pdf_selection_anchor(), Some(anchor_before));
 }
 
@@ -656,5 +682,13 @@ fn pdf_original_page_renders_rotated_tile_selects_and_switches_views() {
     let pictures = wait_for_tile(&mut desk);
     assert!(!pictures.is_empty());
     desk.app.retire_paired_reader_pictures();
+    // CR249-047: draw immediately before polling worker results and assert old tile is gone.
+    let after_retire = draw_graphical(&mut desk);
+    assert!(
+        !after_retire
+            .iter()
+            .any(|p| matches!(p.kind, wros_wayland::image::PlacementKind::Tile { .. })),
+        "retiring paired reader pictures must clear cached PDF tiles immediately"
+    );
     let _ = key_graphical(&mut desk, KeyCode::Esc);
 }

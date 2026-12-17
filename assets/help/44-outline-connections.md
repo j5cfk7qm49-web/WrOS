@@ -8,7 +8,7 @@ places* for moving notes around.
 
 ## Connections
 
-Choose a note and press `C` for **Connections** (or *Edit › Connections*). It
+Choose a note and press `c` for **Connections** (or *Edit › Connections*). It
 lists every link and relationship the note has, both ways: `←` marks one that
 points at this note and `→` one that goes from it.
 
@@ -20,6 +20,12 @@ points at this note and `→` one that goes from it.
 - `A` adds a relationship. `Delete` takes one connection away and leaves the
   notes and any other connections between them alone. `Ctrl-Z` brings it back.
 - `@` still adds a plain link from the list, as before.
+
+If a card draft or a PDF or EPUB source editor is open, Connections waits
+and asks you to save or cancel what's open first.
+While a Connections panel is open, Outline actions wait until you close
+it with `Esc`. If a placement route you open from **Show placements** has
+disappeared, the list refreshes so you see the current places.
 
 **Add relationship…** (`A` in Connections, or in `Ctrl-K`) records how two notes relate, like *this
 interview supports that claim*. Type the relationship, `>` and the other
@@ -67,6 +73,10 @@ relationships, such as
 name with spaces in quotes, like `@"Interview date"`. A long query runs in the
 background, and `Esc` stops it. A stopped or timed-out query keeps its words
 so you can change it and run it again.
+
+Pasting works inside Connections prompts and in the query box while it is
+idle, turning line breaks and tabs into spaces. Paste is ignored while a
+query is running.
 
 Results are notes. `↓` moves into them, `Enter` opens one, and `I` (or
 **Show placements** in `Ctrl-K`) shows every place it sits in the Outline. `↑` from

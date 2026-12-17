@@ -128,6 +128,15 @@ impl QueryEditor {
         }
     }
 
+    pub(super) fn is_running(&self) -> bool {
+        self.run.is_running()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_running_for_test(&mut self) {
+        self.run.state = QueryState::Running;
+    }
+
     /// Wait for the run. Tests only.
     #[cfg(test)]
     pub(super) fn wait(&mut self) -> Option<String> {

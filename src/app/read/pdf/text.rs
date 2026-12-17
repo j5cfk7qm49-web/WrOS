@@ -137,7 +137,15 @@ impl CachedPage {
             return 0;
         }
         for (row, line) in self.lines.iter().enumerate() {
-            if unit_idx >= line.start && unit_idx <= line.end {
+            if unit_idx >= line.start && unit_idx < line.end {
+                return row;
+            }
+            if unit_idx == line.end
+                && self
+                    .lines
+                    .get(row + 1)
+                    .is_none_or(|next| next.start > line.end)
+            {
                 return row;
             }
             if unit_idx < line.start {
@@ -178,7 +186,15 @@ impl CachedPage {
             }
             col += w;
         }
-        line.end
+        let soft_wrapped = self
+            .lines
+            .get(row + 1)
+            .is_some_and(|next| next.start == line.end);
+        if soft_wrapped && line.end > line.start {
+            line.end - 1
+        } else {
+            line.end
+        }
     }
 }
 
@@ -239,6 +255,11 @@ impl PageCache {
     #[cfg(test)]
     pub fn evict_non_current(&mut self, current: u32) {
         self.pages.retain(|page| page.index == current);
+    }
+
+    #[cfg(test)]
+    pub fn clear(&mut self) {
+        self.pages.clear();
     }
 }
 
@@ -573,7 +594,7 @@ pub(super) fn render_page_lines(
         .map(|(_, lo, hi)| (lo, hi));
 
     let mut out = Vec::with_capacity(page.wrapped_lines().len());
-    for line in page.wrapped_lines() {
+    for (row, line) in page.wrapped_lines().iter().enumerate() {
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut current_style = base;
         let mut buf = String::new();
@@ -609,7 +630,7 @@ pub(super) fn render_page_lines(
         if !buf.is_empty() {
             spans.push(Span::styled(buf, current_style));
         }
-        if caret_pos == Some(line.end) && line.start == line.end {
+        if caret_pos == Some(line.end) && page.row_for_unit(line.end) == row {
             spans.push(Span::styled(" ", caret_style));
         }
         out.push(Line::from(spans));
@@ -845,5 +866,208 @@ mod tests {
             sel.copy_text(Some(&page)).as_deref(),
             Some("Line one.\nLine two.")
         );
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn rc36_cr249_037() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let text = "alpha beta gamma";
+        let glyphs: Vec<Glyph> = text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(10); // soft-wraps after "alpha " or "beta "
+        assert!(page.wrapped_lines().len() >= 2);
+        let row1_start = page.wrapped_lines()[1].start;
+        assert_eq!(page.wrapped_lines()[0].end, row1_start);
+        assert_eq!(page.row_for_unit(row1_start), 1);
+
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        assert_eq!(sel.caret, row1_start);
+        assert!(sel.move_caret(&page, KeyCode::Home, false));
+        assert_eq!(sel.caret, row1_start);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn rc36_cr249_038() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<Glyph> = "hi"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(20);
+        let mut sel = SelectionState::enter(&page, 0).expect("usable");
+        assert!(sel.move_caret(&page, KeyCode::End, false));
+        assert_eq!(sel.caret, page.fitted.units.len());
+
+        let theme = crate::theme::default_theme();
+        let lines = render_page_lines(&page, Some(&sel), None, &[], &theme);
+        assert_eq!(lines.len(), 1);
+        let has_caret_cell = lines[0].spans.iter().any(|span| {
+            span.content.as_ref() == " " && span.style.add_modifier.contains(Modifier::REVERSED)
+        });
+        assert!(
+            has_caret_cell,
+            "expected reversed caret cell at end of non-empty row: {:?}",
+            lines[0].spans
+        );
+    }
+
+    #[test]
+    fn nrev_141_002_vertical_movement_across_short_soft_wrap_stays_on_destination_row() {
+        let make_page = |lines: &[&str]| {
+            let mut glyphs = Vec::new();
+            let mut offset = 0u32;
+            for (line_idx, text) in lines.iter().enumerate() {
+                let y = 700.0 - (line_idx as f32) * 30.0;
+                for (i, ch) in text.chars().enumerate() {
+                    glyphs.push(Glyph {
+                        offset,
+                        value: ch,
+                        generated: false,
+                        bounds: Some(Rect {
+                            left: 50.0 + (i as f32) * 7.0,
+                            bottom: y,
+                            right: 56.0 + (i as f32) * 7.0,
+                            top: y + 12.0,
+                        }),
+                    });
+                    offset += 1;
+                }
+                if line_idx + 1 < lines.len() {
+                    glyphs.push(Glyph {
+                        offset,
+                        value: '\n',
+                        generated: true,
+                        bounds: None,
+                    });
+                    offset += 1;
+                }
+            }
+            let facts = PageFacts {
+                width: 612.0,
+                height: 792.0,
+                rotation: 0,
+                crop: Rect {
+                    left: 0.0,
+                    bottom: 0.0,
+                    right: 612.0,
+                    top: 792.0,
+                },
+                images: false,
+                other_content: false,
+                label: None,
+            };
+            let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+            page.ensure_wrapped(10);
+            page
+        };
+
+        // 1. "one abcdefghi" wrapped at width 10 -> row 0 "one " (soft wrap), row 1 "abcdefghi".
+        let page = make_page(&["one abcdefghi"]);
+        assert_eq!(page.wrapped_lines().len(), 2);
+        let row1_col7 = page.unit_for_row_col(1, 7);
+        assert_eq!(page.row_for_unit(row1_col7), 1);
+
+        // Plain Up from col 7 of row 1 must move to row 0 (not stay at row 1's start).
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        sel.caret = row1_col7;
+        sel.anchor = None;
+        assert!(sel.move_caret(&page, KeyCode::Up, false));
+        assert_eq!(page.row_for_unit(sel.caret), 0, "Up must move to row 0");
+        assert!(sel.caret < page.wrapped_lines()[1].start);
+
+        // Shift-Up from col 7 of row 1 must land on row 0 and extend selection to match caret.
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        sel.caret = row1_col7;
+        sel.anchor = None;
+        assert!(sel.move_caret(&page, KeyCode::Up, true));
+        assert_eq!(
+            page.row_for_unit(sel.caret),
+            0,
+            "Shift-Up must land on row 0"
+        );
+        assert_eq!(sel.range(), Some((sel.caret, row1_col7)));
+
+        // Exclusive end on the final row is preserved.
+        let final_end = page.unit_for_row_col(1, 50);
+        assert_eq!(final_end, page.wrapped_lines()[1].end);
+        assert_eq!(page.row_for_unit(final_end), 1);
+
+        // 2. Down across an interior short soft-wrapped row must not skip that row.
+        let page3 = make_page(&["012345678", "one abcdefghi"]);
+        assert_eq!(page3.wrapped_lines().len(), 3);
+        let row0_col7 = page3.unit_for_row_col(0, 7);
+        assert_eq!(page3.row_for_unit(row0_col7), 0);
+        // Exclusive end on hard-broken row 0 is preserved.
+        let row0_end = page3.unit_for_row_col(0, 50);
+        assert_eq!(row0_end, page3.wrapped_lines()[0].end);
+        assert_eq!(page3.row_for_unit(row0_end), 0);
+
+        let mut sel3 = SelectionState::enter(&page3, 0).expect("usable");
+        sel3.caret = row0_col7;
+        sel3.anchor = None;
+        assert!(sel3.move_caret(&page3, KeyCode::Down, false));
+        assert_eq!(
+            page3.row_for_unit(sel3.caret),
+            1,
+            "Down must land on row 1, not skip to row 2"
+        );
+        assert!(sel3.move_caret(&page3, KeyCode::Down, false));
+        assert_eq!(page3.row_for_unit(sel3.caret), 2);
     }
 }

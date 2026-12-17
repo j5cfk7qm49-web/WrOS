@@ -253,11 +253,37 @@ fn review_cancel_and_lookup_preview_opt_in_make_zero_requests_and_save_nothing()
     assert!(desk.shows("Crossref"));
     assert!(fetch.requests().is_empty());
 
-    // Esc out of preview, then Esc out of review -> nothing saved, zero requests.
+    // CR249-063: first Esc closes lookup preview back to review form;
+    // second Esc closes review back to Library, with zero requests.
     desk.key(KeyCode::Esc);
     desk.draw();
+    assert!(
+        !desk.shows("Crossref"),
+        "first Esc should close lookup preview: {:?}",
+        desk.rows()
+    );
+    assert!(
+        desk.shows("Local Sample"),
+        "first Esc should return to the review form: {:?}",
+        desk.rows()
+    );
     desk.key(KeyCode::Esc);
     desk.draw();
+    assert!(
+        !desk.shows("Local Sample"),
+        "second Esc should close review and return to Library: {:?}",
+        desk.rows()
+    );
+    assert!(
+        !desk.shows("Review details"),
+        "second Esc should clear the review overlay: {:?}",
+        desk.rows()
+    );
+    assert!(
+        desk.shows("Enter Editions") && desk.shows("0 works"),
+        "second Esc should return to the Library works view: {:?}",
+        desk.rows()
+    );
     assert!(fetch.requests().is_empty());
     drop(desk);
 
@@ -371,20 +397,53 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
     let cr_body = r#"{"message":{"items":[{"DOI":"10.1000/latest","type":"journal-article","title":["Crossref Latest Title"],"author":[{"given":"Ada","family":"Lovelace"}],"publisher":"Crossref Press","issued":{"date-parts":[[2024]]}}]}}"#;
     let author_body = r#"{"personal_name":"Stale, Author"}"#;
 
-    let fetch = Arc::new(
-        FixtureFetch::new()
+    struct GatedFetch {
+        inner: FixtureFetch,
+        gate_prefix: &'static str,
+        started: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        finished: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+
+    impl crate::catalogue::fetch::Fetch for GatedFetch {
+        fn fetch(
+            &self,
+            request: &crate::catalogue::fetch::Request,
+        ) -> anyhow::Result<crate::catalogue::fetch::Response> {
+            let gated = request.url.starts_with(self.gate_prefix);
+            if gated {
+                if let Some(tx) = self.started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            let result = self.inner.fetch(request);
+            if gated && let Some(tx) = self.finished.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            result
+        }
+    }
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let fetch = Arc::new(GatedFetch {
+        inner: FixtureFetch::new()
             .reply("https://openlibrary.org/search.json", 200, ol_body)
             .reply("https://api.crossref.org/works?", 200, cr_body)
             .reply(
                 "https://openlibrary.org/authors/OL1A.json",
                 200,
                 author_body,
-            )
-            .slow(
-                "https://openlibrary.org/authors/OL1A.json",
-                Duration::from_millis(200),
             ),
-    );
+        gate_prefix: "https://openlibrary.org/authors/OL1A.json",
+        started: std::sync::Mutex::new(Some(started_tx)),
+        release: std::sync::Mutex::new(Some(release_rx)),
+        finished: std::sync::Mutex::new(Some(finished_tx)),
+    });
 
     let pdf_path = data.path().join("study.pdf");
     fs::write(&pdf_path, minimal_pdf()).unwrap();
@@ -420,6 +479,7 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
     desk.key(KeyCode::Enter);
     wait_for_msg_or_screen(&mut desk, "candidate");
 
+    let baseline_refs = Arc::strong_count(&fetch);
     // Open candidates list (C)
     desk.key(KeyCode::Char('c'));
     desk.draw();
@@ -444,6 +504,9 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
         "expected async Open Library resolve, got: {}",
         desk.app.msg
     );
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Open Library author fetch should be in flight");
 
     // Before Open Library finishes, reopen candidates and pick Crossref (synchronous Ready).
     desk.key(KeyCode::Char('c'));
@@ -465,12 +528,30 @@ fn slow_open_library_resolution_cannot_overwrite_later_crossref_choice() {
         desk.app.msg
     );
 
-    // Wait for the slow Open Library author lookup to arrive and tick the desk.
-    std::thread::sleep(Duration::from_millis(300));
-    for _ in 0..5 {
-        desk.app.tick_deck();
-        desk.draw();
+    // CR249-078 / CR256-4952765982: deterministically release the gated Open Library
+    // author lookup after Crossref is selected, wait until the resolver thread finishes
+    // sending its reply and drops its Fetch handle, then tick the open review before saving.
+    release_tx.send(()).unwrap();
+    finished_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Open Library author fetch should finish");
+    let wait_start = std::time::Instant::now();
+    while Arc::strong_count(&fetch) > baseline_refs && wait_start.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(
+        Arc::strong_count(&fetch),
+        baseline_refs,
+        "stale Open Library resolver thread should finish and send before ticking"
+    );
+    desk.app.tick_deck();
+    desk.draw();
+    assert!(
+        desk.shows("Crossref Latest Title"),
+        "stale Open Library reply must not replace Crossref title on the open review: {:?}",
+        desk.rows()
+    );
 
     // Save to Library and verify Crossref won while typed Publisher stayed untouched.
     desk.key(KeyCode::Char('S'));

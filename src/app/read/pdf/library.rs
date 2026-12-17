@@ -1,14 +1,13 @@
 //! Library preview, confirmation, and readable filing hooks for PDF and audio
 //! attachments on the Read desk.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::path::PathBuf;
 
 use anyhow::Context;
-use grimoire_brain::bounded_store::{FilingPaths, MediaDestination, MediaImport, PagedBrain};
-use grimoire_brain::library::filing::{StagedMedia, is_audio, is_pdf, stage_local_media};
+#[cfg(test)]
+use grimoire_brain::bounded_store::MediaImport;
+use grimoire_brain::bounded_store::{FilingPaths, MediaDestination, PagedBrain};
+use grimoire_brain::library::filing::StagedMedia;
 use grimoire_brain::library::{Edition, EditionKey};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -24,13 +23,6 @@ pub(in crate::app::read) struct ReadFiling {
     dialog: Option<FilingDialog>,
     selected: usize,
     pub(in crate::app::read) project: PathBuf,
-    staging: Option<StagingJob>,
-}
-
-struct StagingJob {
-    edition: EditionKey,
-    cancel: Arc<AtomicBool>,
-    receiver: Receiver<Result<StagedMedia, String>>,
 }
 
 enum FilingDialog {
@@ -46,9 +38,6 @@ impl ReadFiling {
     pub(in crate::app::read) fn clear(&mut self) {
         self.dialog = None;
         self.selected = 0;
-        if let Some(job) = self.staging.take() {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
     }
 
     fn show(&mut self, dialog: FilingDialog) {
@@ -142,20 +131,7 @@ impl ReadDesk {
         Ok(true)
     }
 
-    pub(in crate::app::read) fn poll_filing(
-        &mut self,
-        store: &mut PagedBrain,
-    ) -> Option<anyhow::Result<String>> {
-        let job = self.filing.staging.as_ref()?;
-        let result = match job.receiver.try_recv() {
-            Ok(result) => result.map_err(anyhow::Error::msg),
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("The media copy stopped")),
-        };
-        let key = self.filing.staging.take()?.edition;
-        Some(result.and_then(|staged| self.finish_staged_media(store, key, staged)))
-    }
-
+    #[cfg(test)]
     fn finish_staged_media(
         &mut self,
         store: &mut PagedBrain,
@@ -237,55 +213,6 @@ impl App {
         if key.code == KeyCode::Enter && matches!(read.prompt, Some((Input::Edit(_), _))) {
             read.filing.project = self.project.root.clone();
         }
-        if key.code == KeyCode::Enter
-            && let Some((Input::Attach(edition_key), editor)) = &read.prompt
-        {
-            let path = PathBuf::from(editor.text().trim());
-            if path.is_absolute() && (is_pdf(&path) || is_audio(&path)) {
-                let Some(store) = &self.commonplace.store else {
-                    return false;
-                };
-                if read.filing.staging.is_some() || read.attach.is_some() {
-                    self.msg = "A media file is already being added".into();
-                    return true;
-                }
-                let library = match store.library_root() {
-                    Ok(root) => root.to_path_buf(),
-                    Err(error) => {
-                        self.msg = format!("read · {error}");
-                        return true;
-                    }
-                };
-                let edition_key = *edition_key;
-                let cancel = Arc::new(AtomicBool::new(false));
-                let thread_cancel = Arc::clone(&cancel);
-                let (tx, rx) = mpsc::sync_channel(1);
-                match std::thread::Builder::new()
-                    .name("Commonplace media filing".into())
-                    .spawn(move || {
-                        let root = path.parent().unwrap_or_else(|| Path::new("/"));
-                        let done =
-                            stage_local_media(&library, root, &path, &thread_cancel, |_, _| {})
-                                .map_err(|error| error.to_string());
-                        let _ = tx.send(done);
-                    }) {
-                    Ok(_) => {
-                        read.prompt = None;
-                        read.filing.project = self.project.root.clone();
-                        read.filing.staging = Some(StagingJob {
-                            edition: edition_key,
-                            cancel,
-                            receiver: rx,
-                        });
-                        self.msg = "Adding media in the background".into();
-                    }
-                    Err(error) => {
-                        self.msg = format!("read · {error}");
-                    }
-                }
-                return true;
-            }
-        }
         false
     }
 
@@ -343,7 +270,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
+    use grimoire_brain::library::filing::stage_local_media;
     use grimoire_brain::library::{MediaKind, bibliography_for_work};
     use grimoire_brain::model::{Builtin, Place};
     use serde_json::json;
@@ -527,5 +457,37 @@ mod tests {
             desk.filing.dialog,
             Some(FilingDialog::Duplicate(..))
         ));
+    }
+
+    #[test]
+    fn rc36_cr249_034_filing_key_does_not_intercept_attach_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::with(
+            grimoire_core::project::Project::load(dir.path()).unwrap(),
+            crate::app::Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        let key = EditionKey {
+            work: grimoire_brain::model::NodeId::Note(grimoire_brain::model::OpId {
+                clock: 1,
+                device: 1,
+            }),
+            edition: grimoire_brain::model::OpId {
+                clock: 2,
+                device: 1,
+            },
+        };
+        app.commonplace.read.prompt = Some((
+            Input::Attach(key),
+            grimoire_core::editor::Editor::from_text("/tmp/sample.pdf"),
+        ));
+        let handled = app.on_read_filing_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!handled, "shadowed attach pipeline must be removed");
+        assert!(app.commonplace.read.prompt.is_some());
     }
 }
