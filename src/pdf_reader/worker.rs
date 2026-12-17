@@ -909,6 +909,64 @@ fn collect_xref_chain(source: Source<'_>, start_offset: u64) -> XrefChain {
     (root, offsets)
 }
 
+fn find_indirect_object_end(buf: &[u8]) -> Option<usize> {
+    let mut idx = 0;
+    while idx < buf.len() {
+        idx = skip_pdf_ws_and_comments(buf, idx);
+        if idx >= buf.len() {
+            return None;
+        }
+        if buf[idx..].starts_with(b"endobj")
+            && buf
+                .get(idx + b"endobj".len())
+                .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
+        {
+            return Some(idx + b"endobj".len());
+        }
+        let next = skip_pdf_value(buf, idx);
+        idx = if next > idx { next } else { idx + 1 };
+    }
+    None
+}
+
+fn parse_pdf_dict_slice(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut idx = 0;
+    while idx < bytes.len() {
+        idx = skip_pdf_ws_and_comments(bytes, idx);
+        if idx >= bytes.len() {
+            return None;
+        }
+        if bytes[idx..].starts_with(b"<<") {
+            let dict_start = idx;
+            idx += 2;
+            let mut depth = 1usize;
+            while idx < bytes.len() && depth > 0 {
+                idx = skip_pdf_ws_and_comments(bytes, idx);
+                if idx >= bytes.len() {
+                    return None;
+                }
+                match bytes[idx] {
+                    b'(' => idx = skip_pdf_literal_string(bytes, idx),
+                    b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+                        depth += 1;
+                        idx += 2;
+                    }
+                    b'<' => idx = skip_pdf_hex_string(bytes, idx),
+                    b'>' if bytes.get(idx + 1) == Some(&b'>') => {
+                        depth -= 1;
+                        idx += 2;
+                    }
+                    _ => idx += 1,
+                }
+            }
+            return (depth == 0).then_some((dict_start, idx));
+        }
+        let next = skip_pdf_value(bytes, idx);
+        idx = if next > idx { next } else { idx + 1 };
+    }
+    None
+}
+
 fn read_indirect_object(
     source: Source<'_>,
     offsets: &std::collections::HashMap<(u32, u16), u64>,
@@ -917,7 +975,7 @@ fn read_indirect_object(
 ) -> Option<Vec<u8>> {
     if let Some(&offset) = offsets.get(&target) {
         let buf = read_slice_at(source, offset, max_len)?;
-        let end = find_bytes(&buf, b"endobj").map_or(buf.len(), |p| p + b"endobj".len());
+        let end = find_indirect_object_end(&buf).unwrap_or(buf.len());
         return Some(buf[..end].to_vec());
     }
     None
@@ -1109,7 +1167,8 @@ fn read_active_catalog_xmp(
     let (root_ref, offsets) = collect_xref_chain(source, startxref);
     let root_ref = root_ref?;
     let catalog = read_indirect_object(source, &offsets, root_ref, 64 * 1024)?;
-    let Some(meta_ref) = parse_indirect_ref(&catalog, b"/Metadata") else {
+    let (cat_start, cat_end) = parse_pdf_dict_slice(&catalog)?;
+    let Some(meta_ref) = parse_indirect_ref(&catalog[cat_start..cat_end], b"/Metadata") else {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     };
     let &meta_offset = offsets.get(&meta_ref)?;
@@ -1767,4 +1826,44 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn cr258_4964284361_catalog_string_containing_endobj_keeps_active_xmp() {
+        let xmp = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/after-endobj-note</prism:doi></rdf:RDF></x:xmpmeta>";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let o1 = pdf.len();
+        pdf.extend_from_slice(
+            b"1 0 obj\n<< /Type /Catalog /Note (contains endobj inside string) /Metadata 2 0 R >>\nendobj\n",
+        );
+        let o2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &pdf).unwrap();
+        let source = Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let (parsed, _) = read_xmp(source);
+        assert_eq!(
+            parsed.doi.as_deref(),
+            Some("10.1000/after-endobj-note"),
+            "catalog /Note containing endobj must not hide /Metadata"
+        );
+    }
 }
