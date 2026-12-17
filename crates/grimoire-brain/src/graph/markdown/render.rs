@@ -501,6 +501,18 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
             }
         }
         _ => {
+            // If the body begins with a fenced code block, `item_heading` uses
+            // the external ID instead, so keep the entire body intact.
+            let first_non_empty = item.body.lines().find(|line| !line.trim().is_empty());
+            if first_non_empty.is_some_and(is_code_fence_line) {
+                for line in lines {
+                    let _ = writeln!(out, "{line}");
+                }
+                if !item.body.is_empty() {
+                    out.push('\n');
+                }
+                return;
+            }
             // Skip the first non-empty line already used as the `# Heading`.
             let mut skipped_heading = false;
             let mut wrote_any = false;
@@ -946,6 +958,15 @@ fn resolve_type_label<R: ReadRevision>(
     }
 }
 
+fn is_code_fence_line(line: &str) -> bool {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return false;
+    }
+    let trimmed = &line[leading_spaces..];
+    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+}
+
 fn item_heading(id: NodeId, body: &str) -> String {
     match id {
         NodeId::Today(date) => date.to_string(),
@@ -953,6 +974,7 @@ fn item_heading(id: NodeId, body: &str) -> String {
         _ => body
             .lines()
             .find(|line| !line.trim().is_empty())
+            .filter(|line| !is_code_fence_line(line))
             .map(|line| line.trim().to_owned())
             .unwrap_or_else(|| id.external_id()),
     }
@@ -1163,6 +1185,49 @@ mod rc36_tests {
         assert!(
             alpha_pos < beta_canon_pos && beta_canon_pos < shared_pos,
             "Beta must be canonical under Alpha before the later sibling link:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_071() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nfn main() {}\n```";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        assert!(
+            !root_file.contents.contains("# ```"),
+            "code fence must not be turned into heading:\n{}",
+            root_file.contents
+        );
+        assert!(
+            root_file.contents.contains("```rust\nfn main() {}\n```"),
+            "full fenced code block must stay intact in body:\n{}",
             root_file.contents
         );
     }
