@@ -2255,6 +2255,19 @@ fn selection_snapshot(
 /// on this page, so the note is deliberately reattached to the page alone.
 /// `Err(())` means a passage is selected but cannot be saved as a highlight
 /// (for example too many separate runs), so the reattach must not go ahead.
+fn reattach_selection(
+    selection: Option<&SelectionState>,
+    page: &CachedPage,
+) -> Result<Option<capture::SelectionSnapshot>, ()> {
+    let selected = selection.is_some_and(|sel| sel.page == page.index && sel.range().is_some());
+    match selection_snapshot(selection, page) {
+        Ok(Some(snapshot)) => Ok(Some(snapshot)),
+        Ok(None) if selected => Err(()),
+        Ok(None) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
 enum ReattachOutcome {
     Saved(String),
     Refused(String),
@@ -2312,19 +2325,6 @@ fn commit_pdf_reattach(
         "Reattached Brain note to this PDF.".into()
     };
     Ok(ReattachOutcome::Saved(notice))
-}
-
-fn reattach_selection(
-    selection: Option<&SelectionState>,
-    page: &CachedPage,
-) -> Result<Option<capture::SelectionSnapshot>, ()> {
-    let selected = selection.is_some_and(|sel| sel.page == page.index && sel.range().is_some());
-    match selection_snapshot(selection, page) {
-        Ok(Some(snapshot)) => Ok(Some(snapshot)),
-        Ok(None) if selected => Err(()),
-        Ok(None) => Ok(None),
-        Err(_) => Err(()),
-    }
 }
 
 #[cfg(test)]
