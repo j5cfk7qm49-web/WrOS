@@ -283,7 +283,7 @@ mod r142_tests {
 
     #[test]
     fn rc36_cr252_004() {
-        use grimoire_brain::bibliography::EditionKey;
+        use grimoire_brain::library::EditionKey;
         use grimoire_brain::pdf_reference::{
             PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, compose_note_body,
         };
