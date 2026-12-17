@@ -3125,6 +3125,16 @@ const MOVING: &str = ".grimoire-moving-";
 /// already made are undone, so nothing is left hidden under a temporary name.
 fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let renames = &with_copies(renames);
+    let mut seen_from = std::collections::HashSet::new();
+    let mut seen_to = std::collections::HashSet::new();
+    for (from, to) in renames {
+        if !seen_from.insert(from.as_path()) {
+            anyhow::bail!("{} is being moved more than once", from.display());
+        }
+        if !seen_to.insert(to.as_path()) {
+            anyhow::bail!("two items would move to {}", to.display());
+        }
+    }
     let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
     let pid = std::process::id();
     // (where it was, where it waits, where it's going)
@@ -5006,5 +5016,45 @@ mod tests {
 
         fs::remove_dir_all(&root).unwrap();
         fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn zero_prefix_move_never_replaces_scene() {
+        let root = temp_dir("zero-prefix-move");
+        let ch1 = root.join("manuscript/01-Chapter-One");
+        let ch2 = root.join("manuscript/02-Chapter-Two");
+        let notes = root.join("notes");
+        fs::create_dir_all(&ch1).unwrap();
+        fs::create_dir_all(&ch2).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+
+        let s1 = ch1.join("01-X.md");
+        let s2 = ch2.join("00-X.md");
+        fs::write(&s1, "First chapter scene.\n").unwrap();
+        fs::write(&s2, "Second chapter scene.\n").unwrap();
+        let note = notes.join("links.md");
+        let orig_note = "Links: [[01-X]] and [[00-X]].\n";
+        fs::write(&note, orig_note).unwrap();
+
+        let err = move_item(&root, &s1, false).unwrap_err();
+        assert!(err.to_string().contains("would move to"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
+        assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
+        assert_eq!(fs::read_to_string(&note).unwrap(), orig_note);
+        let mut stranded = Vec::new();
+        find_stranded(&root, &mut stranded);
+        assert!(stranded.is_empty(), "expected no staged files, got {stranded:?}");
+
+        // Two distinct sources targeting the same destination must also be refused.
+        let dup_dest = ch2.join("01-Same.md");
+        let err = rename_all(&[(s1.clone(), dup_dest.clone()), (s2.clone(), dup_dest)]).unwrap_err();
+        assert!(err.to_string().contains("would move to"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
+        assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
+        stranded.clear();
+        find_stranded(&root, &mut stranded);
+        assert!(stranded.is_empty(), "expected no staged files, got {stranded:?}");
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }
