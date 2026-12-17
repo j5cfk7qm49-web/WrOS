@@ -468,18 +468,20 @@ pub(crate) fn scan_local_inbox(
     };
     let receipts = library.map(ReceiptStore::load).unwrap_or_default();
     let mut entries = Vec::new();
+    let mut inspected = 0usize;
     let mut truncated = false;
     for item in read {
+        if inspected >= MAX_DIRECT_CHILDREN {
+            truncated = true;
+            break;
+        }
+        inspected += 1;
         let Ok(item) = item else {
             continue;
         };
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
-        }
-        if entries.len() >= MAX_DIRECT_CHILDREN {
-            truncated = true;
-            break;
         }
         let path = item.path();
         entries.push(inspect_local_entry(&path, name, library, &receipts));
@@ -2270,6 +2272,22 @@ mod tests {
             reloaded.receipts.last().unwrap().source_key,
             newest_key,
             "newest receipt must be kept when trimming to fit"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_054() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // Create more hidden entries than MAX_DIRECT_CHILDREN.
+        for i in 0..=MAX_DIRECT_CHILDREN {
+            fs::write(dir.path().join(format!(".hidden-{i}")), b"").unwrap();
+        }
+        fs::write(dir.path().join("visible.pdf"), b"%PDF-1.4").unwrap();
+        let scan = scan_local_inbox(dir.path(), None, 0, DROP_PAGE_SIZE);
+        let notice = scan.notice.unwrap_or_default();
+        assert!(
+            !notice.is_empty(),
+            "scanning more than MAX_DIRECT_CHILDREN hidden dirents must report truncation"
         );
     }
 }
