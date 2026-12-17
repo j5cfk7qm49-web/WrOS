@@ -20,13 +20,13 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 ## File
 
 - **Add an EPUB…** opens the laptop, USB and Google Drive picker while in read. See *Read an EPUB*.
-- **Review drops…** checks `~/Documents/Library Drop` and `WrOS/Library Drop` on Google Drive while in read. See *Read a PDF*.
+- **Review drops…** checks `~/Documents/Library Drop`, and `WrOS/Library Drop` on Google Drive when Google Drive is connected, from the Library in read (close an open PDF or EPUB first). See *Read a PDF*.
 - **Export Commonplace…** (when Outline, read or Study is showing, or the Commonplace side pane is open): opens a two-choice box for **Markdown files** (readable Markdown files in a folder you choose, defaulting to `~/Documents/Copies/Commonplace-markdown-YYYY-MM-DD`) or **WrOS library bundle** (a self-contained portable copy of Commonplace in a new folder, defaulting to `~/Documents/Copies/Commonplace-bundle-YYYY-MM-DD`). Both exports are also in `Ctrl-K` as **Export Markdown…** and **Export WrOS library…**. See *Outline notes and their places* and *On disk*.
 - **Settle conflicts…**: only there when a sync service has left two copies of a scene that disagree. See *Sync & conflicts*.
 - **New project…** and **Open another project…**: see *Your projects*. On the shelf, *Import a project…* brings in a project from Google Drive, a USB stick or this laptop. Choose *A draft (Word, Markdown, text)* there for a draft file, or *Open a copy…* on the shelf for a project ZIP.
-- **MLA 9 paper details…**: set up the details for an MLA paper before export.
+- **MLA 9 paper details…** (left out of File while in read; use `Ctrl-K` or switch views): set up the details for an MLA paper before export.
 - **Export…**: the manuscript as a Word file, a PDF, an EPUB or a paperback. See *Compile*.
-- **Compile to Markdown** and **Update the project map**: see *On disk*.
+- **Compile to Markdown** (left out of File while in read; use `Ctrl-K` or switch views) and **Update the project map**: see *On disk*.
 - **Back up now**: the open project, to the places Settings › Backups and accounts names.
 - **Writing sessions…** and **Save this session now**: your sittings, like a diary. See *Writing sessions*.
 - **Move writing history out…**: only for an older project in a synced folder. See *Writing sessions*.

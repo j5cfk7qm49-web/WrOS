@@ -43,7 +43,7 @@ Beside the time it shows `↻` for repeat, `↻1` for repeat one, `⇄` for shuf
 
 ## The player
 
-`F7` (or **Open player** in the Music view) opens the player: what's playing with a progress bar, then three lists that `Tab` switches between.
+`F7` (or **Open player** in the Music view) opens the player: what's playing with a progress bar (times rounded to the nearest second), then three lists that `Tab` switches between.
 
 - **Queue**: everything queued. `Enter` jumps to a song.
 - **Playlists**: your album folders (Music files) or your playlists. `Enter` plays one; `a` queues it after the current song. `/` searches albums and playlists; `Esc` brings yours back.

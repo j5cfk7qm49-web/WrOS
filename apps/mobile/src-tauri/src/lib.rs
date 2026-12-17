@@ -80,6 +80,14 @@ fn save_scene(path: String, text: String, front: Option<String>, seen: Stamp) ->
     plainly(grimoire_app::save_scene(Path::new(&path), &text, front.as_deref(), &seen))
 }
 
+/// Keep this device's words beside a scene without touching the scene. "Keep
+/// both" uses it for words typed after the conflict was found: a save could
+/// write over the other version, a parked copy never can.
+#[tauri::command]
+fn park_scene(path: String, text: String, front: Option<String>) -> Reply<PathBuf> {
+    plainly(grimoire_app::park_scene(Path::new(&path), &text, front.as_deref()))
+}
+
 /// Remove a parked version once the writer has settled a conflict. The crate
 /// refuses anything that is not a conflict copy, so a slip here cannot eat a
 /// scene.
@@ -160,6 +168,7 @@ pub fn run() {
             outline,
             read_scene,
             save_scene,
+            park_scene,
             drop_copy,
             resuming,
             mark_place,
