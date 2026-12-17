@@ -784,7 +784,7 @@ title = \"Notes\"
 title = \"Sources\"
 
 [mla]
-student = \"Old Student\"
+name = \"Old Student\"
 [[research]]
 title = \"After MLA\"
 ";
@@ -800,7 +800,7 @@ title = \"After MLA\"
             assert!(after.contains("[[research]]\ntitle = \"After MLA\""));
 
             let mla = crate::project::MlaDetails {
-                student: "New Student".into(),
+                name: "New Student".into(),
                 ..crate::project::MlaDetails::default()
             };
             save_mla(&d, &mla, true, None).unwrap();
