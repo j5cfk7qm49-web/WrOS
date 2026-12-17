@@ -146,3 +146,28 @@ engine. Writing would move into the same design.
 - Yrs saves: `Doc::observe_update_v1` in yrs 0.28.2, which gives each transaction's own update.
 - HP Stream: `docs/HARDWARE_CHECKLIST.md` (Celeron N4000, 4 GB) and rc25's on-laptop Brain results,
   `docs/evidence/rc25-brain-alternatives.md`.
+
+## Trimming across devices and snapshot sizes (2026-12-17, `run.sh history-sync`)
+
+Results: `results-2026-12-17-history-sync.jsonl`, `snapshot-sizes-2026-12-17.txt`. Same 600-day script,
+run with 5 deletions a day (normal) and 12 (revision-heavy).
+
+- **Trimmed device meets a full one** (A trimmed at day 570, B kept everything): both directions
+  import with nothing pending, and each has the other's new sentences. A stays trimmed after taking B's
+  full snapshot (it does not regain deleted text), and B still holds deleted text. Trimming is per
+  device: a full device never un-trims a trimmed one, but it keeps its own old text.
+- **Two devices trimmed at different points** (570 and 580): both directions merge, texts equal.
+- **Sizes at day 600** (bytes, raw / zstd -19):
+
+| | normal (165k words) | revision-heavy (105k words) |
+|---|---|---|
+| plain text | 1,040,066 / 168,085 | 663,081 / 110,961 |
+| Loro state-only snapshot | 537,633 / 369,876 | 348,444 / 241,481 |
+| Loro full history | 1,341,357 / 871,552 | 1,237,720 / 824,565 |
+| Loro trimmed at day 570 | 1,089,542 | 724,617 |
+
+- A daily snapshot of only the chapters touched that day averages 40% (normal) to 58% (heavy) of a
+  whole-manuscript snapshot.
+- Full history stays small even for the heavy reviser: 1.24 MB against 0.72 MB trimmed.
+- Snapshots are cheapest as compressed plain text (about 170 KB for a full novel), not as Loro
+  state snapshots (370 KB compressed).

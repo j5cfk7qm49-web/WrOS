@@ -1,0 +1,6 @@
+sizes dels=5 snap-600.bin raw=537633 gzip9=378890 zstd19=369876
+sizes dels=5 text-600.txt raw=1040066 gzip9=193224 zstd19=168085
+sizes dels=5 full-600.bin raw=1341357 gzip9=930028 zstd19=871552
+sizes dels=12 snap-600.bin raw=348444 gzip9=247228 zstd19=241481
+sizes dels=12 text-600.txt raw=663081 gzip9=125098 zstd19=110961
+sizes dels=12 full-600.bin raw=1237720 gzip9=874994 zstd19=824565
