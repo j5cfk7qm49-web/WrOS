@@ -3316,43 +3316,127 @@ impl App {
         back: bool,
     ) -> Result<()> {
         let root = self.project.root.clone();
-        let put_texts = |want_before: bool| -> Result<()> {
+        let batch: Vec<(PathBuf, PathBuf)> = if back {
+            moves
+                .iter()
+                .rev()
+                .map(|(f, t)| (t.clone(), f.clone()))
+                .collect()
+        } else {
+            moves.to_vec()
+        };
+
+        // Preflight all moves and expected texts before mutating anything.
+        for (from, to) in &batch {
+            if fs::symlink_metadata(from).is_err() {
+                anyhow::bail!(
+                    "{} isn't there any more",
+                    from.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            if fs::symlink_metadata(to).is_ok() && !batch.iter().any(|(f, _)| f == to) {
+                anyhow::bail!(
+                    "{} is already taken",
+                    to.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+        }
+        for (path, before, after) in texts {
+            let expect = if back { after } else { before };
+            let check_path = if !back {
+                batch
+                    .iter()
+                    .find(|(_, to)| to == path)
+                    .map_or(path, |(from, _)| from)
+            } else {
+                path
+            };
+            let now = fs::read_to_string(check_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "couldn't read {}: {e}",
+                    check_path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            })?;
+            if &now != expect {
+                anyhow::bail!(
+                    "{} has changed since",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+        }
+
+        let rollback_texts = |written: &[(&PathBuf, &str, &str)]| {
+            for (p, old, wrote) in written.iter().rev() {
+                if fs::read_to_string(p).ok().as_deref() == Some(*wrote) {
+                    let _ = project::write_atomic(p, old);
+                }
+            }
+        };
+
+        let put_texts = |want_before: bool| -> Result<Vec<(&PathBuf, &str, &str)>> {
+            let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
             for (path, before, after) in texts {
                 let (expect, write) = if want_before {
-                    (after, before)
+                    (after.as_str(), before.as_str())
                 } else {
-                    (before, after)
+                    (before.as_str(), after.as_str())
                 };
-                let now = std::fs::read_to_string(path).unwrap_or_default();
-                if &now != expect {
+                let now = match fs::read_to_string(path) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        rollback_texts(&written);
+                        anyhow::bail!(
+                            "couldn't read {}: {e}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                    }
+                };
+                if now != expect {
+                    rollback_texts(&written);
                     anyhow::bail!(
                         "{} has changed since",
                         path.file_name().unwrap_or_default().to_string_lossy()
                     );
                 }
-                project::write_atomic(path, write)?;
+                let _ = history::snapshot(&root, path, expect, None);
+                if let Err(e) = project::write_atomic(path, write) {
+                    rollback_texts(&written);
+                    return Err(e);
+                }
+                written.push((path, expect, write));
             }
-            Ok(())
+            Ok(written)
         };
+
         if back {
-            put_texts(true)?;
-            let batch: Vec<(PathBuf, PathBuf)> = moves
-                .iter()
-                .rev()
-                .map(|(f, t)| (t.clone(), f.clone()))
-                .collect();
+            let written = put_texts(true)?;
             if !batch.is_empty() {
+                if let Err(e) = project::apply_moves(&root, &batch, links) {
+                    rollback_texts(&written);
+                    return Err(e);
+                }
                 self.close_if_trashed(&batch);
-                project::apply_moves(&root, &batch, links)?;
                 self.follow_many(&batch);
             }
         } else {
-            if !moves.is_empty() {
-                self.close_if_trashed(moves);
-                project::apply_moves(&root, moves, links)?;
-                self.follow_many(moves);
+            if !batch.is_empty() {
+                project::apply_moves(&root, &batch, links)?;
             }
-            put_texts(false)?;
+            if let Err(e) = put_texts(false) {
+                if !batch.is_empty() {
+                    let rev: Vec<(PathBuf, PathBuf)> = batch
+                        .iter()
+                        .rev()
+                        .map(|(f, t)| (t.clone(), f.clone()))
+                        .collect();
+                    let _ = project::apply_moves(&root, &rev, links);
+                }
+                return Err(e);
+            }
+            if !batch.is_empty() {
+                self.close_if_trashed(&batch);
+                self.follow_many(&batch);
+            }
         }
         Ok(())
     }
@@ -5362,8 +5446,13 @@ impl App {
                 links,
             } => {
                 let result = self.replay_settled(&moves, &texts, links, back);
-                self.replace_undoable = !back;
-                self.replace_redoable = back;
+                if result.is_ok() {
+                    self.replace_undoable = !back;
+                    self.replace_redoable = back;
+                } else {
+                    self.replace_undoable = false;
+                    self.replace_redoable = false;
+                }
                 let show = if back {
                     moves.first().map(|(from, _)| from.clone())
                 } else {
@@ -7267,6 +7356,115 @@ mod today_tests {
             format!("{today} 11 3\n")
         );
         assert_eq!(days::read(&root)[0].written(false), 3);
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn failed_settlement_undo_preserves_taken_text() {
+        let setup = |tag: &str| -> (PathBuf, PathBuf, PathBuf) {
+            let root = book(tag);
+            let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+            let copy =
+                root.join("manuscript/01-Chapter-One/01-Scene (Dropbox conflict 2026-06-01).md");
+            fs::write(
+                &scene,
+                "Original scene words.
+",
+            )
+            .unwrap();
+            fs::write(
+                &copy,
+                "Chosen copy words.
+",
+            )
+            .unwrap();
+            (root, scene, copy)
+        };
+
+        // 1. Missing Trash entry: failed undo must keep the taken copy on disk and in memory.
+        let (root, scene, copy) = setup("settle-missing-trash");
+        let mut app = open(&root);
+        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Chosen copy words.
+"
+        );
+        let trash = project::trash_dir(&root);
+        fs::remove_dir_all(&trash).unwrap();
+        app.undo();
+        assert!(app.msg.contains("couldn't undo"), "{}", app.msg);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Chosen copy words.
+",
+            "failed undo must not overwrite chosen prose on disk"
+        );
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap();
+        assert_eq!(
+            app.project.nodes[idx].file_text(),
+            "Chosen copy words.
+",
+            "failed undo must keep chosen prose in memory"
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 2. Occupied return path: failed undo must leave the chosen prose and occupant intact.
+        let (root, scene, copy) = setup("settle-occupied-return");
+        let mut app = open(&root);
+        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        fs::write(
+            &copy,
+            "New occupant.
+",
+        )
+        .unwrap();
+        app.undo();
+        assert!(app.msg.contains("couldn't undo"), "{}", app.msg);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Chosen copy words.
+"
+        );
+        assert_eq!(
+            fs::read_to_string(&copy).unwrap(),
+            "New occupant.
+"
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 3. Redo after a scene edit: failed redo must preserve the edit and keep the copy beside it.
+        let (root, scene, copy) = setup("settle-redo-edited");
+        let mut app = open(&root);
+        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.undo();
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Original scene words.
+"
+        );
+        assert!(copy.exists());
+        fs::write(
+            &scene,
+            "Edited after undo.
+",
+        )
+        .unwrap();
+        app.redo();
+        assert!(app.msg.contains("couldn't redo"), "{}", app.msg);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "Edited after undo.
+"
+        );
+        assert!(
+            copy.exists(),
+            "failed redo must not move the copy back to Trash"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
