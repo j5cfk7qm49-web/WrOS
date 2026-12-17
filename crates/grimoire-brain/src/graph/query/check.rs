@@ -644,8 +644,13 @@ fn infer_body_types(
 ) {
     for clause in body {
         match clause {
-            Clause::Positive(atom) | Clause::Negative(atom) => {
+            Clause::Positive(atom) => {
                 infer_atom_types(scope, atom, rule_signatures, env, problems);
+            }
+            Clause::Negative(atom) => {
+                // Negation checks compatibility without binding or narrowing positive variables.
+                let mut neg_env = env.clone();
+                infer_atom_types(scope, atom, rule_signatures, &mut neg_env, problems);
             }
             Clause::Compare { left, right, .. } => {
                 let lk = term_kind(left, env);
@@ -921,4 +926,36 @@ fn tarjan_scc(n: usize, edges: &[Vec<(usize, bool)>]) -> Vec<Vec<usize>> {
         }
     }
     st.sccs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::query::parser::parse_query;
+
+    #[test]
+    fn rc36_cr250_041() {
+        let query = parse_query(
+            "return (?p) where placed(_, ?p, _), not item(?p).",
+            Limits::default(),
+        )
+        .expect("parse");
+        let checked = match check_advanced(&query, Limits::default()).expect("validate") {
+            CheckedQuery::Advanced(q) => q,
+            CheckedQuery::Legacy(_) => panic!("expected advanced query"),
+        };
+        assert_eq!(checked.column_kinds, vec![ColumnKind::Parent]);
+
+        let pos = parse_query(
+            "return (?p) where placed(_, ?p, _), item(?p).",
+            Limits::default(),
+        )
+        .expect("parse positive");
+        let pos_checked = match check_advanced(&pos, Limits::default()).expect("validate positive")
+        {
+            CheckedQuery::Advanced(q) => q,
+            CheckedQuery::Legacy(_) => panic!("expected advanced query"),
+        };
+        assert_eq!(pos_checked.column_kinds, vec![ColumnKind::Item]);
+    }
 }
