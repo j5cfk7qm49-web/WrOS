@@ -3257,9 +3257,10 @@ fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') {
             continue;
         }
-        if p.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
             collect_md(&p, out);
-        } else if name.ends_with(".md") {
+        } else if ft.is_file() && name.ends_with(".md") {
             out.push(p);
         }
     }
@@ -4847,5 +4848,52 @@ mod tests {
             "---\r\ntitle: \"Gravel Lot\"\r\ncompile: false\r\n---\r\n\r\nThe lot was empty.\r\n"
         );
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relink_skips_linked_entries() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("relink-skips-links-root");
+        let outside = temp_dir("relink-skips-links-outside");
+        let ch = root.join("manuscript/01-Chapter");
+        let notes = root.join("notes");
+        fs::create_dir_all(&ch).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+        fs::create_dir_all(outside.join("linked-dir")).unwrap();
+
+        let scene = ch.join("01-X.md");
+        fs::write(&scene, "Scene body.\n").unwrap();
+        let renamed = ch.join("02-X.md");
+        fs::rename(&scene, &renamed).unwrap();
+
+        let local_note = notes.join("local.md");
+        fs::write(&local_note, "See [[01-X]].\n").unwrap();
+
+        let outside_dir_note = outside.join("linked-dir/other.md");
+        fs::write(&outside_dir_note, "Outside dir sees [[01-X]].\n").unwrap();
+        let outside_file_note = outside.join("single.md");
+        fs::write(&outside_file_note, "Outside file sees [[01-X]].\n").unwrap();
+
+        symlink(outside.join("linked-dir"), notes.join("ext-dir")).unwrap();
+        symlink(&outside_file_note, notes.join("ext-file.md")).unwrap();
+
+        let changed = rewrite_links(&root, &[(scene, renamed)]);
+        assert_eq!(changed, 1, "only the real local note should be rewritten");
+        assert_eq!(fs::read_to_string(&local_note).unwrap(), "See [[02-X]].\n");
+        assert_eq!(
+            fs::read_to_string(&outside_dir_note).unwrap(),
+            "Outside dir sees [[01-X]].\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_file_note).unwrap(),
+            "Outside file sees [[01-X]].\n"
+        );
+        assert!(notes.join("ext-dir").symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(notes.join("ext-file.md").symlink_metadata().unwrap().file_type().is_symlink());
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 }
