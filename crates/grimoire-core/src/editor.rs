@@ -52,7 +52,6 @@ pub struct VisRow {
     pub end: usize,
 }
 
-#[derive(Clone)]
 pub struct Editor {
     pub lines: Vec<String>,
     /// Logical line index.
@@ -88,7 +87,30 @@ fn clean_insert(text: &str, origin: Origin) -> String {
         .collect()
 }
 
+impl Clone for Editor {
+    fn clone(&self) -> Self {
+        Self {
+            lines: self.lines.clone(),
+            cy: self.cy,
+            cx: self.cx,
+            scroll: self.scroll,
+            goal: self.goal,
+            anchor: self.anchor,
+            hist: self.hist.clone(),
+            measuring: self.measuring,
+            mutations: self.mutations.clone(),
+            instance: Self::next_instance(),
+            revision: self.revision,
+        }
+    }
+}
+
 impl Editor {
+    fn next_instance() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn from_text(s: &str) -> Self {
         let mut lines: Vec<String> = s.split('\n').map(|l| l.to_string()).collect();
         if lines.is_empty() {
@@ -104,10 +126,7 @@ impl Editor {
             hist: History::default(),
             measuring: false,
             mutations: Vec::new(),
-            instance: {
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            },
+            instance: Self::next_instance(),
             revision: 0,
         }
     }
@@ -1739,5 +1758,35 @@ mod revision_stamp_tests {
         // Down and up land after the accent, never between it and its letter.
         assert_eq!(char_at_width(text, 0, 11, 4), 5);
         assert_eq!(char_at_width(text, 0, 11, 9), 11);
+    }
+    #[test]
+    fn rc36_cr214_034() {
+        let mut a = Editor::from_text("hello");
+        a.place(0, 5);
+        a.insert('!');
+        let mut b = a.clone();
+
+        // Unchanged reads stay stable on both, and clones do not share cache identity.
+        assert_eq!(a.revision_stamp(), a.revision_stamp());
+        assert_eq!(b.revision_stamp(), b.revision_stamp());
+        assert_ne!(
+            a.revision_stamp(),
+            b.revision_stamp(),
+            "cloned editor must have a distinct instance identity"
+        );
+
+        // Diverge both with the same number of edits: stamps must remain distinct.
+        a.insert('a');
+        b.insert('b');
+        assert_ne!(a.text(), b.text());
+        assert_ne!(
+            a.revision_stamp(),
+            b.revision_stamp(),
+            "diverging edits on original and clone must not collide"
+        );
+
+        // Undo history is retained on the clone.
+        assert!(b.undo());
+        assert_eq!(b.text(), "hello");
     }
 }
