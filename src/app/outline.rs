@@ -2789,6 +2789,198 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nrev_142_004_pending_source_edit_blocks_quit_and_project_switch() {
+        use grimoire_brain::epub_reference::{
+            EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceReference, EpubSourceTarget,
+            RECORD_VERSION, compose_note_body,
+        };
+        // 1. PDF Shift-E edit blocks try_quit after switching to Write in solo mode.
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let (note, edition) = {
+            let store = app.commonplace.open_store().unwrap();
+            let note = store
+                .create_note_with_text(Place::default(), "PDF note")
+                .unwrap();
+            (note, dummy_edition_key(store))
+        };
+        let pdf_ref = sample_pdf_reference(edition, "abc");
+        let mut form =
+            super::super::read::pdf::capture::CaptureForm::for_existing(note, "Draft", &pdf_ref);
+        form.handle_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
+        app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+        app.pair.mode = crate::app::pair::Mode::Solo;
+        app.switch_desk_view(DeskView::Write);
+        assert!(
+            !app.try_quit(),
+            "try_quit must be blocked while a PDF Shift-E form is open"
+        );
+        assert!(app.commonplace.outline.as_ref().unwrap().pdf_edit.is_some());
+
+        // 2. EPUB Shift-E edit blocks try_quit and close_project_pane.
+        let dir2 = tempfile::TempDir::new().unwrap();
+        let mut app2 = test_app(dir2.path());
+        app2.switch_desk_view(DeskView::Outline);
+        let (epub_note, epub_body) = {
+            let store = app2.commonplace.open_store().unwrap();
+            let edition = dummy_edition_key(store);
+            let reference = EpubSourceReference {
+                version: RECORD_VERSION,
+                target: EpubSourceTarget {
+                    edition,
+                    media_sha256: "b".repeat(64),
+                },
+                display: EpubSourceDisplay {
+                    title: "Field Guide".into(),
+                    credits: "Mira Rao".into(),
+                    section: Some("Chapter 1".into()),
+                    quote: Some("Passage".into()),
+                },
+                locator: EpubLocator {
+                    locator_version: 1,
+                    start: EpubPlace {
+                        href: "ch1.xhtml".into(),
+                        version: 1,
+                        block: 0,
+                        grapheme: 0,
+                        element: vec![0],
+                        cfi: None,
+                        before: String::new(),
+                        excerpt: "Passage".into(),
+                        after: String::new(),
+                    },
+                    span: None,
+                },
+                capture: String::new(),
+            };
+            let body = compose_note_body("EPUB draft", &reference).unwrap();
+            let node = store
+                .create_note_with_text(Place::default(), &body)
+                .unwrap();
+            (node, body)
+        };
+        assert!(app2.edit_epub_source(epub_note, &epub_body));
+        app2.on_outline_epub_edit_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
+        assert!(
+            !app2.try_quit(),
+            "try_quit must be blocked while an EPUB Shift-E form is open"
+        );
+        app2.commonplace.side_visible = true;
+        app2.commonplace.close_project_pane();
+        assert!(
+            app2.commonplace.side_visible,
+            "close_project_pane must not discard an open EPUB Shift-E form"
+        );
+        assert!(
+            app2.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .epub_edit
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn nrev_142_005_palette_refuses_replacing_open_field_prompt_and_query() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let note = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Typed note",
+                )
+                .unwrap()
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+        }
+        // 1. Open Types and fields with an active prompt and typed prose.
+        app.run_connection_action(ConnectionAction::TypesAndFields);
+        {
+            let panel = app
+                .commonplace
+                .outline
+                .as_mut()
+                .unwrap()
+                .panel
+                .as_mut()
+                .unwrap();
+            panel.ask(connections::Purpose::Type(note), "NewType");
+        }
+        app.run_connection_action(ConnectionAction::EditQuery);
+        let panel = app
+            .commonplace
+            .outline
+            .as_ref()
+            .unwrap()
+            .panel
+            .as_ref()
+            .unwrap();
+        assert!(
+            panel.ask.is_some(),
+            "EditQuery must not replace an open panel prompt"
+        );
+        assert_eq!(
+            panel.ask.as_ref().unwrap().editor.text(),
+            "NewType",
+            "typed prompt prose must survive blocked EditQuery"
+        );
+        // 2. Open EditQuery, type a partial query, and verify reopening EditQuery refuses.
+        app.commonplace.outline.as_mut().unwrap().panel = None;
+        app.run_connection_action(ConnectionAction::EditQuery);
+        if let connections::View::Query(query) = &mut app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .panel
+            .as_mut()
+            .unwrap()
+            .view
+        {
+            query.editor.insert_str("partial query");
+        } else {
+            panic!("expected Query view");
+        }
+        app.run_connection_action(ConnectionAction::EditQuery);
+        if let connections::View::Query(query) = &app
+            .commonplace
+            .outline
+            .as_ref()
+            .unwrap()
+            .panel
+            .as_ref()
+            .unwrap()
+            .view
+        {
+            assert_eq!(
+                query.editor.text(),
+                "partial query",
+                "reopening EditQuery must not lose the partially typed query"
+            );
+        } else {
+            panic!("expected Query view to remain open");
+        }
+    }
+
     #[test]
     fn rc36_cr250_078_save_reselects_saved_placement_when_note_appears_twice() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -3579,6 +3771,90 @@ mod tests {
                 .last_change
                 .is_some(),
             "Ctrl-Z during a running query must not fall through and undo a saved placement"
+        );
+    }
+
+    #[test]
+    fn nrev_142_003_undo_during_export_prompt_and_confirm_keeps_placement() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let undo = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            let note = store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "Moved note",
+                )
+                .unwrap();
+            store.place_existing(note, Some(today), None).unwrap().undo
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            outline.last_change = undo.map(|u| (u, "placing Moved note".to_owned()));
+        }
+        let target = dir.path().join("export_out");
+        std::fs::create_dir_all(&target).unwrap();
+        app.commonplace.markdown_export = Some(export_markdown::MarkdownExportState::Prompt {
+            editor: Editor::from_text("initial"),
+            error: None,
+        });
+        app.on_desk_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        app.on_desk_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        app.on_desk_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        match &app.commonplace.markdown_export {
+            Some(export_markdown::MarkdownExportState::Prompt { editor, .. }) => {
+                assert_eq!(
+                    editor.text(),
+                    "initial",
+                    "Ctrl-Z must undo inside the export prompt"
+                );
+            }
+            _ => panic!("expected Prompt state"),
+        }
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "Ctrl-Z during export prompt must keep placement undo record intact"
+        );
+        let consent =
+            match grimoire_brain::graph::markdown::inspect_export_destination(&target).unwrap() {
+                grimoire_brain::graph::markdown::DestinationCheck::Ready(c)
+                | grimoire_brain::graph::markdown::DestinationCheck::NeedsConfirm(c) => c,
+            };
+        app.commonplace.markdown_export =
+            Some(export_markdown::MarkdownExportState::ConfirmReplace {
+                destination: target,
+                consent,
+            });
+        app.on_desk_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            app.commonplace.markdown_export,
+            Some(export_markdown::MarkdownExportState::ConfirmReplace { .. })
+        ));
+        assert!(
+            app.commonplace
+                .outline
+                .as_ref()
+                .unwrap()
+                .last_change
+                .is_some(),
+            "Ctrl-Z during ConfirmReplace must keep placement undo record intact"
         );
     }
 
