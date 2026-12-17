@@ -689,9 +689,15 @@ impl Project {
                 }
                 continue;
             }
-            if !path.is_dir() {
-                continue;
-            }
+            let stat_err = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    anyhow::bail!("won't open linked folder {}", path.display());
+                }
+                Ok(meta) if meta.is_dir() => None,
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => Some(Unavailable::from_io(&e)),
+            };
             let idx = p.push(Node {
                 kind: Kind::Category,
                 area,
@@ -714,10 +720,15 @@ impl Project {
                 parked: false,
                 clash: false,
                 copy_of: None,
-                disk: DiskState::default(),
+                disk: DiskState {
+                    unavailable: stat_err,
+                    ..DiskState::default()
+                },
             });
-            let kids = p.scan(idx, &path, 1, area);
-            p.nodes[idx].children = kids;
+            if p.nodes[idx].disk.unavailable.is_none() {
+                let kids = p.scan(idx, &path, 1, area)?;
+                p.nodes[idx].children = kids;
+            }
             p.roots.push(idx);
         }
         p.mark_clashes();
@@ -776,18 +787,25 @@ impl Project {
     /// that can't be read becomes a row that says so rather than stopping the
     /// book opening: an online-only file with no connection is a normal thing
     /// to have in a synced book.
-    fn scan(&mut self, at: usize, dir: &Path, depth: usize, area: Area) -> Vec<usize> {
+    fn scan(&mut self, at: usize, dir: &Path, depth: usize, area: Area) -> Result<Vec<usize>> {
         let rd = match fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) => {
                 self.nodes[at].disk.unavailable = Some(Unavailable::from_io(&e));
-                return Vec::new();
+                return Ok(Vec::new());
             }
         };
         // Sorted by the name each entry stands for: an iCloud stub
         // `.01-Scene.md.icloud` takes the place of `01-Scene.md`.
         let mut entries: Vec<(std::ffi::OsString, PathBuf, bool)> = Vec::new();
-        for e in rd.filter_map(|e| e.ok()) {
+        for entry in rd {
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    self.nodes[at].disk.unavailable = Some(Unavailable::from_io(&e));
+                    continue;
+                }
+            };
             let name = e.file_name();
             let path = e.path();
             if let Some(real) = icloud_stub_for(&path) {
@@ -799,6 +817,9 @@ impl Project {
             }
             if name.to_string_lossy().starts_with('.') {
                 continue;
+            }
+            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+                anyhow::bail!("won't open linked entry {}", path.display());
             }
             entries.push((name, path, false));
         }
@@ -817,7 +838,7 @@ impl Project {
         for (_, path, stub) in entries {
             if stub {
                 out.push(self.placeholder(&path, depth, area, Unavailable::icloud(), None));
-            } else if path.is_dir() {
+            } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
                 let idx = self.push(Node {
                     kind: Kind::Container,
                     area,
@@ -846,10 +867,12 @@ impl Project {
                     copy_of: None,
                     disk: DiskState::default(),
                 });
-                let kids = self.scan(idx, &path, depth + 1, area);
+                let kids = self.scan(idx, &path, depth + 1, area)?;
                 self.nodes[idx].children = kids;
                 out.push(idx);
-            } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+            } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                && path.extension().and_then(|s| s.to_str()) == Some("md")
+            {
                 let copy = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -857,43 +880,68 @@ impl Project {
                 out.push(self.load_file(&path, depth, area, copy));
             }
         }
-        self.copies_after_originals(out)
+        Ok(self.copies_after_originals(out))
     }
 
     /// Each conflict copy right after the scene it's a copy of, however its
     /// name happens to sort ("Scene (1)" sorts before "Scene.md"), so the two
     /// versions are always read side by side.
     fn copies_after_originals(&self, out: Vec<usize>) -> Vec<usize> {
-        let stem = |i: usize| {
-            self.nodes[i]
+        let mut stem_calls = 0usize;
+        self.copies_after_originals_counted(out, &mut stem_calls)
+    }
+
+    fn copies_after_originals_counted(
+        &self,
+        out: Vec<usize>,
+        stem_calls: &mut usize,
+    ) -> Vec<usize> {
+        use std::collections::{HashMap, HashSet};
+
+        let mut stems: Vec<String> = Vec::with_capacity(out.len());
+        for &i in &out {
+            *stem_calls += 1;
+            let s = self.nodes[i]
                 .path
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let original_of = |i: usize| {
-            self.nodes[i]
+                .unwrap_or_default();
+            stems.push(s);
+        }
+        let originals: HashSet<&str> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                self.nodes[**i].kind == Kind::Scene && self.nodes[**i].copy_of.is_none()
+            })
+            .map(|(pos, _)| stems[pos].as_str())
+            .collect();
+        let mut copies_by_orig: HashMap<&str, Vec<usize>> = HashMap::new();
+        for &i in &out {
+            if let Some(orig) = self.nodes[i]
                 .copy_of
                 .as_ref()
-                .map(|c| c.original.clone())
-                .filter(|o| {
-                    out.iter()
-                        .any(|&j| self.nodes[j].copy_of.is_none() && stem(j) == *o)
-                })
-        };
+                .map(|c| c.original.as_str())
+                .filter(|o| originals.contains(o))
+            {
+                copies_by_orig.entry(orig).or_default().push(i);
+            }
+        }
         let mut ordered = Vec::with_capacity(out.len());
-        for &i in &out {
-            if original_of(i).is_some() {
+        for (pos, &i) in out.iter().enumerate() {
+            if self.nodes[i]
+                .copy_of
+                .as_ref()
+                .is_some_and(|c| originals.contains(c.original.as_str()))
+            {
                 continue;
             }
             ordered.push(i);
-            if self.nodes[i].kind == Kind::Scene && self.nodes[i].copy_of.is_none() {
-                let me = stem(i);
-                ordered.extend(
-                    out.iter()
-                        .copied()
-                        .filter(|&j| original_of(j).as_deref() == Some(me.as_str())),
-                );
+            if self.nodes[i].kind == Kind::Scene
+                && self.nodes[i].copy_of.is_none()
+                && let Some(copies) = copies_by_orig.remove(stems[pos].as_str())
+            {
+                ordered.extend(copies);
             }
         }
         ordered
@@ -1268,7 +1316,14 @@ impl Project {
         self.nodes
             .iter()
             .enumerate()
-            .filter(|(i, n)| n.in_manuscript && n.never_read() && !n.parked && !self.in_trash(*i))
+            .filter(|(i, n)| {
+                n.in_manuscript
+                    && !n.parked
+                    && !self.in_trash(*i)
+                    && (n.never_read()
+                        || (matches!(n.kind, Kind::Category | Kind::Container)
+                            && n.disk.unavailable.is_some()))
+            })
             .map(|(_, n)| n.title.clone())
             .collect()
     }
@@ -1285,7 +1340,7 @@ impl Project {
                 }
                 continue;
             }
-            if path.is_dir() {
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
                 on_disk.insert(path.clone());
                 list_tree(&path, &mut on_disk);
             }
@@ -1315,10 +1370,11 @@ fn list_tree(dir: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
             continue;
         }
         let path = e.path();
-        if path.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
             out.insert(path.clone());
             list_tree(&path, out);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+        } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
             out.insert(path);
         }
     }
@@ -2379,25 +2435,80 @@ const ORIGINS: &str = ".origins";
 
 /// Where something in the Trash was before it was deleted, if the Trash
 /// remembers (things deleted before 0.7.3 have no record).
-pub fn trashed_from(root: &Path, trashed: &Path) -> Option<PathBuf> {
-    // Something inside a deleted folder was wherever that folder was.
-    let inside = trashed.strip_prefix(trash_dir(root)).ok()?;
-    let mut parts = inside.components();
-    let name = parts.next()?.as_os_str().to_string_lossy().to_string();
-    let rest = parts.as_path();
-    let text = fs::read_to_string(trash_dir(root).join(ORIGINS)).ok()?;
-    text.lines().rev().find_map(|l| {
-        let (went, from) = l.split_once('\t')?;
-        (went == name).then(|| {
-            let was = root.join(from);
-            // (Joining an empty path would add a trailing slash.)
-            if rest.as_os_str().is_empty() {
-                was
-            } else {
-                was.join(rest)
+fn is_safe_rel_path(path: &Path) -> bool {
+    let mut has_part = false;
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(_) => has_part = true,
+            _ => return false,
+        }
+    }
+    has_part
+}
+
+fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
+    let rel = dir
+        .strip_prefix(root)
+        .with_context(|| format!("that {label} path isn't inside the project"))?;
+    if !rel.as_os_str().is_empty() && !is_safe_rel_path(rel) {
+        anyhow::bail!("that {label} path isn't inside the project");
+    }
+    let mut cur = root.to_path_buf();
+    for part in rel.components() {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                anyhow::bail!("won't restore through linked folder {}", cur.display());
             }
-        })
-    })
+            Ok(meta) if !meta.is_dir() => {
+                anyhow::bail!("{} is not a folder", cur.display());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", cur.display())),
+        }
+    }
+    Ok(())
+}
+
+fn trashed_from_checked(root: &Path, trashed: &Path) -> Result<Option<PathBuf>> {
+    let Ok(inside) = trashed.strip_prefix(trash_dir(root)) else {
+        return Ok(None);
+    };
+    let mut parts = inside.components();
+    let Some(first) = parts.next() else {
+        return Ok(None);
+    };
+    let name = first.as_os_str().to_string_lossy().to_string();
+    let rest = parts.as_path();
+    if !rest.as_os_str().is_empty() && !is_safe_rel_path(rest) {
+        anyhow::bail!("that trash path isn't inside the project");
+    }
+    let Ok(text) = fs::read_to_string(trash_dir(root).join(ORIGINS)) else {
+        return Ok(None);
+    };
+    let Some((_, from)) = text
+        .lines()
+        .rev()
+        .find_map(|l| l.split_once('\t').filter(|(went, _)| *went == name))
+    else {
+        return Ok(None);
+    };
+    let from_path = Path::new(from);
+    if !is_safe_rel_path(from_path) {
+        anyhow::bail!("the trash record for {name} points outside the project");
+    }
+    let was = root.join(from_path);
+    // (Joining an empty path would add a trailing slash.)
+    Ok(Some(if rest.as_os_str().is_empty() {
+        was
+    } else {
+        was.join(rest)
+    }))
+}
+
+pub fn trashed_from(root: &Path, trashed: &Path) -> Option<PathBuf> {
+    trashed_from_checked(root, trashed).ok().flatten()
 }
 
 /// Take something out of the Trash and put it back where it was: in its old
@@ -2433,8 +2544,13 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         _ => after_stamp,
     }
     .to_string();
-    let mut wanted =
-        trashed_from(root, trashed).unwrap_or_else(|| root.join("manuscript").join(&original_name));
+    if let Some(source_parent) = trashed.parent() {
+        reject_linked_ancestors(root, source_parent, "trash")?;
+    }
+    let mut wanted = trashed_from_checked(root, trashed)?
+        .unwrap_or_else(|| root.join("manuscript").join(&original_name));
+    let wanted_parent = wanted.parent().context("nowhere to put it back")?;
+    reject_linked_ancestors(root, wanted_parent, "restore")?;
     let mut note = None;
     // From inside a deleted folder whose old home is gone: rather than
     // building a folder nobody asked for, the top of its section, in view.
@@ -2455,6 +2571,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         .parent()
         .context("nowhere to put it back")?
         .to_path_buf();
+    reject_linked_ancestors(root, &dir, "restore")?;
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let mut target = wanted.clone();
     let mut n = 2;
@@ -2532,15 +2649,21 @@ fn tree_entries(dir: &Path) -> Vec<PathBuf> {
         .map(|rd| {
             rd.flatten()
                 .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter(|e| {
+                    e.file_type().is_ok_and(|ft| {
+                        ft.is_dir()
+                            || (ft.is_file()
+                                && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+                    })
+                })
                 .map(|e| e.path())
-                .filter(|p| p.is_dir() || p.extension().and_then(|s| s.to_str()) == Some("md"))
                 .collect()
         })
         .unwrap_or_default();
     let stems = sync::md_stems(dir);
     let hint = sync::provider_of(dir);
     v.retain(|p| {
-        p.is_dir()
+        fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
             || p.file_stem().is_none_or(|s| {
                 sync::copy_of(&s.to_string_lossy(), &|x| stems.contains(x), hint).is_none()
             })
@@ -2847,8 +2970,82 @@ fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
 
 /// Save the order of the tree's sections in novel.toml, as one
 /// `sections = [...]` line; every other line of the file stays as it was.
+/// Scan a TOML RHS starting at `rhs` across `lines[start..]` to find the
+/// inclusive end line index of a single-line or multiline `[...]` array.
+/// Returns `None` for unsupported layouts (triple-quoted strings, unbalanced
+/// brackets, or non-comment tokens after the closing `]`).
+fn sections_assignment_end(lines: &[&str], start: usize, rhs: &str) -> Option<usize> {
+    let trimmed = rhs.trim_start();
+    if trimmed.contains("\"\"\"") || trimmed.contains("'''") {
+        return None;
+    }
+    if !trimmed.starts_with('[') {
+        // Not an array literal — refuse rewriting unexpected layouts.
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escape = false;
+    for (offset, line) in lines[start..].iter().enumerate() {
+        let slice = if offset == 0 { trimmed } else { *line };
+        if slice.contains("\"\"\"") || slice.contains("'''") {
+            return None;
+        }
+        let mut closed = false;
+        for ch in slice.chars() {
+            if closed {
+                if ch == '#' {
+                    break;
+                }
+                if !ch.is_whitespace() {
+                    return None;
+                }
+                continue;
+            }
+            if in_basic {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    in_basic = false;
+                }
+                continue;
+            }
+            if in_literal {
+                if ch == '\'' {
+                    in_literal = false;
+                }
+                continue;
+            }
+            match ch {
+                '#' => break,
+                '"' => in_basic = true,
+                '\'' => in_literal = true,
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        closed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if in_basic || in_literal {
+            return None;
+        }
+        if closed {
+            return Some(start + offset);
+        }
+    }
+    None
+}
+
 pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     let path = project_files::path(root, FileKind::Settings);
+    let fname = path.file_name().unwrap_or_default().to_string_lossy();
     // Only a file that isn't there at all starts empty. One that can't be read
     // (online-only and offline, say) is refused: rewriting it from nothing
     // would leave the book with one line where its title and targets were.
@@ -2857,36 +3054,67 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             return Err(anyhow::Error::new(e).context(format!(
-                "{} can't be read right now, so the section order wasn't saved",
-                path.file_name().unwrap_or_default().to_string_lossy()
+                "{fname} can't be read right now, so the section order wasn't saved"
             )));
         }
     };
-    let keys: Vec<String> = order
+    let old_table: toml::Table = if old.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        toml::from_str(&old).with_context(|| {
+            format!("{fname} couldn't be understood, so the section order wasn't saved")
+        })?
+    };
+    let wanted_keys: Vec<String> = order
         .iter()
         .filter(|&&a| a != Area::Trash)
-        .map(|a| format!("\"{}\"", a.key()))
+        .map(|a| a.key().to_string())
         .collect();
-    let line = format!("sections = [{}]", keys.join(", "));
+    let line = format!(
+        "sections = [{}]",
+        wanted_keys
+            .iter()
+            .map(|k| format!("\"{k}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let lines: Vec<&str> = old.lines().collect();
     let mut out = String::new();
     let mut done = false;
-    for l in old.lines() {
-        if l.trim_start().starts_with("sections") && l.contains('=') {
+    let mut in_table = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        let trimmed = l.trim_start();
+        if !in_table && trimmed.starts_with('[') {
             if !done {
                 out.push_str(&line);
-                out.push('\n');
+                out.push_str("\n\n");
                 done = true;
             }
-            continue;
+            in_table = true;
         }
-        // Keys after a [table] header would belong to it, so it goes first.
-        if !done && l.trim_start().starts_with('[') {
+        if !in_table
+            && let Some((key, rhs)) = l.split_once('=')
+            && key.trim() == "sections"
+        {
+            if done {
+                anyhow::bail!(
+                    "{fname} has more than one sections entry, so the section order wasn't saved"
+                );
+            }
+            let Some(end) = sections_assignment_end(&lines, i, rhs) else {
+                anyhow::bail!("{fname} uses a sections layout WrOS won't rewrite automatically");
+            };
             out.push_str(&line);
-            out.push_str("\n\n");
+            out.push('\n');
             done = true;
+            i = end + 1;
+            continue;
         }
         out.push_str(l);
         out.push('\n');
+        i += 1;
     }
     if !done {
         if !out.is_empty() && !out.ends_with("\n\n") {
@@ -2894,6 +3122,20 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
         }
         out.push_str(&line);
         out.push('\n');
+    }
+    let mut new_table: toml::Table = toml::from_str(&out).with_context(|| {
+        format!("updated {fname} would not be valid TOML, so the section order wasn't saved")
+    })?;
+    let expected_val =
+        toml::Value::Array(wanted_keys.into_iter().map(toml::Value::String).collect());
+    if new_table.get("sections") != Some(&expected_val) {
+        anyhow::bail!("updated {fname} did not match the intended section order");
+    }
+    let mut old_without = old_table;
+    old_without.remove("sections");
+    new_table.remove("sections");
+    if old_without != new_table {
+        anyhow::bail!("updating section order would alter unrelated settings in {fname}");
     }
     write_atomic(&path, &out)
 }
@@ -3064,6 +3306,16 @@ const MOVING: &str = ".grimoire-moving-";
 /// already made are undone, so nothing is left hidden under a temporary name.
 fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let renames = &with_copies(renames);
+    let mut seen_from = std::collections::HashSet::new();
+    let mut seen_to = std::collections::HashSet::new();
+    for (from, to) in renames {
+        if !seen_from.insert(from.as_path()) {
+            anyhow::bail!("{} is being moved more than once", from.display());
+        }
+        if !seen_to.insert(to.as_path()) {
+            anyhow::bail!("two items would move to {}", to.display());
+        }
+    }
     let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
     let pid = std::process::id();
     // (where it was, where it waits, where it's going)
@@ -3257,9 +3509,10 @@ fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') {
             continue;
         }
-        if p.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
             collect_md(&p, out);
-        } else if name.ends_with(".md") {
+        } else if ft.is_file() && name.ends_with(".md") {
             out.push(p);
         }
     }
@@ -4847,5 +5100,443 @@ mod tests {
             "---\r\ntitle: \"Gravel Lot\"\r\ncompile: false\r\n---\r\n\r\nThe lot was empty.\r\n"
         );
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relink_skips_linked_entries() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("relink-skips-links-root");
+        let outside = temp_dir("relink-skips-links-outside");
+        let ch = root.join("manuscript/01-Chapter");
+        let notes = root.join("notes");
+        fs::create_dir_all(&ch).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+        fs::create_dir_all(outside.join("linked-dir")).unwrap();
+
+        let scene = ch.join("01-X.md");
+        fs::write(&scene, "Scene body.\n").unwrap();
+        let renamed = ch.join("02-X.md");
+        fs::rename(&scene, &renamed).unwrap();
+
+        let local_note = notes.join("local.md");
+        fs::write(&local_note, "See [[01-X]].\n").unwrap();
+
+        let outside_dir_note = outside.join("linked-dir/other.md");
+        fs::write(&outside_dir_note, "Outside dir sees [[01-X]].\n").unwrap();
+        let outside_file_note = outside.join("single.md");
+        fs::write(&outside_file_note, "Outside file sees [[01-X]].\n").unwrap();
+
+        symlink(outside.join("linked-dir"), notes.join("ext-dir")).unwrap();
+        symlink(&outside_file_note, notes.join("ext-file.md")).unwrap();
+
+        let changed = rewrite_links(&root, &[(scene, renamed)]);
+        assert_eq!(changed, 1, "only the real local note should be rewritten");
+        assert_eq!(fs::read_to_string(&local_note).unwrap(), "See [[02-X]].\n");
+        assert_eq!(
+            fs::read_to_string(&outside_dir_note).unwrap(),
+            "Outside dir sees [[01-X]].\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_file_note).unwrap(),
+            "Outside file sees [[01-X]].\n"
+        );
+        assert!(
+            notes
+                .join("ext-dir")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            notes
+                .join("ext-file.md")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_stays_inside_project() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("restore-stays-root");
+        let other = temp_dir("restore-stays-other");
+        let ch = root.join("manuscript/01-Chapter");
+        fs::create_dir_all(&ch).unwrap();
+        fs::create_dir_all(other.join("manuscript")).unwrap();
+
+        // Case 1: deleted scene whose old parent is replaced with a symlink to sibling project.
+        let scene = ch.join("01-One.md");
+        fs::write(&scene, "Original scene.\n").unwrap();
+        let trashed = trash(&root, &scene).unwrap();
+        let origins_path = trash_dir(&root).join(ORIGINS);
+        let orig_origins = fs::read_to_string(&origins_path).unwrap();
+        fs::remove_dir_all(&ch).unwrap();
+        symlink(other.join("manuscript"), &ch).unwrap();
+        let err = restore(&root, &trashed).unwrap_err();
+        assert!(
+            err.to_string().contains("linked folder"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), orig_origins);
+        assert!(
+            fs::read_dir(other.join("manuscript"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+
+        // Clean symlink before testing record escapes.
+        fs::remove_file(&ch).unwrap();
+
+        // Case 2: absolute path in .origins.
+        let trash_name = trashed.file_name().unwrap().to_string_lossy().to_string();
+        let abs_target = other.join("abs/01-One.md");
+        let abs_origins = format!("{trash_name}\t{}\n", abs_target.display());
+        fs::write(&origins_path, &abs_origins).unwrap();
+        assert!(restore(&root, &trashed).is_err());
+        assert!(!other.join("abs").exists());
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), abs_origins);
+
+        // Case 3: parent-relative ../ path in .origins.
+        let rel_origins = format!(
+            "{trash_name}\t../{}/escaped/01-One.md\n",
+            other.file_name().unwrap().to_string_lossy()
+        );
+        fs::write(&origins_path, &rel_origins).unwrap();
+        assert!(restore(&root, &trashed).is_err());
+        assert!(!other.join("escaped").exists());
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), rel_origins);
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn zero_prefix_move_never_replaces_scene() {
+        let root = temp_dir("zero-prefix-move");
+        let ch1 = root.join("manuscript/01-Chapter-One");
+        let ch2 = root.join("manuscript/02-Chapter-Two");
+        let notes = root.join("notes");
+        fs::create_dir_all(&ch1).unwrap();
+        fs::create_dir_all(&ch2).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+
+        let s1 = ch1.join("01-X.md");
+        let s2 = ch2.join("00-X.md");
+        fs::write(&s1, "First chapter scene.\n").unwrap();
+        fs::write(&s2, "Second chapter scene.\n").unwrap();
+        let note = notes.join("links.md");
+        let orig_note = "Links: [[01-X]] and [[00-X]].\n";
+        fs::write(&note, orig_note).unwrap();
+
+        let err = move_item(&root, &s1, false).unwrap_err();
+        assert!(
+            err.to_string().contains("would move to"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
+        assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
+        assert_eq!(fs::read_to_string(&note).unwrap(), orig_note);
+        let mut stranded = Vec::new();
+        find_stranded(&root, &mut stranded);
+        assert!(
+            stranded.is_empty(),
+            "expected no staged files, got {stranded:?}"
+        );
+
+        // Two distinct sources targeting the same destination must also be refused.
+        let dup_dest = ch2.join("01-Same.md");
+        let err =
+            rename_all(&[(s1.clone(), dup_dest.clone()), (s2.clone(), dup_dest)]).unwrap_err();
+        assert!(
+            err.to_string().contains("would move to"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
+        assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
+        stranded.clear();
+        find_stranded(&root, &mut stranded);
+        assert!(
+            stranded.is_empty(),
+            "expected no staged files, got {stranded:?}"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn many_parked_copies_group_once() {
+        let mut p = Project {
+            root: PathBuf::from("/tmp/synthetic-copies"),
+            meta: ProjectMeta::default(),
+            nodes: Vec::new(),
+            roots: Vec::new(),
+            meta_unreadable: None,
+        };
+        let mut out = Vec::with_capacity(2000);
+        // Push 1000 originals and 1000 parked copies interleaved in reverse order.
+        let mut orig_ids = Vec::with_capacity(1000);
+        let mut copy_ids = Vec::with_capacity(1000);
+        for n in 0..1000usize {
+            let orig_stem = format!("{n:04}-Scene");
+            let copy_id = p.push(Node {
+                kind: Kind::Scene,
+                area: Area::Manuscript,
+                title: format!("{orig_stem} (copy)"),
+                path: PathBuf::from(format!(
+                    "/tmp/synthetic-copies/manuscript/{orig_stem} (copy).md"
+                )),
+                depth: 1,
+                expanded: false,
+                children: Vec::new(),
+                in_manuscript: true,
+                compile: false,
+                front_matter: false,
+                front: None,
+                body: String::new(),
+                dirty: false,
+                pov: None,
+                status: None,
+                seen: None,
+                stat: None,
+                read_only: false,
+                parked: true,
+                clash: false,
+                copy_of: Some(sync::CopyOf {
+                    source: sync::Source::Dropbox,
+                    original: orig_stem.clone(),
+                    suffix: " (copy)".into(),
+                }),
+                disk: DiskState::default(),
+            });
+            copy_ids.push(copy_id);
+        }
+        for n in 0..1000usize {
+            let orig_stem = format!("{n:04}-Scene");
+            let orig_id = p.push(Node {
+                kind: Kind::Scene,
+                area: Area::Manuscript,
+                title: orig_stem.clone(),
+                path: PathBuf::from(format!("/tmp/synthetic-copies/manuscript/{orig_stem}.md")),
+                depth: 1,
+                expanded: false,
+                children: Vec::new(),
+                in_manuscript: true,
+                compile: true,
+                front_matter: false,
+                front: None,
+                body: String::new(),
+                dirty: false,
+                pov: None,
+                status: None,
+                seen: None,
+                stat: None,
+                read_only: false,
+                parked: false,
+                clash: false,
+                copy_of: None,
+                disk: DiskState::default(),
+            });
+            orig_ids.push(orig_id);
+        }
+        out.extend(copy_ids.iter().copied());
+        out.extend(orig_ids.iter().copied());
+
+        let mut stem_calls = 0usize;
+        let ordered = p.copies_after_originals_counted(out, &mut stem_calls);
+        assert_eq!(ordered.len(), 2000);
+        assert!(
+            stem_calls <= 2000,
+            "expected linear stem lookups, got {stem_calls}"
+        );
+        for n in 0..1000usize {
+            assert_eq!(ordered[n * 2], orig_ids[n], "original {n} out of place");
+            assert_eq!(
+                ordered[n * 2 + 1],
+                copy_ids[n],
+                "copy {n} not adjacent to original"
+            );
+        }
+    }
+
+    #[test]
+    fn section_move_preserves_multiline_settings() {
+        for name in ["project.toml", "novel.toml"] {
+            let root = temp_dir(&format!("sec-multiline-{}", name.replace('.', "-")));
+            let settings = root.join(name);
+            let original = "title = \"Salt House\"
+sections = [
+  \"manuscript\",
+  \"notes\",
+  \"characters\",
+]
+sections_extra = [\"keep-me\"]
+
+[nested]
+sections = [\"nested-keep\"]
+";
+            fs::write(&settings, original).unwrap();
+
+            let new_order = [Area::Characters, Area::Manuscript, Area::Notes, Area::Trash];
+            save_section_order(&root, &new_order).unwrap();
+            let updated = fs::read_to_string(&settings).unwrap();
+            let parsed: toml::Table = toml::from_str(&updated).unwrap();
+            assert_eq!(
+                parsed.get("title").and_then(|v| v.as_str()),
+                Some("Salt House")
+            );
+            assert_eq!(
+                parsed.get("sections").and_then(|v| v.as_array()).unwrap(),
+                &vec![
+                    toml::Value::String("characters".into()),
+                    toml::Value::String("manuscript".into()),
+                    toml::Value::String("notes".into()),
+                ]
+            );
+            assert_eq!(
+                parsed
+                    .get("sections_extra")
+                    .and_then(|v| v.as_array())
+                    .unwrap(),
+                &vec![toml::Value::String("keep-me".into())]
+            );
+            assert_eq!(
+                parsed
+                    .get("nested")
+                    .and_then(|v| v.as_table())
+                    .and_then(|t| t.get("sections"))
+                    .and_then(|v| v.as_array())
+                    .unwrap(),
+                &vec![toml::Value::String("nested-keep".into())]
+            );
+            // Unsupported triple-quoted/malformed layout must be refused byte-identically.
+            let bad = "sections = [\n  \"manuscript\",\n  \"\"\"not-ok\"\"\",\n]\n";
+            fs::write(&settings, bad).unwrap();
+            assert!(save_section_order(&root, &new_order).is_err());
+            assert_eq!(fs::read_to_string(&settings).unwrap(), bad);
+
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_chapter_blocks_export() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("incomplete-chapter-export");
+        let ch1 = root.join("manuscript/01-Readable");
+        let ch2 = root.join("manuscript/02-Unreadable");
+        fs::create_dir_all(&ch1).unwrap();
+        fs::create_dir_all(&ch2).unwrap();
+        fs::write(ch1.join("01-One.md"), "Readable prose.\n").unwrap();
+        fs::write(ch2.join("01-Two.md"), "Hidden prose.\n").unwrap();
+
+        fs::set_permissions(&ch2, fs::Permissions::from_mode(0o000)).unwrap();
+        // Skip permission-deny assertions if running as root (chmod 000 is still readable).
+        let denied = fs::read_dir(&ch2).is_err();
+        if denied {
+            let p = Project::load(&root).unwrap();
+            let missing = p.missing_from_manuscript();
+            assert!(
+                !missing.is_empty(),
+                "unreadable chapter must be reported missing"
+            );
+            assert!(
+                p.ensure_whole().is_err(),
+                "ensure_whole must block incomplete manuscript"
+            );
+
+            let opts = crate::export::ExportOptions {
+                markdown: true,
+                docx: false,
+                epub: false,
+                ..Default::default()
+            };
+            assert!(crate::export::export(&p, &opts).is_err());
+        }
+
+        fs::set_permissions(&ch2, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut p = Project::load(&root).unwrap();
+        assert!(p.missing_from_manuscript().is_empty());
+        assert!(p.ensure_whole().is_ok());
+
+        // Simulated mid-list iterator error on a readable chapter still blocks export.
+        let ch1_idx = p.nodes.iter().position(|n| n.path == ch1).unwrap();
+        p.nodes[ch1_idx].disk.unavailable = Some(Unavailable::from_io(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "simulated read_dir error",
+        )));
+        assert!(p.nodes.iter().any(|n| n.path == ch1.join("01-One.md")));
+        assert!(p.ensure_whole().is_err());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_chapter_is_never_followed() {
+        use std::os::unix::fs::symlink;
+
+        // Case 1: self-link inside manuscript must be refused promptly without looping.
+        let root_self = temp_dir("linked-chapter-self");
+        let ms_self = root_self.join("manuscript");
+        fs::create_dir_all(&ms_self).unwrap();
+        let self_link = ms_self.join("02-Self");
+        symlink(&ms_self, &self_link).unwrap();
+
+        let err = Project::load(&root_self)
+            .err()
+            .expect("self-linked folder must be refused");
+        assert!(
+            err.to_string().contains("linked"),
+            "unexpected error: {err}"
+        );
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&ms_self, &mut listed);
+        assert!(!listed.contains(&self_link));
+        assert!(tree_entries(&ms_self).is_empty());
+        fs::remove_dir_all(&root_self).unwrap();
+
+        // Case 2: linked outside Markdown scene must be refused and left untouched.
+        let root_ext = temp_dir("linked-scene-root");
+        let outside = temp_dir("linked-scene-outside");
+        let ch = root_ext.join("manuscript/01-Chapter");
+        fs::create_dir_all(&ch).unwrap();
+        let outside_file = outside.join("secret.md");
+        fs::write(&outside_file, "Outside prose.\n").unwrap();
+        let scene_link = ch.join("01-Ext.md");
+        symlink(&outside_file, &scene_link).unwrap();
+
+        let err = Project::load(&root_ext)
+            .err()
+            .expect("linked outside scene must be refused");
+        assert!(
+            err.to_string().contains("linked"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_file).unwrap(),
+            "Outside prose.\n"
+        );
+        let mut listed = std::collections::BTreeSet::new();
+        list_tree(&ch, &mut listed);
+        assert!(!listed.contains(&scene_link));
+        assert!(tree_entries(&ch).is_empty());
+        fs::remove_dir_all(&root_ext).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 }

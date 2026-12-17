@@ -30,6 +30,10 @@ impl App {
             self.msg = "details are for a scene or a note · pick one in the outline".into();
             return;
         };
+        if self.project.nodes[idx].read_only || self.project.nodes[idx].never_read() {
+            self.refuse_read_only(idx);
+            return;
+        }
         let n = &self.project.nodes[idx];
         let get = |k: &str| n.meta(k).unwrap_or_default();
         let manuscript = n.in_manuscript;
@@ -126,8 +130,20 @@ impl App {
     }
 
     fn save_details(&mut self) {
+        let path = match &self.overlay {
+            Overlay::Details { path, .. } => path.clone(),
+            _ => return,
+        };
+        let Some(idx) = self.project.nodes.iter().position(|n| n.path == path) else {
+            self.overlay = Overlay::None;
+            self.msg = "that scene isn't there any more".into();
+            return;
+        };
+        if self.project.nodes[idx].read_only || self.project.nodes[idx].never_read() {
+            self.refuse_read_only(idx);
+            return;
+        }
         let Overlay::Details {
-            path,
             status,
             pov,
             synopsis,
@@ -138,10 +154,6 @@ impl App {
             ..
         } = std::mem::replace(&mut self.overlay, Overlay::None)
         else {
-            return;
-        };
-        let Some(idx) = self.project.nodes.iter().position(|n| n.path == path) else {
-            self.msg = "that scene isn't there any more".into();
             return;
         };
         let node = &mut self.project.nodes[idx];
@@ -329,4 +341,79 @@ pub(super) fn draw_details(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         t,
     ));
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_details_never_claim_success() {
+        let d = std::env::temp_dir().join(format!("grimoire-details-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let ch = d.join("manuscript/01-Chapter");
+        std::fs::create_dir_all(&ch).unwrap();
+
+        // Case 1: invalid UTF-8 scene is refused before opening details.
+        let bad_bytes = b"not valid utf8 \xff\xfe\n";
+        let bad_path = ch.join("01-Bad.md");
+        std::fs::write(&bad_path, bad_bytes).unwrap();
+
+        // Case 2: writable scene turned read-only after typing keeps the form
+        // and warns without mutating disk or dirty state.
+        let good_path = ch.join("02-Good.md");
+        let good_bytes = b"Original prose.\n";
+        std::fs::write(&good_path, good_bytes).unwrap();
+
+        let project = project::Project::load(&d).unwrap();
+        let mut app = App::new(project).unwrap();
+        let bad_idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == bad_path)
+            .unwrap();
+        app.open = Some(bad_idx);
+        app.focus = Focus::Editor;
+        app.open_details();
+        assert!(matches!(app.overlay, Overlay::None));
+        assert!(!app.msg.contains("details saved"), "{}", app.msg);
+        assert!(!app.project.nodes[bad_idx].dirty);
+        assert_eq!(std::fs::read(&bad_path).unwrap(), bad_bytes);
+
+        let good_idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == good_path)
+            .unwrap();
+        app.open = Some(good_idx);
+        app.open_details();
+        if let Overlay::Details {
+            synopsis, compile, ..
+        } = &mut app.overlay
+        {
+            *synopsis = "New synopsis".into();
+            *compile = false;
+        } else {
+            panic!("expected Details overlay");
+        }
+        // Turn read-only after typing.
+        app.project.nodes[good_idx].read_only = true;
+        app.save_details();
+        assert!(!app.msg.contains("details saved"), "{}", app.msg);
+        assert!(!app.project.nodes[good_idx].dirty);
+        assert_eq!(std::fs::read(&good_path).unwrap(), good_bytes);
+        match &app.overlay {
+            Overlay::Details {
+                synopsis, compile, ..
+            } => {
+                assert_eq!(synopsis, "New synopsis");
+                assert!(!*compile);
+            }
+            _ => panic!("expected pending Details form to be preserved"),
+        }
+
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
