@@ -33,6 +33,9 @@ struct Snap {
     cx: usize,
     counts: Counts,
     measured: bool,
+    /// Optional (before, after) document metadata (e.g. YAML front matter)
+    /// tied to a whole-scene restore step.
+    meta: Option<(Option<String>, Option<String>)>,
 }
 
 /// A scene's undo and redo, kept when you switch to another scene so coming
@@ -250,6 +253,7 @@ impl Editor {
             cx: self.cx,
             counts: Counts::default(),
             measured: self.measuring,
+            meta: None,
         }
     }
 
@@ -292,12 +296,17 @@ impl Editor {
 
     /// Step back. False when there's nothing left to undo.
     pub fn undo(&mut self) -> bool {
-        let Some(s) = self.hist.undo.pop() else {
-            return false;
-        };
+        self.undo_step().is_some()
+    }
+
+    /// Step back, returning any restored document metadata attached to the step.
+    pub fn undo_step(&mut self) -> Option<Option<Option<String>>> {
+        let s = self.hist.undo.pop()?;
+        let restored_meta = s.meta.as_ref().map(|(before, _)| before.clone());
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.meta = s.meta.clone();
         if self.measuring {
             self.enqueue(
                 Origin::Undo,
@@ -315,16 +324,21 @@ impl Editor {
         self.hist.redo.push(cur);
         self.restore(s);
         self.hist.last = None;
-        true
+        Some(restored_meta)
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(s) = self.hist.redo.pop() else {
-            return false;
-        };
+        self.redo_step().is_some()
+    }
+
+    /// Step forward, returning any reapplied document metadata attached to the step.
+    pub fn redo_step(&mut self) -> Option<Option<Option<String>>> {
+        let s = self.hist.redo.pop()?;
+        let restored_meta = s.meta.as_ref().map(|(_, after)| after.clone());
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.meta = s.meta.clone();
         if self.measuring {
             self.enqueue(
                 Origin::Redo,
@@ -342,7 +356,21 @@ impl Editor {
         self.hist.undo.push(cur);
         self.restore(s);
         self.hist.last = None;
-        true
+        Some(restored_meta)
+    }
+
+    /// Replace the whole text as one undoable step, attaching a before/after
+    /// metadata pair (such as YAML front matter) to the undo entry.
+    pub fn set_text_with_meta(
+        &mut self,
+        text: &str,
+        origin: Origin,
+        meta: (Option<String>, Option<String>),
+    ) {
+        self.set_text_as(text, origin);
+        if let Some(last) = self.hist.undo.last_mut() {
+            last.meta = Some(meta);
+        }
     }
 
     /// Replace the whole text as one undoable step — restoring a version,

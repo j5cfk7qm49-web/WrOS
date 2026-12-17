@@ -2113,8 +2113,19 @@ impl App {
             self.tree_step(true);
             return;
         }
-        if self.editor.undo() {
+        if let Some(meta) = self.editor.undo_step() {
+            let mut front_changed = false;
+            if let (Some(i), Some(front)) = (self.open, meta)
+                && !self.project.nodes[i].read_only
+                && self.project.nodes[i].front != front
+            {
+                self.project.nodes[i].front = front;
+                front_changed = true;
+            }
             self.flush();
+            if front_changed && let Some(i) = self.open {
+                self.mark_changed(i);
+            }
         } else {
             self.msg = "nothing to undo".into();
         }
@@ -2125,8 +2136,19 @@ impl App {
             self.tree_step(false);
             return;
         }
-        if self.editor.redo() {
+        if let Some(meta) = self.editor.redo_step() {
+            let mut front_changed = false;
+            if let (Some(i), Some(front)) = (self.open, meta)
+                && !self.project.nodes[i].read_only
+                && self.project.nodes[i].front != front
+            {
+                self.project.nodes[i].front = front;
+                front_changed = true;
+            }
             self.flush();
+            if front_changed && let Some(i) = self.open {
+                self.mark_changed(i);
+            }
         } else {
             self.msg = "nothing to redo".into();
         }
@@ -4613,10 +4635,14 @@ impl App {
         let _ = history::snapshot(&root, scene, &self.project.nodes[idx].file_text(), None);
         let entry = Entry::BeforeRestoring(self.project.nodes[idx].title.clone());
         self.checkpoint_before_change(entry);
+        let old_front = self.project.nodes[idx].front.clone();
         let (front, body) = grimoire_core::project::split_frontmatter(text);
-        self.project.nodes[idx].front = front;
-        self.editor
-            .set_text_as(&body, grimoire_core::measure::Origin::Restore);
+        self.project.nodes[idx].front = front.clone();
+        self.editor.set_text_with_meta(
+            &body,
+            grimoire_core::measure::Origin::Restore,
+            (old_front, front),
+        );
         self.flush();
         self.mark_changed(idx);
         self.focus = self.editor_focus();
@@ -7465,6 +7491,143 @@ mod today_tests {
             copy.exists(),
             "failed redo must not move the copy back to Trash"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn restore_undo_round_trips_front_matter() {
+        let root = book("restore-front-matter");
+        let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let other = root.join("manuscript/01-Chapter-One/02-Other.md");
+        let initial_front = "---
+synopsis: Original synopsis
+---
+";
+        let initial_body = "Original body.
+";
+        fs::write(&scene, format!("{initial_front}{initial_body}")).unwrap();
+        fs::write(
+            &other,
+            "Other scene.
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap();
+        let other_idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == other)
+            .unwrap();
+        app.open_scene(idx);
+
+        // 1. Restore a headerless version with a different body, save, undo, save, redo, save.
+        app.restore_version(
+            &scene,
+            "Older body.
+",
+        );
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (
+                String::new(),
+                "Older body.
+"
+                .into()
+            )
+        );
+
+        app.undo();
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (initial_front.into(), initial_body.into())
+        );
+
+        app.redo();
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (
+                String::new(),
+                "Older body.
+"
+                .into()
+            )
+        );
+
+        // Undo back to initial state before testing metadata-only restore + scene switch + ordinary edit.
+        app.undo();
+        assert!(app.commit_saves());
+
+        // 2. Metadata-only restore (identical body, different front matter).
+        let alt_front = "---
+synopsis: Restored synopsis
+---
+";
+        app.restore_version(&scene, &format!("{alt_front}{initial_body}"));
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (alt_front.into(), initial_body.into())
+        );
+
+        // Switch away and back so history round-trips through undo_stash.
+        app.open_scene(other_idx);
+        app.open_scene(idx);
+
+        // Intervening ordinary edit must not lose the restore metadata step beneath it.
+        app.focus = app.editor_focus();
+        app.editor.scene_end();
+        app.paste(" Extra.");
+        assert!(app.commit_saves());
+
+        // First undo reverts only the ordinary edit; restored front matter remains.
+        app.undo();
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (alt_front.into(), initial_body.into())
+        );
+
+        // Second undo reverts the metadata-only restore and marks the scene dirty so save persists it.
+        app.undo();
+        assert!(
+            app.project.nodes[idx].dirty,
+            "metadata-only undo must mark scene dirty"
+        );
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (initial_front.into(), initial_body.into())
+        );
+
+        // Redo restores the metadata-only change again.
+        app.redo();
+        assert!(
+            app.project.nodes[idx].dirty,
+            "metadata-only redo must mark scene dirty"
+        );
+        assert!(app.commit_saves());
+        let saved = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            grimoire_core::project::split_frontmatter(&saved),
+            (alt_front.into(), initial_body.into())
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }
