@@ -50,7 +50,6 @@ impl App {
             #[cfg(target_os = "linux")]
             Overlay::Bar { .. }
                 if self.pdf_book_open()
-                    && !self.epub_book_open()
                     && self
                         .bar_highlight()
                         .is_some_and(|row| row.action == Action::QuoteIntoDraft) =>
@@ -65,11 +64,7 @@ impl App {
             Overlay::Import(_) if self.importing_epub() => "read-an-epub",
             Overlay::Import(_) if self.importing_media() => "read-a-pdf",
             #[cfg(target_os = "linux")]
-            Overlay::ProjectSources(dialog)
-                if dialog.is_quote() && self.pdf_book_open() && !self.epub_book_open() =>
-            {
-                "read-a-pdf"
-            }
+            Overlay::ProjectSources(dialog) if dialog.is_pdf_quote() => "read-a-pdf",
             Overlay::ProjectSources(dialog) if dialog.is_quote() => "read-an-epub",
             #[cfg(target_os = "linux")]
             Overlay::None
@@ -794,7 +789,16 @@ mod tests {
         std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
         std::fs::write(&scene, "Opening paragraph.\n").unwrap();
         let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
-        let mut app = App::new(project).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
         app.focus = Focus::Editor;
         let lib_dir = dir.path().join("Commonplace");
         let cache_dir = dir.path().join("cache");
@@ -915,10 +919,27 @@ mod tests {
             .pdf
             .open_at_source(store, &pdf_ref)
             .unwrap();
-        // While the EPUB reader is still open, an EPUB quote keeps read-an-epub.
+        // The open preview came from the EPUB, so it keeps the EPUB help.
         assert_eq!(app.help_context(), "read-an-epub");
-        // With only the PDF reader open, the quote/cite preview routes to read-a-pdf.
         app.restore_paired_epub(None);
+        assert_eq!(app.help_context(), "read-an-epub");
+
+        // In the menu, Quote into draft takes the PDF first, as the action does,
+        // even while an EPUB is also open.
+        app.overlay = Overlay::None;
+        let rows = app.bar_rows(crate::palette::Title::View);
+        let sel = rows
+            .iter()
+            .position(|row| row.action == crate::app::Action::QuoteIntoDraft)
+            .expect("View menu has Quote into draft while reading a PDF");
+        app.overlay = Overlay::Bar {
+            title: crate::palette::Title::View,
+            control: None,
+            open: true,
+            sel,
+            side: None,
+            tile: None,
+        };
         assert_eq!(app.help_context(), "read-a-pdf");
     }
 }
