@@ -1061,18 +1061,30 @@ pub struct LookupPlan {
     pub kind: LookupQueryKind,
     pub providers: &'static str,
     pub sent_fields: String,
+    pub submitted_doi: Option<String>,
+    pub submitted_isbn: Option<String>,
 }
 
 impl LookupPlan {
     /// Suggest the best explicit lookup query from local fields:
     /// validated DOI to Crossref, else validated ISBN to Open Library, else title/author.
+    pub fn with_form_snapshot(mut self, form: &ReviewForm) -> Self {
+        self.submitted_doi = query::doi(&form.doi.value);
+        self.submitted_isbn = query::isbn(&form.isbn.value);
+        self
+    }
+
     pub fn from_form(form: &ReviewForm) -> Self {
+        let submitted_doi = query::doi(&form.doi.value);
+        let submitted_isbn = query::isbn(&form.isbn.value);
         if let Some(doi) = query::doi(&form.doi.value) {
             return Self {
                 query: doi.clone(),
                 sent_fields: format!("DOI: {doi}"),
                 kind: LookupQueryKind::Doi(doi),
                 providers: "Crossref",
+                submitted_doi,
+                submitted_isbn,
             };
         }
         if let Some(isbn) = query::isbn(&form.isbn.value) {
@@ -1081,6 +1093,8 @@ impl LookupPlan {
                 sent_fields: format!("ISBN: {isbn}"),
                 kind: LookupQueryKind::Isbn(isbn),
                 providers: "Open Library",
+                submitted_doi,
+                submitted_isbn,
             };
         }
         let mut parts = Vec::new();
@@ -1100,6 +1114,8 @@ impl LookupPlan {
             query: text.clone(),
             kind: LookupQueryKind::TitleAuthor(text),
             providers: "Open Library and Crossref",
+                submitted_doi,
+                submitted_isbn,
         }
     }
 
@@ -1113,18 +1129,24 @@ impl LookupPlan {
                 sent_fields: format!("DOI: {doi}"),
                 kind: LookupQueryKind::Doi(doi),
                 providers: "Crossref",
+                submitted_doi: None,
+                submitted_isbn: None,
             }),
             Query::Isbn(isbn) => Ok(Self {
                 query: isbn.clone(),
                 sent_fields: format!("ISBN: {isbn}"),
                 kind: LookupQueryKind::Isbn(isbn),
                 providers: "Open Library",
+                submitted_doi: None,
+                submitted_isbn: None,
             }),
             Query::Text(text) => Ok(Self {
                 query: text.clone(),
                 sent_fields: format!("Title/Author: {text}"),
                 kind: LookupQueryKind::TitleAuthor(text),
                 providers: "Open Library and Crossref",
+                submitted_doi: None,
+                submitted_isbn: None,
             }),
             Query::Address(_) => {
                 Err("Enter a DOI, ISBN, or title/author query (web URLs are not sent)".into())
@@ -1400,7 +1422,7 @@ impl ReviewLookup {
         let hits = self.search.hits();
         let candidates: Vec<CandidateMatch> = hits
             .iter()
-            .map(|hit| evaluate_candidate(hit, form, &plan.kind))
+            .map(|hit| evaluate_candidate_with_snapshot(hit, form, &plan.kind, plan.submitted_doi.as_deref(), plan.submitted_isbn.as_deref()))
             .collect();
 
         let done = *self.search.status() == SearchStatus::Done;
@@ -1427,7 +1449,7 @@ impl ReviewLookup {
             // Recompute diffs after prefill so any remaining disagreements stay visible.
             self.candidates = hits
                 .iter()
-                .map(|hit| evaluate_candidate(hit, form, &plan.kind))
+                .map(|hit| evaluate_candidate_with_snapshot(hit, form, &plan.kind, plan.submitted_doi.as_deref(), plan.submitted_isbn.as_deref()))
                 .collect();
         } else {
             self.candidates = candidates;
@@ -1591,10 +1613,21 @@ fn same_isbn(a: &str, b: &str) -> bool {
     canonical_isbn(a) == canonical_isbn(b)
 }
 
+#[cfg(test)]
 fn evaluate_candidate(
     hit: &Hit,
     form: &ReviewForm,
     query_kind: &LookupQueryKind,
+) -> CandidateMatch {
+    evaluate_candidate_with_snapshot(hit, form, query_kind, None, None)
+}
+
+fn evaluate_candidate_with_snapshot(
+    hit: &Hit,
+    form: &ReviewForm,
+    query_kind: &LookupQueryKind,
+    submitted_doi: Option<&str>,
+    submitted_isbn: Option<&str>,
 ) -> CandidateMatch {
     let provider = hit_provider(hit);
     let fields = record_fields(&hit.record);
@@ -1688,8 +1721,7 @@ fn evaluate_candidate(
     });
     let (exact_id_match, queried_conflict) = match query_kind {
         LookupQueryKind::Doi(queried) => {
-            let form_changed_or_cleared = (form.doi.source == FieldSource::Edited
-                && form_doi.is_none())
+            let form_changed_or_cleared = (submitted_doi.is_some() && form_doi.is_none())
                 || form_doi
                     .as_deref()
                     .is_some_and(|local| !local.eq_ignore_ascii_case(queried));
@@ -1702,8 +1734,7 @@ fn evaluate_candidate(
             }
         }
         LookupQueryKind::Isbn(queried) => {
-            let form_changed_or_cleared = (form.isbn.source == FieldSource::Edited
-                && form_isbn.is_none())
+            let form_changed_or_cleared = (submitted_isbn.is_some() && form_isbn.is_none())
                 || form_isbn
                     .as_deref()
                     .is_some_and(|local| !same_isbn(local, queried));
@@ -3096,6 +3127,39 @@ mod tests {
             "second ISBN in Crossref work must count as an exact match, not a conflict: exact={} conflict={}",
             eval.exact_id_match,
             eval.conflicting_id
+        );
+    }
+
+    #[test]
+    fn cr258_4964284314_clearing_doi_before_manual_lookup_does_not_block_exact_id_match() {
+        let mut form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, None);
+        form.edit_field(FieldKind::Doi, "").unwrap();
+        let mut rec = sources::Record::new();
+        rec.insert("title".into(), serde_json::json!("Right Paper"));
+        rec.insert("DOI".into(), serde_json::json!("10.1000/right"));
+        rec.insert(
+            "author".into(),
+            serde_json::json!([{"given": "Grace", "family": "Hopper"}]),
+        );
+        let hit = Hit {
+            record: rec,
+            work: None,
+            authors: Vec::new(),
+            editions: None,
+        };
+        let plan = LookupPlan::from_input("10.1000/right")
+            .unwrap()
+            .with_form_snapshot(&form);
+        let eval = evaluate_candidate_with_snapshot(
+            &hit,
+            &form,
+            &plan.kind,
+            plan.submitted_doi.as_deref(),
+            plan.submitted_isbn.as_deref(),
+        );
+        assert!(
+            eval.exact_id_match,
+            "a DOI cleared before submitting a fresh lookup must not disable exact_id_match"
         );
     }
 }

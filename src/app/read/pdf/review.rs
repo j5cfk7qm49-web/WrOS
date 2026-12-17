@@ -972,6 +972,10 @@ impl App {
             ) => match plan {
                 Ok(plan) => {
                     let providers = plan.providers;
+                    let plan = match &destination {
+                        MediaDestination::New(form) => plan.with_form_snapshot(form),
+                        MediaDestination::Existing { .. } => plan,
+                    };
                     match review.lookup.start(plan, Instant::now()) {
                         Ok(()) => {
                             self.msg = format!("Looking up details in {providers}…");
