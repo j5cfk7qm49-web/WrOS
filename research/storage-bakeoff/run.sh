@@ -12,20 +12,43 @@ FLAKE=/mnt/c/Users/lettuce/Documents/ChatGPT/WrOS/storage-bakeoff
 BIN="$CARGO_TARGET_DIR/release/storage-bakeoff"
 mkdir -p "$OUT"
 
+LB="$HOME/ladybug-src"
+LB_BUILD="$LB/build/release"
+# Set after `ladybug`: where our own LadybugDB build put its library and the fts add-on.
+[ -f "$OUT/ladybug.env" ] && . "$OUT/ladybug.env"
+
 step() { # axis engine phase dir
   taskset -c 0,1 "$BIN" "$1" "$2" "$3" "$4" >> "$OUT/results.jsonl" 2>> "$OUT/stderr.log" \
     || echo "{\"axis\":\"$1\",\"engine\":\"$2\",\"phase\":\"$3\",\"crashed\":true}" >> "$OUT/results.jsonl"
 }
 
 case "$1" in
+  ladybug)
+    # LadybugDB 0.23.1 from its own repository, with the full-text add-on built locally.
+    [ -d "$LB/.git" ] || git clone -q --depth 1 --branch v0.23.1 https://github.com/LadybugDB/ladybug "$LB"
+    cd "$LB" || exit 2
+    git rev-parse HEAD
+    nix shell nixpkgs#cmake nixpkgs#ninja nixpkgs#gcc nixpkgs#python3 -c bash -c "
+      cmake -S . -B '$LB_BUILD' -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHELL=OFF \
+        -DBUILD_SINGLE_FILE_HEADER=ON -DAUTO_UPDATE_GRAMMAR=OFF -DBUILD_EXTENSIONS=fts > '$OUT/ladybug-cmake.log' 2>&1 &&
+      cmake --build '$LB_BUILD' -j4 > '$OUT/ladybug-build.log' 2>&1" || { tail -30 "$OUT/ladybug-build.log" "$OUT/ladybug-cmake.log"; exit 1; }
+    lib=$(find "$LB_BUILD" -name 'liblbug.so' | head -1)
+    hdr=$(find "$LB_BUILD" "$LB/src/include" -name 'lbug.hpp' | head -1)
+    ext=$(find "$LB" -name 'libfts.lbug_extension' | head -1)
+    echo "lib=$lib hdr=$hdr ext=$ext"
+    [ -n "$lib" ] && [ -n "$hdr" ] && [ -n "$ext" ] || exit 1
+    printf 'export LBUG_SHARED=1 LBUG_LIBRARY_DIR=%s LBUG_INCLUDE_DIR=%s LBUG_FTS_EXT=%s LD_LIBRARY_PATH=%s\n' \
+      "$(dirname "$lib")" "$(dirname "$hdr")" "$ext" "$(dirname "$lib")" > "$OUT/ladybug.env"
+    du -sh "$lib" "$ext"
+    ;;
   build)
     rsync -a --delete --exclude target "$SRC_WIN/" "$SRC/"
     cd "$SRC" || exit 2
     FEATURES="${FEATURES:-text,graph-sqlite,graph-grafeo,graph-lbug}"
-    # LadybugDB: build its C++ core from the bundled source, never fetch a prebuilt archive.
-    export LBUG_BUILD_FROM_SOURCE=1
-    nix develop --offline "$FLAKE" -c nix shell nixpkgs#cmake nixpkgs#ninja -c \
-      cargo build --release -j2 --features "$FEATURES" 2>&1 | grep -vE "^\s+(Compiling|Downloaded|Downloading)" | tail -40
+    # LadybugDB links against our own build from `ladybug`; never fetch a prebuilt archive.
+    [ -n "${LBUG_LIBRARY_DIR:-}" ] || { echo "run ./run.sh ladybug first"; exit 1; }
+    nix develop --offline "$FLAKE" -c \
+      cargo build --release -j4 --features "$FEATURES" 2>&1 | grep -vE "^\s+(Compiling|Downloaded|Downloading)" | tail -40
     ls -la "$BIN"
     ;;
   text)

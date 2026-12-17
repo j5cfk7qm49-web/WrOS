@@ -235,6 +235,12 @@ mod ladybug {
     use super::*;
     use lbug::{Connection, Database, SystemConfig, Value};
 
+    /// The full-text add-on, built from LadybugDB's own source and loaded from a local file.
+    /// Never `INSTALL fts`, which downloads it from the vendor's server.
+    fn fts_extension() -> Option<String> {
+        std::env::var("LBUG_FTS_EXT").ok().filter(|p| Path::new(p).is_file())
+    }
+
     fn config() -> SystemConfig {
         // Set explicitly for a small laptop instead of the default share of system memory.
         SystemConfig::default().buffer_pool_size(256 * 1024 * 1024).max_num_threads(2)
@@ -259,6 +265,10 @@ mod ladybug {
         let has = write("has.csv", g.tags.iter().map(|(n, t)| format!("{n},{t}")).collect())?;
         let db = Database::new(dir.join("db"), config())?;
         let c = Connection::new(&db)?;
+        let fts = fts_extension();
+        if let Some(ext) = &fts {
+            c.query(&format!("LOAD EXTENSION '{ext}'"))?;
+        }
         for q in [
             "CREATE NODE TABLE Note(id INT64, type STRING, title STRING, year INT64, status STRING, body STRING, PRIMARY KEY(id))".to_string(),
             "CREATE NODE TABLE Tag(id INT64, name STRING, PRIMARY KEY(id))".into(),
@@ -270,6 +280,9 @@ mod ladybug {
             format!("COPY HasTag FROM '{has}' (HEADER=false)"),
         ] {
             c.query(&q)?;
+        }
+        if fts.is_some() {
+            c.query("CALL CREATE_FTS_INDEX('Note', 'note_fts', ['title', 'body'])")?;
         }
         drop(c);
         drop(db);
@@ -284,6 +297,10 @@ mod ladybug {
         let start = Instant::now();
         let db = Database::new(dir.join("db"), config())?;
         let c = Connection::new(&db)?;
+        let fts = fts_extension();
+        if let Some(ext) = &fts {
+            c.query(&format!("LOAD EXTENSION '{ext}'"))?;
+        }
         let open_ms = ms(start);
         let first = Instant::now();
         let mut p = c.prepare("MATCH (a:Note)-[:Link]->(b:Note) WHERE b.id = $x RETURN count(a)")?;
@@ -310,10 +327,17 @@ mod ladybug {
             run("MATCH p = (a:Note)-[:Link* SHORTEST 1..4]->(b:Note) WHERE a.id = $x AND b.id = $y RETURN length(p)",
                 vec![("x", Value::Int64(inputs[i].0)), ("y", Value::Int64(inputs[i].1))])
         }));
-        results.push((
-            "full_text".into(),
-            json!({"error": "not tested: LadybugDB's full-text search is an extension installed over the network (INSTALL fts)"}),
-        ));
+        if fts.is_some() {
+            results.push(time_query("full_text", |i| {
+                run("CALL QUERY_FTS_INDEX('Note', 'note_fts', $q) RETURN node.id, score ORDER BY score DESC LIMIT 20",
+                    vec![("q", Value::String(inputs[i].3.clone()))])
+            }));
+        } else {
+            results.push((
+                "full_text".into(),
+                json!({"error": "not tested: no locally built fts extension (LBUG_FTS_EXT unset)"}),
+            ));
+        }
         let mut next_id = NOTES + 1;
         results.push(time_query("write_note_and_4_links", |i| {
             c.query("BEGIN TRANSACTION")?;
