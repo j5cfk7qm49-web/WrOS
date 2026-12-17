@@ -643,10 +643,13 @@ fn infer_body_types(
     problems: &mut Vec<QueryProblem>,
 ) {
     for clause in body {
+        if let Clause::Positive(atom) = clause {
+            infer_atom_types(scope, atom, rule_signatures, env, problems);
+        }
+    }
+    for clause in body {
         match clause {
-            Clause::Positive(atom) => {
-                infer_atom_types(scope, atom, rule_signatures, env, problems);
-            }
+            Clause::Positive(_) => {}
             Clause::Negative(atom) => {
                 // Negation checks compatibility without binding or narrowing positive variables.
                 let mut neg_env = env.clone();
@@ -957,5 +960,27 @@ mod tests {
             CheckedQuery::Legacy(_) => panic!("expected advanced query"),
         };
         assert_eq!(pos_checked.column_kinds, vec![ColumnKind::Item]);
+    }
+
+    #[test]
+    fn rc36_cr250_042() {
+        let query = parse_query(
+            "return (?i) where ?i = ?v, item(?i), text(_, ?v).",
+            Limits::default(),
+        )
+        .expect("parse");
+        let err = check_advanced(&query, Limits::default())
+            .expect_err("comparison between Item and Value must fail regardless of clause order");
+        match err {
+            QueryError::Invalid(problems) => {
+                assert!(
+                    problems
+                        .iter()
+                        .any(|p| p.message.contains("Incompatible comparison types")),
+                    "unexpected problems: {problems:?}"
+                );
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
     }
 }
