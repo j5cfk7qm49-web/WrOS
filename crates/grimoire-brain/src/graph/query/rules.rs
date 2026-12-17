@@ -787,6 +787,13 @@ impl<'a> RuleSqlBuilder<'a> {
                 "Query body has no positive atoms".to_string(),
             ));
         }
+        if from_parts.len() > crate::graph::query::sql::MAX_SQLITE_JOIN_TABLES {
+            return Err(SqlCompileError::Internal(format!(
+                "Query conjunction joins {} tables, exceeding SQLite's {}-table limit",
+                from_parts.len(),
+                crate::graph::query::sql::MAX_SQLITE_JOIN_TABLES
+            )));
+        }
 
         let from_sql = from_parts.join(" CROSS JOIN ");
 

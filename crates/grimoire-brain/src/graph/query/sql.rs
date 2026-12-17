@@ -170,6 +170,9 @@ pub struct ColumnSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// SQLite supports at most 64 tables in a single join.
+pub(crate) const MAX_SQLITE_JOIN_TABLES: usize = 64;
+
 pub struct CompiledSql {
     pub sql: String,
     pub params: Vec<SqlParam>,
@@ -393,6 +396,12 @@ impl SqlBuilder {
             return Err(SqlCompileError::Internal(
                 "Query body has no positive atoms".to_string(),
             ));
+        }
+        if from_parts.len() > MAX_SQLITE_JOIN_TABLES {
+            return Err(SqlCompileError::Internal(format!(
+                "Query conjunction joins {} tables, exceeding SQLite's {MAX_SQLITE_JOIN_TABLES}-table limit",
+                from_parts.len()
+            )));
         }
 
         let from_sql = from_parts.join(" CROSS JOIN ");
@@ -2373,6 +2382,24 @@ mod rc36_r158b_tests {
         assert!(
             !rows.iter().any(|r| r.first() == Some(&Cell::Item(last_id))),
             "129th matching rowid must be excluded by legacy cap"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_053() {
+        let clauses_65 = vec!["item(?i)"; 65].join(", ");
+        let text_65 = format!("return (?i) where {clauses_65}.");
+        let saved_65 = crate::graph::query::SavedDefinition::from_advanced(
+            crate::graph::query::parser::parse_query(&text_65, Limits::default())
+                .expect("parse 65"),
+        );
+        let checked_65 = crate::graph::query::check_definition(&saved_65, Limits::default())
+            .expect("check 65 passes default 128-clause limit");
+        let err = compile_sql(&checked_65, 10, 0)
+            .expect_err("65-table conjunction must be rejected before SQLite execution");
+        assert!(
+            err.to_string().contains("64"),
+            "error should mention SQLite's 64-table join limit: {err}"
         );
     }
 }
