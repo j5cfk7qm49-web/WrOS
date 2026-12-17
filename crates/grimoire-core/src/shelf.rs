@@ -139,12 +139,17 @@ where
             {
                 continue;
             }
-            // A link is followed only to a file: a folder linked from
-            // somewhere else isn't part of the book.
+            // Refuse linked files and folders so outside bytes are never packed
+            // into a shared copy.
             let kind = e
                 .file_type()
                 .with_context(|| format!("checking {}", path.display()))?;
-            if kind.is_dir() {
+            if kind.is_symlink() {
+                bail!(
+                    "can't save a copy while {} is a link; replace it with a real file or remove it first",
+                    inside.join("/")
+                );
+            } else if kind.is_dir() {
                 out.push((path.clone(), inside.join("/"), true));
                 walk(root, &path, read_dir, out)?;
             } else if kind.is_file() {
@@ -152,12 +157,6 @@ where
                 fs::symlink_metadata(&path)
                     .with_context(|| format!("checking {}", path.display()))?;
                 out.push((path, inside.join("/"), false));
-            } else if kind.is_symlink() {
-                let meta =
-                    fs::metadata(&path).with_context(|| format!("checking {}", path.display()))?;
-                if meta.is_file() {
-                    out.push((path, inside.join("/"), false));
-                }
             }
         }
         Ok(())
@@ -256,8 +255,7 @@ where
             if *directory {
                 z.add_directory(name, opts)?;
             } else {
-                let mut file =
-                    fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+                let mut file = open_regular_nofollow(path)?;
                 z.start_file(name, opts)?;
                 let copied = io::copy(&mut file, &mut z)?;
                 written_total = written_total
@@ -304,6 +302,37 @@ where
         &name_with_date,
         unique(into, &name_with_date),
     )
+}
+
+fn open_regular_nofollow(path: &Path) -> Result<fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .with_context(|| format!("reading {}", path.display()))?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta =
+            fs::symlink_metadata(path).with_context(|| format!("checking {}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            bail!("can't read {} because it is a link", path.display());
+        }
+        fs::File::open(path).with_context(|| format!("reading {}", path.display()))?
+    };
+    let meta = file
+        .metadata()
+        .with_context(|| format!("checking {}", path.display()))?;
+    if !meta.is_file() {
+        bail!(
+            "can't pack {} because it isn't a regular file",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 fn publish_copy(tmp: &Path, into: &Path, name: &str, mut dest: PathBuf) -> Result<PathBuf> {
@@ -1007,6 +1036,45 @@ mod tests {
         assert!(
             zips.is_empty(),
             "oversized copy must not be published: {zips:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rc36_maj_c_004() {
+        use std::os::unix::fs::symlink;
+
+        let d = tmp("maj-c-004");
+        let root = book(&d, "Linked Book");
+        let into = d.join("Copies");
+        let secret = d.join("private-sentinel.txt");
+        fs::write(&secret, "TOP-SECRET-SENTINEL").unwrap();
+
+        let notes = root.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let link = notes.join("link.md");
+        symlink(&secret, &link).unwrap();
+
+        let err = save_copy(&root, "Linked Book", &into, day());
+        assert!(
+            err.is_err(),
+            "save_copy must refuse a linked file instead of packing outside bytes"
+        );
+        let zips: Vec<_> = fs::read_dir(&into)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "zip"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            zips.is_empty(),
+            "no final archive may be published when a link is present: {zips:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&secret).unwrap(),
+            "TOP-SECRET-SENTINEL",
+            "outside target must remain unchanged"
         );
     }
 }
