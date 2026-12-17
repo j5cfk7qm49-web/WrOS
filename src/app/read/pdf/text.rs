@@ -186,7 +186,15 @@ impl CachedPage {
             }
             col += w;
         }
-        line.end
+        let soft_wrapped = self
+            .lines
+            .get(row + 1)
+            .is_some_and(|next| next.start == line.end);
+        if soft_wrapped && line.end > line.start {
+            line.end - 1
+        } else {
+            line.end
+        }
     }
 }
 
@@ -957,5 +965,109 @@ mod tests {
             "expected reversed caret cell at end of non-empty row: {:?}",
             lines[0].spans
         );
+    }
+
+    #[test]
+    fn nrev_141_002_vertical_movement_across_short_soft_wrap_stays_on_destination_row() {
+        let make_page = |lines: &[&str]| {
+            let mut glyphs = Vec::new();
+            let mut offset = 0u32;
+            for (line_idx, text) in lines.iter().enumerate() {
+                let y = 700.0 - (line_idx as f32) * 30.0;
+                for (i, ch) in text.chars().enumerate() {
+                    glyphs.push(Glyph {
+                        offset,
+                        value: ch,
+                        generated: false,
+                        bounds: Some(Rect {
+                            left: 50.0 + (i as f32) * 7.0,
+                            bottom: y,
+                            right: 56.0 + (i as f32) * 7.0,
+                            top: y + 12.0,
+                        }),
+                    });
+                    offset += 1;
+                }
+                if line_idx + 1 < lines.len() {
+                    glyphs.push(Glyph {
+                        offset,
+                        value: '\n',
+                        generated: true,
+                        bounds: None,
+                    });
+                    offset += 1;
+                }
+            }
+            let facts = PageFacts {
+                width: 612.0,
+                height: 792.0,
+                rotation: 0,
+                crop: Rect {
+                    left: 0.0,
+                    bottom: 0.0,
+                    right: 612.0,
+                    top: 792.0,
+                },
+                images: false,
+                other_content: false,
+                label: None,
+            };
+            let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+            page.ensure_wrapped(10);
+            page
+        };
+
+        // 1. "one abcdefghi" wrapped at width 10 -> row 0 "one " (soft wrap), row 1 "abcdefghi".
+        let page = make_page(&["one abcdefghi"]);
+        assert_eq!(page.wrapped_lines().len(), 2);
+        let row1_col7 = page.unit_for_row_col(1, 7);
+        assert_eq!(page.row_for_unit(row1_col7), 1);
+
+        // Plain Up from col 7 of row 1 must move to row 0 (not stay at row 1's start).
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        sel.caret = row1_col7;
+        sel.anchor = None;
+        assert!(sel.move_caret(&page, KeyCode::Up, false));
+        assert_eq!(page.row_for_unit(sel.caret), 0, "Up must move to row 0");
+        assert!(sel.caret < page.wrapped_lines()[1].start);
+
+        // Shift-Up from col 7 of row 1 must land on row 0 and extend selection to match caret.
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        sel.caret = row1_col7;
+        sel.anchor = None;
+        assert!(sel.move_caret(&page, KeyCode::Up, true));
+        assert_eq!(
+            page.row_for_unit(sel.caret),
+            0,
+            "Shift-Up must land on row 0"
+        );
+        assert_eq!(sel.range(), Some((sel.caret, row1_col7)));
+
+        // Exclusive end on the final row is preserved.
+        let final_end = page.unit_for_row_col(1, 50);
+        assert_eq!(final_end, page.wrapped_lines()[1].end);
+        assert_eq!(page.row_for_unit(final_end), 1);
+
+        // 2. Down across an interior short soft-wrapped row must not skip that row.
+        let page3 = make_page(&["012345678", "one abcdefghi"]);
+        assert_eq!(page3.wrapped_lines().len(), 3);
+        let row0_col7 = page3.unit_for_row_col(0, 7);
+        assert_eq!(page3.row_for_unit(row0_col7), 0);
+        // Exclusive end on hard-broken row 0 is preserved.
+        let row0_end = page3.unit_for_row_col(0, 50);
+        assert_eq!(row0_end, page3.wrapped_lines()[0].end);
+        assert_eq!(page3.row_for_unit(row0_end), 0);
+
+        let mut sel3 = SelectionState::enter(&page3, 0).expect("usable");
+        sel3.caret = row0_col7;
+        sel3.anchor = None;
+        assert!(sel3.move_caret(&page3, KeyCode::Down, false));
+        assert_eq!(
+            page3.row_for_unit(sel3.caret),
+            1,
+            "Down must land on row 1, not skip to row 2"
+        );
+        assert!(sel3.move_caret(&page3, KeyCode::Down, false));
+        assert_eq!(page3.row_for_unit(sel3.caret), 2);
     }
 }
