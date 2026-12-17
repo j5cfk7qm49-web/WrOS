@@ -8,6 +8,19 @@ use crate::app::outline::DeskView;
 
 const PASSAGE: &str = "<p>The tide turned along the bank.</p><p>Quiet water followed.</p>";
 
+fn assert_selected_in_bank_paragraph(desk: &Desk, expected: &str) {
+    assert!(desk.app.epub_has_selection(), "expected active selection");
+    let (block_text, selected) = desk
+        .app
+        .epub_selection_text()
+        .expect("single-block selection text");
+    assert!(
+        block_text.contains("along the bank"),
+        "expected selection in bank paragraph, got: {block_text:?}"
+    );
+    assert_eq!(selected, expected);
+}
+
 fn palette(desk: &mut Desk, name: &str) {
     desk.press(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
     assert!(matches!(desk.app.overlay, Overlay::Palette { .. }));
@@ -136,6 +149,7 @@ fn epub_capture_opens_its_source_and_every_unsure_case_asks_the_writer() {
     wait_for_epub_text(&mut desk, "The tide turned");
     settle(&mut desk);
     assert_eq!(desk.app.msg, "Opened the saved highlight.");
+    assert_selected_in_bank_paragraph(&desk, "The tide");
 
     // The text projection changed (another reader version): the endpoints no
     // longer hold, but the words and their context occur once, so the passage
@@ -164,6 +178,7 @@ fn epub_capture_opens_its_source_and_every_unsure_case_asks_the_writer() {
         desk.app.msg,
         "Found the saved passage again. The saved note was not changed."
     );
+    assert_selected_in_bank_paragraph(&desk, "The tide");
     assert_eq!(
         desk.app
             .commonplace

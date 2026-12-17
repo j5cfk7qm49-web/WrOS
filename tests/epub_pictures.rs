@@ -25,7 +25,7 @@ struct WorkerRun {
     status: ExitStatus,
     response: Vec<u8>,
     elapsed: Duration,
-    vmhwm_kib: u64,
+    vmhwm_kib: Option<u64>,
 }
 
 fn run_worker_measured(format: u32, bytes: &[u8], bound: (u32, u32)) -> WorkerRun {
@@ -41,10 +41,10 @@ fn run_worker_measured(format: u32, bytes: &[u8], bound: (u32, u32)) -> WorkerRu
     let stop = Arc::new(AtomicBool::new(false));
     let stop_mon = Arc::clone(&stop);
     let monitor = thread::spawn(move || {
-        let mut peak = 0u64;
+        let mut peak: Option<u64> = None;
         while !stop_mon.load(Ordering::Relaxed) {
             if let Some(kib) = read_vmhwm_kib(pid) {
-                peak = peak.max(kib);
+                peak = Some(peak.map_or(kib, |prev| prev.max(kib)));
             }
             thread::sleep(Duration::from_micros(500));
         }
@@ -74,7 +74,7 @@ fn run_worker_measured(format: u32, bytes: &[u8], bound: (u32, u32)) -> WorkerRu
     let _ = child.stdout.take().unwrap().read_to_end(&mut response);
     let status = child.wait().unwrap();
     stop.store(true, Ordering::Relaxed);
-    let vmhwm_kib = monitor.join().unwrap_or(0);
+    let vmhwm_kib = monitor.join().ok().flatten();
     WorkerRun {
         status,
         response,
@@ -788,12 +788,25 @@ fn print_picture_budget_table() {
             format!("{}", run.status)
         };
         println!(
-            "{:<34} {:>9} {:>8} {:>9.1} {:>10.2}",
+            "{:<34} {:>9} {:>8} {:>9.1} {:>10}",
             name,
             data.len(),
             status,
             run.elapsed.as_secs_f64() * 1000.0,
-            run.vmhwm_kib as f64 / 1024.0
+            format_vmhwm_mib(run.vmhwm_kib)
         );
     }
+}
+
+fn format_vmhwm_mib(peak: Option<u64>) -> String {
+    match peak {
+        Some(kib) => format!("{:.2}", kib as f64 / 1024.0),
+        None => "n/a".to_string(),
+    }
+}
+
+#[test]
+fn rc36_cr214_057() {
+    assert_eq!(format_vmhwm_mib(None), "n/a");
+    assert_eq!(format_vmhwm_mib(Some(2048)), "2.00");
 }
