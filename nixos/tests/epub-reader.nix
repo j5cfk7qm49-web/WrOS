@@ -319,6 +319,9 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("writer-secret-password\n")
         reader.wait_until_fails(locker, timeout=30)
         wait_pair("splitv", .60, focus=0)
+        reader.send_chars(" AFTER_UNLOCK_OK")
+        reader.wait_until_succeeds("grep -rF 'AFTER_UNLOCK_OK' /home/writer/Documents/Grimoire/manuscript", timeout=30)
+        reader.fail("grep -rF 'DO_NOT_WRITE_WHILE_LOCKED' /home/writer/Documents")
 
     with subtest("Remember the arrangement independently for each project"):
         find_action("New project")
