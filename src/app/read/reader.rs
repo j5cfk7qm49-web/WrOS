@@ -60,6 +60,8 @@ pub(super) struct Reader {
     /// A Brain capture being opened, kept until its passage is shown or the
     /// writer leaves the recovery flow. The saved record is never changed here.
     source: Option<capture::SourceRecovery>,
+    /// A `begin_source` arrived while a chapter load was already in flight.
+    pending_source: bool,
     /// Choosing a new target for `source`: Enter asks the app to save it.
     retarget: bool,
     confirm_retarget: bool,
@@ -89,7 +91,7 @@ struct Target {
 
 struct ContentsRow {
     label: String,
-    target: Target,
+    target: Option<Target>,
 }
 
 enum Landing {
@@ -198,6 +200,7 @@ impl Reader {
             open_reference: None,
             pictures: pictures::Pictures::default(),
             source: None,
+            pending_source: false,
             retarget: false,
             confirm_retarget: false,
             marks: Vec::new(),
@@ -330,20 +333,20 @@ impl Reader {
             .filter(|(_, linear)| **linear)
             .map(|(index, _)| ContentsRow {
                 label: self.section(index),
-                target: Target {
+                target: Some(Target {
                     index,
                     fragment: None,
-                },
+                }),
             })
             .collect()
     }
 
     fn section(&self, index: usize) -> String {
-        if let Some(row) = self
-            .info
-            .as_ref()
-            .and_then(|book| book.contents.iter().find(|row| row.target.index == index))
-        {
+        if let Some(row) = self.info.as_ref().and_then(|book| {
+            book.contents
+                .iter()
+                .find(|row| row.target.as_ref().is_some_and(|t| t.index == index))
+        }) {
             return row.label.trim_start().to_owned();
         }
         if index == self.index
@@ -355,15 +358,11 @@ impl Reader {
     }
 
     fn find_href(&self, href: &str) -> Option<usize> {
-        let mut matches = self
-            .info
+        self.info
             .as_ref()?
             .paths
             .iter()
-            .enumerate()
-            .filter(|(_, path)| *path == href);
-        let (index, _) = matches.next()?;
-        matches.next().is_none().then_some(index)
+            .position(|path| path == href)
     }
 
     fn load(&mut self, target: Target, landing: Landing) -> bool {
@@ -465,7 +464,10 @@ impl Reader {
                                 self.fit_window();
                                 self.save_place();
                                 notice = rendered.notice.or(notice);
-                                if let Some(found) = rendered.source {
+                                if let Some(found) = rendered.source
+                                    && self.source.is_some()
+                                    && !self.pending_source
+                                {
                                     notice = self.show_source(found).or(notice);
                                 }
                             }
@@ -474,6 +476,13 @@ impl Reader {
                                 self.gestures.clear();
                                 self.error = Some(error.to_string());
                             }
+                        }
+                        if self.loading.is_none()
+                            && std::mem::take(&mut self.pending_source)
+                            && self.source.is_some()
+                            && !self.open_source()
+                        {
+                            self.panel = Some(Panel::Recover);
                         }
                     }
                 }
@@ -507,9 +516,9 @@ impl Reader {
         }
         self.replay_gestures();
         if self.dirty.is_some_and(|when| when.elapsed() >= SAVE_DELAY) {
-            notice = self.flush_if_dirty().or(notice);
+            notice = combine_notices(notice, self.flush_if_dirty());
         }
-        self.save_notice.take().or(notice)
+        combine_notices(notice, self.save_notice.take())
     }
 
     fn place(&self) -> Option<Place> {
@@ -646,6 +655,23 @@ impl Reader {
                 None => count - 1,
             });
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn top_for_test(&self) -> usize {
+        self.top
+    }
+
+    #[cfg(test)]
+    pub(super) fn settled_for_test(&self) -> bool {
+        self.chapter.is_some() && self.loading.is_none()
+    }
+
+    #[cfg(test)]
+    pub(super) fn lines_len_for_test(&self) -> usize {
+        self.chapter
+            .as_ref()
+            .map_or(0, |chapter| chapter.layout.lines.len())
     }
 
     pub(super) fn scroll(&mut self, down: bool, page: bool) {
@@ -849,6 +875,7 @@ impl Reader {
                 KeyCode::Esc => {
                     self.retarget = false;
                     self.source = None;
+                    self.pending_source = false;
                     *msg = "Kept the saved source as it was.".into();
                     return false;
                 }
@@ -872,6 +899,10 @@ impl Reader {
             KeyCode::PageDown => self.scroll(true, true),
             KeyCode::End => {
                 if self.move_window(Navigation::End) {
+                    self.clear_selection();
+                    self.gestures.clear();
+                } else if matches!(self.loading, Some(Pending::Window(_))) {
+                    self.pin_end = true;
                     self.clear_selection();
                     self.gestures.clear();
                 }
@@ -944,8 +975,8 @@ impl Reader {
         if let Some(Panel::Contents(selected)) = self.panel {
             let items = self.contents();
             if key == KeyCode::Enter {
-                if let Some(row) = items.get(selected)
-                    && self.jump(row.target.clone())
+                if let Some(target) = items.get(selected).and_then(|row| row.target.clone())
+                    && self.jump(target)
                 {
                     self.panel = None;
                 }
@@ -1526,6 +1557,15 @@ impl Drop for Reader {
 
 fn position_order(position: &LogicalPosition) -> (usize, usize) {
     (position.block_index, position.byte_offset)
+}
+
+fn combine_notices(primary: Option<String>, secondary: Option<String>) -> Option<String> {
+    match (primary, secondary) {
+        (Some(a), Some(b)) if a != b => Some(format!("{a} · {b}")),
+        (Some(a), _) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
 }
 
 fn move_row(key: KeyCode, position: usize, len: usize, page: usize) -> usize {
@@ -2182,5 +2222,317 @@ mod tests {
         ));
         assert_eq!(reader.search_rows("tide").len(), 1);
         assert!(reader.search_rows("ocean").is_empty());
+    }
+
+    #[test]
+    fn rc36_cr214_011_repeated_spine_path_resolves_consistently_to_first_occurrence() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let info = reader.info.as_mut().unwrap();
+        let first_path = info.paths[0].clone();
+        info.paths.push(first_path.clone());
+        assert_eq!(
+            reader.find_href(&first_path),
+            Some(0),
+            "repeated spine path should resolve to its first occurrence"
+        );
+    }
+
+    #[test]
+    fn rc36_cr251_008_esc_during_pending_retarget_ignores_late_source_reply() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let source = super::capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            reason: super::capture::Recovery::Open,
+        };
+        reader.begin_retarget(source);
+        // Cancel retarget with Esc before the worker reply arrives.
+        let msg = press(&mut reader, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(msg.contains("Kept the saved source"));
+        assert!(!reader.retarget);
+        assert!(reader.source.is_none());
+        settle(&mut reader);
+        assert!(
+            reader.selection.is_none() && reader.caret.is_none(),
+            "late source reply after Esc must not select the old passage"
+        );
+    }
+
+    #[test]
+    fn rc36_cr233_003_save_notice_does_not_drop_navigation_notice() {
+        let combined = combine_notices(
+            Some("That link target is missing or ambiguous.".into()),
+            Some("Could not save reading place.".into()),
+        );
+        assert_eq!(
+            combined.as_deref(),
+            Some("That link target is missing or ambiguous. · Could not save reading place.")
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_030_end_during_width_reflow_pins_to_end() {
+        let temp = tempfile::tempdir().unwrap();
+        let text = "Line of prose for testing end key during reflow. ".repeat(80);
+        let mut reader = open_text(temp.path(), &text);
+        settle(&mut reader);
+        reader.rows = 10;
+        // Simulate an in-flight width reflow (Pending::Window).
+        let model = Arc::clone(&reader.chapter.as_ref().unwrap().model);
+        reader.loading = Some(Pending::Window(model));
+        reader.chapter = None;
+        let _ = press(&mut reader, KeyCode::End, KeyModifiers::NONE);
+        assert!(
+            reader.pin_end,
+            "pressing End during width reflow must set pin_end"
+        );
+    }
+
+    #[test]
+    fn rc36_cr251_009_begin_source_during_load_defers_instead_of_opening_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let source = super::capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            reason: super::capture::Recovery::Open,
+        };
+        let model = Arc::clone(&reader.chapter.as_ref().unwrap().model);
+        reader.loading = Some(Pending::Window(model));
+        reader.begin_source(source);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "begin_source during an in-flight load must not falsely open Panel::Recover"
+        );
+        assert!(reader.pending_source);
+    }
+
+    #[test]
+    fn rc36_cr251_011_mark_at_caret_matches_when_selection_spans_over_mark() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let node = grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book);
+        reader.marks = vec![capture::SavedMark {
+            node,
+            user_note: "Note".into(),
+            reference,
+        }];
+        reader.placed = None;
+        reader.place_marks();
+        let shown = reader.shown_marks();
+        assert_eq!(shown.len(), 1);
+        let (first, last) = (*shown[0].start(), *shown[0].end());
+        // Select a range strictly enclosing the mark: before `first` to after `last`.
+        let anchor_first = reader.chapter.as_ref().unwrap().model.blocks[first.0]
+            .anchor
+            .clone();
+        let anchor_last = reader.chapter.as_ref().unwrap().model.blocks[last.0]
+            .anchor
+            .clone();
+        reader.selection = Some(LogicalPosition {
+            block_index: first.0,
+            anchor: anchor_first,
+            byte_offset: first.1.saturating_sub(1),
+        });
+        reader.caret = Some(LogicalPosition {
+            block_index: last.0,
+            anchor: anchor_last,
+            byte_offset: last.1 + 1,
+        });
+        assert_eq!(
+            reader.mark_at_caret(),
+            Some(node),
+            "selection enclosing a mark must match mark_at_caret"
+        );
+    }
+
+    #[test]
+    fn rc36_cr251_010_marks_for_repeated_spine_href_only_place_on_resolved_spine_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let first_path = reader.info.as_ref().unwrap().paths[0].clone();
+        // Simulate a repeated spine entry pointing to the same href at index 1.
+        reader.info.as_mut().unwrap().paths.push(first_path);
+        let node = grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book);
+        reader.marks = vec![capture::SavedMark {
+            node,
+            user_note: "Note".into(),
+            reference,
+        }];
+        // Viewing the second occurrence (index 1) must not duplicate the mark that resolves to index 0.
+        reader.index = 1;
+        reader.placed = None;
+        reader.place_marks();
+        assert!(
+            reader.shown_marks().is_empty(),
+            "mark for repeated href must not be placed on a non-matching spine index"
+        );
+    }
+
+    #[test]
+    fn cr259_4955345456_pending_source_waits_for_followup_reflow() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open(temp.path());
+        settle(&mut reader);
+        let reference = retarget_reference(&reader);
+        let source = super::capture::SourceRecovery {
+            node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+            reference,
+            reason: super::capture::Recovery::Open,
+        };
+        let pos = reader
+            .chapter
+            .as_ref()
+            .unwrap()
+            .layout
+            .first_visible_position(0);
+        // Start a window load at the current width, then change width before it finishes
+        // so fit_window() queues a follow-up reflow load when the first Event::Chapter lands.
+        reader.move_window(Navigation::Reflow(pos));
+        assert!(reader.loading.is_some());
+        reader.begin_source(source);
+        assert!(reader.pending_source);
+        reader.width = reader.width.saturating_sub(10).max(24);
+        settle(&mut reader);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "follow-up reflow from fit_window must not falsely open Panel::Recover"
+        );
+        assert!(
+            !reader.pending_source,
+            "pending_source should be consumed once the follow-up reflow finishes"
+        );
+        assert!(
+            reader.source.is_none(),
+            "source passage should be opened and cleared after the follow-up reflow"
+        );
+    }
+
+    #[test]
+    fn nrev_140_001_newer_mark_overrides_inflight_source_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(
+            temp.path(),
+            "Alpha passage on the shore.
+
+Beta passage in the hills.
+",
+        );
+
+        let make_mark = |reader: &mut Reader, needle: &str, capture_id: &str| {
+            let (block, anchor) = {
+                let model = &reader.chapter.as_ref().unwrap().model;
+                model
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, b)| match &b.kind {
+                        grimoire_core::epub::BlockKind::Paragraph { runs } => {
+                            let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+                            text.starts_with(needle).then(|| (i, b.anchor.clone()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            reader.selection = Some(LogicalPosition {
+                block_index: block,
+                anchor: anchor.clone(),
+                byte_offset: 0,
+            });
+            reader.caret = Some(LogicalPosition {
+                block_index: block,
+                anchor,
+                byte_offset: needle.len() - 1,
+            });
+            let captured = reader.capture(true).unwrap();
+            reader.clear_selection();
+            capture::SavedMark {
+                node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+                user_note: String::new(),
+                reference: grimoire_brain::epub_reference::EpubSourceReference {
+                    version: grimoire_brain::epub_reference::RECORD_VERSION,
+                    target: grimoire_brain::epub_reference::EpubSourceTarget {
+                        edition: reader.edition,
+                        media_sha256: HASH.into(),
+                    },
+                    display: grimoire_brain::epub_reference::EpubSourceDisplay {
+                        title: "Tide".into(),
+                        credits: String::new(),
+                        section: captured.section,
+                        quote: captured.quote,
+                    },
+                    locator: captured.locator,
+                    capture: capture_id.into(),
+                },
+            }
+        };
+
+        let mark_a = make_mark(&mut reader, "Alpha passage", "mark-a");
+        let mark_b = make_mark(&mut reader, "Beta passage", "mark-b");
+
+        // Case 1: two exact highlights queued before polling the worker.
+        reader.marks = vec![mark_a.clone(), mark_b.clone()];
+        let mut msg = String::new();
+        reader.marks_key(KeyCode::Enter, 0, &mut msg);
+        assert!(reader.loading.is_some());
+        reader.marks_key(KeyCode::Enter, 1, &mut msg);
+        assert!(reader.pending_source);
+        settle(&mut reader);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "no recovery panel should open when second exact highlight replaces first"
+        );
+        assert_eq!(
+            reader.capture(true).ok().and_then(|c| c.quote).as_deref(),
+            Some("Beta passage"),
+            "second highlight must be selected, not the superseded first highlight"
+        );
+
+        // Case 2: unresolved first locator superseded by an exact second highlight.
+        let mut unresolved_a = mark_a;
+        unresolved_a.reference.locator.start.block = 0;
+        unresolved_a.reference.locator.start.grapheme = 0;
+        unresolved_a.reference.locator.start.element = vec![99, 99];
+        unresolved_a.reference.locator.start.cfi = None;
+        unresolved_a.reference.locator.start.excerpt = "Nonexistent passage".into();
+        unresolved_a.reference.locator.start.before.clear();
+        unresolved_a.reference.locator.start.after.clear();
+        if let Some(span) = &mut unresolved_a.reference.locator.span {
+            span.exact_quote = "Nonexistent passage".into();
+            span.end.block = 0;
+            span.end.grapheme = 10;
+            span.end.element = vec![99, 99];
+            span.end.cfi = None;
+            span.prefix.clear();
+            span.suffix.clear();
+        }
+        reader.clear_selection();
+        reader.marks = vec![unresolved_a, mark_b];
+        reader.marks_key(KeyCode::Enter, 0, &mut msg);
+        assert!(reader.loading.is_some());
+        reader.marks_key(KeyCode::Enter, 1, &mut msg);
+        assert!(reader.pending_source);
+        settle(&mut reader);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "stale unresolved first locator must not open the recovery panel"
+        );
+        assert_eq!(
+            reader.capture(true).ok().and_then(|c| c.quote).as_deref(),
+            Some("Beta passage"),
+            "second highlight must be selected after superseding an unresolved first locator"
+        );
     }
 }

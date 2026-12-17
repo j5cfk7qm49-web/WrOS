@@ -1605,7 +1605,7 @@ fn attack_spine_self_reference_and_non_xhtml() {
         ),
         ("OEBPS/content.opf", mixed_opf, CompressionMethod::Deflated),
         ("OEBPS/ch1.xhtml", MINIMAL_CH1, CompressionMethod::Deflated),
-        ("OEBPS/evil.js", b"alert(1);", CompressionMethod::Stored),
+        ("OEBPS/evil.js", MINIMAL_CH1, CompressionMethod::Stored),
     ]);
     let mut reader = EpubReader::open(Cursor::new(z3)).unwrap();
     assert!(matches!(

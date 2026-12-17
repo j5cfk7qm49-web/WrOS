@@ -180,6 +180,14 @@ impl<R: Read + Seek> EpubReader<R> {
         result
     }
 
+    /// Whether an in-progress checkpoint is held for `spine_index`.
+    pub fn has_spine_checkpoint(&self, spine_index: usize) -> bool {
+        self.pending_scan
+            .0
+            .as_ref()
+            .is_some_and(|(index, _)| *index == spine_index)
+    }
+
     /// Release the checkpoint after processing a section or abandoning a scan.
     pub fn clear_spine_checkpoint(&mut self) {
         self.pending_scan = SpineRead::default();
@@ -2079,11 +2087,8 @@ mod tests {
         assert_eq!(note_ids, vec!["e3-fn", "aria-en"]);
 
         // 2. Real WrOS-exported EPUB with footnotes (see docs/EPUB_FOOTNOTES.md).
-        let dir = std::env::temp_dir().join(format!(
-            "grimoire-epub-reader-roundtrip-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path();
         std::fs::create_dir_all(dir.join("manuscript/01-Act-One/01-Chapter-One")).unwrap();
         std::fs::write(
             dir.join("novel.toml"),
@@ -2095,7 +2100,7 @@ mod tests {
             "The gauge dipped[^tide].\n\n[^tide]: Measured at low water.\n",
         )
         .unwrap();
-        let project = crate::project::Project::load(&dir).expect("load temp project");
+        let project = crate::project::Project::load(dir).expect("load temp project");
         let opts = crate::export::ExportOptions {
             docx: false,
             pdf: false,
@@ -2114,7 +2119,6 @@ mod tests {
             .find(|p| p.extension().is_some_and(|e| e == "epub"))
             .expect("exported epub path");
         let epub_bytes = std::fs::read(epub_path).expect("read exported epub");
-        let _ = std::fs::remove_dir_all(&dir);
 
         let mut exported_reader =
             EpubReader::open(Cursor::new(epub_bytes)).expect("open WrOS-exported epub");
@@ -2154,5 +2158,18 @@ mod tests {
         }
         assert!(saw_noteref, "expected WrOS-exported noteref run");
         assert!(saw_note_target, "expected WrOS-exported footnote target");
+    }
+
+    #[test]
+    fn rc36_cr214_033_spine_checkpoint_reports_active_spine_index() {
+        let mut reader = EpubReader::open(Cursor::new(valid_epub3())).expect("open");
+        assert!(!reader.has_spine_checkpoint(0));
+        let _ = reader
+            .resume_spine_item(0, &|| Ok(()))
+            .expect("resume spine item");
+        assert!(reader.has_spine_checkpoint(0));
+        assert!(!reader.has_spine_checkpoint(1));
+        reader.clear_spine_checkpoint();
+        assert!(!reader.has_spine_checkpoint(0));
     }
 }

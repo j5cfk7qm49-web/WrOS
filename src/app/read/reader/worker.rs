@@ -43,23 +43,25 @@ impl Info {
                     .to_owned()
             })
             .collect();
-        let indices: HashMap<_, _> = paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| (path.as_str(), index))
-            .collect();
+        let mut indices = HashMap::new();
+        for (index, path) in paths.iter().enumerate() {
+            indices.entry(path.as_str()).or_insert(index);
+        }
         let contents = package
             .toc
             .iter()
             .filter_map(|item| {
-                let index = *indices.get(item.path.as_deref()?)?;
+                let target = match item.path.as_deref() {
+                    Some(path) => Some(Target {
+                        index: *indices.get(path)?,
+                        fragment: item.fragment.clone(),
+                    }),
+                    None => None,
+                };
                 let text = reading::short_label(&item.label, 100);
                 (!text.is_empty()).then(|| ContentsRow {
                     label: format!("{}{}", "  ".repeat(item.depth.min(4)), text),
-                    target: Target {
-                        index,
-                        fragment: item.fragment.clone(),
-                    },
+                    target,
                 })
             })
             .collect();
@@ -212,24 +214,26 @@ impl Worker {
                             };
                             let saved = book.decoded_bytes();
                             book.reset_scan();
-                            let result =
-                                book.read_image_checked(&request.path, &check).ok().map_or(
-                                    crate::epub_image::Decoded::default(),
-                                    |(bytes, media_type)| {
-                                        crate::epub_image::decode(
-                                            bytes,
-                                            media_type,
-                                            request.bounds,
-                                            || check().is_err(),
-                                            |size| {
-                                                let _ = events.try_send(Event::PictureSize(
-                                                    request.clone(),
-                                                    size,
-                                                ));
-                                            },
-                                        )
+                            let result = match book.read_image_checked(&request.path, &check) {
+                                Ok((bytes, media_type)) => crate::epub_image::decode(
+                                    bytes,
+                                    media_type,
+                                    request.bounds,
+                                    || check().is_err(),
+                                    |size| {
+                                        let _ = events
+                                            .try_send(Event::PictureSize(request.clone(), size));
                                     },
-                                );
+                                ),
+                                Err(
+                                    EpubError::Cancelled
+                                    | EpubError::LimitExceeded(LimitKind::ReadingTime),
+                                ) => crate::epub_image::Decoded {
+                                    transient: true,
+                                    ..Default::default()
+                                },
+                                Err(_) => crate::epub_image::Decoded::default(),
+                            };
                             book.resume_scan(saved);
                             if events.send(Event::Picture(request, result)).is_err() {
                                 return;
@@ -482,7 +486,8 @@ impl Scan {
         }
         if self.cancel.load(Ordering::Relaxed)
             || check(stop, self.deadline).is_err()
-            || self.decoded >= MAX_BOOK_SCAN_BYTES
+            || self.decoded > MAX_BOOK_SCAN_BYTES
+            || (self.decoded == MAX_BOOK_SCAN_BYTES && !book.has_spine_checkpoint(self.index))
         {
             return self.finish(book, events, true, false);
         }

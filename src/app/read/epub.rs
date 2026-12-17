@@ -69,13 +69,16 @@ impl ReadEpub {
         if self.capture.is_some() {
             return true;
         }
+        if self.dialog.is_some() {
+            return matches!(
+                self.dialog,
+                Some(Dialog::Destination(..) | Dialog::Review(_, _, Some(_)))
+            );
+        }
         if let Some(book) = &self.book {
             return book.editing();
         }
-        matches!(
-            self.dialog,
-            Some(Dialog::Destination(..) | Dialog::Review(_, _, Some(_)))
-        )
+        false
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
@@ -83,21 +86,23 @@ impl ReadEpub {
             form.paste(text);
             return true;
         }
+        if self.dialog.is_some() {
+            if let Some(editor) = self.editor() {
+                let text: String = text
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(4096)
+                    .collect();
+                editor.insert_str(&text);
+                self.refresh |= matches!(self.dialog, Some(Dialog::Destination(..)));
+            }
+            return true;
+        }
         if let Some(book) = &mut self.book {
             book.edit_field(KeyCode::Null, Some(text));
             return true;
         }
-        if let Some(editor) = self.editor() {
-            let text: String = text
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .take(4096)
-                .collect();
-            editor.insert_str(&text);
-            self.refresh |= matches!(self.dialog, Some(Dialog::Destination(..)));
-            return true;
-        }
-        self.active()
+        false
     }
 
     /// Search the editions again for the destination filter after paste, undo
@@ -106,7 +111,7 @@ impl ReadEpub {
         if let Some(book) = &mut self.book {
             book.sync_marks(store);
         }
-        if !std::mem::take(&mut self.refresh) {
+        if !self.refresh {
             return Ok(());
         }
         if let Some(Dialog::Destination(_, editor, editions)) = &mut self.dialog {
@@ -115,6 +120,7 @@ impl ReadEpub {
                 .map_err(anyhow::Error::msg)?;
             self.selected = 0;
         }
+        self.refresh = false;
         Ok(())
     }
 
@@ -128,21 +134,23 @@ impl ReadEpub {
             }
             return true;
         }
+        if self.dialog.is_some() {
+            let destination = matches!(self.dialog, Some(Dialog::Destination(..)));
+            if let Some(editor) = self.editor() {
+                if redo {
+                    editor.redo();
+                } else {
+                    editor.undo();
+                }
+                self.refresh |= destination;
+            }
+            return true;
+        }
         if let Some(book) = &mut self.book {
             book.field_history(redo);
             return true;
         }
-        let destination = matches!(self.dialog, Some(Dialog::Destination(..)));
-        if let Some(editor) = self.editor() {
-            if redo {
-                editor.redo();
-            } else {
-                editor.undo();
-            }
-            self.refresh |= destination;
-            return true;
-        }
-        self.active()
+        false
     }
 
     pub(super) fn close_dialog(&mut self) {
@@ -166,9 +174,15 @@ impl ReadEpub {
             form.draw(frame, area, theme);
             return true;
         }
+        if self.dialog.is_none() {
+            if let Some(book) = &mut self.book {
+                book.draw(frame, area, theme, pictures, visible);
+                return true;
+            }
+            return false;
+        }
         if let Some(book) = &mut self.book {
-            book.draw(frame, area, theme, pictures, visible);
-            return true;
+            book.retire_pictures();
         }
         let Some(dialog) = &self.dialog else {
             return false;
@@ -433,6 +447,7 @@ impl App {
                 .book
                 .as_ref()
                 .is_some_and(super::reader::Reader::has_panel)
+            || matches!(&self.overlay, crate::app::Overlay::ProjectSources(dialog) if dialog.is_quote())
     }
 
     pub(crate) fn restore_paired_epub(&mut self, hash: Option<&str>) {
@@ -477,7 +492,6 @@ impl App {
             return;
         }
         self.commonplace.read.epub.dialog = None;
-        self.commonplace.read.epub.book = None;
         let read = &self.commonplace.read;
         let key = read.editions.get(read.edition).map(|(key, _)| *key);
         self.pick_epub(self.epub_target_for(Purpose::Add(key)));
@@ -627,6 +641,15 @@ impl App {
             self.on_epub_capture_key(key);
             return true;
         }
+        if self.commonplace.read.epub.active() {
+            if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+                return false;
+            }
+            self.msg = self
+                .epub_dialog_key(key.code)
+                .unwrap_or_else(|error| error.to_string());
+            return true;
+        }
         if let Some(book) = &self.commonplace.read.epub.book
             && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
             && key.code == KeyCode::Char('q')
@@ -661,12 +684,6 @@ impl App {
         }
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return false;
-        }
-        if self.commonplace.read.epub.active() {
-            self.msg = self
-                .epub_dialog_key(key.code)
-                .unwrap_or_else(|error| error.to_string());
-            return true;
         }
         let read = &mut self.commonplace.read;
         if key.code == KeyCode::Enter && matches!(read.prompt, Some((Input::Edit(_), _))) {
@@ -755,16 +772,32 @@ impl App {
                     }
                 }
             }
-            (Dialog::Destination(staged, _, editions), KeyCode::Enter) => {
-                let destination = if selected == 0 {
-                    EpubDestination::New(suggest_edition(&staged))
+            (Dialog::Destination(staged, editor, editions), KeyCode::Enter) => {
+                if selected > 0 && read.epub.refresh {
+                    match store.find_editions(&editor.text(), 120) {
+                        Ok(fresh) => {
+                            read.epub.refresh = false;
+                            read.epub.selected = 0;
+                            msg = "Edition list updated. Choose an edition again.".into();
+                            Some(Dialog::Destination(staged, editor, fresh))
+                        }
+                        Err(error) => {
+                            msg = error.to_string();
+                            Some(Dialog::Destination(staged, editor, editions))
+                        }
+                    }
                 } else {
-                    EpubDestination::Existing(
-                        editions.get(selected - 1).context("Choose an edition")?.0,
-                    )
-                };
-                read.epub.selected = 0;
-                Some(Dialog::Review(staged, destination, None))
+                    let destination = if selected == 0 {
+                        EpubDestination::New(suggest_edition(&staged))
+                    } else {
+                        EpubDestination::Existing(
+                            editions.get(selected - 1).context("Choose an edition")?.0,
+                        )
+                    };
+                    read.epub.refresh = false;
+                    read.epub.selected = 0;
+                    Some(Dialog::Review(staged, destination, None))
+                }
             }
             (Dialog::Review(staged, mut destination, Some(editor)), KeyCode::Enter) => {
                 if let EpubDestination::New(edition) = &mut destination
@@ -784,8 +817,12 @@ impl App {
                 destination,
                 Some(Editor::from_text("")),
             )),
-            (Dialog::Duplicate(_, _, id, _), KeyCode::Enter) if selected == 0 => {
+            (Dialog::Duplicate(staged, _, id, _), KeyCode::Enter) if selected == 0 => {
+                read.epub.book = None;
                 read.select_epub_edition(store, id)?;
+                if let Some(entry) = read.epub.drop_entry.take() {
+                    entry.record_saved(store, &staged.media().sha256);
+                }
                 msg = "Opened the edition that already has this EPUB".into();
                 None
             }
@@ -806,6 +843,7 @@ impl App {
                         if let Some(entry) = read.epub.drop_entry.take() {
                             entry.record_saved(store, &media.sha256);
                         }
+                        read.epub.book = None;
                         read.select_epub_edition(store, key)?;
                         if already_attached {
                             let file = store
@@ -863,13 +901,20 @@ impl App {
                 };
                 Some(dialog)
             }
-            (Dialog::Destination(staged, mut editor, _), key) => {
+            (Dialog::Destination(staged, mut editor, old_editions), key) => {
                 edit(&mut editor, key);
                 read.epub.selected = 0;
-                let editions = store
-                    .find_editions(&editor.text(), 120)
-                    .map_err(anyhow::Error::msg)?;
-                Some(Dialog::Destination(staged, editor, editions))
+                match store.find_editions(&editor.text(), 120) {
+                    Ok(editions) => {
+                        read.epub.refresh = false;
+                        Some(Dialog::Destination(staged, editor, editions))
+                    }
+                    Err(error) => {
+                        msg = error.to_string();
+                        read.epub.refresh = true;
+                        Some(Dialog::Destination(staged, editor, old_editions))
+                    }
+                }
             }
             (Dialog::Review(staged, destination, Some(mut editor)), key) => {
                 edit(&mut editor, key);
@@ -1075,6 +1120,458 @@ mod tests {
         assert_eq!(
             review_fields(full.as_object().unwrap()),
             ["Mira Rao".to_owned(), "2019".to_owned(), "Press".to_owned()]
+        );
+    }
+
+    fn build_test_epub_file(dir: &std::path::Path) -> std::path::PathBuf {
+        use grimoire_core::export::{ExportOptions, Scope, export};
+        use grimoire_core::project::Project;
+        let draft = dir.join("epub-draft");
+        let chapter = draft.join("manuscript/01-Part/01-Chapter");
+        std::fs::create_dir_all(&chapter).unwrap();
+        std::fs::write(draft.join("novel.toml"), "title = \"Test Tide\"").unwrap();
+        std::fs::write(chapter.join("01-Scene.md"), "Hello tide world.\n").unwrap();
+        let report = export(
+            &Project::load(&draft).unwrap(),
+            &ExportOptions {
+                docx: false,
+                pdf: false,
+                epub: true,
+                markdown: false,
+                paperback: false,
+                paperback_pdf: false,
+                trim: None,
+                parts: None,
+                scope: Scope::Whole,
+            },
+        )
+        .unwrap();
+        report
+            .files
+            .into_iter()
+            .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
+            .unwrap()
+    }
+
+    fn make_test_app(dir: &std::path::Path) -> App {
+        use crate::app::Setup;
+        use grimoire_core::project::Project;
+        let mut app = App::with(
+            Project::load(dir).unwrap(),
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.commonplace
+            .set_paths(dir.join("library"), dir.join("cache"));
+        app.commonplace.set_epub_data_dir(dir.join("profile"));
+        app.pair.set_record_dir(dir.join("profile"));
+        let _ = app.commonplace.store_for_test();
+        app
+    }
+
+    fn stage_test_epub(dir: &std::path::Path, store: &mut PagedBrain) -> StagedEpub {
+        let epub_path = build_test_epub_file(dir);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        grimoire_brain::library::epub::stage_local(
+            store.library_root().unwrap(),
+            dir,
+            &epub_path,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rc36_cr242_014_setup_restore_waits_for_epub_quote_confirmation() {
+        use crate::app::{layout::Layout, outline::DeskView};
+        use crate::display::desk::Desk;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("manuscript/01-Part/01-Chapter")).unwrap();
+        std::fs::write(
+            dir.path().join("novel.toml"),
+            "title = \"Test\"\nauthor = \"A\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("manuscript/01-Part/01-Chapter/01-Scene.md"),
+            "Draft text.\n",
+        )
+        .unwrap();
+        let mut app = make_test_app(dir.path());
+        app.pair
+            .use_project(&app.project.root, "laptop:1280x800".into());
+        app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Write));
+
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
+        let key = match store
+            .import_epub(EpubDestination::New(ed), &staged, false)
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            _ => panic!("expected Saved"),
+        };
+        let file = store
+            .epub_attachments(key)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        app.commonplace
+            .read
+            .select_epub_edition(store, key)
+            .unwrap();
+        app.commonplace.read.open_attached_epub(store, key, &file);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Some(book) = &mut app.commonplace.read.epub.book {
+                book.tick();
+                if book.can_request_quote() {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(book) = &mut app.commonplace.read.epub.book {
+            let mut msg = String::new();
+            book.key(
+                KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+                &mut msg,
+            );
+            book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
+            book.key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &mut msg);
+        }
+        if app.open.is_none()
+            && let Some(i) = app
+                .project
+                .nodes
+                .iter()
+                .position(|n| !n.read_only && n.path.extension().is_some_and(|e| e == "md"))
+        {
+            app.open = Some(i);
+        }
+        app.focus = crate::app::Focus::Editor;
+        app.open_quote_into_draft();
+        assert!(
+            matches!(&app.overlay, crate::app::Overlay::ProjectSources(d) if d.is_quote()),
+            "expected ProjectSources quote overlay, got msg={:?}",
+            app.msg
+        );
+
+        let mut desk = Desk::default();
+        assert!(
+            !desk
+                .load_project(&mut app, "dock:1920x1080".into())
+                .unwrap(),
+            "setup restore must wait while EPUB quote confirmation overlay is open"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_003_duplicate_open_existing_records_drop_inbox_receipt() {
+        use crate::app::overlays::import::inbox::{DropEntry, DropKind, DropSource, DropStatus};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let key = match store
+            .import_epub(
+                EpubDestination::New(suggest_edition(&staged)),
+                &staged,
+                false,
+            )
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            _ => panic!("expected Saved"),
+        };
+        drop(staged);
+        let staged2 = stage_test_epub(dir.path(), store);
+        let epub_path = dir.path().join("test.epub");
+        let entry = DropEntry {
+            source: DropSource::Local,
+            name: "test.epub".into(),
+            path: epub_path,
+            kind: DropKind::Epub,
+            size: 100,
+            status: DropStatus::Ready,
+            local: None,
+            drive: None,
+        };
+        let lib_root = store.library_root().unwrap().to_path_buf();
+        app.commonplace.read.epub.drop_entry = Some(entry);
+        app.commonplace.read.epub.show(Dialog::Duplicate(
+            staged2,
+            EpubDestination::Existing(key),
+            key,
+            "Test Tide".into(),
+        ));
+        app.commonplace.read.epub.selected = 0;
+        let _ = app.epub_dialog_key(KeyCode::Enter).unwrap();
+        assert!(
+            app.commonplace.read.epub.drop_entry.is_none(),
+            "drop_entry should be consumed"
+        );
+        let receipt_file = lib_root.join(".wros-inbox-receipts-v1.json");
+        assert!(
+            receipt_file.exists(),
+            "opening existing edition from Duplicate dialog should record drop inbox receipt"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_029_destination_search_error_keeps_staged_epub_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
+        let lib_root = store.library_root().unwrap().to_path_buf();
+        app.commonplace.read.epub.show(Dialog::Destination(
+            staged,
+            Editor::from_text(""),
+            Vec::new(),
+        ));
+        let _ = std::fs::remove_dir_all(&lib_root);
+        let _ = app.commonplace.store.as_mut().unwrap().create_work(
+            grimoire_brain::model::Place {
+                parent: None,
+                after: None,
+            },
+            ed,
+        );
+        assert!(
+            app.commonplace
+                .store
+                .as_mut()
+                .unwrap()
+                .find_editions("a", 120)
+                .is_err(),
+            "store must fail find_editions to exercise the error path"
+        );
+        let msg = app
+            .epub_dialog_key(KeyCode::Char('a'))
+            .expect("find_editions error should stay handled in the dialog");
+        assert!(
+            !msg.is_empty(),
+            "failed filter search must return an error message"
+        );
+        assert!(
+            app.commonplace.read.epub.refresh,
+            "failed filter search must mark destination list dirty for refresh"
+        );
+        assert!(
+            matches!(
+                app.commonplace.read.epub.dialog,
+                Some(Dialog::Destination(..))
+            ),
+            "staged EPUB destination dialog must stay open when find_editions fails"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_028_failed_destination_refresh_blocks_stale_edition_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
+        let key = match store
+            .import_epub(EpubDestination::New(ed.clone()), &staged, false)
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            _ => panic!("expected Saved"),
+        };
+        drop(staged);
+        let staged2 = stage_test_epub(dir.path(), store);
+        let lib_root = store.library_root().unwrap().to_path_buf();
+        app.commonplace.read.epub.show(Dialog::Destination(
+            staged2,
+            Editor::from_text(""),
+            vec![(key, ed.clone())],
+        ));
+        app.commonplace.read.epub.paste("nonexistent");
+        let _ = std::fs::remove_dir_all(&lib_root);
+        let _ = app.commonplace.store.as_mut().unwrap().create_work(
+            grimoire_brain::model::Place {
+                parent: None,
+                after: None,
+            },
+            ed.clone(),
+        );
+        assert!(
+            app.commonplace
+                .read
+                .epub
+                .refresh_destination(app.commonplace.store.as_mut().unwrap())
+                .is_err()
+        );
+        app.commonplace.read.epub.selected = 1;
+        let _ = app.epub_dialog_key(KeyCode::Enter);
+        assert!(
+            matches!(
+                app.commonplace.read.epub.dialog,
+                Some(Dialog::Destination(..))
+            ),
+            "stale destination row must not be accepted after failed refresh"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_041_add_an_epub_preserves_open_book_until_import_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let key = match store
+            .import_epub(
+                EpubDestination::New(suggest_edition(&staged)),
+                &staged,
+                false,
+            )
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            _ => panic!("expected Saved"),
+        };
+        let file = store
+            .epub_attachments(key)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        app.commonplace
+            .read
+            .select_epub_edition(store, key)
+            .unwrap();
+        app.commonplace.read.open_attached_epub(store, key, &file);
+        assert!(app.commonplace.read.epub.book.is_some());
+
+        app.add_an_epub();
+        assert!(
+            app.commonplace.read.epub.book.is_some(),
+            "add_an_epub must keep the currently open book intact while picking/staging another EPUB"
+        );
+    }
+
+    #[test]
+    fn cr259_6385627282_wheel_scroll_blocked_behind_epub_dialog_and_resumes_after_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
+        let key = match store
+            .import_epub(EpubDestination::New(ed.clone()), &staged, false)
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            _ => panic!("expected Saved"),
+        };
+        drop(staged);
+        let file = store
+            .epub_attachments(key)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        app.commonplace
+            .read
+            .select_epub_edition(store, key)
+            .unwrap();
+        app.commonplace.read.open_attached_epub(store, key, &file);
+        let settle_book = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                let book = app.commonplace.read.epub.book.as_mut().unwrap();
+                let _ = book.tick();
+                if book.settled_for_test() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        settle_book(&mut app);
+        // Step past any 1-line front-matter section until we are on a scrollable section.
+        let mut msg = String::new();
+        for _ in 0..4 {
+            if app
+                .commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .lines_len_for_test()
+                > 1
+            {
+                break;
+            }
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_mut()
+                .unwrap()
+                .key(KeyEvent::from(KeyCode::Char(']')), &mut msg);
+            settle_book(&mut app);
+        }
+        assert!(
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .lines_len_for_test()
+                > 1,
+            "expected a scrollable EPUB section"
+        );
+        let staged2 = stage_test_epub(dir.path(), app.commonplace.store.as_mut().unwrap());
+        app.commonplace
+            .read
+            .epub
+            .show(Dialog::Review(staged2, EpubDestination::New(ed), None));
+        let top_before = app
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .unwrap()
+            .top_for_test();
+        app.commonplace.read.scroll(true);
+        assert_eq!(
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .top_for_test(),
+            top_before,
+            "wheel input must not scroll the hidden book while an EPUB dialog is open"
+        );
+        app.commonplace.read.epub.close_dialog();
+        app.commonplace.read.scroll(true);
+        assert!(
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .top_for_test()
+                > top_before,
+            "wheel input must scroll the book normally once the EPUB dialog closes"
         );
     }
 }

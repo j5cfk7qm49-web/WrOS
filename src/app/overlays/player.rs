@@ -200,7 +200,6 @@ pub(super) fn draw_player(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let iw = inner.width as usize;
     let dim = Style::default().fg(t.dim);
     let accent = Style::default().fg(t.accent);
-    let mins = |s: f64| format!("{:.0}:{:02.0}", (s / 60.0).floor(), s % 60.0);
     let mut lines: Vec<Line> = Vec::new();
 
     // Now playing, with a real progress bar.
@@ -214,7 +213,11 @@ pub(super) fn draw_player(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 ),
                 Span::styled(format!("  {}", truncate(&tr.artist, 22)), dim),
             ]));
-            let times = format!(" {} / {}", mins(tr.progress), mins(tr.duration));
+            let times = format!(
+                " {} / {}",
+                format_mmss(tr.progress),
+                format_mmss(tr.duration)
+            );
             let barw = iw.saturating_sub(times.chars().count() + 1).max(4);
             let frac = if tr.duration > 0.0 {
                 (tr.progress / tr.duration).clamp(0.0, 1.0)
@@ -390,4 +393,29 @@ pub(super) fn draw_player(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     };
     lines.extend([keys, controls].map(|k| hint_line(k, t)));
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn format_mmss(s: f64) -> String {
+    let total = if s.is_finite() && s > 0.0 {
+        s.round() as u64
+    } else {
+        0
+    };
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_mmss;
+
+    #[test]
+    fn format_mmss_rolls_over_at_sixty_seconds() {
+        assert_eq!(format_mmss(0.0), "0:00");
+        assert_eq!(format_mmss(59.4), "0:59");
+        assert_eq!(format_mmss(59.6), "1:00");
+        assert_eq!(format_mmss(119.6), "2:00");
+        assert_eq!(format_mmss(65.4), "1:05");
+        assert_eq!(format_mmss(-3.0), "0:00");
+        assert_eq!(format_mmss(f64::NAN), "0:00");
+    }
 }

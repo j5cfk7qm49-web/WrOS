@@ -267,6 +267,8 @@ struct PendingFigure {
     in_caption: bool,
     pictures: usize,
     caption_runs: Vec<Run>,
+    slot: Option<usize>,
+    in_note: bool,
 }
 
 struct PendingNote {
@@ -381,7 +383,7 @@ fn parse_in_archive_measured(
     let mut active_block: Option<ActiveBlock> = None;
     let mut active_pre: Option<ActivePre> = None;
     let mut active_table: Option<PendingTable> = None;
-    let mut active_figure: Option<PendingFigure> = None;
+    let mut figure_stack: Vec<PendingFigure> = Vec::new();
     let mut active_note: Option<PendingNote> = None;
 
     let mut figure_counter = 0usize;
@@ -614,7 +616,8 @@ fn parse_in_archive_measured(
                     flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
                     figure_counter += 1;
                     let figure_id = elem_id.unwrap_or_else(|| format!("fig-{figure_counter}"));
-                    active_figure = Some(PendingFigure {
+                    let in_note = active_note.is_some();
+                    figure_stack.push(PendingFigure {
                         anchor,
                         figure_id,
                         image_path: None,
@@ -622,11 +625,13 @@ fn parse_in_archive_measured(
                         in_caption: false,
                         pictures: 0,
                         caption_runs: Vec::new(),
+                        slot: None,
+                        in_note,
                     });
                     continue;
                 }
                 if name == b"figcaption"
-                    && let Some(fig) = active_figure.as_mut()
+                    && let Some(fig) = figure_stack.last_mut()
                 {
                     fig.in_caption = true;
                     continue;
@@ -649,7 +654,7 @@ fn parse_in_archive_measured(
                         archive_contains,
                         anchor,
                         &mut figure_counter,
-                        &mut active_figure,
+                        &mut figure_stack,
                         &mut active_block,
                         &mut active_pre,
                         &mut active_note,
@@ -706,20 +711,38 @@ fn parse_in_archive_measured(
                                     runs: std::mem::take(&mut pre.current_runs),
                                 });
                             }
-                        } else if active_figure.as_ref().is_none_or(|f| !f.in_caption) {
-                            flush_active_block(&mut active_block, &mut active_note, &mut blocks);
-                            let target = if blockquote_depth > 0 {
-                                InlineTarget::BlockQuote {
-                                    depth: blockquote_depth,
+                        } else if figure_stack.last().is_none_or(|f| !f.in_caption) {
+                            let keep_empty_list_item = matches!(
+                                active_block.as_ref(),
+                                Some(ActiveBlock {
+                                    target: InlineTarget::ListItem { .. },
+                                    runs,
+                                    ..
+                                }) if runs.iter().all(|r| r.text.trim().is_empty())
+                            );
+                            if keep_empty_list_item {
+                                if let Some(blk) = active_block.as_mut() {
+                                    blk.runs.clear();
                                 }
                             } else {
-                                InlineTarget::Paragraph
-                            };
-                            active_block = Some(ActiveBlock {
-                                anchor,
-                                target,
-                                runs: Vec::new(),
-                            });
+                                flush_active_block(
+                                    &mut active_block,
+                                    &mut active_note,
+                                    &mut blocks,
+                                );
+                                let target = if blockquote_depth > 0 {
+                                    InlineTarget::BlockQuote {
+                                        depth: blockquote_depth,
+                                    }
+                                } else {
+                                    InlineTarget::Paragraph
+                                };
+                                active_block = Some(ActiveBlock {
+                                    anchor,
+                                    target,
+                                    runs: Vec::new(),
+                                });
+                            }
                         }
                     }
                     b"blockquote" => {
@@ -850,7 +873,7 @@ fn parse_in_archive_measured(
                         archive_contains,
                         anchor,
                         &mut figure_counter,
-                        &mut active_figure,
+                        &mut figure_stack,
                         &mut active_block,
                         &mut active_pre,
                         &mut active_note,
@@ -956,7 +979,7 @@ fn parse_in_archive_measured(
                     continue;
                 }
 
-                if let Some(fig) = active_figure.as_mut()
+                if let Some(fig) = figure_stack.last_mut()
                     && fig.in_caption
                 {
                     push_run(
@@ -1102,25 +1125,40 @@ fn parse_in_archive_measured(
                         in_body = false;
                     }
                     b"figure" => {
-                        if let Some(mut fig) = active_figure.take() {
+                        if let Some(mut fig) = figure_stack.pop() {
                             trim_edge_spaces(&mut fig.caption_runs);
-                            push_block(
-                                Block {
-                                    anchor: fig.anchor,
-                                    kind: BlockKind::Figure(FigureBlock {
-                                        figure_id: fig.figure_id,
-                                        image_path: fig.image_path.filter(|_| fig.pictures == 1),
-                                        caption: fig.caption_runs,
-                                        alt: fig.alt,
-                                    }),
-                                },
-                                &mut active_note,
-                                &mut blocks,
-                            );
+                            let completed = Block {
+                                anchor: fig.anchor,
+                                kind: BlockKind::Figure(FigureBlock {
+                                    figure_id: fig.figure_id,
+                                    image_path: fig.image_path.filter(|_| fig.pictures == 1),
+                                    caption: fig.caption_runs,
+                                    alt: fig.alt,
+                                }),
+                            };
+                            let target = if fig.in_note {
+                                active_note.as_mut().map(|note| &mut note.blocks)
+                            } else {
+                                Some(&mut blocks)
+                            };
+                            if let Some(slot_idx) = fig.slot
+                                && let Some(target) = target
+                                && let Some(slot) = target.get_mut(slot_idx)
+                            {
+                                *slot = completed;
+                            } else {
+                                flush_active_block(
+                                    &mut active_block,
+                                    &mut active_note,
+                                    &mut blocks,
+                                );
+                                flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
+                                push_block(completed, &mut active_note, &mut blocks);
+                            }
                         }
                     }
                     b"figcaption" => {
-                        if let Some(fig) = active_figure.as_mut() {
+                        if let Some(fig) = figure_stack.last_mut() {
                             fig.in_caption = false;
                         }
                     }
@@ -1205,48 +1243,13 @@ fn record_id(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_image_element(
-    (raw_src, alt): (Option<String>, Option<String>),
-    chapter_path: &str,
-    archive_contains: &dyn Fn(&str) -> bool,
-    anchor: NodeAnchor,
-    figure_counter: &mut usize,
-    active_figure: &mut Option<PendingFigure>,
+fn flush_active_into(
     active_block: &mut Option<ActiveBlock>,
     active_pre: &mut Option<ActivePre>,
     active_note: &mut Option<PendingNote>,
     blocks: &mut Vec<Block>,
     budget: &mut Budget,
 ) -> Result<(), EpubError> {
-    let local_image = raw_src.as_deref().and_then(|src| {
-        let (path, _) = resolve_relative_href(chapter_path, src).ok()?;
-        archive_contains(&path).then_some(path)
-    });
-    let alt = alt
-        .map(|a| normalize_inline_text(&a, false))
-        .filter(|a| !a.is_empty());
-    if let Some(ref a) = alt {
-        budget.charge_text(a.len())?;
-    }
-    budget.charge_text(
-        size_of::<Block>()
-            + anchor.element_path.len() * size_of::<u32>()
-            + local_image.as_ref().map_or(0, String::len),
-    )?;
-
-    if let Some(fig) = active_figure.as_mut() {
-        fig.pictures += 1;
-        if fig.image_path.is_none() {
-            fig.image_path = local_image;
-        }
-        if fig.alt.is_none() {
-            fig.alt = alt;
-        }
-        return Ok(());
-    }
-
-    // Standalone image outside `<figure>`.
     if let Some(blk) = active_block.take() {
         let mut runs = blk.runs;
         trim_edge_spaces(&mut runs);
@@ -1284,6 +1287,11 @@ fn handle_image_element(
             budget.charge_text(size_of::<VerseLine>())?;
             pre.finish_line();
         }
+        budget.charge_text(
+            size_of::<Block>()
+                + pre.anchor.element_path.len() * size_of::<u32>()
+                + pre.anchor.id.as_ref().map_or(0, String::len),
+        )?;
         let b = Block {
             anchor: pre.anchor.clone(),
             kind: BlockKind::Preformatted {
@@ -1296,6 +1304,74 @@ fn handle_image_element(
             blocks.push(b);
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_image_element(
+    (raw_src, alt): (Option<String>, Option<String>),
+    chapter_path: &str,
+    archive_contains: &dyn Fn(&str) -> bool,
+    anchor: NodeAnchor,
+    figure_counter: &mut usize,
+    figure_stack: &mut [PendingFigure],
+    active_block: &mut Option<ActiveBlock>,
+    active_pre: &mut Option<ActivePre>,
+    active_note: &mut Option<PendingNote>,
+    blocks: &mut Vec<Block>,
+    budget: &mut Budget,
+) -> Result<(), EpubError> {
+    let local_image = raw_src.as_deref().and_then(|src| {
+        let (path, _) = resolve_relative_href(chapter_path, src).ok()?;
+        archive_contains(&path).then_some(path)
+    });
+    let alt = alt
+        .map(|a| normalize_inline_text(&a, false))
+        .filter(|a| !a.is_empty());
+    if let Some(ref a) = alt {
+        budget.charge_text(a.len())?;
+    }
+    budget.charge_text(
+        size_of::<Block>()
+            + anchor.element_path.len() * size_of::<u32>()
+            + local_image.as_ref().map_or(0, String::len),
+    )?;
+
+    if let Some(fig) = figure_stack
+        .last_mut()
+        .filter(|fig| fig.in_note == active_note.is_some())
+    {
+        if fig.slot.is_none() {
+            flush_active_into(active_block, active_pre, active_note, blocks, budget)?;
+            let target = if fig.in_note {
+                active_note.as_mut().map_or(&mut *blocks, |n| &mut n.blocks)
+            } else {
+                blocks
+            };
+            let slot = target.len();
+            target.push(Block {
+                anchor: fig.anchor.clone(),
+                kind: BlockKind::Figure(FigureBlock {
+                    figure_id: fig.figure_id.clone(),
+                    image_path: None,
+                    caption: Vec::new(),
+                    alt: None,
+                }),
+            });
+            fig.slot = Some(slot);
+        }
+        fig.pictures += 1;
+        if fig.image_path.is_none() {
+            fig.image_path = local_image;
+        }
+        if fig.alt.is_none() {
+            fig.alt = alt;
+        }
+        return Ok(());
+    }
+
+    // Standalone image outside `<figure>`.
+    flush_active_into(active_block, active_pre, active_note, blocks, budget)?;
 
     *figure_counter += 1;
     let figure_id = anchor
@@ -1452,11 +1528,11 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
         .filter_map(|cell| Some((cell.id.as_deref()?, cell.text.trim())))
         .collect();
     let mut col_headers: Vec<Option<&str>> = Vec::new();
-    let mut active_rowspans: Vec<(usize, Option<&RawCell>)> = Vec::new();
+    let mut active_rowspans: Vec<Option<(usize, &RawCell)>> = Vec::new();
     let mut complex = false;
     let mut out_rows: Vec<TableRow> = Vec::new();
 
-    for raw_row in &table.rows {
+    for (row_idx, raw_row) in table.rows.iter().enumerate() {
         let mut expanded = Vec::new();
         let mut col = 0usize;
 
@@ -1465,18 +1541,18 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
                 complex = true;
             }
             for _ in 0..cell.colspan {
-                drain_rowspans(&mut col, &mut active_rowspans, &mut expanded);
+                drain_rowspans(row_idx, &mut col, &mut active_rowspans, &mut expanded);
                 if active_rowspans.len() <= col {
-                    active_rowspans.resize(col + 1, (0, None));
+                    active_rowspans.resize(col + 1, None);
                 }
                 if cell.rowspan > 1 {
-                    active_rowspans[col] = (cell.rowspan - 1, Some(cell));
+                    active_rowspans[col] = Some((row_idx.saturating_add(cell.rowspan), cell));
                 }
                 expanded.push(cell);
                 col += 1;
             }
         }
-        drain_rowspans(&mut col, &mut active_rowspans, &mut expanded);
+        drain_rowspans(row_idx, &mut col, &mut active_rowspans, &mut expanded);
 
         let all_headers = !expanded.is_empty() && expanded.iter().all(|cell| cell.is_header);
         if all_headers {
@@ -1525,6 +1601,23 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
         }
     }
 
+    if out_rows.is_empty() && !table.rows.is_empty() {
+        for raw_row in &table.rows {
+            let mut fields = Vec::with_capacity(raw_row.len());
+            for cell in raw_row {
+                let value = cell.text.trim();
+                budget.charge_text(value.len() + size_of::<TableField>())?;
+                fields.push(TableField {
+                    header: None,
+                    value: value.to_owned(),
+                });
+            }
+            if !fields.is_empty() {
+                out_rows.push(TableRow { fields });
+            }
+        }
+    }
+
     Ok(Block {
         anchor: table.anchor,
         kind: BlockKind::Table(TableBlock {
@@ -1536,15 +1629,19 @@ fn finalize_table(table: PendingTable, budget: &mut Budget) -> Result<Block, Epu
 }
 
 fn drain_rowspans<'a>(
+    row_idx: usize,
     col: &mut usize,
-    active: &mut [(usize, Option<&'a RawCell>)],
+    active: &mut [Option<(usize, &'a RawCell)>],
     expanded: &mut Vec<&'a RawCell>,
 ) {
-    while let Some((remaining, Some(cell))) = active.get_mut(*col) {
-        if *remaining == 0 {
+    while let Some(slot) = active.get_mut(*col) {
+        let Some((end_row, cell)) = *slot else {
+            break;
+        };
+        if row_idx >= end_row {
+            *slot = None;
             break;
         }
-        *remaining -= 1;
         expanded.push(cell);
         *col += 1;
     }
@@ -1819,4 +1916,299 @@ fn is_verse_container(epub_type: &str, role: &str) -> bool {
         .split_whitespace()
         .any(|t| matches!(t, "poem" | "verse" | "stanza"))
         || role.split_whitespace().any(|r| r == "doc-poem")
+}
+
+#[cfg(test)]
+mod rc36_chapter_tests {
+    use super::*;
+
+    fn parse_simple(body: &str) -> ChapterStream {
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>"#
+        );
+        parse_xhtml_chapter("OEBPS/ch1.xhtml", &xhtml, false, &Default::default())
+            .expect("parse chapter")
+    }
+
+    #[test]
+    fn rc36_cr214_008_list_item_wrapping_paragraph_keeps_number() {
+        let ch = parse_simple(r#"<ol start="3"><li><p>First</p></li></ol>"#);
+        assert_eq!(ch.blocks.len(), 1);
+        match &ch.blocks[0].kind {
+            BlockKind::ListItem {
+                ordered,
+                number,
+                runs,
+                ..
+            } => {
+                assert!(*ordered);
+                assert_eq!(*number, Some(3));
+                assert_eq!(
+                    runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+                    "First"
+                );
+            }
+            other => panic!("expected ListItem, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rc36_cr214_017_nested_figure_preserves_outer_figure_and_caption() {
+        let ch = parse_simple(
+            r#"<figure><img src="a.png" alt="Outer"/><figure><img src="b.png" alt="Inner"/><figcaption>Inner cap</figcaption></figure><figcaption>Outer cap</figcaption></figure>"#,
+        );
+        let figs: Vec<&FigureBlock> = ch
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            figs.len(),
+            2,
+            "expected both inner and outer figures, got {figs:?}"
+        );
+        assert!(
+            figs.iter().any(|f| f.alt.as_deref() == Some("Outer")
+                && f.caption
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == "Outer cap"),
+            "outer figure lost its image or caption: {figs:?}"
+        );
+        assert!(
+            figs.iter().any(|f| f.alt.as_deref() == Some("Inner")
+                && f.caption
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == "Inner cap"),
+            "inner figure lost its image or caption: {figs:?}"
+        );
+        assert_eq!(
+            figs[0].alt.as_deref(),
+            Some("Outer"),
+            "outer figure should precede inner figure in document order: {figs:?}"
+        );
+        assert_eq!(
+            figs[1].alt.as_deref(),
+            Some("Inner"),
+            "inner figure should follow outer figure in document order: {figs:?}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_018_header_only_table_is_not_dropped() {
+        let ch = parse_simple(r#"<table><tr><th>High tide</th><th>Low tide</th></tr></table>"#);
+        let table = ch.blocks.iter().find_map(|b| match &b.kind {
+            BlockKind::Table(t) => Some(&t.rows),
+            _ => None,
+        });
+        let rows = table.expect("header-only table should produce a Table block");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].fields.len(), 2);
+        assert_eq!(rows[0].fields[0].value, "High tide");
+        assert_eq!(rows[0].fields[1].value, "Low tide");
+    }
+
+    #[test]
+    fn rc36_cr214_019_short_row_still_expires_later_column_rowspan() {
+        let ch = parse_simple(
+            r#"<table>
+                <tr><td>A1</td><td>B1</td><td rowspan="2">C1-2</td></tr>
+                <tr><td>A2</td></tr>
+                <tr><td>A3</td><td>B3</td><td>C3</td></tr>
+            </table>"#,
+        );
+        let rows = ch
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                BlockKind::Table(t) => Some(&t.rows),
+                _ => None,
+            })
+            .expect("table block");
+        assert_eq!(rows.len(), 3);
+        let r3: Vec<&str> = rows[2].fields.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(
+            r3,
+            vec!["A3", "B3", "C3"],
+            "rowspan should not leak into row 3: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn cr259_4955345408_indented_li_with_p_keeps_list_item_marker() {
+        let ch = parse_simple(
+            "<ol>
+  <li>
+    <p>First item</p>
+  </li>
+  <li>
+    <p>Second item</p>
+  </li>
+</ol>",
+        );
+        assert_eq!(
+            ch.blocks.len(),
+            2,
+            "expected 2 list items, got {:?}",
+            ch.blocks
+        );
+        assert!(matches!(
+            &ch.blocks[0].kind,
+            BlockKind::ListItem {
+                ordered: true,
+                number: Some(1),
+                runs,
+                ..
+            } if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "First item"
+        ));
+        assert!(matches!(
+            &ch.blocks[1].kind,
+            BlockKind::ListItem {
+                ordered: true,
+                number: Some(2),
+                runs,
+                ..
+            } if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "Second item"
+        ));
+    }
+
+    #[test]
+    fn cr259_4957682839_paragraph_before_image_inside_figure_keeps_order() {
+        let ch = parse_simple(
+            r#"<figure>
+                <p>Explanation before image</p>
+                <img src="map.png" alt="Map"/>
+                <figcaption>Figure 1</figcaption>
+            </figure>"#,
+        );
+        assert_eq!(
+            ch.blocks.len(),
+            2,
+            "expected paragraph then figure: {:?}",
+            ch.blocks
+        );
+        assert!(
+            matches!(
+                &ch.blocks[0].kind,
+                BlockKind::Paragraph { runs }
+                    if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "Explanation before image"
+            ),
+            "introductory paragraph must precede the figure block: {:?}",
+            ch.blocks
+        );
+        assert!(
+            matches!(
+                &ch.blocks[1].kind,
+                BlockKind::Figure(fig) if fig.alt.as_deref() == Some("Map")
+            ),
+            "figure block must follow the introductory paragraph: {:?}",
+            ch.blocks
+        );
+    }
+
+    #[test]
+    fn cr259_4961674986_note_image_after_nested_figure_stays_in_note() {
+        let ch = parse_simple(
+            r#"<figure>
+                <aside role="doc-footnote" id="n">
+                    <figure><img src="a.png" alt="A"/></figure>
+                    <img src="b.png" alt="B"/>
+                </aside>
+            </figure>"#,
+        );
+        let main_alts: Vec<Option<&str>> = ch
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(fig) => Some(fig.alt.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            main_alts,
+            vec![None],
+            "image inside note must not attach to outer main-chapter figure: {:?}",
+            ch.blocks
+        );
+        let note = ch
+            .notes
+            .iter()
+            .find(|n| n.id == "n")
+            .expect("footnote n should be captured");
+        let alts: Vec<Option<&str>> = note
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(fig) => Some(fig.alt.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alts,
+            vec![Some("A"), Some("B")],
+            "both note images must remain in note n in order: {:?}",
+            note.blocks
+        );
+
+        let ch_with_outer = parse_simple(
+            r#"<figure>
+                <aside role="doc-footnote" id="n">
+                    <figure><img src="a.png" alt="A"/></figure>
+                    <img src="b.png" alt="B"/>
+                </aside>
+                <img src="c.png" alt="C"/>
+            </figure>"#,
+        );
+        let outer_alts: Vec<Option<&str>> = ch_with_outer
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(fig) => Some(fig.alt.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            outer_alts,
+            vec![Some("C")],
+            "outer main-chapter figure should still receive its own image: {:?}",
+            ch_with_outer.blocks
+        );
+    }
+
+    #[test]
+    fn nrev_140_002_pre_image_splits_charge_cloned_anchor_budget() {
+        let splits = r#"x<img src="a.png" alt="A"/>"#.repeat(10);
+
+        let big_id = "a".repeat(512 * 1024);
+        let big_xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><pre id="{big_id}">{splits}</pre></body></html>"#
+        );
+        let err = parse_xhtml_chapter("OEBPS/ch1.xhtml", &big_xhtml, false, &Default::default())
+            .expect_err("512 KiB id split 10 times must exceed NormalizedItemBytes");
+        assert!(
+            matches!(
+                err,
+                EpubError::LimitExceeded(LimitKind::NormalizedItemBytes)
+            ),
+            "expected NormalizedItemBytes, got {err:?}"
+        );
+
+        let short_xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><pre id="code">{splits}</pre></body></html>"#
+        );
+        let ch = parse_xhtml_chapter("OEBPS/ch1.xhtml", &short_xhtml, false, &Default::default())
+            .expect("short id with 10 splits should succeed");
+        let pre_blocks = ch
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Preformatted { .. }))
+            .count();
+        assert_eq!(pre_blocks, 10, "expected 10 preformatted splits");
+    }
 }

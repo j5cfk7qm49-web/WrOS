@@ -615,15 +615,15 @@ fn check_rights_xml(xml: &str) -> Result<(), EpubError> {
     let mut parser = BoundedXml::new(xml);
     loop {
         match parser.next_event()? {
-            Event::Start(e) | Event::Empty(e) if parser.namespace_is(e.name(), ADOBE_RIGHTS) => {
+            Event::Start(e) | Event::Empty(e)
                 if matches!(
                     local_name(e.name().as_ref()),
                     b"rights" | b"licenseToken" | b"encryptedKey"
-                ) {
-                    return Err(EpubError::DrmProtected(
-                        "Adobe ADEPT rights metadata".into(),
-                    ));
-                }
+                ) && parser.namespace_is(e.name(), ADOBE_RIGHTS) =>
+            {
+                return Err(EpubError::DrmProtected(
+                    "Adobe ADEPT rights metadata".into(),
+                ));
             }
             Event::Eof => return Ok(()),
             _ => {}
@@ -755,7 +755,7 @@ fn load_navigation<R: Read + Seek>(
         .find(|item| item.properties.iter().any(|p| p == "nav"))
         && archive.contains(&nav_item.path)
     {
-        (toc, page_list) = usable_navigation(archive, &nav_item.path, parse_epub3_nav)?;
+        (toc, page_list) = usable_navigation(archive, &nav_item.path, parse_epub3_nav_raw)?;
         if !toc.is_empty() && !page_list.is_empty() {
             return Ok((toc, page_list));
         }
@@ -774,7 +774,7 @@ fn load_navigation<R: Read + Seek>(
     if let Some(ncx) = ncx_item
         && archive.contains(&ncx.path)
     {
-        let (ncx_toc, ncx_pages) = usable_navigation(archive, &ncx.path, parse_ncx)?;
+        let (ncx_toc, ncx_pages) = usable_navigation(archive, &ncx.path, parse_ncx_raw)?;
         if toc.is_empty() {
             toc = ncx_toc;
         }
@@ -790,27 +790,79 @@ fn load_navigation<R: Read + Seek>(
 }
 
 type Navigation = (Vec<NavPoint>, Vec<PageTarget>);
+type RawNavigation = (Vec<RawTocItem>, Vec<PageTarget>);
+
+enum RawTocItem {
+    Point(NavPoint),
+    /// Subtree boundary for an unresolved or unlabelled TOC entry so earlier
+    /// siblings at the same depth cannot adopt its valid descendants.
+    Boundary(usize),
+}
+
+impl RawTocItem {
+    fn depth(&self) -> usize {
+        match self {
+            Self::Point(point) => point.depth,
+            Self::Boundary(depth) => *depth,
+        }
+    }
+}
 
 fn usable_navigation<R: Read + Seek>(
     archive: &mut SafeArchive<R>,
     path: &str,
-    parse: fn(&str, &str) -> Result<Navigation, EpubError>,
+    parse: fn(&str, &str) -> Result<RawNavigation, EpubError>,
 ) -> Result<Navigation, EpubError> {
     let navigation = archive
         .read_bounded(path, MAX_PACKAGE_FILE_BYTES)
         .and_then(|bytes| decode_xml_bytes(&bytes))
         .and_then(|xml| parse(path, &xml));
-    let (mut toc, mut pages) = match navigation {
+    let (raw_toc, mut pages) = match navigation {
         Ok(navigation) => navigation,
         Err(EpubError::Damaged(_)) => return Ok(Navigation::default()),
         Err(error) => return Err(error),
     };
-    toc.retain(|point| {
-        point
-            .path
-            .as_deref()
-            .is_some_and(|target| archive.contains(target))
-    });
+    let mut kept = vec![false; raw_toc.len()];
+    let mut kept_depths: Vec<usize> = Vec::new();
+    for (idx, item) in raw_toc.iter().enumerate().rev() {
+        let depth = item.depth();
+        let mut has_descendant = false;
+        while kept_depths.last().is_some_and(|&d| d > depth) {
+            kept_depths.pop();
+            has_descendant = true;
+        }
+        match item {
+            RawTocItem::Point(point) => {
+                if let Some(target) = point.path.as_deref() {
+                    if archive.contains(target) {
+                        kept[idx] = true;
+                        kept_depths.push(depth);
+                    } else if has_descendant {
+                        // Keep a subtree boundary at `depth` so an earlier sibling
+                        // cannot adopt descendants of this discarded entry, while a
+                        // true ancestor at a shallower depth still sees them.
+                        kept_depths.push(depth);
+                    }
+                } else if has_descendant {
+                    kept[idx] = true;
+                    kept_depths.push(depth);
+                }
+            }
+            RawTocItem::Boundary(_) => {
+                if has_descendant {
+                    kept_depths.push(depth);
+                }
+            }
+        }
+    }
+    let toc = raw_toc
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(item, keep)| match (item, keep) {
+            (RawTocItem::Point(point), true) => Some(point),
+            _ => None,
+        })
+        .collect();
     pages.retain(|page| archive.contains(&page.path));
     Ok((toc, pages))
 }
@@ -829,10 +881,23 @@ enum NavKind {
     PageList,
 }
 
+#[cfg(test)]
 fn parse_epub3_nav(
     nav_path: &str,
     xml: &str,
 ) -> Result<(Vec<NavPoint>, Vec<PageTarget>), EpubError> {
+    let (raw, pages) = parse_epub3_nav_raw(nav_path, xml)?;
+    let toc = raw
+        .into_iter()
+        .filter_map(|item| match item {
+            RawTocItem::Point(point) => Some(point),
+            RawTocItem::Boundary(_) => None,
+        })
+        .collect();
+    Ok((toc, pages))
+}
+
+fn parse_epub3_nav_raw(nav_path: &str, xml: &str) -> Result<RawNavigation, EpubError> {
     let mut parser = BoundedXml::new(xml);
     let mut toc = Vec::new();
     let mut page_list = Vec::new();
@@ -841,6 +906,7 @@ fn parse_epub3_nav(
     let mut xml_depth = 0usize;
     let mut ol_depth = 0usize;
     let mut active_link: Option<(Option<String>, String)> = None;
+    let mut active_span: Option<(usize, String)> = None;
 
     loop {
         match parser.next_event()? {
@@ -866,6 +932,13 @@ fn parse_epub3_nav(
                     } else if name == b"a" && active_link.is_none() {
                         let href = attr_local(&e, b"href")?;
                         active_link = Some((href, String::new()));
+                    } else if name == b"span"
+                        && active_nav.is_some_and(|(kind, _)| kind == NavKind::Toc)
+                        && active_link.is_none()
+                        && active_span.is_none()
+                        && ol_depth > 0
+                    {
+                        active_span = Some((xml_depth, String::new()));
                     }
                 }
             }
@@ -874,15 +947,26 @@ fn parse_epub3_nav(
                     let raw = std::str::from_utf8(t.as_ref())
                         .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?;
                     label.push_str(&unescape_text(raw)?);
+                } else if let Some((_, ref mut label)) = active_span {
+                    let raw = std::str::from_utf8(t.as_ref())
+                        .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?;
+                    label.push_str(&unescape_text(raw)?);
                 }
             }
             Event::GeneralRef(r) => {
                 if let Some((_, ref mut label)) = active_link {
                     label.push_str(&resolve_general_ref(&r)?);
+                } else if let Some((_, ref mut label)) = active_span {
+                    label.push_str(&resolve_general_ref(&r)?);
                 }
             }
             Event::CData(data) => {
                 if let Some((_, ref mut label)) = active_link {
+                    label.push_str(
+                        std::str::from_utf8(data.as_ref())
+                            .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?,
+                    );
+                } else if let Some((_, ref mut label)) = active_span {
                     label.push_str(
                         std::str::from_utf8(data.as_ref())
                             .map_err(|_| EpubError::Damaged("non-UTF-8 nav text".into()))?,
@@ -897,6 +981,7 @@ fn parse_epub3_nav(
                         && let Some((href, raw_label)) = active_link.take()
                     {
                         let label = sanitize_label(&raw_label);
+                        let depth = ol_depth.saturating_sub(1);
                         if !label.is_empty() {
                             if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
                                 return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
@@ -907,16 +992,16 @@ fn parse_epub3_nav(
                             };
                             match kind {
                                 NavKind::Toc => {
-                                    let (path, fragment) = match resolved {
-                                        Some((p, f)) => (Some(p), f),
-                                        None => (None, None),
-                                    };
-                                    toc.push(NavPoint {
-                                        label,
-                                        path,
-                                        fragment,
-                                        depth: ol_depth.saturating_sub(1),
-                                    });
+                                    if let Some((path, fragment)) = resolved {
+                                        toc.push(RawTocItem::Point(NavPoint {
+                                            label,
+                                            path: Some(path),
+                                            fragment,
+                                            depth,
+                                        }));
+                                    } else {
+                                        toc.push(RawTocItem::Boundary(depth));
+                                    }
                                 }
                                 NavKind::PageList => {
                                     if let Some((path, fragment)) = resolved {
@@ -928,6 +1013,33 @@ fn parse_epub3_nav(
                                     }
                                 }
                             }
+                        } else if kind == NavKind::Toc {
+                            if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
+                                return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
+                            }
+                            toc.push(RawTocItem::Boundary(depth));
+                        }
+                    } else if name == b"span"
+                        && active_span
+                            .as_ref()
+                            .is_some_and(|(depth, _)| *depth == xml_depth)
+                    {
+                        if let Some((_, raw_label)) = active_span.take() {
+                            let label = sanitize_label(&raw_label);
+                            let depth = ol_depth.saturating_sub(1);
+                            if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
+                                return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
+                            }
+                            if !label.is_empty() {
+                                toc.push(RawTocItem::Point(NavPoint {
+                                    label,
+                                    path: None,
+                                    fragment: None,
+                                    depth,
+                                }));
+                            } else {
+                                toc.push(RawTocItem::Boundary(depth));
+                            }
                         }
                     } else if name == b"ol" {
                         ol_depth = ol_depth.saturating_sub(1);
@@ -937,6 +1049,19 @@ fn parse_epub3_nav(
                 }
                 xml_depth = xml_depth.saturating_sub(1);
             }
+            Event::Empty(e) => {
+                if active_nav.is_some_and(|(kind, _)| kind == NavKind::Toc)
+                    && ol_depth > 0
+                    && active_link.is_none()
+                    && active_span.is_none()
+                    && matches!(local_name(e.name().as_ref()), b"span" | b"a")
+                {
+                    if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
+                        return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
+                    }
+                    toc.push(RawTocItem::Boundary(ol_depth.saturating_sub(1)));
+                }
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -945,7 +1070,7 @@ fn parse_epub3_nav(
     Ok((toc, page_list))
 }
 
-fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget>), EpubError> {
+fn parse_ncx_raw(ncx_path: &str, xml: &str) -> Result<RawNavigation, EpubError> {
     let mut parser = BoundedXml::new(xml);
     let mut toc = Vec::new();
     let mut page_list = Vec::new();
@@ -963,6 +1088,7 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
         fragment: Option<String>,
         depth: usize,
         emitted: bool,
+        has_content: bool,
     }
     let mut point_stack: Vec<OpenPoint> = Vec::new();
     let mut page_target: Option<(String, Option<String>, Option<String>)> = None;
@@ -976,17 +1102,21 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                     // Emit parent before descending into child so TOC order is pre-order.
                     if let Some(parent) = point_stack.last_mut()
                         && !parent.emitted
-                        && !parent.label.is_empty()
                     {
                         if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
                             return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
                         }
-                        toc.push(NavPoint {
-                            label: parent.label.clone(),
-                            path: parent.path.clone(),
-                            fragment: parent.fragment.clone(),
-                            depth: parent.depth,
-                        });
+                        if parent.label.is_empty() || (parent.has_content && parent.path.is_none())
+                        {
+                            toc.push(RawTocItem::Boundary(parent.depth));
+                        } else {
+                            toc.push(RawTocItem::Point(NavPoint {
+                                label: parent.label.clone(),
+                                path: parent.path.clone(),
+                                fragment: parent.fragment.clone(),
+                                depth: parent.depth,
+                            }));
+                        }
                         parent.emitted = true;
                     }
                     point_stack.push(OpenPoint {
@@ -995,6 +1125,7 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                         fragment: None,
                         depth: nav_point_depth,
                         emitted: false,
+                        has_content: false,
                     });
                     nav_point_depth += 1;
                 }
@@ -1006,6 +1137,11 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                     text_buf.clear();
                 }
                 b"content" if in_nav_map || in_page_list => {
+                    if page_target.is_none()
+                        && let Some(top) = point_stack.last_mut()
+                    {
+                        top.has_content = true;
+                    }
                     if let Some(src) = attr_local(&e, b"src")?
                         && let Some((p, f)) = nav_target(ncx_path, &src)?
                     {
@@ -1021,17 +1157,22 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                 _ => {}
             },
             Event::Empty(e) => {
-                if local_name(e.name().as_ref()) == b"content"
-                    && (in_nav_map || in_page_list)
-                    && let Some(src) = attr_local(&e, b"src")?
-                    && let Some((p, f)) = nav_target(ncx_path, &src)?
-                {
-                    if let Some(pt) = page_target.as_mut() {
-                        pt.1 = Some(p);
-                        pt.2 = f;
-                    } else if let Some(top) = point_stack.last_mut() {
-                        top.path = Some(p);
-                        top.fragment = f;
+                if local_name(e.name().as_ref()) == b"content" && (in_nav_map || in_page_list) {
+                    if page_target.is_none()
+                        && let Some(top) = point_stack.last_mut()
+                    {
+                        top.has_content = true;
+                    }
+                    if let Some(src) = attr_local(&e, b"src")?
+                        && let Some((p, f)) = nav_target(ncx_path, &src)?
+                    {
+                        if let Some(pt) = page_target.as_mut() {
+                            pt.1 = Some(p);
+                            pt.2 = f;
+                        } else if let Some(top) = point_stack.last_mut() {
+                            top.path = Some(p);
+                            top.fragment = f;
+                        }
                     }
                 }
             }
@@ -1070,16 +1211,17 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
                     if let Some(point) = point_stack.pop()
                         && !point.emitted
                         && !point.label.is_empty()
+                        && !(point.has_content && point.path.is_none())
                     {
                         if toc.len() + page_list.len() >= MAX_LINKS_AND_IDS {
                             return Err(EpubError::LimitExceeded(LimitKind::LinksAndIds));
                         }
-                        toc.push(NavPoint {
+                        toc.push(RawTocItem::Point(NavPoint {
                             label: point.label,
                             path: point.path,
                             fragment: point.fragment,
                             depth: point.depth,
-                        });
+                        }));
                     }
                 }
                 b"pageTarget" if in_page_list => {
@@ -1104,4 +1246,248 @@ fn parse_ncx(ncx_path: &str, xml: &str) -> Result<(Vec<NavPoint>, Vec<PageTarget
     }
 
     Ok((toc, page_list))
+}
+
+#[cfg(test)]
+mod rc36_package_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn rc36_cr214_026_rights_xml_large_inherited_xmlns_is_linear() {
+        let mut xml = String::from(r#"<root xmlns="https://example.com/"#);
+        for _ in 0..4_000 {
+            xml.push_str("a&amp;");
+        }
+        xml.push_str(r#"">"#);
+        for _ in 0..8_000 {
+            xml.push_str("<x/>");
+        }
+        xml.push_str("</root>");
+        let started = Instant::now();
+        check_rights_xml(&xml).expect("benign rights xml should pass");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "check_rights_xml took {:?} on repeated inherited xmlns",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_024_epub3_nav_retains_span_group_headings() {
+        let nav_xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li>
+        <span>Part I</span>
+        <ol>
+          <li><a href="ch1.xhtml">Chapter 1</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#;
+        let (toc, _pages) = parse_epub3_nav("OEBPS/nav.xhtml", nav_xhtml).expect("valid nav");
+        assert_eq!(
+            toc.len(),
+            2,
+            "expected Part I heading + Chapter 1, got {toc:?}"
+        );
+        assert_eq!(toc[0].label, "Part I");
+        assert_eq!(toc[0].path, None);
+        assert_eq!(toc[0].depth, 0);
+        assert_eq!(toc[1].label, "Chapter 1");
+        assert_eq!(toc[1].path.as_deref(), Some("OEBPS/ch1.xhtml"));
+        assert_eq!(toc[1].depth, 1);
+    }
+
+    #[test]
+    fn cr259_4955345430_discarded_linked_nav_does_not_leak_descendants_to_sibling() {
+        use std::io::Cursor;
+        let nav_xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li><span>Empty Sibling</span></li>
+      <li>
+        <a href="missing.xhtml">Missing Parent</a>
+        <ol>
+          <li><a href="real.xhtml">Real Child</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#;
+        // Build a minimal ZIP archive containing nav.xhtml and real.xhtml (not missing.xhtml).
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("mimetype", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"application/epub+zip").unwrap();
+            zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, nav_xhtml.as_bytes()).unwrap();
+            zip.start_file("OEBPS/real.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"<html/>").unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = SafeArchive::open(Cursor::new(buf)).expect("valid archive");
+        let (toc, _) = usable_navigation(&mut archive, "OEBPS/nav.xhtml", parse_epub3_nav_raw)
+            .expect("usable navigation");
+        let labels: Vec<&str> = toc.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["Real Child"],
+            "empty sibling must not adopt descendants of a discarded linked entry: {toc:?}"
+        );
+    }
+
+    #[test]
+    fn cr259_4957682844_unresolved_href_preserves_subtree_boundary() {
+        use std::io::Cursor;
+        for bad_anchor in [
+            r#"<a href="https://example.com/outside">External Parent</a>"#,
+            r#"<a href="">Blank Parent</a>"#,
+            r#"<a>Missing Href Parent</a>"#,
+        ] {
+            let nav_xhtml = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li><span>Empty Sibling</span></li>
+      <li>
+        {bad_anchor}
+        <ol>
+          <li><a href="real.xhtml">Real Child</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#
+            );
+            let mut buf = Vec::new();
+            {
+                let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                zip.start_file("mimetype", opts).unwrap();
+                std::io::Write::write_all(&mut zip, b"application/epub+zip").unwrap();
+                zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+                std::io::Write::write_all(&mut zip, nav_xhtml.as_bytes()).unwrap();
+                zip.start_file("OEBPS/real.xhtml", opts).unwrap();
+                std::io::Write::write_all(&mut zip, b"<html/>").unwrap();
+                zip.finish().unwrap();
+            }
+            let mut archive = SafeArchive::open(Cursor::new(buf)).expect("valid archive");
+            let (toc, _) = usable_navigation(&mut archive, "OEBPS/nav.xhtml", parse_epub3_nav_raw)
+                .expect("usable navigation");
+            let labels: Vec<&str> = toc.iter().map(|p| p.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                vec!["Real Child"],
+                "empty sibling must not adopt descendants of unresolved anchor {bad_anchor}: {toc:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cr259_4961675002_empty_and_self_closing_span_labels_preserve_boundary() {
+        use std::io::Cursor;
+        for empty_label in ["<span> </span>", "<span></span>", "<span/>", "<a/>"] {
+            let nav_xhtml = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li><span>Empty Sibling</span></li>
+      <li>
+        {empty_label}
+        <ol>
+          <li><a href="real.xhtml">Real Child</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#
+            );
+            let mut buf = Vec::new();
+            {
+                let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                zip.start_file("mimetype", opts).unwrap();
+                std::io::Write::write_all(&mut zip, b"application/epub+zip").unwrap();
+                zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+                std::io::Write::write_all(&mut zip, nav_xhtml.as_bytes()).unwrap();
+                zip.start_file("OEBPS/real.xhtml", opts).unwrap();
+                std::io::Write::write_all(&mut zip, b"<html/>").unwrap();
+                zip.finish().unwrap();
+            }
+            let mut archive = SafeArchive::open(Cursor::new(buf)).expect("valid archive");
+            let (toc, _) = usable_navigation(&mut archive, "OEBPS/nav.xhtml", parse_epub3_nav_raw)
+                .expect("usable navigation");
+            let labels: Vec<&str> = toc.iter().map(|p| p.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                vec!["Real Child"],
+                "empty sibling must not adopt descendants of {empty_label}: {toc:?}"
+            );
+        }
+
+        // Enclosing nonempty heading with a real descendant is still preserved.
+        let nav_with_ancestor = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+      <li>
+        <span>Part I</span>
+        <ol>
+          <li><span>Empty Sibling</span></li>
+          <li>
+            <span> </span>
+            <ol>
+              <li><a href="real.xhtml">Real Child</a></li>
+            </ol>
+          </li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>"#;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("mimetype", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"application/epub+zip").unwrap();
+            zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, nav_with_ancestor.as_bytes()).unwrap();
+            zip.start_file("OEBPS/real.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"<html/>").unwrap();
+            zip.finish().unwrap();
+        }
+        let mut archive = SafeArchive::open(Cursor::new(buf)).expect("valid archive");
+        let (toc, _) = usable_navigation(&mut archive, "OEBPS/nav.xhtml", parse_epub3_nav_raw)
+            .expect("usable navigation");
+        let labels: Vec<&str> = toc.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["Part I", "Real Child"],
+            "nonempty ancestor heading must be preserved while empty sibling is dropped: {toc:?}"
+        );
+    }
 }

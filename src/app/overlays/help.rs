@@ -47,6 +47,15 @@ impl App {
             Overlay::Scratchpad => "scratchpad",
             Overlay::Handoff => "handoff",
             // In the menu, the topic for the highlighted row.
+            #[cfg(target_os = "linux")]
+            Overlay::Bar { .. }
+                if self.pdf_book_open()
+                    && self
+                        .bar_highlight()
+                        .is_some_and(|row| row.action == Action::QuoteIntoDraft) =>
+            {
+                "read-a-pdf"
+            }
             Overlay::Bar { .. } => self
                 .bar_description()
                 .map_or("getting-started", |(_, topic)| topic),
@@ -54,6 +63,8 @@ impl App {
             Overlay::Import(_) if self.reviewing_drops() => "read-a-pdf",
             Overlay::Import(_) if self.importing_epub() => "read-an-epub",
             Overlay::Import(_) if self.importing_media() => "read-a-pdf",
+            #[cfg(target_os = "linux")]
+            Overlay::ProjectSources(dialog) if dialog.is_pdf_quote() => "read-a-pdf",
             Overlay::ProjectSources(dialog) if dialog.is_quote() => "read-an-epub",
             #[cfg(target_os = "linux")]
             Overlay::None
@@ -646,5 +657,289 @@ fn glue(words: &mut Vec<Vec<(String, Style)>>, piece: String, style: Style) {
     match words.last_mut() {
         Some(w) => w.push((piece, style)),
         None => words.push(vec![(piece, style)]),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use grimoire_brain::bounded_store::PagedBrain;
+    use grimoire_brain::epub_reference::{
+        EpubLocator, EpubPlace, EpubSourceDisplay, EpubSourceReference, EpubSourceTarget,
+        compose_note_body,
+    };
+    use grimoire_brain::library::{Edition, bibliography_for_work};
+    use grimoire_brain::model::{Builtin, NodeId, OpId, Place};
+    use grimoire_brain::pdf_reference::{PdfSourceDisplay, PdfSourceReference, PdfSourceTarget};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data) in entries {
+            let offset = out.len() as u32;
+            let crc = crc32(data);
+            let len = data.len() as u32;
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len() as u16;
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn minimal_epub_bytes() -> Vec<u8> {
+        let container = br#"<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+        let opf = br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:test-epub</dc:identifier>
+    <dc:title>Test Book</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>"#;
+        let ch1 = br#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Chapter 1</title></head>
+  <body><p>Hello brave new world of writing.</p></body>
+</html>"#;
+        stored_zip(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/ch1.xhtml", ch1),
+        ])
+    }
+
+    #[test]
+    fn rc36_rb249_001() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        grimoire_core::project::scaffold(&proj_dir).unwrap();
+        let scene = proj_dir.join("manuscript/01-chapter/01-scene.md");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::write(&scene, "Opening paragraph.\n").unwrap();
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::with(
+            project,
+            crate::app::Setup {
+                music: crate::music::Config::default(),
+                theme: crate::theme::default_theme(),
+                settings: crate::app::Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.focus = Focus::Editor;
+        let lib_dir = dir.path().join("Commonplace");
+        let cache_dir = dir.path().join("cache");
+        app.commonplace
+            .set_paths(lib_dir.clone(), cache_dir.clone());
+        app.set_pdf_data_dir(dir.path().join("pdf-data"));
+
+        let mut store = PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Test Book", &[]), 0),
+            )
+            .unwrap();
+        let epub_path = dir.path().join("book.epub");
+        std::fs::write(&epub_path, minimal_epub_bytes()).unwrap();
+        let epub_file = store.attach_media(edition, &epub_path).unwrap();
+
+        let pdf_path = dir.path().join("sample.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let pdf_file = store.attach_media(edition, &pdf_path).unwrap();
+        drop(store);
+
+        // Open Commonplace store before calling open_epub_source.
+        app.switch_desk_view(crate::app::outline::DeskView::Read);
+
+        let epub_ref = EpubSourceReference {
+            version: 1,
+            target: EpubSourceTarget {
+                edition,
+                media_sha256: epub_file.sha256,
+            },
+            display: EpubSourceDisplay {
+                title: "Test Book".into(),
+                credits: String::new(),
+                section: None,
+                quote: None,
+            },
+            locator: EpubLocator {
+                locator_version: 1,
+                start: EpubPlace {
+                    href: "OEBPS/ch1.xhtml".into(),
+                    version: 1,
+                    block: 0,
+                    grapheme: 0,
+                    element: Vec::new(),
+                    cfi: None,
+                    before: String::new(),
+                    excerpt: "Hello".into(),
+                    after: String::new(),
+                },
+                span: None,
+            },
+            capture: String::new(),
+        };
+        let note_body = compose_note_body("Note", &epub_ref).unwrap();
+        assert!(app.open_epub_source(
+            NodeId::Note(OpId {
+                clock: 999,
+                device: 999,
+            }),
+            &note_body,
+            false,
+        ));
+        assert!(
+            app.epub_read_help(),
+            "expected EPUB open, got msg: {}",
+            app.msg
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for _ in 0..50 {
+            app.tick_read();
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(frame, &mut app, None);
+                })
+                .unwrap();
+            for key in [
+                KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+                KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+            ] {
+                app.on_desk_key(key);
+            }
+            app.open_quote_into_draft();
+            if matches!(&app.overlay, Overlay::ProjectSources(d) if d.is_quote()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            matches!(&app.overlay, Overlay::ProjectSources(d) if d.is_quote()),
+            "expected quote preview dialog, got msg: {}",
+            app.msg
+        );
+        assert_eq!(app.help_context(), "read-an-epub");
+
+        let pdf_ref = PdfSourceReference {
+            version: 1,
+            target: PdfSourceTarget {
+                edition,
+                media_sha256: pdf_file.sha256,
+                page_index: 0,
+            },
+            display: PdfSourceDisplay {
+                title: "Test Book".into(),
+                credits: String::new(),
+                page_label: None,
+                page_count: None,
+                quote: None,
+            },
+            anchor: None,
+        };
+        let store = app.commonplace.store.as_mut().unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .open_at_source(store, &pdf_ref)
+            .unwrap();
+        // The open preview came from the EPUB, so it keeps the EPUB help.
+        assert_eq!(app.help_context(), "read-an-epub");
+        app.restore_paired_epub(None);
+        assert_eq!(app.help_context(), "read-an-epub");
+
+        // In the menu, Quote into draft takes the PDF first, as the action does,
+        // even while an EPUB is also open.
+        app.overlay = Overlay::None;
+        let rows = app.bar_rows(crate::palette::Title::View);
+        let sel = rows
+            .iter()
+            .position(|row| row.action == crate::app::Action::QuoteIntoDraft)
+            .expect("View menu has Quote into draft while reading a PDF");
+        app.overlay = Overlay::Bar {
+            title: crate::palette::Title::View,
+            control: None,
+            open: true,
+            sel,
+            side: None,
+            tile: None,
+        };
+        assert_eq!(app.help_context(), "read-a-pdf");
     }
 }

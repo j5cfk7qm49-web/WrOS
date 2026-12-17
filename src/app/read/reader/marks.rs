@@ -61,7 +61,9 @@ impl Reader {
             .marks
             .iter()
             .map(|mark| {
-                if chapter.note {
+                if chapter.note
+                    || self.find_href(&mark.reference.locator.start.href) != Some(self.index)
+                {
                     MarkPlace::Elsewhere
                 } else {
                     place_mark(&chapter.model, &mark.reference.locator)
@@ -89,20 +91,26 @@ impl Reader {
             .collect()
     }
 
-    /// The note of the mark under the caret or the selection's start.
+    /// The note of the mark under the caret or overlapping the selection.
     pub(super) fn mark_at_caret(&self) -> Option<NodeId> {
-        let points: Vec<_> = [&self.caret, &self.selection]
-            .into_iter()
-            .flatten()
-            .map(|position| (position.block_index, position.byte_offset))
-            .collect();
+        let range = match (&self.caret, &self.selection) {
+            (Some(a), Some(b)) => {
+                let pa = (a.block_index, a.byte_offset);
+                let pb = (b.block_index, b.byte_offset);
+                if pa <= pb { (pa, pb) } else { (pb, pa) }
+            }
+            (Some(a), None) | (None, Some(a)) => {
+                let pa = (a.block_index, a.byte_offset);
+                (pa, pa)
+            }
+            (None, None) => return None,
+        };
+        let (sel_start, sel_end) = range;
         self.places()
             .iter()
             .zip(&self.marks)
             .find_map(|(place, mark)| match place {
-                MarkPlace::Shown(first, last)
-                    if points.iter().any(|point| (first..=last).contains(&point)) =>
-                {
+                MarkPlace::Shown(first, last) if sel_start <= *last && *first <= sel_end => {
                     Some(mark.node)
                 }
                 _ => None,
