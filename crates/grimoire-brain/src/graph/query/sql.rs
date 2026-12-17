@@ -169,10 +169,10 @@ pub struct ColumnSpec {
     pub kind: ColumnKind,
 }
 
-#[derive(Clone, Debug, PartialEq)]
 /// SQLite supports at most 64 tables in a single join.
 pub(crate) const MAX_SQLITE_JOIN_TABLES: usize = 64;
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct CompiledSql {
     pub sql: String,
     pub params: Vec<SqlParam>,
