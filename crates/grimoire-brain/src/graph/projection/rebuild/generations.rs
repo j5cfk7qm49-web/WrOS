@@ -1062,15 +1062,31 @@ impl<B: GenerationBackend> GenerationManager<B> {
         let inner = staged.staged.take().ok_or_else(|| {
             RebuildError::ValidationFailed("staging handle already consumed".into())
         })?;
-        let final_bytes = staged.backend.finalize_staging(
+        let final_bytes = match staged.backend.finalize_staging(
             staged.generation,
             inner,
             &staged.staging_path,
             &staged.final_path,
             &final_revision,
             final_status,
-        )?;
-        check_space(&self.root, final_bytes, budget, space)?;
+        ) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                staged
+                    .backend
+                    .remove_generation_files(staged.generation, &staged.staging_path);
+                staged
+                    .backend
+                    .remove_generation_files(staged.generation, &staged.final_path);
+                return Err(err);
+            }
+        };
+        if let Err(err) = check_space(&self.root, final_bytes, budget, space) {
+            staged
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(err);
+        }
 
         if fail_before_commit {
             staged
