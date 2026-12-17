@@ -61,6 +61,11 @@ impl EpubPaths {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct PublishOutcome {
+    cleanup_error: Option<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 struct Intent {
     key: EditionKey,
@@ -726,8 +731,21 @@ impl PagedBrain {
         source: Option<&File>,
         guard: &crate::storage::LibraryPublication,
     ) -> Result<()> {
+        let _ = self.publish_epub_with_cleanup(root, intent, edit, source, guard, clear_intent)?;
+        Ok(())
+    }
+
+    fn publish_epub_with_cleanup(
+        &mut self,
+        root: &Directory<'_>,
+        intent: Intent,
+        edit: Edit,
+        source: Option<&File>,
+        guard: &crate::storage::LibraryPublication,
+        cleanup: impl Fn(&Directory<'_>) -> Result<()>,
+    ) -> Result<PublishOutcome> {
         write_intent(root, &intent)?;
-        let result = (|| -> Result<()> {
+        let commit_result = (|| -> Result<()> {
             for link in &intent.links {
                 let (parent, name) =
                     parent(root, &link.path, true)?.ok_or("Missing EPUB directory")?;
@@ -741,18 +759,29 @@ impl PagedBrain {
             if !update.is_empty() {
                 let _ = self.advance_projection(&before, &edit);
             }
-            clear_intent(root)?;
             Ok(())
         })();
-        if let Err(error) = result {
-            // A journal write may have reached disk before reporting an error.
-            // Leave its intent for reopen to consult the checked journal.
-            if self.journal.require_healthy().is_ok() {
-                self.reconcile_epub(root, &intent)?;
+        match commit_result {
+            Ok(()) => {
+                // The edition and links are committed; keep intent cleanup
+                // separate so a cleanup failure retains recoverable state
+                // without reporting the committed import as unsaved.
+                let cleanup_error = cleanup(root).err().map(|error| error.to_string());
+                Ok(PublishOutcome { cleanup_error })
             }
-            return Err(error);
+            Err(error) => {
+                // A journal write may have reached disk before reporting an error.
+                // Leave its intent for reopen to consult the checked journal.
+                if self.journal.require_healthy().is_ok() {
+                    let (committed, cleanup_error) =
+                        self.reconcile_epub_outcome(root, &intent, File::sync_all, &cleanup)?;
+                    if committed {
+                        return Ok(PublishOutcome { cleanup_error });
+                    }
+                }
+                Err(error)
+            }
         }
-        Ok(())
     }
 
     pub(super) fn recover_epub_publication(&self) -> Result<()> {
@@ -783,6 +812,20 @@ impl PagedBrain {
         intent: &Intent,
         sync: impl Fn(&File) -> io::Result<()>,
     ) -> Result<()> {
+        let (_, cleanup_error) = self.reconcile_epub_outcome(root, intent, sync, clear_intent)?;
+        if let Some(error) = cleanup_error {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    fn reconcile_epub_outcome(
+        &self,
+        root: &Directory<'_>,
+        intent: &Intent,
+        sync: impl Fn(&File) -> io::Result<()>,
+        cleanup: impl Fn(&Directory<'_>) -> Result<()>,
+    ) -> Result<(bool, Option<String>)> {
         let snapshot = self.journal.project()?;
         let current = snapshot
             .library_editions()
@@ -847,7 +890,13 @@ impl PagedBrain {
             }
         }
         sync(&root.file)?;
-        clear_intent(root)
+        if committed {
+            let cleanup_error = cleanup(root).err().map(|error| error.to_string());
+            Ok((true, cleanup_error))
+        } else {
+            cleanup(root)?;
+            Ok((false, None))
+        }
     }
 }
 
@@ -2903,5 +2952,81 @@ mod tests {
                 .import_epub(EpubDestination::Existing(third), &staged, false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn rc36_cr214_013() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let staged = stage(&library, &source);
+        let media = staged.media().clone();
+        let root = Directory::open(&library).unwrap();
+        let saved_backup = backup_path(&media.sha256);
+        let filed = "Books/Rao_Mira/Tide.epub";
+        let mut ed = edition("Tide", "Rao");
+        set_filing(&mut ed, &media.sha256, filed);
+        ed.files.push(media.clone());
+        let after = fingerprint(&ed).unwrap();
+        brain.refresh_view().unwrap();
+        let edit = brain
+            .local_edit(Change::CreateWork {
+                place: Place::default(),
+                edition: ed,
+            })
+            .unwrap();
+        let key = EditionKey {
+            work: NodeId::Note(edit.id),
+            edition: edit.id,
+        };
+        let links = [saved_backup.as_str(), filed]
+            .into_iter()
+            .map(|p| Link {
+                media: media.clone(),
+                path: p.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            })
+            .collect();
+        let intent = Intent {
+            key,
+            before: None,
+            after,
+            links,
+            moves: Vec::new(),
+        };
+
+        let guard = brain.journal.lock_library_publication().unwrap();
+        let outcome = brain
+            .publish_epub_with_cleanup(&root, intent, edit, Some(&staged.file), &guard, |_| {
+                Err("simulated intent removal failure".into())
+            })
+            .expect("committed import must not fail when only intent cleanup fails");
+        drop(guard);
+        drop(staged);
+
+        assert!(
+            outcome
+                .cleanup_error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("simulated intent removal failure")),
+            "cleanup failure must be reported separately: {outcome:?}"
+        );
+        // The committed edition and both links are already saved, and the intent
+        // stays on disk as recoverable state until cleanup can succeed.
+        assert!(brain.edition(key).unwrap().is_some());
+        assert!(library.join(INTENT).is_file());
+        assert_eq!(
+            fs::metadata(library.join(&saved_backup)).unwrap().ino(),
+            fs::metadata(library.join(filed)).unwrap().ino()
+        );
+
+        // Reopening reconciles against the committed edition and clears the intent.
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        assert!(!library.join(INTENT).exists());
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+        assert_eq!(sha256_hex(&library.join(filed)), media.sha256);
     }
 }
