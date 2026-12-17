@@ -110,7 +110,7 @@ impl App {
             }
             Key::Enter => {
                 if let Some(h) = hits.get(*sel).cloned() {
-                    self.go_to_hit(&h.path, h.line, h.start, h.end);
+                    self.go_to_hit(&h);
                 }
             }
             Key::Esc => {

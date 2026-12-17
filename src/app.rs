@@ -3204,9 +3204,9 @@ impl App {
     }
 
     /// Open the scene a hit is in, with the match selected.
-    fn go_to_hit(&mut self, path: &Path, line: usize, start: usize, end: usize) {
+    fn go_to_hit(&mut self, hit: &search::Hit) {
         // The search waits, to come back to with `/`.
-        if let Overlay::FindBook {
+        let (query, note) = if let Overlay::FindBook {
             query,
             with,
             hits,
@@ -3216,24 +3216,54 @@ impl App {
         {
             self.book_find = Some((query.clone(), with.clone(), *sel));
             let m = self.mod_label();
-            self.msg = format!(
-                "match {} of {} · {m}F twice (or / in the outline) goes back to the list",
-                sel + 1,
-                hits.len()
-            );
-        }
-        let note = std::mem::take(&mut self.msg);
+            (
+                Some(query.clone()),
+                format!(
+                    "match {} of {} · {m}F twice (or / in the outline) goes back to the list",
+                    sel + 1,
+                    hits.len()
+                ),
+            )
+        } else {
+            (None, String::new())
+        };
         self.overlay = Overlay::None;
-        let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
+        let Some(i) = self.project.nodes.iter().position(|n| n.path == hit.path) else {
+            self.msg = "that match has changed since the search · search again".into();
             return;
         };
         self.switch_desk_view(outline::DeskView::Write);
         self.reveal(i);
+        self.msg.clear();
         if self.open != Some(i) {
             self.open_scene(i);
         }
+        let opened_target = self
+            .open
+            .and_then(|o| self.project.nodes.get(o))
+            .is_some_and(|n| n.path == hit.path);
+        if !opened_target {
+            if self.msg.is_empty() {
+                self.msg = "that scene isn't there any more".into();
+            }
+            return;
+        }
+        let live_line = self.editor.lines.get(hit.line);
+        let still_valid = live_line.is_some_and(|line| {
+            line.as_str() == hit.text.as_str()
+                && query.as_deref().is_none_or(|q| {
+                    q.is_empty()
+                        || search::matches_with(line, q, self.find_opts)
+                            .contains(&(hit.start, hit.end))
+                })
+        });
+        if !still_valid {
+            self.msg = "that match has changed since the search · search again".into();
+            return;
+        }
         self.focus = self.editor_focus();
-        self.editor.select((line, start), (line, end));
+        self.editor
+            .select((hit.line, hit.start), (hit.line, hit.end));
         self.msg = note;
     }
 
@@ -7688,6 +7718,122 @@ synopsis: Restored synopsis
 "
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn failed_hit_open_never_selects_other_prose() {
+        let root = book("failed-hit-open");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "Alpha prose stays untouched.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "lantern glows at the start.
+",
+        )
+        .unwrap();
+
+        // 1. Delete B, allow one missing disk check, then press Enter on the hit in B.
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        let b_idx = app.project.nodes.iter().position(|n| n.path == b).unwrap();
+        app.open_scene(a_idx);
+        app.editor.clear_selection();
+        app.open_find_book("lantern".into());
+        fs::remove_file(&b).unwrap();
+        let _ = app.project.check_disk(b_idx, true);
+        app.on_overlay_key(Key::Enter);
+
+        assert_eq!(
+            app.open
+                .and_then(|o| app.project.nodes.get(o))
+                .map(|n| n.path.as_path()),
+            Some(a.as_path()),
+            "A remains the open scene when B is gone"
+        );
+        assert_eq!(
+            app.editor.selection(),
+            None,
+            "failed hit open must never select offsets in A"
+        );
+        assert!(
+            !app.msg.contains("match 1 of"),
+            "failed hit open must not show success notice: {}",
+            app.msg
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 2. Changed B at the same path: hit is stale and must not select new bytes.
+        let root = book("changed-hit-open");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "Alpha prose.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "lantern glows.
+",
+        )
+        .unwrap();
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        app.open_scene(a_idx);
+        app.open_find_book("lantern".into());
+        fs::write(
+            &b,
+            "completely rewritten line.
+",
+        )
+        .unwrap();
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(
+            app.editor.selection(),
+            None,
+            "stale hit must not select offsets in changed B"
+        );
+        assert!(
+            app.msg.contains("changed since the search"),
+            "expected stale-match notice, got: {}",
+            app.msg
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 3. Valid secondary-pane hit activates secondary pane and selects the match.
+        let root = book("secondary-hit-open");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "Alpha prose.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "lantern glows.
+",
+        )
+        .unwrap();
+        let mut app = open(&root);
+        let a_idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        let b_idx = app.project.nodes.iter().position(|n| n.path == b).unwrap();
+        app.open_scene(a_idx);
+        app.open_secondary_node(b_idx);
+        app.activate_editor(Pane::Primary);
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(app.views.active, Pane::Secondary);
+        assert_eq!(app.editor.selected_text().as_deref(), Some("lantern"));
+        assert!(app.msg.contains("match 1 of 1"), "{}", app.msg);
         let _ = fs::remove_dir_all(&root);
     }
 }
