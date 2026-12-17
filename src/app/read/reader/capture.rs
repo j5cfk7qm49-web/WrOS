@@ -1027,8 +1027,14 @@ mod tests {
             else {
                 panic!("highlight at width {width}");
             };
-            assert_eq!((found.block_index, found.byte_offset), (start.block_index, start.byte_offset));
-            assert_eq!((last.block_index, last.byte_offset), (end.block_index, end.byte_offset));
+            assert_eq!(
+                (found.block_index, found.byte_offset),
+                (start.block_index, start.byte_offset)
+            );
+            assert_eq!(
+                (last.block_index, last.byte_offset),
+                (end.block_index, end.byte_offset)
+            );
             assert!(layout.cell_for_position(&found).is_some());
             assert!(layout.cell_for_position(&last).is_some());
             assert_eq!(
