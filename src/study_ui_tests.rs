@@ -2225,3 +2225,143 @@ fn rc36_cr258_4954421360_conflict_reload_preserves_empty_card_set_on_unchanged_d
     );
     assert_eq!(store(&mut h.d).note(note).unwrap().unwrap(), quote);
 }
+
+#[test]
+fn rc36_nrev_142_002_refresh_preserves_conflict_draft_across_view_switch() {
+    let mut h = harness("rc36-nrev-142-002");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+    let mut peer3 = PagedBrain::open(dir3.path(), 303).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 101,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+
+    let base = peer1
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&base).unwrap();
+    }
+    store(&mut h.d).import(&base).unwrap();
+
+    let quote = "Quote with :: separator";
+    let create = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::CreateWithText {
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+                text: quote.into(),
+                tag: None,
+            },
+        })
+        .unwrap();
+    for p in [&mut peer2, &mut peer3] {
+        p.import(&create).unwrap();
+    }
+    store(&mut h.d).import(&create).unwrap();
+
+    let card_edit = |id: OpId, text: &str, cards: Vec<Card>| Edit {
+        id,
+        dependencies: BTreeSet::from([token]),
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards,
+            added_links: BTreeSet::new(),
+        },
+    };
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let c = OpId {
+        clock: 10,
+        device: 303,
+    };
+    // Peer 1 saves an explicitly empty card set for the quote containing `::`.
+    let e1 = peer1.append(card_edit(a, quote, Vec::new())).unwrap();
+    // Peer 2 concurrently saves a parsed card on the same note, creating a conflict.
+    let e2 = peer2
+        .append(card_edit(
+            b,
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+
+    // Open Study in Solo, pick option 1 (empty card set), and start editing.
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(h.d.shows("Quote with :: separator (no cards)"));
+    h.d.key(KeyCode::Char('1'));
+    // Add custom text so we verify exact draft text survives a view-switch refresh.
+    h.d.key(KeyCode::End);
+    h.d.typed(" draft");
+    h.d.draw();
+    assert!(h.d.shows("Quote with :: separator draft"));
+
+    // Switch to Write without saving, import a third competing version, then switch back to Study.
+    h.d.app.switch_desk_view(DeskView::Write);
+    let third = "Other :: Version";
+    let e3 = peer3
+        .append(card_edit(
+            c,
+            third,
+            grimoire_brain::review::cards_for_text(third, &[], c),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e3).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(
+        h.d.shows("Other :: Version"),
+        "switching back to Study must list the newly imported third version"
+    );
+    // Review must be required before saving against the changed versions.
+    h.d.key(KeyCode::Enter);
+    assert!(
+        !store(&mut h.d).study_conflicts().unwrap().is_empty(),
+        "refresh with changed versions must leave edit mode so Enter does not save before review"
+    );
+
+    // Pressing 'e' restores the exact draft typed before switching away.
+    h.d.key(KeyCode::Char('e'));
+    h.d.draw();
+    assert!(
+        h.d.shows("Quote with :: separator draft"),
+        "pressing e after view-switch refresh must restore the exact draft"
+    );
+}

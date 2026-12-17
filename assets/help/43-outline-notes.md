@@ -95,8 +95,9 @@ answer, write `front ::` and put each answer line in a child note.
   again to bring back set-aside conflicts that match your current filter, or
   clear or change the filter with `F` to reach the others. A blank no-cards
   option can be saved directly. Then press `Enter` or `Ctrl-S` to save. If
-  newer versions arrive while the list is open and you press `Enter` or
-  `Ctrl-S`, Study reloads them instead of saving over them, keeping your draft
+  newer versions arrive while the list is open and you return to Study or
+  press `Enter` or `Ctrl-S`, Study reloads them instead of saving over them,
+  keeping your draft
   (`E` to edit) and any unchanged no-cards pick. Setting a conflict aside
   drops its draft. If newer versions arrive while it is set aside, Study
   shows them in a new, empty draft. Grading a conflicted card waits

@@ -73,6 +73,24 @@ struct ConflictReview {
     multi_token: bool,
 }
 
+fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
+    let draft_text = prev.editor.text();
+    let keep_picked = prev.picked_text.as_deref() == Some(draft_text.as_str())
+        && prev.preferred_cards.is_some()
+        && updated
+            .options
+            .iter()
+            .any(|opt| opt.text == draft_text && opt.preferred_cards == prev.preferred_cards);
+    updated.editor = prev.editor;
+    if keep_picked {
+        updated.picked_text = prev.picked_text;
+        updated.preferred_cards = prev.preferred_cards;
+    } else {
+        updated.picked_text = None;
+        updated.preferred_cards = None;
+    }
+}
+
 impl ConflictReview {
     fn from_conflict(conflict: &CardConflict) -> Self {
         let mut options = Vec::new();
@@ -289,9 +307,16 @@ impl StudyDesk {
             Some(first) => {
                 if let Some(existing) = &mut self.conflict
                     && existing.item == first.item
-                    && existing.versions == first.versions()
                 {
-                    existing.attached_reviews = first.attached_events.len();
+                    if existing.versions == first.versions() {
+                        existing.attached_reviews = first.attached_events.len();
+                    } else {
+                        let prev =
+                            std::mem::replace(existing, ConflictReview::from_conflict(first));
+                        preserve_conflict_draft(prev, existing);
+                        self.revealed = false;
+                        self.scroll = 0;
+                    }
                 } else {
                     self.conflict = Some(ConflictReview::from_conflict(first));
                     self.scroll = 0;
@@ -441,20 +466,7 @@ impl StudyDesk {
                 if let (Some(prev), Some(updated)) = (previous, &mut self.conflict)
                     && updated.item == prev.item
                 {
-                    let draft_text = prev.editor.text();
-                    let keep_picked = prev.picked_text.as_deref() == Some(draft_text.as_str())
-                        && prev.preferred_cards.is_some()
-                        && updated.options.iter().any(|opt| {
-                            opt.text == draft_text && opt.preferred_cards == prev.preferred_cards
-                        });
-                    updated.editor = prev.editor;
-                    if keep_picked {
-                        updated.picked_text = prev.picked_text;
-                        updated.preferred_cards = prev.preferred_cards;
-                    } else {
-                        updated.picked_text = None;
-                        updated.preferred_cards = None;
-                    }
+                    preserve_conflict_draft(prev, updated);
                 }
                 anyhow::bail!("Newer versions arrived; review the updated conflict before saving");
             }
