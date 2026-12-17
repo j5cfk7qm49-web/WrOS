@@ -593,16 +593,9 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 .bg(if on { t.accent } else { t.sel }),
         ),
     ]));
+    let mut pinned = Vec::new();
     if let Some(found) = tks {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!(
-                " {} TK{} still in the text · x again exports anyway, ^T finds them",
-                found.len(),
-                if found.len() == 1 { " is" } else { "s are" }
-            ),
-            Style::default().fg(t.warn),
-        )));
         for l in found.iter().take(3) {
             lines.push(Line::from(Span::styled(
                 format!(
@@ -612,9 +605,14 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 dim,
             )));
         }
-    }
-    while lines.len() < (inner.height as usize).saturating_sub(1) {
-        lines.push(Line::from(""));
+        pinned.push(Line::from(Span::styled(
+            format!(
+                " {} TK{} still in the text · x again exports anyway, ^T finds them",
+                found.len(),
+                if found.len() == 1 { " is" } else { "s are" }
+            ),
+            Style::default().fg(t.warn),
+        )));
     }
     let hint = if *sel == how_much {
         " ←→ whole project / first chapters / chapters / words  0–9 set  x export"
@@ -623,24 +621,29 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     } else {
         " ↑↓ choose   space/↵ tick   p preflight   x export   esc close"
     };
-    lines.push(hint_line(hint, t));
-    let lines = fit_rows(lines, inner.height as usize);
+    pinned.push(hint_line(hint, t));
+    while lines.len() + pinned.len() < inner.height as usize {
+        lines.push(Line::from(""));
+    }
+    let lines = fit_rows(lines, pinned, inner.height as usize);
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// More rows than the box holds — a short terminal, a book of many parts, a
 /// TK warning: the spacer lines go first, then the list scrolls to keep the
-/// cursor (the `▸` row) in view. The hint row at the bottom always stays.
-#[expect(
-    clippy::expect_used,
-    reason = "overflow handling only runs when the row list is nonempty"
-)]
-fn fit_rows(mut lines: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
-    if lines.len() <= room || room < 3 {
+/// cursor (the `▸` row) in view. Any active TK warning and the hint row stay
+/// pinned at the bottom.
+fn fit_rows(
+    mut lines: Vec<Line<'static>>,
+    pinned: Vec<Line<'static>>,
+    room: usize,
+) -> Vec<Line<'static>> {
+    let total = lines.len() + pinned.len();
+    if total <= room || room < 3 {
+        lines.extend(pinned);
         return lines;
     }
-    let hint = lines.pop().expect("the hint row");
-    while lines.len() >= room {
+    while lines.len() + pinned.len() > room {
         match lines.iter().rposition(|l| l.width() == 0) {
             Some(i) => {
                 lines.remove(i);
@@ -648,7 +651,7 @@ fn fit_rows(mut lines: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
             None => break,
         }
     }
-    let body = room - 1;
+    let body = room.saturating_sub(pinned.len());
     if lines.len() > body {
         let cursor = lines
             .iter()
@@ -658,7 +661,7 @@ fn fit_rows(mut lines: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
         lines = lines.split_off(start);
         lines.truncate(body);
     }
-    lines.push(hint);
+    lines.extend(pinned);
     lines
 }
 
@@ -1002,5 +1005,48 @@ mod tests {
             Scope::Words(100_000),
             "100000 words must not collapse to 0"
         );
+    }
+
+    fn render_export(app: &App) -> String {
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let theme = crate::theme::default_theme();
+        terminal
+            .draw(|f| draw_export(f, app, f.area(), &theme))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn nrev_140_004_tk_warning_is_visible_at_80x24_with_12_parts() {
+        for start_on_button in [false, true] {
+            let (dir, mut app) = make_app(12, true);
+            let export_dir = dir.path().join("project/exports");
+            if let Overlay::Export { sel, parts, .. } = &mut app.overlay {
+                if start_on_button {
+                    *sel = FORMATS + parts.len() + 4;
+                } else {
+                    *sel = 0; // Word row
+                }
+            }
+            app.on_export_key(Key::Char('x'));
+            assert!(
+                !export_dir.exists() || std::fs::read_dir(&export_dir).unwrap().next().is_none(),
+                "first x press with a TK must not write any export files"
+            );
+            let screen = render_export(&app);
+            assert!(
+                screen.contains("TK is still in the text"),
+                "TK warning must be visible at 80x24 with 12 parts (start_on_button={start_on_button}):\n{screen}"
+            );
+        }
     }
 }
