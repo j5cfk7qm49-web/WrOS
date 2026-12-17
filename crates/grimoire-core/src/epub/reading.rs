@@ -211,7 +211,7 @@ fn context(text: &str, byte: usize) -> Option<(String, String, String)> {
     Some((before, excerpt, after))
 }
 
-fn position(block: &Block, block_index: usize, byte_offset: usize) -> LogicalPosition {
+pub fn position(block: &Block, block_index: usize, byte_offset: usize) -> LogicalPosition {
     let anchor = match &block.kind {
         BlockKind::Figure(fig) => {
             let mut offset = byte_offset;

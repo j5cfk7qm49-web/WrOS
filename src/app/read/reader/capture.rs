@@ -283,11 +283,7 @@ fn position(
     chapter: &ChapterStream,
     (block_index, byte_offset): (usize, usize),
 ) -> LogicalPosition {
-    LogicalPosition {
-        block_index,
-        anchor: chapter.blocks[block_index].anchor.clone(),
-        byte_offset,
-    }
+    grimoire_core::epub::reading::position(&chapter.blocks[block_index], block_index, byte_offset)
 }
 
 fn order(position: &LogicalPosition) -> (usize, usize) {
@@ -1081,5 +1077,58 @@ mod tests {
             "record invalid: {:?}",
             reference.validate()
         );
+    }
+
+    #[test]
+    fn cr259_4955345442_duplicate_caption_highlight_round_trips() {
+        let book = chapter(
+            r#"<figure id="f1"><img src="a.png" alt="First chart"/><figcaption>Shared caption</figcaption></figure>
+               <figure id="f2"><img src="b.png" alt="Second chart"/><figcaption>Shared caption</figcaption></figure>"#,
+        );
+        // Capture a highlight on the second figure's caption run (not the figure block anchor).
+        let fig = match &book.blocks[1].kind {
+            grimoire_core::epub::BlockKind::Figure(fig) => fig,
+            other => panic!("expected figure block, got {other:?}"),
+        };
+        let caption_anchor = fig.caption[0].anchor.clone();
+        assert_ne!(caption_anchor, book.blocks[1].anchor);
+        let start = LogicalPosition {
+            block_index: 1,
+            anchor: caption_anchor.clone(),
+            byte_offset: 0,
+        };
+        let end = LogicalPosition {
+            block_index: 1,
+            anchor: caption_anchor,
+            byte_offset: "Shared caption".len() - 1,
+        };
+        let (locator, quote) = capture_span(&book, &start, &end).expect("capture caption");
+        assert_eq!(quote, "Shared caption");
+
+        // Resolve the highlight through capture::resolve (exact path).
+        let (resolved_start, resolved_end) = match resolve(&book, &locator) {
+            Resolution::Exact {
+                start,
+                end: Some(end),
+            } => (start, end),
+            other => panic!("expected exact resolution, got {other:?}"),
+        };
+        assert_ne!(
+            resolved_start.anchor, book.blocks[1].anchor,
+            "resolved caption start must preserve caption anchor identity"
+        );
+        assert_ne!(
+            resolved_end.anchor, book.blocks[1].anchor,
+            "resolved caption end must preserve caption anchor identity"
+        );
+
+        // Re-save the opened highlight and verify it still carries caption context
+        // (not the image alt description) and still resolves exactly.
+        let (resaved, resaved_quote) =
+            capture_span(&book, &resolved_start, &resolved_end).expect("re-save caption");
+        assert_eq!(resaved_quote, "Shared caption");
+        assert_eq!(resaved.start.excerpt, "Shared caption");
+        assert!(resaved.start.after.is_empty());
+        assert!(matches!(resolve(&book, &resaved), Resolution::Exact { .. }));
     }
 }
