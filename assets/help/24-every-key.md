@@ -129,9 +129,11 @@ from a jump or leaves the book.
 The same scrolling keys move through pictures and fixed pages. The text
 console shows the caption or description in the reading flow.
 
-In a PDF, Left and Right or [ and ] turn file pages. Up and Down scroll
-within a page. Page Up and Page Down scroll a screen, and Home and End
-go to the first and last lines. Press g for **Go to page…**, then enter a
+In a PDF, [ and ] always turn file pages. With no selection, Left and Right
+turn pages when the page fits the pane width, and pan when zoomed wider than
+the pane. Up and Down scroll within a page. Page Up and Page Down scroll a
+screen when the page is taller than the pane, or turn pages when it fits, and
+Home and End go to the first and last lines. Press g for **Go to page…**, then enter a
 file page number or a PDF page label. Use the arrows and Enter to choose
 between pages that share a label. Press b for **Bookmarks** and Shift-B
 to add one. In Bookmarks, Enter jumps, e renames and Delete opens a
@@ -140,8 +142,10 @@ bookmark name boxes. Esc cancels a box or goes back to the edition.
 
 On the graphical desk, a PDF opens in **Original page**. Press o to switch
 between **Original page** and **Fitted text**. Press + or = to zoom in, - to
-zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,
-Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the
+zoom out, and 0 to fit to the pane. When zoomed in with no selection, Left and Right pan only when the page is
+wider than the pane (otherwise they turn pages), Page Up and Page Down pan
+only when the page is taller than the pane (otherwise they turn pages), Up,
+Down, Home, End and the scroll wheel pan, and [ and ] always turn pages. Drag with the
 pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
 and Esc to clear a selection before leaving the PDF.
 
