@@ -90,6 +90,7 @@ pub struct EdgeState {
     tips: BTreeSet<OperationId>,
     effects: BTreeMap<OperationId, Vec<AppliedEffect>>,
     undo_targets: BTreeMap<OperationId, Vec<UndoTarget>>,
+    applied_commands: BTreeMap<OperationId, Vec<EdgeCommand>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +316,17 @@ impl EdgeState {
             dependency.clock() >= operation.clock() || !self.causal.deps.contains_key(dependency)
         }) {
             return Err(EdgeError::InvalidDependency(operation));
+        }
+        if let Some(existing_deps) = self.causal.deps.get(&operation) {
+            let exact_duplicate = *existing_deps == dependencies
+                && self
+                    .applied_commands
+                    .get(&operation)
+                    .is_some_and(|cmds| cmds.len() == 1 && cmds[0] == *command);
+            if exact_duplicate {
+                return Ok(());
+            }
+            return Err(EdgeError::ReusedOperation(operation));
         }
         let previous_deps = self.causal.deps.insert(operation, dependencies.clone());
         match self.apply_command_internal(operation, command, false) {
@@ -821,17 +833,20 @@ impl EdgeState {
                         target: *target,
                         edge: *edge,
                     });
-                if cancelled_undo {
-                    return Ok(());
-                }
-                // Undoing another Undo is handled via `cancelled_undos` in full
-                // replay; for direct incremental `apply_edge` calls, invert the
-                // recorded effects of the target undo operation if present.
-                if let Some(target_effects) = self.effects.get(target).cloned() {
-                    self.invert_effects(operation, *target, *edge, &target_effects);
+                if !cancelled_undo {
+                    // Undoing another Undo is handled via `cancelled_undos` in full
+                    // replay; for direct incremental `apply_edge` calls, invert the
+                    // recorded effects of the target undo operation if present.
+                    if let Some(target_effects) = self.effects.get(target).cloned() {
+                        self.invert_effects(operation, *target, *edge, &target_effects);
+                    }
                 }
             }
         }
+        self.applied_commands
+            .entry(operation)
+            .or_default()
+            .push(command.clone());
         Ok(())
     }
 
@@ -1842,5 +1857,60 @@ mod rc36_tests {
             )
             .expect("retry delete once dependency is ready");
         assert!(!state.edge(edge_id).expect("edge exists").is_live());
+    }
+
+    #[test]
+    fn rc36_cr250_012() {
+        let mut state = EdgeState::default();
+        let a = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let b = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let op1 = OperationId::Graph(GraphOpId {
+            clock: 1,
+            device: 1,
+        });
+        let edge_id = EdgeId::Created(Creation {
+            operation: GraphOpId {
+                clock: 1,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let create_cmd = EdgeCommand::CreateEdge {
+            id: edge_id,
+            from: a,
+            to: b,
+            kind: EdgeKind::Plain,
+            details: None,
+        };
+        state
+            .apply_edge_with_dependencies(op1, BTreeSet::new(), &create_cmd)
+            .expect("create edge");
+
+        // Exact duplicate retry is accepted without mutating state.
+        state
+            .apply_edge_with_dependencies(op1, BTreeSet::new(), &create_cmd)
+            .expect("exact duplicate retry should be accepted");
+        assert!(state.edge(edge_id).expect("edge exists").is_live());
+
+        // Reusing the same operation ID with a different command must fail with ReusedOperation.
+        let delete_cmd = EdgeCommand::DeleteEdge {
+            id: edge_id,
+            observed: BTreeSet::new(),
+        };
+        let err = state.apply_edge_with_dependencies(op1, BTreeSet::new(), &delete_cmd);
+        assert!(
+            matches!(err, Err(EdgeError::ReusedOperation(op)) if op == op1),
+            "reusing operation ID with different command must return ReusedOperation, got {err:?}"
+        );
+        assert!(
+            state.edge(edge_id).expect("edge exists").is_live(),
+            "edge must stay live after rejected operation reuse"
+        );
     }
 }
