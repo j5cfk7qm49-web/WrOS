@@ -38,7 +38,8 @@ pub struct Graph {
 
 /// A rarer word, like a name or a term: about 20,000 of them, a few far more common than most.
 pub fn rare(rng: &mut Rng) -> String {
-    let mut n = rng.below(rng.below(20_000) + 1);
+    let cap = rng.below(20_000) + 1;
+    let mut n = rng.below(cap);
     let mut w = String::from("zq");
     loop {
         w.push((b'a' + (n % 26) as u8) as char);
