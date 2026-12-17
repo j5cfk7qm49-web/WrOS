@@ -195,10 +195,14 @@ fn suggest_chapter_number(
                 if marker.is_none() {
                     *marker = number;
                 }
-                chapter_heading_level = Some(match chapter_heading_level {
-                    Some(prev) => prev.min(*level),
-                    None => *level,
-                });
+                if marker.is_some() {
+                    chapter_heading_level = Some(*level);
+                } else {
+                    chapter_heading_level = Some(match chapter_heading_level {
+                        Some(prev) => prev.min(*level),
+                        None => *level,
+                    });
+                }
             }
         }
     }
@@ -655,5 +659,28 @@ mod tests {
             suggest_locator(&pkg, &ch, p1, p1),
             SuggestedLocator::Chapter("3".into())
         );
+    }
+
+    #[test]
+    fn cr259_4955345425_unnumbered_peer_heading_after_part_clears_chapter() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <h1 id="part1">Part I</h1>
+  <h2 id="c3">Chapter 3: Tides</h2>
+  <p id="p1">Inside chapter 3.</p>
+  <h2 id="epi">Epilogue</h2>
+  <p id="p2">After chapter 3.</p>
+</body>
+</html>"#;
+        let ch = parse_ch("OEBPS/part1.xhtml", xhtml);
+        let pkg = make_pkg(&["OEBPS/part1.xhtml"], Vec::new(), Vec::new());
+        let p1 = ch.ids.get("p1").unwrap();
+        let p2 = ch.ids.get("p2").unwrap();
+        assert_eq!(
+            suggest_locator(&pkg, &ch, p1, p1),
+            SuggestedLocator::Chapter("3".into())
+        );
+        assert_eq!(suggest_locator(&pkg, &ch, p2, p2), SuggestedLocator::None);
     }
 }
