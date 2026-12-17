@@ -1473,10 +1473,8 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn rc36_cr250_048() {
-        let path = std::env::temp_dir().join(format!(
-            "wros-rc36-cr250-048-{}.sqlite",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("wros-rc36-cr250-048-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let stamp = ReadStamp {
             revision: Revision {

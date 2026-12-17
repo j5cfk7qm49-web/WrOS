@@ -1581,7 +1581,10 @@ mod tests {
         let cell = Cell::Parent(Parent::Item(book));
         let rendered = encode_stable_cell_ref(&cell);
         assert_eq!(rendered, "parent:b-book");
-        assert_eq!(parse_direct_bound_id(&rendered, BindingTarget::Any), Some(cell));
+        assert_eq!(
+            parse_direct_bound_id(&rendered, BindingTarget::Any),
+            Some(cell)
+        );
 
         let root = Cell::Parent(Parent::Root);
         let rendered_root = encode_stable_cell_ref(&root);
