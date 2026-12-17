@@ -132,12 +132,22 @@ impl Eq for ImageOnlyWatch {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileStatus {
-    Readable { pages: u32 },
-    ImageOnly { pages: u32 },
-    CheckingImageOnly { pages: u32, watch: ImageOnlyWatch },
+    Readable {
+        pages: u32,
+    },
+    ImageOnly {
+        pages: u32,
+    },
+    CheckingImageOnly {
+        pages: u32,
+        watch: ImageOnlyWatch,
+    },
     PasswordProtected,
     Damaged(String),
-    MetadataUnavailable { reason: String, unverified_open: bool },
+    MetadataUnavailable {
+        reason: String,
+        unverified_open: bool,
+    },
     Audio,
 }
 
@@ -310,7 +320,16 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
     let major = &buf[8..12];
     let non_audio_major = matches!(
         major,
-        b"heic" | b"heix" | b"hevc" | b"avif" | b"avis" | b"mif1" | b"msf1" | b"jp2 " | b"M4V " | b"qt  "
+        b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"avif"
+            | b"avis"
+            | b"mif1"
+            | b"msf1"
+            | b"jp2 "
+            | b"M4V "
+            | b"qt  "
     );
     if non_audio_major {
         return false;
@@ -326,7 +345,7 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
     };
     let mut has_audio_brand = false;
     if end >= 20 {
-        for brand in buf[16..end].chunks_exact(4) {
+        for brand in buf[16..end].as_chunks::<4>().0 {
             if matches!(brand, b"M4A " | b"M4B " | b"M4P ") {
                 has_audio_brand = true;
                 break;
@@ -537,9 +556,8 @@ fn inspect_staged_pdf(file: &File, cancel: &AtomicBool) -> Result<StagedPdfInspe
                         session.mark_background(Arc::clone(&preempted));
                         let (status, handle) =
                             spawn_image_only_scan(3, pages, move |page, watch| {
-                                let cancelled = || {
-                                    watch.is_cancelled() || preempted.load(Ordering::Acquire)
-                                };
+                                let cancelled =
+                                    || watch.is_cancelled() || preempted.load(Ordering::Acquire);
                                 match session.request(Request::PageHasText(page), cancelled) {
                                     Ok(Reply::PageHasText(true)) => PageTextProbe::FoundText,
                                     Ok(Reply::PageHasText(false)) => PageTextProbe::NoText,
@@ -1114,8 +1132,8 @@ impl LookupPlan {
             query: text.clone(),
             kind: LookupQueryKind::TitleAuthor(text),
             providers: "Open Library and Crossref",
-                submitted_doi,
-                submitted_isbn,
+            submitted_doi,
+            submitted_isbn,
         }
     }
 
@@ -1446,7 +1464,15 @@ impl ReviewLookup {
         let hits = self.search.hits();
         let candidates: Vec<CandidateMatch> = hits
             .iter()
-            .map(|hit| evaluate_candidate_with_snapshot(hit, form, &plan.kind, plan.submitted_doi.as_deref(), plan.submitted_isbn.as_deref()))
+            .map(|hit| {
+                evaluate_candidate_with_snapshot(
+                    hit,
+                    form,
+                    &plan.kind,
+                    plan.submitted_doi.as_deref(),
+                    plan.submitted_isbn.as_deref(),
+                )
+            })
             .collect();
 
         let done = *self.search.status() == SearchStatus::Done;
@@ -1473,7 +1499,15 @@ impl ReviewLookup {
             // Recompute diffs after prefill so any remaining disagreements stay visible.
             self.candidates = hits
                 .iter()
-                .map(|hit| evaluate_candidate_with_snapshot(hit, form, &plan.kind, plan.submitted_doi.as_deref(), plan.submitted_isbn.as_deref()))
+                .map(|hit| {
+                    evaluate_candidate_with_snapshot(
+                        hit,
+                        form,
+                        &plan.kind,
+                        plan.submitted_doi.as_deref(),
+                        plan.submitted_isbn.as_deref(),
+                    )
+                })
                 .collect();
         } else {
             self.candidates = candidates;
@@ -1728,7 +1762,9 @@ fn evaluate_candidate_with_snapshot(
         .find(|(k, _)| *k == FieldKind::Isbn)
         .and_then(|(_, v)| v.as_deref())
         .and_then(query::isbn)
-        && !rec_isbns.iter().any(|existing| same_isbn(existing, &primary))
+        && !rec_isbns
+            .iter()
+            .any(|existing| same_isbn(existing, &primary))
     {
         rec_isbns.push(primary);
     }
@@ -3032,7 +3068,12 @@ mod tests {
     #[test]
     fn cr258_arch_2_unverified_open_requires_keep_confirmation_with_metadata_unavailable_label() {
         use crate::pdf_reader::Error;
-        for err in [Error::Unavailable, Error::TimedOut, Error::Busy, Error::Exited] {
+        for err in [
+            Error::Unavailable,
+            Error::TimedOut,
+            Error::Busy,
+            Error::Exited,
+        ] {
             let (status, _) = status_for_open_error(err).unwrap();
             assert!(
                 status.summary().starts_with("PDF metadata unavailable"),
@@ -3056,11 +3097,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         let heic_as_m4a = dir.path().join("photo.m4a");
-        std::fs::write(&heic_as_m4a, b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic").unwrap();
+        std::fs::write(
+            &heic_as_m4a,
+            b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+        )
+        .unwrap();
         assert!(validate_audio_header(&File::open(&heic_as_m4a).unwrap(), "photo.m4a").is_err());
 
         let valid_m4a = dir.path().join("book.m4b");
-        std::fs::write(&valid_m4a, b"\x00\x00\x00\x18ftypM4B \x00\x00\x00\x00M4B isom").unwrap();
+        std::fs::write(
+            &valid_m4a,
+            b"\x00\x00\x00\x18ftypM4B \x00\x00\x00\x00M4B isom",
+        )
+        .unwrap();
         assert!(validate_audio_header(&File::open(&valid_m4a).unwrap(), "book.m4b").is_ok());
 
         let mut ogg_vorbis = vec![0u8; 36];
@@ -3070,7 +3119,9 @@ mod tests {
         ogg_vorbis[28..35].copy_from_slice(b"\x01vorbis");
         let vorbis_as_opus = dir.path().join("track.opus");
         std::fs::write(&vorbis_as_opus, &ogg_vorbis).unwrap();
-        assert!(validate_audio_header(&File::open(&vorbis_as_opus).unwrap(), "track.opus").is_err());
+        assert!(
+            validate_audio_header(&File::open(&vorbis_as_opus).unwrap(), "track.opus").is_err()
+        );
         assert!(validate_audio_header(&File::open(&vorbis_as_opus).unwrap(), "track.ogg").is_ok());
 
         let mut ogg_opus = vec![0u8; 36];
@@ -3123,12 +3174,16 @@ mod tests {
         };
         let eval = evaluate_candidate(&hit, &form, &LookupQueryKind::TitleAuthor("Paper".into()));
         assert!(
-            eval.differences.iter().any(|d| d.field == FieldKind::Publisher),
+            eval.differences
+                .iter()
+                .any(|d| d.field == FieldKind::Publisher),
             "changing publisher->container-title role must show as a Publisher diff: {:?}",
             eval.differences
         );
         assert!(
-            eval.differences.iter().any(|d| d.field == FieldKind::Author),
+            eval.differences
+                .iter()
+                .any(|d| d.field == FieldKind::Author),
             "replacing flat author text with structured authors must show as an Author diff: {:?}",
             eval.differences
         );

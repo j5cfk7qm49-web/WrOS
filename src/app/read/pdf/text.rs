@@ -930,7 +930,7 @@ mod tests {
             .chars()
             .enumerate()
             .map(|(i, ch)| Glyph {
-                offset: i as u32,
+                offset: u32::try_from(i).unwrap(),
                 value: ch,
                 bounds: Some(Rect {
                     left: 20.0 + i as f32 * 8.0,
@@ -976,7 +976,7 @@ mod tests {
             .chars()
             .enumerate()
             .map(|(i, ch)| Glyph {
-                offset: i as u32,
+                offset: u32::try_from(i).unwrap(),
                 value: ch,
                 bounds: Some(Rect {
                     left: 20.0 + i as f32 * 8.0,
@@ -1132,7 +1132,7 @@ mod tests {
             .chars()
             .enumerate()
             .map(|(i, ch)| Glyph {
-                offset: i as u32,
+                offset: u32::try_from(i).unwrap(),
                 value: ch,
                 bounds: Some(Rect {
                     left: 20.0 + i as f32 * 8.0,
@@ -1191,7 +1191,7 @@ mod tests {
             .chars()
             .enumerate()
             .map(|(i, ch)| Glyph {
-                offset: i as u32,
+                offset: u32::try_from(i).unwrap(),
                 value: ch,
                 bounds: Some(Rect {
                     left: 20.0 + i as f32 * 8.0,

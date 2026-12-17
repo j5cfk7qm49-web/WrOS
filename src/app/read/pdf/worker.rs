@@ -806,7 +806,8 @@ mod tests {
 
         // Interrupted mid-page scans must still drop partial hits and report TimedOut.
         let (tx2, rx2) = mpsc::sync_channel(8);
-        let mut search2 = ActiveSearch::new(8, "needle".into(), 0, 2, Arc::new(AtomicBool::new(false)));
+        let mut search2 =
+            ActiveSearch::new(8, "needle".into(), 0, 2, Arc::new(AtomicBool::new(false)));
         let step2 = finish_page_matches(
             &mut search2,
             0,

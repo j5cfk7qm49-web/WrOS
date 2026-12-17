@@ -137,6 +137,7 @@ impl Session {
         self.page_count
     }
 
+    #[allow(dead_code)]
     pub fn mark_background(&mut self, cancel: Arc<AtomicBool>) {
         if let Some(worker) = self.worker.as_mut() {
             worker._permit.mark_background(cancel);
@@ -242,9 +243,7 @@ impl Permit {
 
     fn mark_background(&mut self, cancel: Arc<AtomicBool>) {
         self.background = Some(Arc::clone(&cancel));
-        *BACKGROUND_CANCEL
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(cancel);
+        *BACKGROUND_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel);
     }
 }
 

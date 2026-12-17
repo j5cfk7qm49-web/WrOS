@@ -1808,19 +1808,29 @@ mod tests {
     fn cr258_4964284344_compaction_drops_overlong_identifier_and_keeps_intact_doi() {
         let mut meta = DocumentMetadata::default();
         // Enough long creators to exceed MAX_METADATA_BYTES and trigger compaction.
-        meta.xmp.creators = (0..90).map(|i| format!("Author {i} {}", "a".repeat(900))).collect();
+        meta.xmp.creators = (0..90)
+            .map(|i| format!("Author {i} {}", "a".repeat(900)))
+            .collect();
         meta.xmp.identifiers = vec!["x".repeat(1100), "10.1000/intact".into()];
 
         let encoded = encode_metadata(meta).expect("compacted metadata");
         let decoded: DocumentMetadata = serde_json::from_slice(&encoded).expect("decode");
         assert!(decoded.shortened.reply, "reply must be marked shortened");
         assert!(
-            decoded.xmp.identifiers.iter().any(|id| id == "10.1000/intact"),
+            decoded
+                .xmp
+                .identifiers
+                .iter()
+                .any(|id| id == "10.1000/intact"),
             "intact DOI must survive compaction: {:?}",
             decoded.xmp.identifiers
         );
         assert!(
-            !decoded.xmp.identifiers.iter().any(|id| id.starts_with("xxxx")),
+            !decoded
+                .xmp
+                .identifiers
+                .iter()
+                .any(|id| id.starts_with("xxxx")),
             "overlong identifier must be dropped rather than clipped: {:?}",
             decoded.xmp.identifiers
         );
@@ -1829,7 +1839,6 @@ mod tests {
             "remaining intact identifiers must not be poisoned by xmp_identifiers=true"
         );
     }
-
 
     #[test]
     fn cr258_4964284361_catalog_string_containing_endobj_keeps_active_xmp() {

@@ -20,7 +20,8 @@ use ratatui::widgets::{Paragraph, Wrap};
 use super::super::epub::edit;
 use super::super::{App, CataloguePick, ReadDesk, Theme, draw_draft};
 use crate::catalogue::review::{
-    FileStatus,FieldKind, LookupPlan, ReviewForm, ReviewLookup, StagedMedia};
+    FieldKind, FileStatus, LookupPlan, ReviewForm, ReviewLookup, StagedMedia,
+};
 use crate::catalogue::{Fetch, SearchStatus};
 
 #[derive(Clone, Debug)]
@@ -284,10 +285,8 @@ impl PdfReview {
                         rows.push(if *confirmed {
                             "Keep file · Confirmed".into()
                         } else {
-                            if matches!(
-                                self.staged.status,
-                                FileStatus::MetadataUnavailable { .. }
-                            ) {
+                            if matches!(self.staged.status, FileStatus::MetadataUnavailable { .. })
+                            {
                                 "Keep file · Press K to confirm keeping this unverified PDF".into()
                             } else {
                                 "Keep file · Press K to confirm keeping this blocked PDF".into()
@@ -342,10 +341,8 @@ impl PdfReview {
                         rows.push(if form.keep_blocked_confirmed {
                             "Keep file · Confirmed".into()
                         } else {
-                            if matches!(
-                                self.staged.status,
-                                FileStatus::MetadataUnavailable { .. }
-                            ) {
+                            if matches!(self.staged.status, FileStatus::MetadataUnavailable { .. })
+                            {
                                 "Keep file · Press K to confirm keeping this unverified PDF".into()
                             } else {
                                 "Keep file · Press K to confirm keeping this blocked PDF".into()
