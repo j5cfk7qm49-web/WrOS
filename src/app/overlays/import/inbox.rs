@@ -2657,12 +2657,9 @@ trailer<<>>
             !staged_path.exists(),
             "dropping the first local staging copy frees its bytes before stage_local_media runs"
         );
-        let media = crate::catalogue::review::stage_local_media(
-            &lib,
-            &source,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let media =
+            crate::catalogue::review::stage_local_media(&lib, &source, &AtomicBool::new(false))
+                .unwrap();
         assert_eq!(media.media.name, "book.pdf");
     }
 }
