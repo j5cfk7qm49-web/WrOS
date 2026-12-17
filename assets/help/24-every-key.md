@@ -156,9 +156,11 @@ results or with a selection, n also adds a note. Ctrl-H toggles line-end
 hyphens in a capture. Use Shift-H in a quote preview.
 
 In **File › Review drops…**, r refreshes, n and p change pages and Enter
-reviews a copy. When reviewing a new work, e edits a field, Tab changes
-its source, l previews a lookup and c shows candidates. Press k to keep
-a blocked PDF. Enter or s saves the review. See *Read a PDF*.
+reviews a copy. When reviewing a PDF or audio drop, e edits a field, Tab
+changes its source, l previews a lookup and c shows candidates. Press k to
+keep a blocked PDF, and Enter or s to save a PDF or audio review. EPUB drops
+open the separate EPUB review, where e edits a field and Enter confirms the
+import (s does not). See *Read a PDF* and *Read an EPUB*.
 
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
