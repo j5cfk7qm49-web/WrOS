@@ -864,36 +864,59 @@ impl Project {
     /// name happens to sort ("Scene (1)" sorts before "Scene.md"), so the two
     /// versions are always read side by side.
     fn copies_after_originals(&self, out: Vec<usize>) -> Vec<usize> {
-        let stem = |i: usize| {
-            self.nodes[i]
+        let mut stem_calls = 0usize;
+        self.copies_after_originals_counted(out, &mut stem_calls)
+    }
+
+    fn copies_after_originals_counted(
+        &self,
+        out: Vec<usize>,
+        stem_calls: &mut usize,
+    ) -> Vec<usize> {
+        use std::collections::{HashMap, HashSet};
+
+        let mut stems: Vec<String> = Vec::with_capacity(out.len());
+        for &i in &out {
+            *stem_calls += 1;
+            let s = self.nodes[i]
                 .path
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let original_of = |i: usize| {
-            self.nodes[i]
+                .unwrap_or_default();
+            stems.push(s);
+        }
+        let originals: HashSet<&str> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| self.nodes[**i].kind == Kind::Scene && self.nodes[**i].copy_of.is_none())
+            .map(|(pos, _)| stems[pos].as_str())
+            .collect();
+        let mut copies_by_orig: HashMap<&str, Vec<usize>> = HashMap::new();
+        for &i in &out {
+            if let Some(orig) = self.nodes[i]
                 .copy_of
                 .as_ref()
-                .map(|c| c.original.clone())
-                .filter(|o| {
-                    out.iter()
-                        .any(|&j| self.nodes[j].copy_of.is_none() && stem(j) == *o)
-                })
-        };
+                .map(|c| c.original.as_str())
+                .filter(|o| originals.contains(o))
+            {
+                copies_by_orig.entry(orig).or_default().push(i);
+            }
+        }
         let mut ordered = Vec::with_capacity(out.len());
-        for &i in &out {
-            if original_of(i).is_some() {
+        for (pos, &i) in out.iter().enumerate() {
+            if self.nodes[i]
+                .copy_of
+                .as_ref()
+                .is_some_and(|c| originals.contains(c.original.as_str()))
+            {
                 continue;
             }
             ordered.push(i);
-            if self.nodes[i].kind == Kind::Scene && self.nodes[i].copy_of.is_none() {
-                let me = stem(i);
-                ordered.extend(
-                    out.iter()
-                        .copied()
-                        .filter(|&j| original_of(j).as_deref() == Some(me.as_str())),
-                );
+            if self.nodes[i].kind == Kind::Scene
+                && self.nodes[i].copy_of.is_none()
+                && let Some(copies) = copies_by_orig.remove(stems[pos].as_str())
+            {
+                ordered.extend(copies);
             }
         }
         ordered
@@ -5094,5 +5117,91 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn many_parked_copies_group_once() {
+        let mut p = Project {
+            root: PathBuf::from("/tmp/synthetic-copies"),
+            meta: ProjectMeta::default(),
+            nodes: Vec::new(),
+            roots: Vec::new(),
+            meta_unreadable: None,
+        };
+        let mut out = Vec::with_capacity(2000);
+        // Push 1000 originals and 1000 parked copies interleaved in reverse order.
+        let mut orig_ids = Vec::with_capacity(1000);
+        let mut copy_ids = Vec::with_capacity(1000);
+        for n in 0..1000usize {
+            let orig_stem = format!("{n:04}-Scene");
+            let copy_id = p.push(Node {
+                kind: Kind::Scene,
+                area: Area::Manuscript,
+                title: format!("{orig_stem} (copy)"),
+                path: PathBuf::from(format!("/tmp/synthetic-copies/manuscript/{orig_stem} (copy).md")),
+                depth: 1,
+                expanded: false,
+                children: Vec::new(),
+                in_manuscript: true,
+                compile: false,
+                front_matter: false,
+                front: None,
+                body: String::new(),
+                dirty: false,
+                pov: None,
+                status: None,
+                seen: None,
+                stat: None,
+                read_only: false,
+                parked: true,
+                clash: false,
+                copy_of: Some(sync::CopyOf {
+                    source: sync::Source::Dropbox,
+                    original: orig_stem.clone(),
+                    suffix: " (copy)".into(),
+                }),
+                disk: DiskState::default(),
+            });
+            copy_ids.push(copy_id);
+        }
+        for n in 0..1000usize {
+            let orig_stem = format!("{n:04}-Scene");
+            let orig_id = p.push(Node {
+                kind: Kind::Scene,
+                area: Area::Manuscript,
+                title: orig_stem.clone(),
+                path: PathBuf::from(format!("/tmp/synthetic-copies/manuscript/{orig_stem}.md")),
+                depth: 1,
+                expanded: false,
+                children: Vec::new(),
+                in_manuscript: true,
+                compile: true,
+                front_matter: false,
+                front: None,
+                body: String::new(),
+                dirty: false,
+                pov: None,
+                status: None,
+                seen: None,
+                stat: None,
+                read_only: false,
+                parked: false,
+                clash: false,
+                copy_of: None,
+                disk: DiskState::default(),
+            });
+            orig_ids.push(orig_id);
+        }
+        out.extend(copy_ids.iter().copied());
+        out.extend(orig_ids.iter().copied());
+
+        let mut stem_calls = 0usize;
+        let ordered = p.copies_after_originals_counted(out, &mut stem_calls);
+        assert_eq!(ordered.len(), 2000);
+        assert!(stem_calls <= 2000, "expected linear stem lookups, got {stem_calls}");
+        for n in 0..1000usize {
+            assert_eq!(ordered[n * 2], orig_ids[n], "original {n} out of place");
+            assert_eq!(ordered[n * 2 + 1], copy_ids[n], "copy {n} not adjacent to original");
+        }
     }
 }
