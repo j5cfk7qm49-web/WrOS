@@ -72,6 +72,9 @@ Resizing read keeps your selection. If you scroll while the text reflows, read
 applies the keys in order when the new lines are ready. If you open **Find in
 book…** first, the scroll waits until you close Find. Jumping to a result uses
 the result's place.
+While **Choose an EPUB**, an import review or the form for a highlight or
+note is open, the mouse wheel leaves the book where it is. The wheel scrolls
+the book again once you close it.
 
 ## Quote into a draft
 

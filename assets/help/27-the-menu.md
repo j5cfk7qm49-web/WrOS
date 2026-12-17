@@ -26,7 +26,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 - **New project…** and **Open another project…**: see *Your projects*. On the shelf, *Import a project…* brings in a project from Google Drive, a USB stick or this laptop. Choose *A draft (Word, Markdown, text)* there for a draft file, or *Open a copy…* on the shelf for a project ZIP.
 - **MLA 9 paper details…** (left out of File while in read; use `Ctrl-K` or switch views): set up the details for an MLA paper before export.
 - **Export…**: the manuscript as a Word file, a PDF, an EPUB or a paperback. See *Compile*.
-- **Compile to Markdown** (left out of File while in read; use `Ctrl-K` or switch views) and **Update the project map**: see *On disk*.
+- **Compile to Markdown** (left out of File while in read; in `Ctrl-K` it's **Compile manuscript (Markdown)**, or switch views) and **Update the project map**: see *On disk*.
 - **Back up now**: the open project, to the places Settings › Backups and accounts names.
 - **Writing sessions…** and **Save this session now**: your sittings, like a diary. See *Writing sessions*.
 - **Move writing history out…**: only for an older project in a synced folder. See *Writing sessions*.
