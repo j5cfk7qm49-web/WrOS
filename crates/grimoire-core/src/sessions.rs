@@ -127,15 +127,24 @@ pub(crate) fn store(root: &Path) -> Store {
     }
 }
 
+fn normalized_id(raw: &str) -> Option<&str> {
+    let id = raw.trim();
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then_some(id)
+}
+
+fn read_validated_id(root: &Path) -> io::Result<Option<String>> {
+    let raw = fs::read_to_string(id_file(root))?;
+    Ok(normalized_id(&raw).map(str::to_string))
+}
+
 /// This machine's repository for `root`, if the book has an id yet.
 pub fn outside_dir(root: &Path) -> Option<PathBuf> {
-    let id = fs::read_to_string(id_file(root)).ok()?;
-    let id = id.trim();
-    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| {
+    let id = read_validated_id(root).ok()??;
+    Some(
         crate::paths::data_dir()
             .join("sessions")
-            .join(format!("{id}.git"))
-    })
+            .join(format!("{id}.git")),
+    )
 }
 
 fn id_file(root: &Path) -> PathBuf {
@@ -173,21 +182,38 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
 pub(crate) fn claims(dir: &Path, root: &Path) -> bool {
     let marker = dir.join("grimoire-book");
     let here = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let Ok(there) = fs::read_to_string(&marker) else {
-        return true;
+    let Ok(there_raw) = fs::read_to_string(&marker) else {
+        return false;
     };
-    let there = PathBuf::from(there.trim());
+    let there_trimmed = there_raw.trim();
+    if there_trimmed.is_empty() {
+        return false;
+    }
+    let there = PathBuf::from(there_trimmed);
     if there == here {
         return true;
     }
-    let original_still_there = fs::read_to_string(id_file(&there)).ok()
-        == fs::read_to_string(id_file(root)).ok()
-        && there.is_dir();
-    if original_still_there {
-        return false;
+    if fs::canonicalize(&there).is_ok_and(|c| c == here) {
+        return true;
     }
-    let _ = fs::write(&marker, here.to_string_lossy().as_bytes());
-    true
+    let Ok(Some(here_id)) = read_validated_id(root) else {
+        return false;
+    };
+    // Only transfer ownership when we can confirm the original project is gone
+    // (a genuine move). Any probe error or matching normalized ID keeps the
+    // history with the original folder.
+    match there.try_exists() {
+        Ok(false) => {}
+        Ok(true) => match read_validated_id(&there) {
+            Ok(Some(orig_id)) if orig_id == here_id => return false,
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        },
+        Err(_) => return false,
+    }
+    crate::atomic::write_text(&marker, &here.to_string_lossy()).is_ok()
 }
 
 /// Whether this book still keeps its history in `.git` inside it.
@@ -1770,6 +1796,76 @@ pub(crate) mod tests {
         );
         assert_eq!(sessions(&b, 10).unwrap().len(), 2);
         cleanup(&[&a, &b, &repo_a, &repo_b]);
+    }
+
+    #[test]
+    fn copied_id_whitespace_does_not_steal_history() {
+        let Some(a) = book("maj-c-018-orig") else {
+            return;
+        };
+        enable(&a).unwrap();
+        let repo_a = outside_dir(&a).unwrap();
+        let head_a = head_commit(&a).unwrap();
+        let marker_path = repo_a.join("grimoire-book");
+        let marker_a = fs::read_to_string(&marker_path).unwrap();
+        let id_a = fs::read_to_string(id_file(&a)).unwrap();
+
+        // 1. Copy the live project and remove the trailing LF from the copied ID.
+        let b = temp_dir("maj-c-018-copy");
+        copy_tree(&a, &b).unwrap();
+        fs::write(id_file(&b), id_a.trim()).unwrap();
+
+        assert!(
+            !is_enabled(&b),
+            "copy with trimmed ID must not claim the original's history"
+        );
+        assert_eq!(
+            fs::read_to_string(&marker_path).unwrap(),
+            marker_a,
+            "original marker must stay intact"
+        );
+        enable(&b).unwrap();
+        let repo_b = outside_dir(&b).unwrap();
+        assert_ne!(repo_a, repo_b, "copy must get its own repository");
+        write(&b, A1, &scene(50));
+        commit_session(&b, tuesday_evening()).unwrap();
+        assert_eq!(
+            head_commit(&a).unwrap(),
+            head_a,
+            "original HEAD must stay intact"
+        );
+        assert_eq!(fs::read_to_string(&marker_path).unwrap(), marker_a);
+        assert_eq!(fs::read_to_string(id_file(&a)).unwrap(), id_a);
+
+        // 2. Unreadable or missing marker must not grant ownership.
+        let c = temp_dir("maj-c-018-unreadable-marker");
+        copy_tree(&a, &c).unwrap();
+        fs::remove_file(&marker_path).unwrap();
+        assert!(
+            !claims(&repo_a, &c),
+            "missing marker must not grant ownership"
+        );
+        fs::create_dir(&marker_path).unwrap();
+        assert!(
+            !claims(&repo_a, &c),
+            "unreadable directory marker must not grant ownership"
+        );
+        fs::remove_dir(&marker_path).unwrap();
+        fs::write(&marker_path, &marker_a).unwrap();
+
+        // 3. A genuine move retains history and updates the marker.
+        let moved = temp_dir("maj-c-018-moved");
+        fs::remove_dir_all(&moved).unwrap();
+        fs::rename(&a, &moved).unwrap();
+        assert!(is_enabled(&moved), "genuine move must retain history");
+        assert_eq!(outside_dir(&moved).unwrap(), repo_a);
+        assert_eq!(head_commit(&moved).unwrap(), head_a);
+        assert_eq!(
+            PathBuf::from(fs::read_to_string(&marker_path).unwrap().trim()),
+            fs::canonicalize(&moved).unwrap()
+        );
+
+        cleanup(&[&moved, &b, &c, &repo_a, &repo_b]);
     }
 
     #[test]

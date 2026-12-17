@@ -15,7 +15,7 @@ Every project keeps a timeline of small saves, writing sessions and changes that
 
 ## Where it's kept
 
-WrOS keeps the timeline on **this laptop**, in `~/.local/share/grimoire/sessions/`. When a project syncs with Google Drive, WrOS also sends Git bundles to `WrOS-History/<project>/timeline/`. Importing the project from Drive brings those versions back. Any Git client can read the timeline. To open a full bundle, use `git clone "<file>.bundle"`. Later bundles may need the earlier ones.
+WrOS keeps the timeline on **this laptop**, in `~/.local/share/grimoire/sessions/`. Copying a project folder gives the copy its own independent history instead of writing into the original's, while moving a project keeps its timeline. When a project syncs with Google Drive, WrOS also sends Git bundles to `WrOS-History/<project>/timeline/`. Importing the project from Drive brings those versions back. Any Git client can read the timeline. To open a full bundle, use `git clone "<file>.bundle"`. Later bundles may need the earlier ones.
 
 Your journal, productivity figures and review notes go to Drive with the timeline, in plaintext like your project. Normal sync no longer makes dated copies in `WrOS-History/<project>/<date>/`. If a timeline save fails before sync, WrOS still keeps a dated copy of a local file it replaces or removes. Encrypted backups and restore are available in Settings › Backups and accounts › Backups.
 
