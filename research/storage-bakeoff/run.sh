@@ -30,10 +30,16 @@ case "$1" in
     # Add-ons live in a submodule; fetch only that one, at the commit 0.23.1 pins.
     [ -f extension/CMakeLists.txt ] || nix --extra-experimental-features "nix-command flakes" shell nixpkgs#git -c git submodule update --init --depth 1 extension
     cat .git/HEAD
+    # LadybugDB's CMake requires OpenSSL 3; `nix shell` sets no search paths, so name it directly.
+    ssl=$(nix build --no-link --print-out-paths nixpkgs#openssl.out | head -n 1)
+    ssldev=$(nix build --no-link --print-out-paths nixpkgs#openssl.dev | head -n 1)
     nix shell nixpkgs#cmake nixpkgs#ninja nixpkgs#gcc nixpkgs#python3 -c bash -c "
       cmake -S . -B '$LB_BUILD' -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHELL=OFF \
-        -DBUILD_SINGLE_FILE_HEADER=ON -DAUTO_UPDATE_GRAMMAR=OFF -DBUILD_EXTENSIONS=fts > '$OUT/ladybug-cmake.log' 2>&1 &&
-      cmake --build '$LB_BUILD' -j4 > '$OUT/ladybug-build.log' 2>&1" || { tail -30 "$OUT/ladybug-build.log" "$OUT/ladybug-cmake.log"; exit 1; }
+        -DBUILD_SINGLE_FILE_HEADER=ON -DAUTO_UPDATE_GRAMMAR=OFF -DBUILD_EXTENSIONS=fts \
+        -DOPENSSL_INCLUDE_DIR='$ssldev/include' -DOPENSSL_CRYPTO_LIBRARY='$ssl/lib/libcrypto.so' \
+        -DOPENSSL_SSL_LIBRARY='$ssl/lib/libssl.so' > '$OUT/ladybug-cmake.log' 2>&1 &&
+      cmake --build '$LB_BUILD' -j4 > '$OUT/ladybug-build.log' 2>&1" || {
+        for f in "$OUT/ladybug-cmake.log" "$OUT/ladybug-build.log"; do echo "== $f"; tail -n 30 "$f"; done; exit 1; }
     lib=$(find "$LB_BUILD" -name 'liblbug.so' | head -1)
     hdr=$(find "$LB_BUILD" "$LB/src/include" -name 'lbug.hpp' | head -1)
     ext=$(find "$LB" -name 'libfts.lbug_extension' | head -1)
