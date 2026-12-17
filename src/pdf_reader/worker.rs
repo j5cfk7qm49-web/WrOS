@@ -848,31 +848,182 @@ fn read_indirect_object(
     None
 }
 
+fn skip_pdf_ws_and_comments(bytes: &[u8], mut idx: usize) -> usize {
+    loop {
+        idx = skip_pdf_ws(bytes, idx);
+        if bytes.get(idx) == Some(&b'%') {
+            idx += 1;
+            while idx < bytes.len() && !matches!(bytes[idx], b'\r' | b'\n') {
+                idx += 1;
+            }
+            continue;
+        }
+        return idx;
+    }
+}
+
+fn skip_pdf_literal_string(bytes: &[u8], mut idx: usize) -> usize {
+    idx += 1;
+    let mut depth = 1usize;
+    while idx < bytes.len() && depth > 0 {
+        match bytes[idx] {
+            b'\\' => idx = (idx + 2).min(bytes.len()),
+            b'(' => {
+                depth += 1;
+                idx += 1;
+            }
+            b')' => {
+                depth -= 1;
+                idx += 1;
+            }
+            _ => idx += 1,
+        }
+    }
+    idx
+}
+
+fn skip_pdf_hex_string(bytes: &[u8], mut idx: usize) -> usize {
+    idx += 1;
+    while idx < bytes.len() && bytes[idx] != b'>' {
+        idx += 1;
+    }
+    (idx + 1).min(bytes.len())
+}
+
+fn skip_pdf_value(bytes: &[u8], start: usize) -> usize {
+    let mut idx = skip_pdf_ws_and_comments(bytes, start);
+    if idx >= bytes.len() {
+        return idx;
+    }
+    match bytes[idx] {
+        b'(' => skip_pdf_literal_string(bytes, idx),
+        b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+            idx += 2;
+            let mut depth = 1usize;
+            while idx < bytes.len() && depth > 0 {
+                idx = skip_pdf_ws_and_comments(bytes, idx);
+                if idx >= bytes.len() {
+                    break;
+                }
+                match bytes[idx] {
+                    b'(' => idx = skip_pdf_literal_string(bytes, idx),
+                    b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+                        depth += 1;
+                        idx += 2;
+                    }
+                    b'<' => idx = skip_pdf_hex_string(bytes, idx),
+                    b'>' if bytes.get(idx + 1) == Some(&b'>') => {
+                        depth -= 1;
+                        idx += 2;
+                    }
+                    _ => idx += 1,
+                }
+            }
+            idx
+        }
+        b'<' => skip_pdf_hex_string(bytes, idx),
+        b'[' => {
+            idx += 1;
+            let mut depth = 1usize;
+            while idx < bytes.len() && depth > 0 {
+                idx = skip_pdf_ws_and_comments(bytes, idx);
+                if idx >= bytes.len() {
+                    break;
+                }
+                match bytes[idx] {
+                    b'(' => idx = skip_pdf_literal_string(bytes, idx),
+                    b'<' if bytes.get(idx + 1) != Some(&b'<') => {
+                        idx = skip_pdf_hex_string(bytes, idx);
+                    }
+                    b'[' => {
+                        depth += 1;
+                        idx += 1;
+                    }
+                    b']' => {
+                        depth -= 1;
+                        idx += 1;
+                    }
+                    _ => idx += 1,
+                }
+            }
+            idx
+        }
+        b'/' => decode_pdf_name_at(bytes, idx).1,
+        _ => {
+            while idx < bytes.len()
+                && !bytes[idx].is_ascii_whitespace()
+                && bytes[idx] != 0
+                && !is_pdf_delimiter(bytes[idx])
+            {
+                idx += 1;
+            }
+            idx
+        }
+    }
+}
+
+fn find_top_level_dict_value(dict: &[u8], key: &[u8]) -> Option<usize> {
+    let mut idx = 0;
+    while idx < dict.len() {
+        idx = skip_pdf_ws_and_comments(dict, idx);
+        if idx >= dict.len() {
+            return None;
+        }
+        if dict[idx..].starts_with(b"<<") {
+            idx += 2;
+            break;
+        }
+        let next = skip_pdf_value(dict, idx);
+        idx = if next > idx { next } else { idx + 1 };
+    }
+    while idx < dict.len() {
+        idx = skip_pdf_ws_and_comments(dict, idx);
+        if idx >= dict.len() || dict[idx..].starts_with(b">>") {
+            return None;
+        }
+        if dict[idx] == b'/' {
+            let (decoded, after_key) = decode_pdf_name_at(dict, idx);
+            let val_start = skip_pdf_ws_and_comments(dict, after_key);
+            if decoded == key {
+                return Some(val_start);
+            }
+            let next = skip_pdf_value(dict, val_start);
+            idx = if next > val_start {
+                next
+            } else {
+                val_start + 1
+            };
+        } else {
+            let next = skip_pdf_value(dict, idx);
+            idx = if next > idx { next } else { idx + 1 };
+        }
+    }
+    None
+}
+
 fn parse_stream_length(
     dict: &[u8],
     source: Source<'_>,
     offsets: &std::collections::HashMap<(u32, u16), u64>,
 ) -> Option<usize> {
-    if let Some(len_ref) = parse_indirect_ref(dict, b"/Length") {
-        let obj = read_indirect_object(source, offsets, len_ref, 256)?;
-        let obj_pos = find_bytes(&obj, b"obj")?;
-        let (len, _) = parse_u64_at(&obj, obj_pos + b"obj".len())?;
-        return usize::try_from(len).ok();
-    }
-    let mut search = dict;
-    while let Some(pos) = find_bytes(search, b"/Length") {
-        let after = pos + b"/Length".len();
-        let next = search.get(after).copied();
-        if next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            search = &search[after..];
-            continue;
-        }
-        if let Some((len, _)) = parse_u64_at(search, after) {
+    let val_start = find_top_level_dict_value(dict, b"/Length")?;
+    let (obj, i1) = parse_u64_at(dict, val_start)?;
+    let i1_ws = skip_pdf_ws_and_comments(dict, i1);
+    if let Some((gen_num, i2)) = parse_u64_at(dict, i1_ws) {
+        let i3 = skip_pdf_ws_and_comments(dict, i2);
+        if dict.get(i3) == Some(&b'R')
+            && dict
+                .get(i3 + 1)
+                .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
+        {
+            let len_ref = (u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?);
+            let obj_bytes = read_indirect_object(source, offsets, len_ref, 256)?;
+            let obj_pos = find_bytes(&obj_bytes, b"obj")?;
+            let (len, _) = parse_u64_at(&obj_bytes, obj_pos + b"obj".len())?;
             return usize::try_from(len).ok();
         }
-        search = &search[after..];
     }
-    None
+    usize::try_from(obj).ok()
 }
 
 fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpMetadata> {
@@ -1292,6 +1443,40 @@ mod tests {
         let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
         assert_eq!(parsed.title.as_deref(), Some("About endstream and endobj"));
         assert_eq!(parsed.doi.as_deref(), Some("10.1000/len"));
+    }
+
+    #[test]
+    fn rc36_cr256_4955906987_stream_length_ignores_strings_comments_and_nested_values() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let off1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let xmp = "<x:xmpmeta><rdf:RDF><dc:title><rdf:Alt><rdf:li>Real Stream Title</rdf:li></rdf:Alt></dc:title><prism:doi>10.1000/real</prism:doi></rdf:RDF></x:xmpmeta>";
+        let off2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Note (/Length 1 (nested \\) /Length 2)) /Nested << /Length 1 >> /Arr [/Length 1] % /Length 1\n/Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut tmp = tempfile::tempfile().unwrap();
+        tmp.write_all(&pdf).unwrap();
+        let source = Source {
+            file: &tmp,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        assert_eq!(parsed.title.as_deref(), Some("Real Stream Title"));
+        assert_eq!(parsed.doi.as_deref(), Some("10.1000/real"));
     }
 
     #[test]
