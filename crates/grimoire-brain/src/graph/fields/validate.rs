@@ -730,13 +730,14 @@ pub fn validate_entries(
                 diag_set.insert((Some(entry.id), DiagnosticKind::Unparseable));
             }
             Some(val) => {
-                let violation = effective.definition.as_ref().and_then(|def| {
-                    validate_typed_value(def, &effective.restrictions, taxonomy, val)
-                });
-                if let Some(kind) = violation {
-                    diag_set.insert((Some(entry.id), kind));
-                } else if allow_agreed {
-                    agreed_set.insert(val.clone());
+                if let Some(def) = &effective.definition {
+                    if let Some(kind) =
+                        validate_typed_value(def, &effective.restrictions, taxonomy, val)
+                    {
+                        diag_set.insert((Some(entry.id), kind));
+                    } else if allow_agreed {
+                        agreed_set.insert(val.clone());
+                    }
                 }
             }
         }
@@ -853,4 +854,64 @@ fn format_field_fallback(field: FieldId) -> String {
 /// union of `target_types` clauses (convenience helper for callers).
 pub fn is_restrictions_empty(r: &Restrictions) -> bool {
     r.permitted.is_none() && r.target_types.is_none()
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::{Creation, GraphOpId, OperationId, Version};
+    use crate::model::OpId;
+
+    #[test]
+    fn rc36_cr250_020() {
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let field = FieldId::Custom(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let op = OperationId::Graph(GraphOpId {
+            clock: 3,
+            device: 1,
+        });
+        let entry_id = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 3,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let entry = FieldEntry {
+            id: entry_id,
+            item,
+            field,
+            versions: vec![Version {
+                origin: op,
+                value: Some(StoredValue {
+                    typed: Some(Value::Text("orphan".into())),
+                    original: Some("orphan".into()),
+                }),
+            }],
+        };
+
+        let taxonomy = StaticTaxonomy::default();
+        let effective = resolve_effective_field(
+            field,
+            &[],
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &taxonomy,
+            None,
+        );
+        assert!(effective.definition.is_none());
+
+        let detailed = validate_entries(item, effective, &[&entry], &taxonomy);
+        assert!(
+            detailed.validation.agreed.is_empty(),
+            "entry without field definition must not be reported as agreed, got {:?}",
+            detailed.validation.agreed
+        );
+    }
 }
