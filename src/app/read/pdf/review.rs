@@ -924,6 +924,7 @@ impl App {
                         &mut self.commonplace.read,
                         &mut review.staged,
                         &destination,
+                        review.drop_entry.clone(),
                     ) {
                         Ok(CommitOutcome::Saved(notice)) => {
                             if let Some(entry) = review.drop_entry {
@@ -1097,6 +1098,7 @@ fn commit_staged_media(
     read: &mut ReadDesk,
     staged: &mut StagedMedia,
     destination: &MediaDestination,
+    drop_entry: Option<crate::app::overlays::import::inbox::DropEntry>,
 ) -> Result<CommitOutcome, String> {
     let pending = staged
         .staged
@@ -1119,6 +1121,7 @@ fn commit_staged_media(
                     *target,
                     key,
                     title,
+                    drop_entry,
                 );
                 return Ok(CommitOutcome::PendingDuplicate(
                     "This file is already in Commonplace".into(),
@@ -1237,7 +1240,7 @@ trailer<<>>
         .unwrap();
         let mut read = ReadDesk::default();
         let dest = MediaDestination::Existing(key_b, Box::new(make_edition("Edition B", 2)), false);
-        let outcome = commit_staged_media(&mut store, &mut read, &mut second, &dest).unwrap();
+        let outcome = commit_staged_media(&mut store, &mut read, &mut second, &dest, None).unwrap();
         assert!(
             matches!(outcome, CommitOutcome::PendingDuplicate(_)),
             "attaching a duplicate PDF to a different edition must return PendingDuplicate, not Saved"

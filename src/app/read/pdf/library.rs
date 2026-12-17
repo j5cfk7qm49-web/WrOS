@@ -27,7 +27,13 @@ pub(in crate::app::read) struct ReadFiling {
 
 enum FilingDialog {
     Correct(EditionKey, Edition, FilingPaths),
-    Duplicate(StagedMedia, EditionKey, EditionKey, String),
+    Duplicate(
+        StagedMedia,
+        EditionKey,
+        EditionKey,
+        String,
+        Option<crate::app::overlays::import::inbox::DropEntry>,
+    ),
 }
 
 impl ReadFiling {
@@ -56,7 +62,7 @@ impl ReadFiling {
                 "Enter Save · Esc Cancel",
                 false,
             ),
-            FilingDialog::Duplicate(_, _, _, title) => (
+            FilingDialog::Duplicate(_, _, _, title, _) => (
                 "This file is already in Commonplace",
                 vec![
                     format!("Open {title}"),
@@ -161,7 +167,7 @@ impl ReadDesk {
                 title,
             } => {
                 self.filing
-                    .show(FilingDialog::Duplicate(staged, key, existing, title));
+                    .show(FilingDialog::Duplicate(staged, key, existing, title, None));
                 Ok("This file is already in Commonplace".into())
             }
         }
@@ -173,9 +179,11 @@ impl ReadDesk {
         target: EditionKey,
         existing: EditionKey,
         title: String,
+        drop_entry: Option<crate::app::overlays::import::inbox::DropEntry>,
     ) {
-        self.filing
-            .show(FilingDialog::Duplicate(staged, target, existing, title));
+        self.filing.show(FilingDialog::Duplicate(
+            staged, target, existing, title, drop_entry,
+        ));
     }
 
     pub(in crate::app) fn select_filed_edition(
@@ -241,25 +249,40 @@ impl App {
                 msg = "Edition details saved".into();
                 None
             }
-            (FilingDialog::Duplicate(_, _, existing, _), KeyCode::Enter) if selected == 0 => {
+            (FilingDialog::Duplicate(staged, _, existing, _, drop_entry), KeyCode::Enter)
+                if selected == 0 =>
+            {
                 read.select_filed_edition(store, existing)?;
+                if let Some(entry) = drop_entry {
+                    entry.record_saved(store, &staged.media().sha256);
+                }
                 None
             }
-            (FilingDialog::Duplicate(staged, target, _, _), KeyCode::Enter) => {
+            (FilingDialog::Duplicate(staged, target, _, _, drop_entry), KeyCode::Enter) => {
                 store
                     .import_media_staged(MediaDestination::Existing(target), &staged, true)
                     .map_err(anyhow::Error::msg)?;
+                if let Some(entry) = drop_entry {
+                    entry.record_saved(store, &staged.media().sha256);
+                }
                 read.refresh(store)?;
                 msg = "Media saved".into();
                 None
             }
-            (FilingDialog::Duplicate(staged, target, existing, title), KeyCode::Up) => {
+            (FilingDialog::Duplicate(staged, target, existing, title, drop_entry), KeyCode::Up) => {
                 read.filing.selected = selected.saturating_sub(1);
-                Some(FilingDialog::Duplicate(staged, target, existing, title))
+                Some(FilingDialog::Duplicate(
+                    staged, target, existing, title, drop_entry,
+                ))
             }
-            (FilingDialog::Duplicate(staged, target, existing, title), KeyCode::Down) => {
+            (
+                FilingDialog::Duplicate(staged, target, existing, title, drop_entry),
+                KeyCode::Down,
+            ) => {
                 read.filing.selected = (selected + 1).min(1);
-                Some(FilingDialog::Duplicate(staged, target, existing, title))
+                Some(FilingDialog::Duplicate(
+                    staged, target, existing, title, drop_entry,
+                ))
             }
             (other, _) => Some(other),
         };
