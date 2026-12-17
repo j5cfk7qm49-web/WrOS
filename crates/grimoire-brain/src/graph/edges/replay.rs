@@ -452,6 +452,47 @@ impl EdgeState {
             });
     }
 
+    fn reconstruct_undone_legacy_if_needed(
+        &mut self,
+        operation: OperationId,
+        command: &EdgeCommand,
+        undone_legacy_pairs: &BTreeMap<EdgeId, BTreeSet<OperationId>>,
+    ) {
+        let id = match command {
+            EdgeCommand::DeleteEdge { id, .. } | EdgeCommand::SetDetails { id, .. } => *id,
+            _ => return,
+        };
+        let EdgeId::Legacy { from, to } = id else {
+            return;
+        };
+        if self.edges.contains_key(&id) {
+            return;
+        }
+        let Some(origins) = undone_legacy_pairs.get(&id) else {
+            return;
+        };
+        if !origins
+            .iter()
+            .any(|&origin| self.causal.depends_on(operation, origin))
+        {
+            return;
+        }
+        self.edges.insert(
+            id,
+            EdgeRecord {
+                edge: Edge {
+                    id,
+                    from,
+                    to,
+                    kind: EdgeKind::Plain,
+                    details: None,
+                    lifecycle: Lifecycle::Removed,
+                },
+                alternatives: EdgeAlternatives::default(),
+            },
+        );
+    }
+
     fn apply_command_internal(
         &mut self,
         operation: OperationId,
@@ -830,7 +871,7 @@ impl EdgeState {
                     ) {
                         continue;
                     }
-                    let inverse = !*new_value;
+                    let inverse = if prior.is_empty() { false } else { !*new_value };
                     let undo_prior = if prior.len() > 1 {
                         restore_multiple_versions(
                             &mut record.alternatives.presence,
@@ -1067,6 +1108,7 @@ pub(crate) struct EdgeReplayStepper {
     stage: EdgeReplayStage,
     pending: BTreeSet<OperationId>,
     undone_legacy: BTreeSet<OpId>,
+    undone_legacy_pairs: BTreeMap<EdgeId, BTreeSet<OperationId>>,
     causal: CausalGraph,
     legacy_actions: BTreeMap<OperationId, LegacyEdgeAction>,
     graph_actions: BTreeMap<OperationId, Vec<EdgeCommand>>,
@@ -1081,6 +1123,7 @@ impl EdgeReplayStepper {
             stage: EdgeReplayStage::CopyLegacyPending { cursor: None },
             pending: BTreeSet::new(),
             undone_legacy: BTreeSet::new(),
+            undone_legacy_pairs: BTreeMap::new(),
             causal: CausalGraph::default(),
             legacy_actions: BTreeMap::new(),
             graph_actions: BTreeMap::new(),
@@ -1100,6 +1143,7 @@ impl EdgeReplayStepper {
             stage: EdgeReplayStage::CollectUndoOps { cursor: None },
             pending,
             undone_legacy: BTreeSet::new(),
+            undone_legacy_pairs: BTreeMap::new(),
             causal,
             legacy_actions,
             graph_actions,
@@ -1222,13 +1266,38 @@ impl EdgeReplayStepper {
                             .collect();
                         self.causal.insert(op_id, deps);
 
-                        if self.undone_legacy.contains(&id) {
-                            continue;
-                        }
                         if let Some(&(_, role)) = history.members.get(&id)
                             && matches!(role, LegacyRole::Mirror | LegacyRole::CompatibilityOnly)
                         {
                             // Canonical meaning lives in the graph command; skip mirrors.
+                            continue;
+                        }
+                        if self.undone_legacy.contains(&id) {
+                            match &edit.change {
+                                Change::SetLink { node, target, .. } => {
+                                    self.undone_legacy_pairs
+                                        .entry(EdgeId::Legacy {
+                                            from: *node,
+                                            to: *target,
+                                        })
+                                        .or_default()
+                                        .insert(op_id);
+                                }
+                                Change::NoteCards {
+                                    node, added_links, ..
+                                } => {
+                                    for &target in added_links {
+                                        self.undone_legacy_pairs
+                                            .entry(EdgeId::Legacy {
+                                                from: *node,
+                                                to: target,
+                                            })
+                                            .or_default()
+                                            .insert(op_id);
+                                    }
+                                }
+                                _ => {}
+                            }
                             continue;
                         }
                         match &edit.change {
@@ -1386,6 +1455,11 @@ impl EdgeReplayStepper {
                             for command in commands {
                                 let skip_undo = is_cancelled_undo
                                     && matches!(command, EdgeCommand::Undo { .. });
+                                self.state.reconstruct_undone_legacy_if_needed(
+                                    op,
+                                    command,
+                                    &self.undone_legacy_pairs,
+                                );
                                 self.state.apply_command_internal(op, command, skip_undo)?;
                             }
                         }
