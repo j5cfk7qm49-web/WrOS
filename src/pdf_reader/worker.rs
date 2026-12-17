@@ -407,12 +407,14 @@ fn document_metadata(
         info,
         xmp,
         image_only,
+        shortened: ShortenedMetadata::default(),
     };
     encode_metadata(meta)
 }
 
-fn truncate_utf8_in_place(value: &mut String, max_bytes: usize) -> bool {
-    if value.len() > max_bytes {
+fn truncate_utf8_in_place(value: &mut String, max_bytes: usize) -> (bool, bool) {
+    let shortened = value.len() > max_bytes;
+    if shortened {
         let mut end = max_bytes;
         while end > 0 && !value.is_char_boundary(end) {
             end -= 1;
@@ -422,20 +424,29 @@ fn truncate_utf8_in_place(value: &mut String, max_bytes: usize) -> bool {
     while value.ends_with(' ') {
         value.pop();
     }
-    !value.is_empty()
+    (!value.is_empty(), shortened)
 }
 
-fn shrink_opt(field: &mut Option<String>, max_bytes: usize) {
-    if let Some(value) = field.as_mut()
-        && !truncate_utf8_in_place(value, max_bytes)
-    {
+fn shrink_opt(field: &mut Option<String>, max_bytes: usize) -> bool {
+    let Some(value) = field.as_mut() else {
+        return false;
+    };
+    let (non_empty, shortened) = truncate_utf8_in_place(value, max_bytes);
+    if !non_empty {
         *field = None;
     }
+    shortened
 }
 
-fn shrink_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) {
+fn shrink_vec(items: &mut Vec<String>, max_items: usize, max_bytes: usize) -> bool {
     items.truncate(max_items);
-    items.retain_mut(|item| truncate_utf8_in_place(item, max_bytes));
+    let mut any_shortened = false;
+    items.retain_mut(|item| {
+        let (non_empty, shortened) = truncate_utf8_in_place(item, max_bytes);
+        any_shortened |= shortened;
+        non_empty
+    });
+    any_shortened
 }
 
 fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
@@ -443,13 +454,26 @@ fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
     if encoded.len() <= MAX_METADATA_BYTES {
         return Ok(encoded);
     }
+    meta.shortened.reply = true;
 
     for (max_items, max_bytes) in [(16, 1024), (8, 512), (4, 256)] {
         shrink_vec(&mut meta.xmp.creators, max_items, max_bytes);
-        shrink_vec(&mut meta.xmp.identifiers, max_items, max_bytes);
+        if shrink_vec(&mut meta.xmp.identifiers, max_items, max_bytes) {
+            meta.shortened.xmp_identifiers = true;
+        }
+        if shrink_opt(&mut meta.info.keywords, max_bytes) {
+            meta.shortened.info_keywords = true;
+        }
+        if shrink_opt(&mut meta.info.subject, max_bytes) {
+            meta.shortened.info_subject = true;
+        }
+        if shrink_opt(&mut meta.xmp.doi, max_bytes) {
+            meta.shortened.xmp_doi = true;
+        }
+        if shrink_opt(&mut meta.xmp.isbn, max_bytes) {
+            meta.shortened.xmp_isbn = true;
+        }
         for field in [
-            &mut meta.info.keywords,
-            &mut meta.info.subject,
             &mut meta.info.producer,
             &mut meta.info.creator,
             &mut meta.info.creation_date,
@@ -459,8 +483,6 @@ fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
             &mut meta.xmp.container,
             &mut meta.xmp.publisher,
             &mut meta.xmp.date,
-            &mut meta.xmp.doi,
-            &mut meta.xmp.isbn,
             &mut meta.xmp.title,
             &mut meta.info.author,
             &mut meta.info.title,
@@ -1528,5 +1550,33 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(decode_xml_entities(&long_zeros), "A");
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn rc36_cr256_arch_1_encode_metadata_marks_shortened_identifier_fields() {
+        let mut meta = DocumentMetadata::default();
+        meta.info.title = Some("Short Title".into());
+        // Pad subject and keywords so the serialized reply exceeds MAX_METADATA_BYTES
+        // and places a DOI right across the 1024-byte cut boundary.
+        let mut subject = "s".repeat(1010);
+        subject.push_str(" 10.1000/clipped-suffix-rest");
+        meta.info.subject = Some(subject);
+        meta.info.keywords = Some("k".repeat(2000));
+        meta.xmp.identifiers = vec![format!("{} 10.1000/clipped-id", "i".repeat(1010))];
+        meta.xmp.doi = Some("10.1000/intact".into());
+        meta.xmp.creators = (0..64)
+            .map(|i| format!("Author {i} {}", "x".repeat(1200)))
+            .collect();
+
+        let encoded = encode_metadata(meta).expect("compacted reply");
+        assert!(encoded.len() <= MAX_METADATA_BYTES);
+        let decoded: DocumentMetadata = serde_json::from_slice(&encoded).unwrap();
+        assert!(decoded.shortened.reply);
+        assert!(decoded.shortened.info_subject);
+        assert!(decoded.shortened.info_keywords);
+        assert!(decoded.shortened.xmp_identifiers);
+        assert!(!decoded.shortened.xmp_doi);
+        assert!(!decoded.shortened.xmp_isbn);
+        assert_eq!(decoded.xmp.doi.as_deref(), Some("10.1000/intact"));
     }
 }

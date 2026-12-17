@@ -24,6 +24,8 @@ pub struct ExtractedInfo {
     pub producer: Option<String>,
     pub creation_date: Option<String>,
     pub mod_date: Option<String>,
+    pub subject_shortened: bool,
+    pub keywords_shortened: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,6 +40,9 @@ pub struct ExtractedXmp {
     pub container: Option<String>,
     pub edition: Option<String>,
     pub identifiers: Vec<String>,
+    pub doi_shortened: bool,
+    pub isbn_shortened: bool,
+    pub identifiers_shortened: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -60,6 +65,8 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
                 producer: meta.info.producer,
                 creation_date: meta.info.creation_date,
                 mod_date: meta.info.mod_date,
+                subject_shortened: meta.shortened.info_subject,
+                keywords_shortened: meta.shortened.info_keywords,
             },
             xmp: ExtractedXmp {
                 title: meta.xmp.title,
@@ -72,6 +79,9 @@ impl From<crate::pdf_reader::DocumentMetadata> for ExtractedMetadata {
                 container: meta.xmp.container,
                 edition: meta.xmp.edition,
                 identifiers: meta.xmp.identifiers,
+                doi_shortened: meta.shortened.xmp_doi,
+                isbn_shortened: meta.shortened.xmp_isbn,
+                identifiers_shortened: meta.shortened.xmp_identifiers,
             },
             image_only: meta.image_only,
         }
@@ -650,24 +660,44 @@ impl ReviewForm {
                 form.edition = ReviewField::with_value(edition.to_owned(), FieldSource::PdfXmp);
             }
 
-            let info_doi =
-                find_doi_in_texts([meta.info.subject.as_deref(), meta.info.keywords.as_deref()]);
-            let xmp_doi = meta.xmp.doi.as_deref().and_then(query::doi).or_else(|| {
-                meta.xmp
-                    .identifiers
-                    .iter()
-                    .find_map(|id| find_doi_in_text(id))
-            });
+            let info_subject = (!meta.info.subject_shortened)
+                .then_some(meta.info.subject.as_deref())
+                .flatten();
+            let info_keywords = (!meta.info.keywords_shortened)
+                .then_some(meta.info.keywords.as_deref())
+                .flatten();
+            let info_doi = find_doi_in_texts([info_subject, info_keywords]);
+            let xmp_doi = (!meta.xmp.doi_shortened)
+                .then_some(meta.xmp.doi.as_deref())
+                .flatten()
+                .and_then(query::doi)
+                .or_else(|| {
+                    (!meta.xmp.identifiers_shortened)
+                        .then(|| {
+                            meta.xmp
+                                .identifiers
+                                .iter()
+                                .find_map(|id| find_doi_in_text(id))
+                        })
+                        .flatten()
+                });
             form.doi = merge_pair(info_doi.as_deref(), xmp_doi.as_deref());
 
-            let info_isbn =
-                find_isbn_in_texts([meta.info.subject.as_deref(), meta.info.keywords.as_deref()]);
-            let xmp_isbn = meta.xmp.isbn.as_deref().and_then(query::isbn).or_else(|| {
-                meta.xmp
-                    .identifiers
-                    .iter()
-                    .find_map(|id| find_isbn_in_text(id))
-            });
+            let info_isbn = find_isbn_in_texts([info_subject, info_keywords]);
+            let xmp_isbn = (!meta.xmp.isbn_shortened)
+                .then_some(meta.xmp.isbn.as_deref())
+                .flatten()
+                .and_then(query::isbn)
+                .or_else(|| {
+                    (!meta.xmp.identifiers_shortened)
+                        .then(|| {
+                            meta.xmp
+                                .identifiers
+                                .iter()
+                                .find_map(|id| find_isbn_in_text(id))
+                        })
+                        .flatten()
+                });
             form.isbn = merge_pair(info_isbn.as_deref(), xmp_isbn.as_deref());
 
             if form.source_type.source == FieldSource::Default
@@ -2510,5 +2540,32 @@ mod tests {
             &LookupQueryKind::Doi("10.1000/test".into()),
         );
         assert!(conflict_eval.conflicting_id);
+    }
+
+    #[test]
+    fn rc36_cr256_arch_1_skips_identifiers_from_shortened_metadata_fields() {
+        let mut meta = ExtractedMetadata::default();
+        meta.info.title = Some("Paper".into());
+        meta.info.subject = Some("See 10.1000/clipped-sub".into());
+        meta.info.subject_shortened = true;
+        meta.info.keywords = Some("doi:10.1000/clipped-kw ISBN 978-0-14-312774-1".into());
+        meta.info.keywords_shortened = true;
+        meta.xmp.doi = Some("10.1000/clipped-doi".into());
+        meta.xmp.doi_shortened = true;
+        meta.xmp.isbn = Some("9780143127741".into());
+        meta.xmp.isbn_shortened = true;
+        meta.xmp.identifiers = vec!["10.1000/clipped-id".into(), "ISBN 978-0-14-312774-1".into()];
+        meta.xmp.identifiers_shortened = true;
+
+        let form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        assert!(form.doi.is_blank(), "clipped DOI must not populate form");
+        assert!(form.isbn.is_blank(), "clipped ISBN must not populate form");
+
+        // An unshortened field in the same compacted reply still supplies its identifier.
+        meta.xmp.doi = Some("10.1000/intact".into());
+        meta.xmp.doi_shortened = false;
+        let form = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&meta));
+        assert_eq!(form.doi.value, "10.1000/intact");
+        assert!(form.isbn.is_blank());
     }
 }

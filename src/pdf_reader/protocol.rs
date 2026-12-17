@@ -71,10 +71,22 @@ pub struct XmpMetadata {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ShortenedMetadata {
+    pub reply: bool,
+    pub info_subject: bool,
+    pub info_keywords: bool,
+    pub xmp_doi: bool,
+    pub xmp_isbn: bool,
+    pub xmp_identifiers: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DocumentMetadata {
     pub info: InfoMetadata,
     pub xmp: XmpMetadata,
     pub image_only: bool,
+    pub shortened: ShortenedMetadata,
 }
 
 pub fn is_forbidden_metadata_char(ch: char) -> bool {
