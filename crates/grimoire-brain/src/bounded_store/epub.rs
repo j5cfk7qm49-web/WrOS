@@ -346,10 +346,8 @@ impl PagedBrain {
         let root_path = self.library_root()?.to_owned();
         let root = Directory::open(&root_path)?;
         let stored = backup_path(&media.sha256);
-        let backup = verify_path(&root, &stored, media)?;
+        let mut backup = verify_path(&root, &stored, media)?;
         let owner = self.epub_owner(&media.sha256, true)?;
-        let file = backup.as_ref().unwrap_or(&staged.file);
-        let inode = Inode::of(file)?;
         if let Some((_, owner)) = &owner {
             let path = filing(owner, &media.sha256).ok_or("Invalid EPUB filing")?;
             let existing = match verify_path(&root, path, media)? {
@@ -359,19 +357,41 @@ impl PagedBrain {
                     // readable link. Rebuild it; an occupied name still fails
                     // the verification above.
                     let _guard = self.journal.lock_library_publication()?;
+                    let backup_file = backup
+                        .as_ref()
+                        .ok_or("Find the missing EPUB again before sharing it")?;
                     let (folder, name) = parent(&root, path, true)?.ok_or("Missing EPUB folder")?;
-                    folder.link(file, name)?;
+                    folder.link(backup_file, name)?;
                     verify_path(&root, path, media)?
                         .ok_or("Find the missing EPUB again before sharing it")?
                 }
                 None => return Err("Find the missing EPUB again before sharing it".into()),
             };
-            if backup.is_none() || Inode::of(&existing)? != inode {
+            if backup.is_none() {
+                // The readable file verified and `files/<sha256>` is absent
+                // (an occupied or mismatched backup already failed above).
+                // Rebuild the backup link under the publication lock before
+                // continuing to the duplicate dialog.
+                let _guard = self.journal.lock_library_publication()?;
+                let existing = verify_path(&root, path, media)?
+                    .ok_or("Find the missing EPUB again before sharing it")?;
+                let (folder, name) = parent(&root, &stored, true)?.ok_or("Missing EPUB folder")?;
+                folder.link(&existing, name)?;
+                backup = verify_path(&root, &stored, media)?;
+            }
+            let Some(backup_file) = &backup else {
+                return Err(
+                    "The readable EPUB and its backup link differ. Find the EPUB again.".into(),
+                );
+            };
+            if Inode::of(&existing)? != Inode::of(backup_file)? {
                 return Err(
                     "The readable EPUB and its backup link differ. Find the EPUB again.".into(),
                 );
             }
         }
+        let file = backup.as_ref().unwrap_or(&staged.file);
+        let inode = Inode::of(file)?;
         let already_attached = current.as_ref().is_some_and(|(_, edition)| {
             edition
                 .files
@@ -2819,5 +2839,69 @@ mod tests {
             fs::metadata(&backed).unwrap().ino()
         );
         assert_eq!(sha256_hex(&refiled_path), media.sha256);
+    }
+
+    #[test]
+    fn rc36_cr214_012() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let readable = library.join("Books/Rao_Mira/Tide.epub");
+        let backed = library.join(backup_path(&media.sha256));
+        let other = brain
+            .create_work(Place::default(), edition("Another edition", "Rao"))
+            .unwrap();
+
+        // Remove files/<sha256> while the verified readable file remains.
+        fs::remove_file(&backed).unwrap();
+        let staged = stage(&library, &source);
+        let outcome = brain
+            .import_epub(EpubDestination::Existing(other), &staged, false)
+            .expect("missing backup link must be rebuilt from verified readable file");
+        assert!(matches!(
+            outcome,
+            EpubImport::Duplicate { key: found, .. } if found == key
+        ));
+        assert!(backed.is_file());
+        assert_eq!(
+            fs::metadata(&backed).unwrap().ino(),
+            fs::metadata(&readable).unwrap().ino()
+        );
+        assert_eq!(sha256_hex(&backed), media.sha256);
+
+        // Sharing now succeeds.
+        saved(
+            brain
+                .import_epub(EpubDestination::Existing(other), &staged, true)
+                .unwrap(),
+        );
+
+        // Keep rejecting an occupied (corrupt) backup path.
+        let third = brain
+            .create_work(Place::default(), edition("Third edition", "Rao"))
+            .unwrap();
+        fs::remove_file(&backed).unwrap();
+        fs::write(&backed, b"wrong bytes").unwrap();
+        assert!(
+            brain
+                .import_epub(EpubDestination::Existing(third), &staged, false)
+                .is_err()
+        );
+
+        // Keep rejecting a separate-inode copy at the backup path.
+        fs::remove_file(&backed).unwrap();
+        fs::copy(&source, &backed).unwrap();
+        assert_ne!(
+            fs::metadata(&backed).unwrap().ino(),
+            fs::metadata(&readable).unwrap().ino()
+        );
+        assert!(
+            brain
+                .import_epub(EpubDestination::Existing(third), &staged, false)
+                .is_err()
+        );
     }
 }
