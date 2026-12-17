@@ -212,7 +212,7 @@ struct Yrs<const GC: bool> {
 
 impl<const GC: bool> Yrs<GC> {
     fn with_client(id: u64) -> Self {
-        let options = yrs::Options { client_id: id.into(), skip_gc: !GC, ..Default::default() };
+        let options = yrs::Options { client_id: yrs::ClientID::new(id), skip_gc: !GC, ..Default::default() };
         let doc = yrs::Doc::with_options(options);
         Yrs { doc, fork_sv: None, inc_sv: yrs::StateVector::default() }
     }
