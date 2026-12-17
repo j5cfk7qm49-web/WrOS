@@ -70,10 +70,7 @@ struct OverlayTaxonomy<'a> {
 impl TaxonomyView for OverlayTaxonomy<'_> {
     fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
         self.base
-            .effective_types(item)
-            .into_iter()
-            .filter(|ty| self.is_type_live(*ty))
-            .collect()
+            .effective_types_with_liveness(item, &|ty| self.is_type_live(ty))
     }
 
     fn is_type_live(&self, ty: TypeId) -> bool {
@@ -821,5 +818,109 @@ mod rc36_tests {
         )
         .expect("preview");
         assert_eq!(res.preview.dependent_queries, vec![var_query_node]);
+    }
+
+    #[test]
+    fn rc36_cr250_014() {
+        use crate::graph::fields::{Cardinality, FieldBinding};
+        use crate::graph::taxonomy::TypeDefinition;
+
+        let mut store = FieldStore::default();
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let retired_ty = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        }));
+        let still_retired_ty = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 3,
+            device: 1,
+        }));
+        let essential_field = FieldId::Custom(OpId {
+            clock: 4,
+            device: 1,
+        });
+        let still_retired_field = FieldId::Custom(OpId {
+            clock: 5,
+            device: 1,
+        });
+        let setup_op = OperationId::Graph(GraphOpId {
+            clock: 5,
+            device: 1,
+        });
+
+        for (field, name, owner) in [
+            (essential_field, "Summary", retired_ty),
+            (still_retired_field, "LegacyCode", still_retired_ty),
+        ] {
+            store.apply_fact_change(
+                setup_op,
+                &FactChange::Field(
+                    field,
+                    Some(FieldDefinition {
+                        id: field,
+                        name: name.into(),
+                        kind: ValueKind::Text,
+                        restrictions: Restrictions::default(),
+                        choices: Vec::new(),
+                        lifecycle: Lifecycle::Live,
+                    }),
+                ),
+            );
+            store.apply_fact_change(
+                setup_op,
+                &FactChange::Binding(
+                    owner,
+                    field,
+                    Some(FieldBinding {
+                        owner,
+                        field,
+                        cardinality: Cardinality::One,
+                        essential: true,
+                        restrictions: Restrictions::default(),
+                        shown: true,
+                    }),
+                ),
+            );
+        }
+
+        let mut taxonomy = StaticTaxonomy::default();
+        taxonomy.set_effective_types(item, [retired_ty, still_retired_ty]);
+        taxonomy.retire_type(retired_ty);
+        taxonomy.retire_type(still_retired_ty);
+
+        let cancel = CancelHandle::default();
+        let proposal = vec![FactChange::Type(
+            retired_ty,
+            Some(TypeDefinition {
+                id: retired_ty,
+                lifecycle: Lifecycle::Live,
+            }),
+        )];
+
+        let res = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &proposal,
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview reactivation");
+
+        assert_eq!(
+            res.summary.missing_essential, 1,
+            "reactivating retired_ty must report 1 MissingEssential (and keep still_retired_ty filtered)"
+        );
+        assert!(res.summary.affected_items.contains(&item));
+        assert_eq!(res.preview.examples.len(), 1);
+        assert_eq!(res.preview.examples[0].field, essential_field);
+        assert_eq!(
+            res.preview.examples[0].kind,
+            DiagnosticKind::MissingEssential
+        );
     }
 }

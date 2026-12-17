@@ -23,6 +23,19 @@ pub trait TaxonomyView {
     /// All active types an item belongs to, including inherited ancestors.
     fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId>;
 
+    /// All types an item belongs to (including inherited ancestors) resolved
+    /// against `is_live` instead of the view's current lifecycle state.
+    fn effective_types_with_liveness(
+        &self,
+        item: NodeId,
+        is_live: &dyn Fn(TypeId) -> bool,
+    ) -> BTreeSet<TypeId> {
+        self.effective_types(item)
+            .into_iter()
+            .filter(|ty| is_live(*ty))
+            .collect()
+    }
+
     /// Whether a type definition is currently live (not retired).
     fn is_type_live(&self, ty: TypeId) -> bool;
 
@@ -53,6 +66,7 @@ fn satisfies_target_type(
 #[derive(Clone, Debug, Default)]
 pub struct StaticTaxonomy {
     pub item_types: BTreeMap<NodeId, BTreeSet<TypeId>>,
+    pub type_parents: BTreeMap<TypeId, BTreeSet<TypeId>>,
     pub retired_types: BTreeSet<TypeId>,
     pub non_live_items: BTreeSet<NodeId>,
     pub type_names: BTreeMap<TypeId, String>,
@@ -61,6 +75,10 @@ pub struct StaticTaxonomy {
 impl StaticTaxonomy {
     pub fn set_effective_types(&mut self, item: NodeId, types: impl IntoIterator<Item = TypeId>) {
         self.item_types.insert(item, types.into_iter().collect());
+    }
+
+    pub fn set_type_parents(&mut self, ty: TypeId, parents: impl IntoIterator<Item = TypeId>) {
+        self.type_parents.insert(ty, parents.into_iter().collect());
     }
 
     pub fn set_type_name(&mut self, ty: TypeId, name: impl Into<String>) {
@@ -78,16 +96,39 @@ impl StaticTaxonomy {
 
 impl TaxonomyView for StaticTaxonomy {
     fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
+        self.effective_types_with_liveness(item, &|ty| self.is_type_live(ty))
+    }
+
+    fn effective_types_with_liveness(
+        &self,
+        item: NodeId,
+        is_live: &dyn Fn(TypeId) -> bool,
+    ) -> BTreeSet<TypeId> {
         if !self.is_item_live(item) {
             return BTreeSet::new();
         }
-        self.item_types
+        let mut resolved = BTreeSet::new();
+        let mut stack: Vec<TypeId> = self
+            .item_types
             .get(&item)
             .into_iter()
             .flatten()
             .copied()
-            .filter(|ty| self.is_type_live(*ty))
-            .collect()
+            .filter(|ty| is_live(*ty))
+            .collect();
+        while let Some(ty) = stack.pop() {
+            if !resolved.insert(ty) {
+                continue;
+            }
+            if let Some(parents) = self.type_parents.get(&ty) {
+                for &parent in parents {
+                    if is_live(parent) && !resolved.contains(&parent) {
+                        stack.push(parent);
+                    }
+                }
+            }
+        }
+        resolved
     }
 
     fn is_type_live(&self, ty: TypeId) -> bool {
