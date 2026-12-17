@@ -83,13 +83,41 @@ impl Timeline {
         root: PathBuf,
         uploader: impl FnMut(Value) -> Result<Value, String> + Send + 'static,
     ) -> Self {
-        Self::start_closing(root, uploader, Arc::new(AtomicBool::new(false)))
+        Self::start_closing_inner(
+            root,
+            uploader,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    #[cfg(test)]
+    fn start_with_fsck_timeout(
+        root: PathBuf,
+        uploader: impl FnMut(Value) -> Result<Value, String> + Send + 'static,
+        timeout_fsck: Arc<AtomicBool>,
+    ) -> Self {
+        Self::start_closing_inner(
+            root,
+            uploader,
+            Arc::new(AtomicBool::new(false)),
+            timeout_fsck,
+        )
     }
 
     fn start_closing(
         root: PathBuf,
         uploader: impl FnMut(Value) -> Result<Value, String> + Send + 'static,
         closing: Arc<AtomicBool>,
+    ) -> Self {
+        Self::start_closing_inner(root, uploader, closing, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn start_closing_inner(
+        root: PathBuf,
+        uploader: impl FnMut(Value) -> Result<Value, String> + Send + 'static,
+        closing: Arc<AtomicBool>,
+        #[cfg_attr(not(test), allow(unused_variables))] timeout_fsck: Arc<AtomicBool>,
     ) -> Self {
         let (jobs, work) = mpsc::channel();
         let (urgent, checkpoints) = mpsc::channel();
@@ -106,6 +134,8 @@ impl Timeline {
                 ready: false,
                 status,
                 failed,
+                #[cfg(test)]
+                timeout_fsck,
             };
             let started = worker.enable();
             worker.report(started);
@@ -310,20 +340,32 @@ struct Worker<U> {
     ready: bool,
     status: Arc<AtomicBool>,
     failed: mpsc::SyncSender<String>,
+    #[cfg(test)]
+    timeout_fsck: Arc<AtomicBool>,
 }
 
 impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
+    fn probe_damaged(&self) -> Result<bool> {
+        #[cfg(test)]
+        if self.timeout_fsck.load(Ordering::Acquire) {
+            return timeline::probe_damaged_with_fsck_timeout(&self.root, Duration::ZERO);
+        }
+        timeline::probe_damaged(&self.root)
+    }
+
     fn enable(&mut self) -> Result<()> {
         // Check existing outside repositories before enable can allocate a new id
-        // for an unreadable one.
+        // for an unreadable one. Only confirmed damage triggers a rebuild; an
+        // inconclusive probe (timeout, launch, or I/O error) propagates so the
+        // local repository and project ID stay untouched and retryable.
         if !self.root.join(".git").exists()
             && sessions::outside_dir(&self.root).is_some_and(|repo| repo.exists())
-            && timeline::is_damaged(&self.root)
+            && self.probe_damaged()?
         {
             self.rebuild_damaged()?;
         } else {
             timeline::enable(&self.root)?;
-            if timeline::is_damaged(&self.root) {
+            if self.probe_damaged()? {
                 self.rebuild_damaged()?;
             }
         }
@@ -622,6 +664,160 @@ mod tests {
                 assert_eq!(fs::read_to_string(scene).unwrap(), "The second draft.\n");
             },
         );
+    }
+
+    fn has_damaged_sibling(repo: &Path) -> bool {
+        let Some(parent) = repo.parent() else {
+            return false;
+        };
+        let prefix = format!("{}.damaged-", repo.file_name().unwrap().to_string_lossy());
+        fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+    }
+
+    #[test]
+    fn inconclusive_probe_keeps_local_history() {
+        with_book("inconclusive_probe_keeps_local_history", |root| {
+            // Branch 1: existing outside repository with two commits.
+            let scene = root.join("draft.md");
+            fs::write(&scene, "The first draft.\n").unwrap();
+            timeline::enable(root).unwrap();
+            fs::write(&scene, "The second draft.\n").unwrap();
+            timeline::record(root, &Entry::Save).unwrap();
+            fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+
+            let repo = sessions::outside_dir(root).unwrap();
+            let id_path = root.join(".grimoire/book-id");
+            let id_before = fs::read_to_string(&id_path).unwrap();
+
+            let timeout_fsck = Arc::new(AtomicBool::new(true));
+            let mut worker = Timeline::start_with_fsck_timeout(
+                root.to_path_buf(),
+                no_upload,
+                Arc::clone(&timeout_fsck),
+            );
+            assert!(!worker.record_now(Entry::Save, TEST_WAIT));
+            assert!(!worker.last_record_ok());
+            assert!(worker.poll().is_some());
+            assert!(
+                !has_damaged_sibling(&repo),
+                "inconclusive probe must not move repo to .damaged-*"
+            );
+            assert_eq!(fs::read_to_string(&id_path).unwrap(), id_before);
+
+            // Clear timeout and retry: both original versions remain intact.
+            timeout_fsck.store(false, Ordering::Release);
+            assert!(worker.record_now(Entry::Save, TEST_WAIT));
+            assert!(worker.last_record_ok());
+            let versions = worker
+                .scene_versions(scene.clone())
+                .recv_timeout(TEST_WAIT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                versions.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+                ["The second draft.\n", "The first draft.\n"]
+            );
+            assert_eq!(fs::read_to_string(&id_path).unwrap(), id_before);
+            worker.finish();
+
+            // Branch 2: else branch (in-book .git moved out by timeline::enable, then probed).
+            let root2 = root.parent().unwrap().join("book-else");
+            fs::create_dir_all(root2.join(".grimoire")).unwrap();
+            let scene2 = root2.join("draft.md");
+            let run_git = |args: &[&str]| {
+                let status = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root2)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "git {args:?} failed");
+            };
+            run_git(&["init", "-q"]);
+            fs::write(&scene2, "First in-book.\n").unwrap();
+            run_git(&["add", "draft.md"]);
+            run_git(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "first",
+            ]);
+            fs::write(&scene2, "Second in-book.\n").unwrap();
+            run_git(&["add", "draft.md"]);
+            run_git(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "second",
+            ]);
+            fs::write(root2.join(".grimoire/sync.json"), "{}").unwrap();
+
+            timeout_fsck.store(true, Ordering::Release);
+            let mut worker2 = Timeline::start_with_fsck_timeout(
+                root2.clone(),
+                no_upload,
+                Arc::clone(&timeout_fsck),
+            );
+            assert!(!worker2.record_now(Entry::Save, TEST_WAIT));
+            assert!(!worker2.last_record_ok());
+            assert!(worker2.poll().is_some());
+            let repo2 = sessions::outside_dir(&root2).unwrap();
+            let id2_before = fs::read_to_string(root2.join(".grimoire/book-id")).unwrap();
+            assert!(!has_damaged_sibling(&repo2));
+
+            timeout_fsck.store(false, Ordering::Release);
+            assert!(worker2.record_now(Entry::Save, TEST_WAIT));
+            assert!(worker2.last_record_ok());
+            let versions2 = worker2
+                .scene_versions(scene2)
+                .recv_timeout(TEST_WAIT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                versions2
+                    .iter()
+                    .map(|v| v.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["Second in-book.\n", "First in-book.\n"]
+            );
+            assert_eq!(
+                fs::read_to_string(root2.join(".grimoire/book-id")).unwrap(),
+                id2_before
+            );
+            worker2.finish();
+
+            // Exercise confirmed missing HEAD and missing tree separately.
+            let head_path = repo.join("HEAD");
+            let head_bytes = fs::read(&head_path).unwrap();
+            fs::remove_file(&head_path).unwrap();
+            assert!(timeline::probe_damaged(root).unwrap());
+            fs::write(&head_path, head_bytes).unwrap();
+            assert!(!timeline::probe_damaged(root).unwrap());
+
+            let tree = std::process::Command::new("git")
+                .args(["rev-parse", "HEAD^{tree}"])
+                .env("GIT_DIR", &repo)
+                .output()
+                .unwrap();
+            assert!(tree.status.success());
+            let tree = String::from_utf8_lossy(&tree.stdout).trim().to_string();
+            let obj = repo.join("objects").join(&tree[..2]).join(&tree[2..]);
+            let obj_bytes = fs::read(&obj).unwrap();
+            fs::remove_file(&obj).unwrap();
+            assert!(timeline::probe_damaged(root).unwrap());
+            fs::write(&obj, obj_bytes).unwrap();
+            assert!(!timeline::probe_damaged(root).unwrap());
+        });
     }
 
     #[test]

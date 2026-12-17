@@ -214,18 +214,87 @@ pub fn mark_uploaded(root: &Path, bundle: &Bundle) -> Result<()> {
     }
     let name = format!("{UPLOADED}{}", bundle.number);
     git(root, ["update-ref", &name, &bundle.tip]).stdout()?;
+    if bundle.full {
+        retire_superseded_markers(root, bundle.number);
+    }
     Ok(())
 }
 
-/// Whether the local timeline's HEAD or the objects it references are unreadable.
-pub fn is_damaged(root: &Path) -> bool {
-    let Ok(root) = std::path::absolute(root) else {
-        return true;
+/// Drop local upload markers strictly below a confirmed full bundle so later
+/// edits resume incremental uploads. Runs only after the full marker is stored.
+fn retire_superseded_markers(root: &Path, full_number: u32) {
+    let Ok(refs) = git(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname:strip=3) %(refname)",
+            UPLOADED,
+        ],
+    )
+    .text() else {
+        return;
     };
-    timeline_head(&root).is_err()
-        || git(&root, ["fsck", "--connectivity-only", "--no-dangling"])
-            .stdout()
-            .is_err()
+    let mut old: Vec<(u32, &str)> = refs
+        .lines()
+        .filter_map(|line| {
+            let (num, refname) = line.split_once(' ')?;
+            let n = num.parse::<u32>().ok()?;
+            (n < full_number).then_some((n, refname))
+        })
+        .collect();
+    // Delete newest-first so an interrupted cleanup leaves older missing
+    // markers behind, erring toward another full upload.
+    old.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    for (_, refname) in old {
+        let _ = git(root, ["update-ref", "-d", refname]).stdout();
+    }
+}
+
+/// Check whether the local timeline repository is confirmed damaged (`Ok(true)`),
+/// healthy (`Ok(false)`), or could not be probed conclusively (`Err`, such as a
+/// timeout, launch failure, or I/O error).
+pub fn probe_damaged(root: &Path) -> Result<bool> {
+    probe_damaged_inner(root, None)
+}
+
+#[doc(hidden)]
+pub fn probe_damaged_with_fsck_timeout(
+    root: &Path,
+    fsck_timeout: std::time::Duration,
+) -> Result<bool> {
+    probe_damaged_inner(root, Some(fsck_timeout))
+}
+
+fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -> Result<bool> {
+    let root = std::path::absolute(root)?;
+    if !root.join(".git").exists() {
+        let Some(repo) = sessions::outside_dir(&root) else {
+            return Ok(false);
+        };
+        if !repo.try_exists()? || !sessions::claims(&repo, &root) {
+            return Ok(false);
+        }
+        let head_file = repo.join("HEAD");
+        if !head_file.try_exists()? || !head_file.is_file() {
+            return Ok(true);
+        }
+    }
+    if git(&root, ["rev-parse", "--verify", "HEAD^{commit}"])
+        .lookup()?
+        .is_none()
+    {
+        return Ok(true);
+    }
+    let mut fsck = git(&root, ["fsck", "--connectivity-only", "--no-dangling"]);
+    if let Some(limit) = fsck_timeout {
+        fsck = fsck.timeout(limit);
+    }
+    Ok(fsck.lookup()?.is_none())
+}
+
+/// Whether the local timeline's HEAD or the objects it references are confirmed unreadable.
+pub fn is_damaged(root: &Path) -> bool {
+    matches!(probe_damaged(root), Ok(true))
 }
 
 /// Rebuild the timeline from each machine's bundles, in number order within its series.
@@ -516,6 +585,105 @@ mod tests {
     }
 
     #[test]
+    fn repair_resumes_incremental_uploads() {
+        let Some(dir) = book("timeline-bundle-repair-resume") else {
+            return;
+        };
+        let root = dir.join("book");
+        let out = dir.join("bundles");
+
+        // Upload 1 (full), edit, upload 2 (incremental).
+        let _first = upload(&root, &out, &[], 16);
+        save(
+            &root,
+            "Second draft.
+",
+        );
+        let second = upload(&root, &out, &[1], 16);
+
+        // Lose bundle 1 on Drive (only 2 remains).
+        // Simulate failure before acknowledgement: create bundle 3 without mark_uploaded.
+        let unacked = next_bundle(&root, &out, &[2], date(16)).unwrap().unwrap();
+        assert_eq!(unacked.number, 3);
+        assert!(unacked.full);
+        // Without mark_uploaded, baseline must not advance: next call still requests full 3.
+        let repaired = upload(&root, &out, &[2], 16);
+        assert_eq!(repaired.number, 3);
+        assert!(repaired.full);
+        assert!(prerequisites(&repaired).is_empty());
+
+        // After full repair 3 is acknowledged, edit and require incremental 4 based on 3.
+        save(
+            &root,
+            "Third draft.
+",
+        );
+        let fourth = upload(&root, &out, &[2, 3], 17);
+        assert_eq!(fourth.number, 4);
+        assert!(
+            !fourth.full,
+            "after full repair 3 is acknowledged, bundle 4 must be incremental"
+        );
+        assert_eq!(prerequisites(&fourth), [repaired.tip.as_str()]);
+
+        // Lose 3 on Drive (only 2 and 4 remain) -> must require a new full repair 5.
+        let fifth = upload(&root, &out, &[2, 4], 17);
+        assert_eq!(fifth.number, 5);
+        assert!(
+            fifth.full,
+            "losing full repair 3 must force a new full repair"
+        );
+        assert!(prerequisites(&fifth).is_empty());
+
+        // Simulate partial marker cleanup: leave a stale marker below 5 (say marker 1)
+        // and verify next_bundle errs toward another full upload.
+        git(&root, ["update-ref", "refs/wros/uploaded/1", &second.tip])
+            .stdout()
+            .unwrap();
+        save(
+            &root,
+            "Fourth draft.
+",
+        );
+        let sixth = upload(&root, &out, &[2, 4, 5], 17);
+        assert_eq!(sixth.number, 6);
+        assert!(
+            sixth.full,
+            "interrupted marker cleanup leaving a missing marker below 5 must err toward full"
+        );
+        // Once 6 is confirmed, stale marker 1 is retired and 7 is incremental on 6.
+        save(
+            &root,
+            "Fifth draft.
+",
+        );
+        let seventh = upload(&root, &out, &[2, 4, 5, 6], 18);
+        assert_eq!(seventh.number, 7);
+        assert!(!seventh.full);
+        assert_eq!(prerequisites(&seventh), [sixth.tip.as_str()]);
+
+        // Rebuild from retained bundles [2, 4, 5, 6, 7] succeeds with full history.
+        let rebuilt = rebuild(
+            &root,
+            &[
+                ("laptop".into(), second.path),
+                ("laptop".into(), fourth.path),
+                ("laptop".into(), fifth.path),
+                ("laptop".into(), sixth.path),
+                ("laptop".into(), seventh.path),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rebuilt, Some(seventh.tip));
+        assert_eq!(
+            git(&root, ["rev-list", "--count", "HEAD"]).text().unwrap(),
+            "5"
+        );
+        cleanup(&[&damaged_copy(&root)]);
+        clean_book(&root, &dir);
+    }
+
+    #[test]
     fn numbers_follow_the_series_not_the_clock() {
         let Some(dir) = book("timeline-bundle-clock") else {
             return;
@@ -671,6 +839,49 @@ mod tests {
     }
 
     #[test]
+    fn probe_damaged_distinguishes_timeout_from_confirmed_corruption() {
+        let Some(dir) = book("timeline-probe-damaged") else {
+            return;
+        };
+        let root = dir.join("book");
+        save(
+            &root,
+            "Second draft.
+",
+        );
+        let repo = sessions::outside_dir(&root).unwrap();
+
+        // Healthy repo probes as Ok(false).
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Immediate timeout at fsck is inconclusive (Err), not confirmed damage.
+        let err = probe_damaged_with_fsck_timeout(&root, std::time::Duration::ZERO).unwrap_err();
+        assert!(
+            err.to_string().contains("didn't finish"),
+            "expected timeout error, got: {err:#}"
+        );
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Confirmed missing tree object -> Ok(true).
+        let tree = git(&root, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
+        let object = repo.join("objects").join(&tree[..2]).join(&tree[2..]);
+        let bytes = fs::read(&object).unwrap();
+        fs::remove_file(&object).unwrap();
+        assert!(probe_damaged(&root).unwrap());
+        fs::write(&object, bytes).unwrap();
+        assert!(!probe_damaged(&root).unwrap());
+
+        // Confirmed missing HEAD -> Ok(true).
+        let head_bytes = fs::read(repo.join("HEAD")).unwrap();
+        fs::remove_file(repo.join("HEAD")).unwrap();
+        assert!(probe_damaged(&root).unwrap());
+        fs::write(repo.join("HEAD"), head_bytes).unwrap();
+        assert!(!probe_damaged(&root).unwrap());
+
+        clean_book(&root, &dir);
+    }
+
+    #[test]
     fn damaged_repository_is_moved_aside_not_deleted() {
         let Some(dir) = book("timeline-rebuild-damaged") else {
             return;
@@ -738,6 +949,104 @@ mod tests {
         );
         cleanup(&[&damaged_copy(&root)]);
         clean_book(&root, &dir);
+    }
+
+    #[test]
+    fn restored_session_divider_is_visible() {
+        let Some(dir) = book("timeline-restored-divider") else {
+            return;
+        };
+        let other_dir = book("timeline-restored-divider-other").unwrap();
+        let root = dir.join("book");
+        let other = other_dir.join("book");
+        let out = dir.join("bundles");
+        let other_out = other_dir.join("bundles");
+
+        // Machine 1 marks a session and uploads.
+        save(
+            &root,
+            "Second draft on laptop one.
+",
+        );
+        let tag1 = mark_session(&root, date(16)).unwrap().unwrap();
+        let before = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        let expected_diary = before[0]
+            .session
+            .clone()
+            .expect("session divider before rebuild");
+        let bundle1 = upload(&root, &out, &[], 16);
+
+        // Machine 2 creates a session with the exact same tag name at the same timestamp.
+        save(
+            &other,
+            "Second draft on laptop two.
+",
+        );
+        let tag2 = mark_session(&other, date(16)).unwrap().unwrap();
+        assert_eq!(
+            tag1, tag2,
+            "same timestamp produces same tag name on both machines"
+        );
+        let bundle2 = upload(&other, &other_out, &[], 16);
+
+        // Rebuild machine 1 from both machines' bundles with matching files.
+        let rebuilt = rebuild(
+            &root,
+            &[
+                ("left".into(), bundle1.path.clone()),
+                ("right".into(), bundle2.path.clone()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rebuilt, Some(bundle1.tip.clone()));
+
+        // scene_versions must retain the diary divider text after rebuild.
+        let after = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        assert_eq!(
+            after[0].session.as_deref(),
+            Some(expected_diary.as_str()),
+            "restored session divider must be visible in scene_versions"
+        );
+        // Marking unchanged HEAD must be a no-op.
+        assert_eq!(
+            mark_session(&root, date(16)).unwrap(),
+            None,
+            "unchanged HEAD with restored session tag must not be marked twice"
+        );
+
+        // New edit at the same timestamp uses only local tag names for suffix allocation.
+        save(
+            &root,
+            "Third draft after rebuild.
+",
+        );
+        let local_tag = mark_session(&root, date(16)).unwrap().unwrap();
+        assert_eq!(
+            local_tag, tag1,
+            "local tag suffix allocation must ignore restored machine tag names"
+        );
+
+        // Repeated rebuild: upload again and rebuild a second time; divider remains visible.
+        let bundle3 = upload(&root, &out, &[], 17);
+        let damaged1 = damaged_copy(&root);
+        let rebuilt2 = rebuild(&root, &[("left".into(), bundle3.path)]).unwrap();
+        assert_eq!(rebuilt2, Some(bundle3.tip));
+        let after2 = crate::timeline::scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        assert!(
+            after2[0].session.is_some(),
+            "newest session divider must survive repeated rebuild"
+        );
+        assert_eq!(
+            after2[1].session.as_deref(),
+            Some(expected_diary.as_str()),
+            "earlier restored session divider must survive repeated rebuild"
+        );
+        assert_eq!(mark_session(&root, date(17)).unwrap(), None);
+
+        let damaged2 = damaged_copy(&root);
+        cleanup(&[&damaged1, &damaged2]);
+        clean_book(&root, &dir);
+        clean_book(&other, &other_dir);
     }
 
     #[test]

@@ -9,7 +9,8 @@
 
 use anyhow::{Context, Result};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::project::{self, Kind, Project};
@@ -22,7 +23,213 @@ pub fn dir(root: &Path) -> PathBuf {
 /// has no place in the book's recovery folder.
 fn file_for(root: &Path, scene: &Path) -> Option<PathBuf> {
     let rel = scene.strip_prefix(root).ok()?;
+    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
     Some(dir(root).join(rel))
+}
+
+/// Confirm every directory component from `root` down to `target_dir` is a
+/// real directory (never a symlink). When `create` is true, creates missing
+/// directories one component at a time and re-checks each.
+fn verify_real_dir_chain(root: &Path, target_dir: &Path, create: bool) -> Result<bool> {
+    let rel = target_dir
+        .strip_prefix(root)
+        .with_context(|| format!("{} isn't inside this project", target_dir.display()))?;
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        let Component::Normal(part) = comp else {
+            anyhow::bail!("recovery path {} is unavailable", target_dir.display());
+        };
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) => {
+                let ft = m.file_type();
+                if ft.is_symlink() || !ft.is_dir() {
+                    anyhow::bail!("recovery path {} is unavailable", cur.display());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    return Ok(false);
+                }
+                match fs::create_dir(&cur) {
+                    Ok(()) => {}
+                    Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(ce) => {
+                        return Err(ce).with_context(|| format!("creating {}", cur.display()));
+                    }
+                }
+                let m = fs::symlink_metadata(&cur)
+                    .with_context(|| format!("checking {}", cur.display()))?;
+                let ft = m.file_type();
+                if ft.is_symlink() || !ft.is_dir() {
+                    anyhow::bail!("recovery path {} is unavailable", cur.display());
+                }
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("checking {}", cur.display()));
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn is_safe_recovery_file(root: &Path, file: &Path) -> bool {
+    let base = dir(root);
+    let Ok(rel) = file.strip_prefix(&base) else {
+        return false;
+    };
+    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return false;
+    }
+    let Some(parent) = file.parent() else {
+        return false;
+    };
+    if !matches!(verify_real_dir_chain(root, parent, false), Ok(true)) {
+        return false;
+    }
+    matches!(
+        fs::symlink_metadata(file),
+        Ok(m) if !m.file_type().is_symlink() && m.file_type().is_file()
+    )
+}
+
+/// Remove a recovery copy only if every directory below `root` is a real
+/// directory and the leaf is a regular file (never following a link or
+/// replaced directory).
+fn remove_safe_recovery_file(root: &Path, file: &Path) {
+    let base = dir(root);
+    let Ok(rel_under_base) = file.strip_prefix(&base) else {
+        return;
+    };
+    if rel_under_base.as_os_str().is_empty()
+        || !rel_under_base
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = remove_safe_unix(root, file);
+    }
+    #[cfg(not(unix))]
+    {
+        if is_safe_recovery_file(root, file) {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn remove_safe_unix(root: &Path, file: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{FromRawFd, OwnedFd};
+
+    let rel = file
+        .strip_prefix(root)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "outside project"))?;
+    let parts: Vec<&std::ffi::OsStr> = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(p) => Ok(p),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe path")),
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let Some((leaf, dirs)) = parts.split_last() else {
+        return Ok(());
+    };
+    let root_c = CString::new(root.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    // SAFETY: valid NUL-terminated path, checked for < 0 before wrapping in OwnedFd.
+    let mut dir_fd = unsafe {
+        let fd = libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        );
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedFd::from_raw_fd(fd)
+    };
+    for part in dirs {
+        let part_c = CString::new(part.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: dir_fd is an open directory fd, part_c is NUL-terminated; O_NOFOLLOW rejects symlinks.
+        let next = unsafe {
+            let fd = libc::openat(
+                dir_fd.as_raw_fd(),
+                part_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            );
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedFd::from_raw_fd(fd)
+        };
+        dir_fd = next;
+    }
+    let leaf_c = CString::new(leaf.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: dir_fd is the verified parent directory fd; AT_SYMLINK_NOFOLLOW checks the leaf without following links.
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        if libc::fstatat(
+            dir_fd.as_raw_fd(),
+            leaf_c.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        if libc::unlinkat(dir_fd.as_raw_fd(), leaf_c.as_ptr(), 0) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<SystemTime>)> {
+    if !is_safe_recovery_file(root, file) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(file)
+            .ok()?;
+        let meta = f.metadata().ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        f.read_to_string(&mut text).ok()?;
+        Some((text, meta.modified().ok()))
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = fs::symlink_metadata(file).ok()?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return None;
+        }
+        let text = fs::read_to_string(file).ok()?;
+        Some((text, meta.modified().ok()))
+    }
 }
 
 /// Keep this scene's text safe until it can be saved for real.
@@ -30,7 +237,13 @@ pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
     let file = file_for(root, scene)
         .with_context(|| format!("{} isn't inside this project", scene.display()))?;
     if let Some(d) = file.parent() {
-        fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+        verify_real_dir_chain(root, d, true)?;
+    }
+    match fs::symlink_metadata(&file) {
+        Ok(m) if !m.file_type().is_symlink() && m.file_type().is_file() => {}
+        Ok(_) => anyhow::bail!("recovery path {} is unavailable", file.display()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("checking {}", file.display())),
     }
     project::write_atomic(&file, text)
 }
@@ -40,9 +253,7 @@ pub fn clear(root: &Path, scene: &Path) {
     let Some(file) = file_for(root, scene) else {
         return;
     };
-    if file.exists() {
-        let _ = fs::remove_file(&file);
-    }
+    remove_safe_recovery_file(root, &file);
 }
 
 /// A recovered copy that differs from what's saved.
@@ -63,6 +274,9 @@ pub struct Pending {
 /// somewhere safe.
 pub fn pending(p: &Project) -> Vec<Pending> {
     let base = dir(&p.root);
+    if !matches!(verify_real_dir_chain(&p.root, &base, false), Ok(true)) {
+        return Vec::new();
+    }
     let mut files = Vec::new();
     collect(&base, &mut files);
     files.sort();
@@ -72,7 +286,7 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             continue;
         };
         let scene = p.root.join(rel);
-        let Ok(text) = fs::read_to_string(&file) else {
+        let Some((text, when)) = read_safe_recovery_file(&p.root, &file) else {
             continue;
         };
         let Some(node) = p
@@ -80,20 +294,20 @@ pub fn pending(p: &Project) -> Vec<Pending> {
             .iter()
             .find(|n| n.kind == Kind::Scene && n.path == scene)
         else {
-            if scene.symlink_metadata().is_err() {
-                out.push(orphan(scene, file, text));
+            if matches!(scene.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+                out.push(orphan(scene, file, text, when));
             }
             continue;
         };
         if text == node.file_text() {
-            let _ = fs::remove_file(&file);
+            remove_safe_recovery_file(&p.root, &file);
             continue;
         }
         let (_, body) = project::split_frontmatter(&text);
         out.push(Pending {
             scene,
             title: node.title.clone(),
-            when: fs::metadata(&file).and_then(|m| m.modified()).ok(),
+            when,
             file,
             saved_words: node.words(),
             recovered_words: crate::notes::count_words(&body),
@@ -104,7 +318,7 @@ pub fn pending(p: &Project) -> Vec<Pending> {
 }
 
 /// A copy whose scene is gone: titled from its own front matter, or its name.
-fn orphan(scene: PathBuf, file: PathBuf, text: String) -> Pending {
+fn orphan(scene: PathBuf, file: PathBuf, text: String, when: Option<SystemTime>) -> Pending {
     let (front, body) = project::split_frontmatter(&text);
     let title = front
         .as_deref()
@@ -121,7 +335,7 @@ fn orphan(scene: PathBuf, file: PathBuf, text: String) -> Pending {
     Pending {
         scene,
         title,
-        when: fs::metadata(&file).and_then(|m| m.modified()).ok(),
+        when,
         file,
         saved_words: 0,
         recovered_words: crate::notes::count_words(&body),
@@ -170,17 +384,24 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         return Err(e).with_context(|| format!("writing {}", target.display()));
     }
     project::note_trash_origin(root, &target, &item.scene);
-    let _ = fs::remove_file(&item.file);
+    remove_safe_recovery_file(root, &item.file);
     Ok(target)
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = e.path();
-        if path.is_dir() {
-            collect(&path, out);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+        if ft.is_dir() {
+            if matches!(fs::symlink_metadata(&path), Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir())
+            {
+                collect(&path, out);
+            }
+        } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
             out.push(path);
         }
     }
@@ -292,6 +513,82 @@ mod tests {
         assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "Ada's own file.");
         fs::remove_file(&elsewhere).unwrap();
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_recovery_never_deletes_manuscript() {
+        use std::os::unix::fs::symlink;
+
+        // 1. Directory link recovery/manuscript -> manuscript
+        let d = book("link-manuscript");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        let original = fs::read_to_string(&scene).unwrap();
+        let rec = dir(&d);
+        fs::create_dir_all(&rec).unwrap();
+        symlink(d.join("manuscript"), rec.join("manuscript")).unwrap();
+
+        let p = Project::load(&d).unwrap();
+        assert!(
+            pending(&p).is_empty(),
+            "linked manuscript must not be offered"
+        );
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            original,
+            "pending must not delete live scene through directory link"
+        );
+        assert!(
+            keep(&d, &scene, "recovery attempt").is_err(),
+            "keep must reject linked ancestor directory"
+        );
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            original,
+            "keep must leave live bytes untouched"
+        );
+        clear(&d, &scene);
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            original,
+            "clear must not remove live scene through directory link"
+        );
+        fs::remove_dir_all(&d).unwrap();
+
+        // 2. Linked recovery root: .grimoire/recovery -> project root
+        let d2 = book("link-root");
+        let scene2 = d2.join("manuscript/01-Act-One/01-Gravel.md");
+        let original2 = fs::read_to_string(&scene2).unwrap();
+        fs::create_dir_all(d2.join(".grimoire")).unwrap();
+        symlink(&d2, dir(&d2)).unwrap();
+
+        let p2 = Project::load(&d2).unwrap();
+        assert!(
+            pending(&p2).is_empty(),
+            "linked recovery root must be rejected"
+        );
+        assert_eq!(fs::read_to_string(&scene2).unwrap(), original2);
+        assert!(keep(&d2, &scene2, "recovery attempt").is_err());
+        assert_eq!(fs::read_to_string(&scene2).unwrap(), original2);
+        clear(&d2, &scene2);
+        assert_eq!(fs::read_to_string(&scene2).unwrap(), original2);
+        fs::remove_dir_all(&d2).unwrap();
+
+        // 3. Symlink loop inside recovery
+        let d3 = book("link-loop");
+        let scene3 = d3.join("manuscript/01-Act-One/01-Gravel.md");
+        let original3 = fs::read_to_string(&scene3).unwrap();
+        let rec3 = dir(&d3);
+        fs::create_dir_all(&rec3).unwrap();
+        symlink(&rec3, rec3.join("loop")).unwrap();
+
+        let p3 = Project::load(&d3).unwrap();
+        assert!(
+            pending(&p3).is_empty(),
+            "symlink loop must not recurse or crash"
+        );
+        assert_eq!(fs::read_to_string(&scene3).unwrap(), original3);
+        fs::remove_dir_all(&d3).unwrap();
     }
 
     #[test]
