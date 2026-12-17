@@ -1202,19 +1202,19 @@ fn bounded_rebuilder_equivalence_across_batch_sizes_reference_and_sqlite() {
     }
 }
 
-fn snapshot_dir_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+fn snapshot_dir_tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut out = BTreeMap::new();
-    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
             let path = entry.path();
-            if path.is_dir() {
+            let rel = path.strip_prefix(base).unwrap().to_path_buf();
+            let file_type = entry.file_type().unwrap();
+            if file_type.is_dir() {
+                out.insert(rel, None);
                 walk(base, &path, out);
-            } else if path.is_file() {
-                let rel = path.strip_prefix(base).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
+            } else {
+                out.insert(rel, Some(fs::read(&path).unwrap()));
             }
         }
     }
@@ -1224,6 +1224,7 @@ fn snapshot_dir_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 fn check_cancel_at_every_step<B: GenerationBackend>(
     journal_dir: &Path,
+    probe_node: NodeId,
     make_backend: impl Fn() -> B,
     label: &str,
 ) {
@@ -1235,6 +1236,7 @@ fn check_cancel_at_every_step<B: GenerationBackend>(
         .run_to_completion(&CancelHandle::default())
         .unwrap();
     let pinned_prior = manager.open_read().unwrap();
+    let expected_item = pinned_prior.item(probe_node).unwrap();
     let active_bytes_before = fs::read(manager.graph_cache_dir().join("ACTIVE")).unwrap();
     let gens_before = snapshot_dir_tree(&manager.graph_cache_dir().join("generations"));
 
@@ -1290,7 +1292,7 @@ fn check_cancel_at_every_step<B: GenerationBackend>(
 
         let staging_entries: Vec<_> = fs::read_dir(manager.graph_cache_dir().join("staging"))
             .unwrap()
-            .flatten()
+            .map(|entry| entry.unwrap().file_name())
             .collect();
         assert!(
             staging_entries.is_empty(),
@@ -1313,10 +1315,22 @@ fn check_cancel_at_every_step<B: GenerationBackend>(
             "{label}: cancel_at={cancel_at} modified generations/"
         );
         assert_eq!(
-            manager.active_record().unwrap().generation,
-            prior_report.record.generation
+            manager.active_record().unwrap(),
+            prior_report.record,
+            "{label}: cancel_at={cancel_at} changed active record"
         );
         assert_eq!(pinned_prior.generation(), prior_report.record.generation);
+        assert_eq!(
+            pinned_prior.item(probe_node).unwrap(),
+            expected_item,
+            "{label}: cancel_at={cancel_at} changed pinned_prior read"
+        );
+        let reopened_read = manager.open_read().unwrap();
+        assert_eq!(
+            reopened_read.item(probe_node).unwrap(),
+            expected_item,
+            "{label}: cancel_at={cancel_at} changed reopened read"
+        );
         assert_eq!(
             snapshot_dir_tree(journal_dir),
             journal_before,
@@ -1328,12 +1342,18 @@ fn check_cancel_at_every_step<B: GenerationBackend>(
 #[test]
 fn cancel_at_every_step_leaves_nothing_staged_and_journal_untouched() {
     let journal_dir = tempfile::tempdir().unwrap();
-    let _meta = build_section3_fixture(journal_dir.path());
+    let meta = build_section3_fixture(journal_dir.path());
+    let probe_node = meta.nodes[0];
 
-    check_cancel_at_every_step(journal_dir.path(), ReferenceBackend::new, "reference");
+    check_cancel_at_every_step(
+        journal_dir.path(),
+        probe_node,
+        ReferenceBackend::new,
+        "reference",
+    );
 
     #[cfg(feature = "runtime")]
-    check_cancel_at_every_step(journal_dir.path(), || SqliteBackend, "sqlite");
+    check_cancel_at_every_step(journal_dir.path(), probe_node, || SqliteBackend, "sqlite");
 }
 
 fn seed_scalable_library(dir: &Path, count: u64) {
