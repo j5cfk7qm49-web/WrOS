@@ -1787,16 +1787,22 @@ fn eval_legacy_reference(
             if phrase_tokens.is_empty() {
                 return Ok(Vec::new());
             }
+            // Mirror SQLite legacy search: take the first 128 FTS matches by rowid before ranking.
+            const LEGACY_FTS_CANDIDATE_CAP: usize = 128;
             let mut scored: Vec<(usize, usize, usize, NodeId)> = Vec::new();
+            let mut candidates = 0usize;
             for (rowid, item) in store.items.iter().enumerate() {
-                if !matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled) {
-                    continue;
-                }
                 let body_tokens = tokenize_fts(&item.body);
                 let hits = count_phrase_matches(&body_tokens, &phrase_tokens);
                 if hits > 0 {
-                    // Higher hit count, shorter body, then rowid (mirrors SQLite FTS5 rank + rowid).
-                    scored.push((hits, body_tokens.len(), rowid, item.id));
+                    candidates += 1;
+                    if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled) {
+                        // Higher hit count, shorter body, then rowid (mirrors SQLite FTS5 rank + rowid).
+                        scored.push((hits, body_tokens.len(), rowid, item.id));
+                    }
+                    if candidates >= LEGACY_FTS_CANDIDATE_CAP {
+                        break;
+                    }
                 }
             }
             scored.sort_by(|a, b| {
@@ -2331,4 +2337,42 @@ fn relation_tuples(
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod rc36_r158b_tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr250_056() {
+        let mut store = ReferenceStore::default();
+        for idx in 1..=129u64 {
+            let body = if idx == 129 {
+                "alpha alpha alpha".to_string()
+            } else {
+                "alpha".to_string()
+            };
+            store.items.push(ReferenceItem {
+                id: NodeId::Note(crate::graph::OpId {
+                    clock: idx,
+                    device: 1,
+                }),
+                body,
+                status: ItemStatus::Live,
+            });
+        }
+        let legacy = CheckedLegacyQuery {
+            query: SavedQuery::Text("alpha".to_string()),
+        };
+        let rows = eval_legacy_reference(&store, &legacy, 200, 0).expect("eval");
+        assert_eq!(rows.len(), 128, "must cap candidates at 128 before ranking");
+        let last_id = NodeId::Note(crate::graph::OpId {
+            clock: 129,
+            device: 1,
+        });
+        assert!(
+            !rows.iter().any(|r| r.first() == Some(&Cell::Item(last_id))),
+            "129th matching rowid must be excluded by legacy cap"
+        );
+    }
 }
