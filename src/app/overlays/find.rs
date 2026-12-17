@@ -70,9 +70,11 @@ impl App {
         if *confirm {
             match key {
                 Key::Char('y') | Key::Char('Y') => {
-                    let (q, w) = (query.clone(), with.clone().unwrap_or_default());
-                    self.overlay = Overlay::None;
-                    self.replace_in_book(&q, &w);
+                    let q = query.clone();
+                    let w = with.clone().unwrap_or_default();
+                    let reviewed = hits.clone();
+                    let opts = self.find_opts;
+                    self.replace_in_book_reviewed(&q, &w, &reviewed, opts);
                 }
                 _ => *confirm = false,
             }

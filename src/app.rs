@@ -3119,10 +3119,15 @@ impl App {
                 self.find_step(&q, true, Some(from));
             }
             Overlay::FindBook {
-                query, hits, sel, ..
+                query,
+                hits,
+                sel,
+                confirm,
+                ..
             } => {
                 *hits = search::book(&self.project, &self.parents, query, self.find_opts);
                 *sel = 0;
+                *confirm = false;
             }
             _ => {}
         }
@@ -3168,20 +3173,26 @@ impl App {
     /// leave the rest. One step to undo, like replacing them all.
     pub(crate) fn replace_hit(&mut self, hit: &search::Hit, query: &str, with: &str) {
         self.flush();
+        if self.timeline.is_some() && self.project.dirty_count() != 0 {
+            self.commit_saves_inner(false);
+        }
         let Some(i) = self.project.nodes.iter().position(|n| n.path == hit.path) else {
+            self.msg = "that match has changed since the search · search again".into();
             return;
         };
         if self.project.nodes[i].read_only {
             self.msg = "that one can't be changed right now".into();
             return;
         }
+        let opts = self.find_opts;
         // Only if the match is still exactly where the list says it is.
         let still = self.project.nodes[i]
             .body
             .split('\n')
             .nth(hit.line)
             .is_some_and(|l| {
-                search::matches_with(l, query, self.find_opts).contains(&(hit.start, hit.end))
+                l == hit.text.as_str()
+                    && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
             });
         if !still {
             self.msg = "that match has changed since the search · search again".into();
@@ -3192,6 +3203,13 @@ impl App {
             false,
             Some(&hit.path),
             |editor| {
+                let valid = editor.lines.get(hit.line).is_some_and(|l| {
+                    l.as_str() == hit.text.as_str()
+                        && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
+                });
+                if !valid {
+                    return 0;
+                }
                 editor.select((hit.line, hit.start), (hit.line, hit.end));
                 editor.replace_selection_with_as(with, grimoire_core::measure::Origin::Replace);
                 1
@@ -3200,6 +3218,8 @@ impl App {
         if total > 0 {
             let m = self.mod_label();
             self.msg = format!("replaced that one · {m}Z takes it back");
+        } else {
+            self.msg = "that match has changed since the search · search again".into();
         }
     }
 
@@ -3267,7 +3287,43 @@ impl App {
         self.msg = note;
     }
 
-    fn replace_in_book(&mut self, query: &str, with: &str) {
+    fn replace_in_book_reviewed(
+        &mut self,
+        query: &str,
+        with: &str,
+        reviewed: &[search::Hit],
+        reviewed_opts: search::Opts,
+    ) {
+        self.flush();
+        if self.timeline.is_some() && self.project.dirty_count() != 0 {
+            self.commit_saves_inner(false);
+        }
+        let live = search::book(&self.project, &self.parents, query, self.find_opts);
+        let same = self.find_opts == reviewed_opts
+            && live.len() == reviewed.len()
+            && live.iter().zip(reviewed.iter()).all(|(a, b)| {
+                a.path == b.path
+                    && a.line == b.line
+                    && a.start == b.start
+                    && a.end == b.end
+                    && a.text == b.text
+            });
+        if !same {
+            if let Overlay::FindBook {
+                hits, sel, confirm, ..
+            } = &mut self.overlay
+            {
+                *hits = live;
+                *sel = (*sel).min(hits.len().saturating_sub(1));
+                *confirm = false;
+            }
+            let m = self.mod_label();
+            self.msg = format!(
+                "matches changed since the search · review the updated list and press {m}R again"
+            );
+            return;
+        }
+        self.overlay = Overlay::None;
         self.switch_desk_view(outline::DeskView::Write);
         let opts = self.find_opts;
         let (total, scenes) = self.replace_book_sources(
@@ -7834,6 +7890,115 @@ synopsis: Restored synopsis
         assert_eq!(app.views.active, Pane::Secondary);
         assert_eq!(app.editor.selected_text().as_deref(), Some("lantern"));
         assert!(app.msg.contains("match 1 of 1"), "{}", app.msg);
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn replace_requires_current_hit_set() {
+        // 1. Adopting a second match while confirmation is open refreshes and blocks mutation until reconfirmed.
+        let root = book("replace-stale-confirm");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        let b = root.join("manuscript/01-Chapter-One/02-Second.md");
+        fs::write(
+            &a,
+            "lantern on the pier.
+",
+        )
+        .unwrap();
+        fs::write(
+            &b,
+            "quiet harbour.
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        assert!(matches!(
+            app.overlay,
+            Overlay::FindBook {
+                confirm: true,
+                ref hits,
+                ..
+            } if hits.len() == 1
+        ));
+
+        // External edit adds a second match in B; sync_tick adopts it.
+        fs::write(
+            &b,
+            "lantern in the mist.
+",
+        )
+        .unwrap();
+        app.last_disk_check = None;
+        app.sync_tick();
+
+        // Confirming 'y' must NOT replace either file; it refreshes the list and clears confirm.
+        app.on_overlay_key(Key::Char('y'));
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "lantern on the pier.
+"
+        );
+        assert_eq!(
+            fs::read_to_string(&b).unwrap(),
+            "lantern in the mist.
+"
+        );
+        assert!(matches!(
+            app.overlay,
+            Overlay::FindBook {
+                confirm: false,
+                ref hits,
+                ..
+            } if hits.len() == 2
+        ));
+
+        // Now reconfirming applies to the current two-match set.
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "beacon on the pier.
+"
+        );
+        assert_eq!(
+            fs::read_to_string(&b).unwrap(),
+            "beacon in the mist.
+"
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // 2. Swapping a single hit's text before replace_hit leaves unrelated words untouched.
+        let root = book("replace-single-hit-swap");
+        let a = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        fs::write(
+            &a,
+            "lantern glows.
+",
+        )
+        .unwrap();
+        let mut app = open(&root);
+        let hits = search::book(&app.project, &app.parents, "lantern", app.find_opts);
+        assert_eq!(hits.len(), 1);
+        let hit = hits[0].clone();
+        // Mutate the live scene so the cached offset now points at unrelated words.
+        let idx = app.project.nodes.iter().position(|n| n.path == a).unwrap();
+        app.project.nodes[idx].body = "harbour glows.
+"
+        .into();
+        app.mark_changed(idx);
+        app.replace_hit(&hit, "lantern", "beacon");
+        assert_eq!(
+            app.project.nodes[idx].body,
+            "harbour glows.
+"
+        );
+        assert!(app.msg.contains("changed since the search"), "{}", app.msg);
         let _ = fs::remove_dir_all(&root);
     }
 }

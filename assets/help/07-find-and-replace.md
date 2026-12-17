@@ -16,6 +16,8 @@
 - `Tab` moves to the replace box. `Enter` there changes the highlighted match and leaves the rest, the same as in a scene, and the highlight moves on to the next one.
 - `Ctrl-R` replaces every match across the project. It asks first: `y` to go ahead, anything else to cancel.
 
+If a scene changes while the list or confirmation is open, WrOS refreshes the matches and asks you to confirm again before changing anything.
+
 ## Whole words and capitals
 
 Find matches **whole words in their exact case** unless you say otherwise, so replacing "Ann" never touches "planned".
