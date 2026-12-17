@@ -527,6 +527,7 @@ pub fn sample_default(kind: usize) -> String {
 pub fn sample_scope((kind, text): &(usize, String)) -> Result<export::Scope, String> {
     let digits = |s: &str| {
         s.trim()
+            .trim_end_matches('\0')
             .replace(',', "")
             .parse::<usize>()
             .ok()

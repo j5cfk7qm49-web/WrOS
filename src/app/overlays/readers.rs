@@ -11,6 +11,8 @@ use ratatui::widgets::Wrap;
 const FORMATS: usize = 5;
 /// The Paperback's row among the formats: ←/→ there changes its trim.
 const PAPERBACK: usize = 2;
+/// Marks a mode's default sample text as untouched until the first edit.
+const UNTOUCHED_SAMPLE_MARK: char = '\0';
 
 impl App {
     pub(crate) fn open_paper_details(&mut self, back: Option<Box<Overlay>>) {
@@ -193,21 +195,23 @@ impl App {
                 } else {
                     (sample.0 + n - 1) % n
                 };
-                sample.1 = sample_default(sample.0);
+                sample.1 = format!("{}{UNTOUCHED_SAMPLE_MARK}", sample_default(sample.0));
                 reset(tks);
             }
             Key::Char(c) if *sel == how_much && (c.is_ascii_digit() || c == '-' || c == ',') => {
                 if sample.0 == 0 {
                     sample.0 = if c == '-' { 2 } else { 1 };
                     sample.1.clear();
-                }
-                if sample.1 == sample_default(sample.0) {
+                } else if sample.1.ends_with(UNTOUCHED_SAMPLE_MARK) {
                     sample.1.clear();
                 }
                 sample.1.push(c);
                 reset(tks);
             }
             Key::Backspace if *sel == how_much => {
+                if sample.1.ends_with(UNTOUCHED_SAMPLE_MARK) {
+                    sample.1.pop();
+                }
                 sample.1.pop();
                 reset(tks);
             }
@@ -509,11 +513,12 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         }
     }
     let how_much = FORMATS + parts.len();
+    let shown_sample = sample.1.trim_end_matches(UNTOUCHED_SAMPLE_MARK);
     let what = match sample.0 {
         0 => "the whole project".to_string(),
-        1 => format!("the first {} chapters", sample.1),
-        2 => format!("chapters {}", sample.1),
-        _ => format!("the first {} words", sample.1),
+        1 => format!("the first {shown_sample} chapters"),
+        2 => format!("chapters {shown_sample}"),
+        _ => format!("the first {shown_sample} words"),
     };
     lines.push(cursor_line(
         how_much,
@@ -916,4 +921,86 @@ pub(super) fn draw_author(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     }
     lines.push(hint_line(" ↑↓ field   type   ↵ next   esc save & back", t));
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grimoire_core::export::Scope;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn make_app(parts_count: usize, with_tk: bool) -> (tempfile::TempDir, App) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("project");
+        std::fs::create_dir_all(proj_dir.join("manuscript")).unwrap();
+        std::fs::write(proj_dir.join("novel.toml"), "title = \"Export Test\"\n").unwrap();
+        for p in 1..=parts_count {
+            let ch_dir = proj_dir.join(format!("manuscript/{p:02}-Part {p}/01-Chapter"));
+            std::fs::create_dir_all(&ch_dir).unwrap();
+            let text = if with_tk && p == 1 {
+                "She took the TK train north.\n"
+            } else {
+                "Quiet water along the bank.\n"
+            };
+            std::fs::write(ch_dir.join("01-Scene.md"), text).unwrap();
+        }
+        let project = grimoire_core::project::Project::load(&proj_dir).unwrap();
+        let mut app = App::new(project).unwrap();
+        app.open_export_ready();
+        (dir, app)
+    }
+
+    #[test]
+    fn nrev_140_003_how_much_replaces_default_only_on_first_keystroke() {
+        let (_dir, mut app) = make_app(1, false);
+        let how_much = FORMATS + 1;
+        if let Overlay::Export { sel, .. } = &mut app.overlay {
+            *sel = how_much;
+        }
+
+        // First chapters: Right, 3, 2 -> Scope::first(32).
+        app.on_export_key(Key::Right);
+        app.on_export_key(Key::Char('3'));
+        app.on_export_key(Key::Char('2'));
+        let scope = match &app.overlay {
+            Overlay::Export { sample, .. } => crate::app::sample_scope(sample).unwrap(),
+            _ => panic!("expected export overlay"),
+        };
+        assert_eq!(
+            scope,
+            Scope::first(32),
+            "Right, 3, 2 must mean first 32 chapters"
+        );
+
+        // Range: Right, 1, -, 3, 2 -> Chapters { from: 1, to: 32 }.
+        app.on_export_key(Key::Right);
+        for c in ['1', '-', '3', '2'] {
+            app.on_export_key(Key::Char(c));
+        }
+        let scope = match &app.overlay {
+            Overlay::Export { sample, .. } => crate::app::sample_scope(sample).unwrap(),
+            _ => panic!("expected export overlay"),
+        };
+        assert_eq!(
+            scope,
+            Scope::Chapters { from: 1, to: 32 },
+            "range 1-32 must not collapse to chapter 2"
+        );
+
+        // Words: Right, 1, 0, 0, 0, 0, 0 -> Words(100_000).
+        app.on_export_key(Key::Right);
+        for c in ['1', '0', '0', '0', '0', '0'] {
+            app.on_export_key(Key::Char(c));
+        }
+        let scope = match &app.overlay {
+            Overlay::Export { sample, .. } => crate::app::sample_scope(sample).unwrap(),
+            _ => panic!("expected export overlay"),
+        };
+        assert_eq!(
+            scope,
+            Scope::Words(100_000),
+            "100000 words must not collapse to 0"
+        );
+    }
 }
