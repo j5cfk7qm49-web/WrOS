@@ -1287,6 +1287,11 @@ fn flush_active_into(
             budget.charge_text(size_of::<VerseLine>())?;
             pre.finish_line();
         }
+        budget.charge_text(
+            size_of::<Block>()
+                + pre.anchor.element_path.len() * size_of::<u32>()
+                + pre.anchor.id.as_ref().map_or(0, String::len),
+        )?;
         let b = Block {
             anchor: pre.anchor.clone(),
             kind: BlockKind::Preformatted {
@@ -1366,55 +1371,7 @@ fn handle_image_element(
     }
 
     // Standalone image outside `<figure>`.
-    if let Some(blk) = active_block.take() {
-        let mut runs = blk.runs;
-        trim_edge_spaces(&mut runs);
-        if !runs.is_empty() {
-            let kind = match blk.target {
-                InlineTarget::Heading(level) => BlockKind::Heading { level, runs },
-                InlineTarget::Paragraph => BlockKind::Paragraph { runs },
-                InlineTarget::ListItem {
-                    ordered,
-                    number,
-                    depth,
-                } => BlockKind::ListItem {
-                    ordered,
-                    number,
-                    depth,
-                    runs,
-                },
-                InlineTarget::BlockQuote { depth } => BlockKind::BlockQuote { depth, runs },
-            };
-            let b = Block {
-                anchor: blk.anchor,
-                kind,
-            };
-            if let Some(note) = active_note.as_mut() {
-                note.blocks.push(b);
-            } else {
-                blocks.push(b);
-            }
-        }
-    }
-    if let Some(pre) = active_pre.as_mut()
-        && (!pre.lines.is_empty() || !pre.current_runs.is_empty() || pre.current_indent.is_some())
-    {
-        if !pre.current_runs.is_empty() || pre.current_indent.is_some() {
-            budget.charge_text(size_of::<VerseLine>())?;
-            pre.finish_line();
-        }
-        let b = Block {
-            anchor: pre.anchor.clone(),
-            kind: BlockKind::Preformatted {
-                lines: std::mem::take(&mut pre.lines),
-            },
-        };
-        if let Some(note) = active_note.as_mut() {
-            note.blocks.push(b);
-        } else {
-            blocks.push(b);
-        }
-    }
+    flush_active_into(active_block, active_pre, active_note, blocks, budget)?;
 
     *figure_counter += 1;
     let figure_id = anchor
@@ -2222,5 +2179,36 @@ mod rc36_chapter_tests {
             "outer main-chapter figure should still receive its own image: {:?}",
             ch_with_outer.blocks
         );
+    }
+
+    #[test]
+    fn nrev_140_002_pre_image_splits_charge_cloned_anchor_budget() {
+        let splits = r#"x<img src="a.png" alt="A"/>"#.repeat(10);
+
+        let big_id = "a".repeat(512 * 1024);
+        let big_xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><pre id="{big_id}">{splits}</pre></body></html>"#
+        );
+        let err = parse_xhtml_chapter("OEBPS/ch1.xhtml", &big_xhtml, false, &Default::default())
+            .expect_err("512 KiB id split 10 times must exceed NormalizedItemBytes");
+        assert!(
+            matches!(
+                err,
+                EpubError::LimitExceeded(LimitKind::NormalizedItemBytes)
+            ),
+            "expected NormalizedItemBytes, got {err:?}"
+        );
+
+        let short_xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><pre id="code">{splits}</pre></body></html>"#
+        );
+        let ch = parse_xhtml_chapter("OEBPS/ch1.xhtml", &short_xhtml, false, &Default::default())
+            .expect("short id with 10 splits should succeed");
+        let pre_blocks = ch
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Preformatted { .. }))
+            .count();
+        assert_eq!(pre_blocks, 10, "expected 10 preformatted splits");
     }
 }
