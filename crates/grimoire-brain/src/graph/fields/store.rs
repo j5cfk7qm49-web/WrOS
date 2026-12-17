@@ -4,6 +4,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+#[cfg(test)]
+std::thread_local! {
+    static ENTRY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_entry_visit() {
+    ENTRY_VISITS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(test)]
+fn take_entry_visits() -> usize {
+    ENTRY_VISITS.with(|c| c.replace(0))
+}
+
 use crate::graph::fields::commands::{FieldCommand, MultiValueRegister};
 use crate::graph::fields::validate::{
     DetailedValidation, EffectiveField, FieldLabel, TaxonomyView, WriteRejection,
@@ -62,6 +77,7 @@ pub struct FieldStore {
     definitions: BTreeMap<FieldId, MultiValueRegister<FieldDefinition>>,
     bindings: BTreeMap<(TypeId, FieldId), MultiValueRegister<Option<FieldBinding>>>,
     entries: BTreeMap<EntryId, EntryRecord>,
+    entries_by_item_field: BTreeMap<NodeId, BTreeMap<FieldId, BTreeSet<EntryId>>>,
     visibility_overrides: BTreeMap<(NodeId, FieldId), bool>,
     saved_queries: BTreeMap<NodeId, SavedDefinition>,
     item_texts: BTreeMap<NodeId, String>,
@@ -75,6 +91,29 @@ pub struct FieldStore {
 impl FieldStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn index_entry(&mut self, item: NodeId, field: FieldId, id: EntryId) {
+        self.entries_by_item_field
+            .entry(item)
+            .or_default()
+            .entry(field)
+            .or_default()
+            .insert(id);
+    }
+
+    fn unindex_entry(&mut self, item: NodeId, field: FieldId, id: EntryId) {
+        if let Some(by_field) = self.entries_by_item_field.get_mut(&item) {
+            if let Some(ids) = by_field.get_mut(&field) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    by_field.remove(&field);
+                }
+            }
+            if by_field.is_empty() {
+                self.entries_by_item_field.remove(&item);
+            }
+        }
     }
 
     /// Populate a `FieldStore` from Session 1's `LegacyLift` without altering
@@ -193,6 +232,7 @@ impl FieldStore {
                 value,
                 observed,
             } => {
+                let is_new = !self.entries.contains_key(id);
                 let record = self.entries.entry(*id).or_insert_with(|| EntryRecord {
                     id: *id,
                     item: *item,
@@ -200,6 +240,9 @@ impl FieldStore {
                     register: MultiValueRegister::new(),
                 });
                 record.register.apply(origin, value.clone(), observed);
+                if is_new {
+                    self.index_entry(*item, *field, *id);
+                }
             }
         }
     }
@@ -242,7 +285,7 @@ impl FieldStore {
             FactChange::Entry(id, Some(entry)) => {
                 let mut reg = MultiValueRegister::new();
                 reg.seed(entry.versions.clone());
-                self.entries.insert(
+                if let Some(prev) = self.entries.insert(
                     *id,
                     EntryRecord {
                         id: *id,
@@ -250,10 +293,15 @@ impl FieldStore {
                         field: entry.field,
                         register: reg,
                     },
-                );
+                ) {
+                    self.unindex_entry(prev.item, prev.field, prev.id);
+                }
+                self.index_entry(entry.item, entry.field, *id);
             }
             FactChange::Entry(id, None) => {
-                self.entries.remove(id);
+                if let Some(prev) = self.entries.remove(id) {
+                    self.unindex_entry(prev.item, prev.field, prev.id);
+                }
             }
             FactChange::SavedQuery(node, Some(query)) => {
                 self.saved_queries.insert(*node, query.clone());
@@ -339,10 +387,19 @@ impl FieldStore {
     /// Return all stored `FieldEntry` records for `(item, field)` in stable
     /// `EntryId` order.
     pub fn entries_for(&self, item: NodeId, field: FieldId) -> Vec<FieldEntry> {
-        self.entries
-            .values()
-            .filter(|rec| rec.item == item && rec.field == field)
-            .map(EntryRecord::to_field_entry)
+        let Some(ids) = self
+            .entries_by_item_field
+            .get(&item)
+            .and_then(|by_field| by_field.get(&field))
+        else {
+            return Vec::new();
+        };
+        ids.iter()
+            .filter_map(|id| {
+                #[cfg(test)]
+                record_entry_visit();
+                self.entries.get(id).map(EntryRecord::to_field_entry)
+            })
             .collect()
     }
 
@@ -365,10 +422,8 @@ impl FieldStore {
                 fields.insert(field);
             }
         }
-        for rec in self.entries.values() {
-            if rec.item == item {
-                fields.insert(rec.field);
-            }
+        if let Some(by_field) = self.entries_by_item_field.get(&item) {
+            fields.extend(by_field.keys().copied());
         }
         fields
     }
@@ -460,9 +515,11 @@ impl FieldStore {
         self.relevant_field_ids(taxonomy, item)
             .into_iter()
             .filter_map(|field| {
-                let detailed = self.validate_field_detailed(taxonomy, item, field);
-                let definition = detailed.effective.definition?;
+                let effective = self.effective_field(taxonomy, item, field);
                 let entries = self.entries_for(item, field);
+                let entry_refs: Vec<&FieldEntry> = entries.iter().collect();
+                let detailed = validate_entries(item, effective, &entry_refs, taxonomy);
+                let definition = detailed.effective.definition?;
                 Some(FieldRead {
                     definition,
                     bindings: detailed.effective.bindings,
@@ -949,6 +1006,7 @@ impl FieldReplayStepper {
                                 register,
                             },
                         );
+                        self.store.index_entry(entry.item, entry.field, entry_id);
                     } else {
                         self.stage = FieldReplayStage::SeedQueries { cursor: None };
                     }
@@ -1130,3 +1188,190 @@ impl FieldReplayStepper {
 
 #[cfg(test)]
 mod r124_tests;
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::fields::preview::preview_schema;
+    use crate::graph::fields::validate::StaticTaxonomy;
+    use crate::graph::fields::{FieldDefinition, Restrictions, ValueKind};
+    use crate::graph::projection::Revision;
+    use crate::graph::query::Limits;
+    use crate::graph::{Creation, LibraryId};
+    use crate::model::OpId;
+
+    #[test]
+    fn rc36_cr250_019() {
+        let mut store = FieldStore::new();
+        let field = FieldId::Custom(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let setup_op = OperationId::Graph(GraphOpId {
+            clock: 1,
+            device: 1,
+        });
+        let def = FieldDefinition {
+            id: field,
+            name: "Tag".into(),
+            kind: ValueKind::Text,
+            restrictions: Restrictions::default(),
+            choices: Vec::new(),
+            lifecycle: Lifecycle::Live,
+        };
+        store.apply_command(
+            setup_op,
+            &FieldCommand::DefineField {
+                definition: def.clone(),
+                observed: BTreeSet::new(),
+            },
+        );
+
+        let n = 1_000usize;
+        let mut items = Vec::with_capacity(n);
+        for i in 0..n {
+            let item = NodeId::Note(OpId {
+                clock: (i + 10) as u64,
+                device: 1,
+            });
+            let op = GraphOpId {
+                clock: (i + 10) as u64,
+                device: 1,
+            };
+            let entry_id = EntryId::Created(Creation {
+                operation: op,
+                slot: 0,
+            });
+            store.apply_command(
+                OperationId::Graph(op),
+                &FieldCommand::SetEntry {
+                    id: entry_id,
+                    item,
+                    field,
+                    value: Some(StoredValue {
+                        typed: Some(Value::Text(format!("val-{i}"))),
+                        original: Some(format!("val-{i}")),
+                    }),
+                    observed: BTreeSet::new(),
+                },
+            );
+            items.push(item);
+        }
+
+        let taxonomy = StaticTaxonomy::default();
+
+        // 1. Measure field_reads visits across 1,000 one-entry items.
+        let _ = take_entry_visits();
+        for (i, &item) in items.iter().enumerate() {
+            let reads = store.field_reads(&taxonomy, item);
+            assert_eq!(reads.len(), 1);
+            assert_eq!(
+                reads[0].validation.agreed,
+                vec![Value::Text(format!("val-{i}"))]
+            );
+        }
+        let read_visits = take_entry_visits();
+        assert!(
+            read_visits <= n * 4,
+            "field_reads over {n} items must visit O(N) entries, got {read_visits}"
+        );
+
+        // 2. Measure preview_schema visits across 1,000 one-entry items.
+        let revision = Revision {
+            library: LibraryId(1),
+            frontier: BTreeSet::new(),
+            schema: 1,
+        };
+        let cancel = CancelHandle::default();
+        let _ = take_entry_visits();
+        let preview = preview_schema(
+            &store,
+            &taxonomy,
+            &items,
+            revision,
+            &[FactChange::Field(field, Some(def))],
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview");
+        let preview_visits = take_entry_visits();
+        assert_eq!(preview.preview.affected, 0);
+        assert!(
+            preview_visits <= n * 6,
+            "preview_schema over {n} items must visit O(N) entries, got {preview_visits}"
+        );
+
+        // 3. Verify replacement and removal maintain index accuracy and EntryId ordering.
+        let target_item = items[0];
+        let e_low = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 10,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let e_high = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 5000,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let replace_op = OperationId::Graph(GraphOpId {
+            clock: 5000,
+            device: 1,
+        });
+        store.apply_fact_change(
+            replace_op,
+            &FactChange::Entry(
+                e_high,
+                Some(FieldEntry {
+                    id: e_high,
+                    item: target_item,
+                    field,
+                    versions: vec![Version {
+                        origin: replace_op,
+                        value: Some(StoredValue {
+                            typed: Some(Value::Text("second".into())),
+                            original: Some("second".into()),
+                        }),
+                    }],
+                }),
+            ),
+        );
+        let ids: Vec<EntryId> = store
+            .entries_for(target_item, field)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec![e_low, e_high]);
+
+        // Replace e_high to move it to items[1], and remove e_low.
+        store.apply_fact_change(
+            replace_op,
+            &FactChange::Entry(
+                e_high,
+                Some(FieldEntry {
+                    id: e_high,
+                    item: items[1],
+                    field,
+                    versions: vec![Version {
+                        origin: replace_op,
+                        value: Some(StoredValue {
+                            typed: Some(Value::Text("moved".into())),
+                            original: Some("moved".into()),
+                        }),
+                    }],
+                }),
+            ),
+        );
+        store.apply_fact_change(replace_op, &FactChange::Entry(e_low, None));
+        assert!(store.entries_for(target_item, field).is_empty());
+        assert!(
+            !store
+                .relevant_field_ids(&taxonomy, target_item)
+                .contains(&field)
+        );
+        assert_eq!(store.entries_for(items[1], field).len(), 2);
+    }
+}
