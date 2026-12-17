@@ -1122,6 +1122,7 @@ pub(crate) struct DropInboxState {
     pub(crate) drive_total: usize,
     pub(crate) drive_offset: usize,
     pub(crate) drive_has_more: bool,
+    pub(crate) prev_offsets: Vec<(usize, usize)>,
     pub(crate) drive_job: Option<Job<service::DriveDropListing>>,
     pub(crate) stage_job: Option<(DropEntry, Job<StagedDropResult>)>,
     pub(crate) review: Option<DropReview>,
@@ -1250,6 +1251,7 @@ impl App {
             drive_total: 0,
             drive_offset,
             drive_has_more: false,
+            prev_offsets: Vec::new(),
             drive_job,
             stage_job: None,
             review: None,
@@ -1336,7 +1338,9 @@ impl App {
             Key::Char('r') | Key::Char('R') => {
                 let lo = inbox.local_offset;
                 let doff = inbox.drive_offset;
-                let next = self.scan_inboxes(lo, doff);
+                let prev_offsets = std::mem::take(&mut inbox.prev_offsets);
+                let mut next = self.scan_inboxes(lo, doff);
+                next.prev_offsets = prev_offsets;
                 self.overlay = Overlay::Import(ImportState {
                     stage: ImportStage::DropInbox(Box::new(next)),
                     open_on_enter: None,
@@ -1344,6 +1348,8 @@ impl App {
                 });
             }
             Key::Char('n') | Key::PageDown if inbox.has_next_page() => {
+                let mut prev_offsets = std::mem::take(&mut inbox.prev_offsets);
+                prev_offsets.push((inbox.local_offset, inbox.drive_offset));
                 let lo = if inbox.local_has_more {
                     inbox.local_offset + DROP_PAGE_SIZE
                 } else {
@@ -1354,7 +1360,8 @@ impl App {
                 } else {
                     inbox.drive_offset
                 };
-                let next = self.scan_inboxes(lo, doff);
+                let mut next = self.scan_inboxes(lo, doff);
+                next.prev_offsets = prev_offsets;
                 self.overlay = Overlay::Import(ImportState {
                     stage: ImportStage::DropInbox(Box::new(next)),
                     open_on_enter: None,
@@ -1362,9 +1369,13 @@ impl App {
                 });
             }
             Key::Char('p') | Key::PageUp if inbox.has_prev_page() => {
-                let lo = inbox.local_offset.saturating_sub(DROP_PAGE_SIZE);
-                let doff = inbox.drive_offset.saturating_sub(DROP_PAGE_SIZE);
-                let next = self.scan_inboxes(lo, doff);
+                let mut prev_offsets = std::mem::take(&mut inbox.prev_offsets);
+                let (lo, doff) = prev_offsets.pop().unwrap_or((
+                    inbox.local_offset.saturating_sub(DROP_PAGE_SIZE),
+                    inbox.drive_offset.saturating_sub(DROP_PAGE_SIZE),
+                ));
+                let mut next = self.scan_inboxes(lo, doff);
+                next.prev_offsets = prev_offsets;
                 self.overlay = Overlay::Import(ImportState {
                     stage: ImportStage::DropInbox(Box::new(next)),
                     open_on_enter: None,
@@ -2101,6 +2112,7 @@ mod tests {
             drive_total: 0,
             drive_offset: 0,
             drive_has_more: false,
+            prev_offsets: Vec::new(),
             drive_job: None,
             stage_job: None,
             review: None,
@@ -2123,6 +2135,85 @@ mod tests {
         assert_eq!(
             after.local_offset, DROP_PAGE_SIZE,
             "PageDown on a nonempty page must advance the inbox page instead of moving sel by 10"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_057() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let inbox_dir = dir.path().join("inbox");
+        fs::create_dir_all(&inbox_dir).unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+
+        // Simulate 51 local files (offsets 0, 50) and 101 Drive files (offsets 0, 50, 100).
+        let state = DropInboxState {
+            local_dir: inbox_dir,
+            local_notice: None,
+            local_entries: Vec::new(),
+            local_total: 51,
+            local_offset: 0,
+            local_has_more: true,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 101,
+            drive_offset: 0,
+            drive_has_more: true,
+            prev_offsets: Vec::new(),
+            drive_job: None,
+            stage_job: None,
+            review: None,
+            error: None,
+        };
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(state)),
+            open_on_enter: None,
+            sel: 0,
+        });
+
+        // First n: (0, 0) -> (50, 50)
+        app.on_drop_inbox_key(Key::Char('n'));
+        {
+            let Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(mid),
+                ..
+            }) = &mut app.overlay
+            else {
+                panic!("expected DropInbox");
+            };
+            assert_eq!((mid.local_offset, mid.drive_offset), (50, 50));
+            // Simulate Drive listing returning more rows while local is on its last page.
+            mid.local_has_more = false;
+            mid.drive_has_more = true;
+        }
+
+        // Second n: (50, 50) -> (50, 100)
+        app.on_drop_inbox_key(Key::Char('n'));
+        {
+            let Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(last),
+                ..
+            }) = &app.overlay
+            else {
+                panic!("expected DropInbox");
+            };
+            assert_eq!((last.local_offset, last.drive_offset), (50, 100));
+        }
+
+        // p must restore (50, 50), not (0, 50).
+        app.on_drop_inbox_key(Key::Char('p'));
+        let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(back),
+            ..
+        }) = &app.overlay
+        else {
+            panic!("expected DropInbox");
+        };
+        assert_eq!(
+            (back.local_offset, back.drive_offset),
+            (50, 50),
+            "going back from (50, 100) must restore the previous combined page (50, 50)"
         );
     }
 }
