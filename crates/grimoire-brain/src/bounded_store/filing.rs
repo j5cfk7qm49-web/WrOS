@@ -2,9 +2,10 @@
 //! recovery for PDF, audio, and mixed-format Library editions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::path::Path;
 
@@ -266,9 +267,16 @@ impl PagedBrain {
         else {
             let root = Directory::open(self.library_root()?)?;
             let path = backup_path(hash);
-            if verify_backup(&root, hash, &attachment.media, replacement)?.is_none() {
+            let _guard = self.journal.lock_library_publication()?;
+            if verify_backup(
+                &root,
+                hash,
+                &attachment.media,
+                replacement.map(|staged| &staged.file),
+            )?
+            .is_none()
+            {
                 let file = &replacement.ok_or("Locate the original file")?.file;
-                let _guard = self.journal.lock_library_publication()?;
                 let (folder, name) =
                     parent(&root, &path, true)?.ok_or("Missing Library files folder")?;
                 folder.link(file, name)?;
@@ -279,34 +287,37 @@ impl PagedBrain {
         let root = Directory::open(&root_path)?;
         let path = attachment.filed_path.ok_or("Missing filing path")?;
         let backed = backup_path(hash);
-        let backup = verify_backup(&root, hash, &attachment.media, replacement)?;
-        let readable = match &backup {
-            Some(backup_file) => {
-                verify_same_inode_or_path(&root, &path, &attachment.media, backup_file)
-            }
-            None => verify_path(&root, &path, &attachment.media),
-        };
+        let guard = self.journal.lock_library_publication()?;
+        let readable = verify_path(&root, &path, &attachment.media);
         if let Ok(Some(existing)) = readable {
+            let backup = verify_backup(
+                &root,
+                hash,
+                &attachment.media,
+                replacement.map(|_| &existing),
+            )?;
             if let Some(backup) = &backup {
                 if Inode::of(&existing)? != Inode::of(backup)? {
                     return Err("The readable file and its backup are separate files. Move the readable copy aside, then try restoring again.".into());
                 }
             } else {
-                let _guard = self.journal.lock_library_publication()?;
-                let existing =
-                    verify_path(&root, &path, &attachment.media)?.ok_or("Missing readable file")?;
                 let (folder, name) =
                     parent(&root, &backed, true)?.ok_or("Missing Library files folder")?;
                 folder.link(&existing, name)?;
             }
             return Ok(());
         }
+        let backup = verify_backup(
+            &root,
+            hash,
+            &attachment.media,
+            replacement.map(|staged| &staged.file),
+        )?;
         let file = backup
             .as_ref()
             .or_else(|| replacement.map(|staged| &staged.file))
             .ok_or("Locate the original file")?;
         if matches!(readable, Ok(None)) {
-            let _guard = self.journal.lock_library_publication()?;
             if backup.is_none() {
                 let (folder, name) =
                     parent(&root, &backed, true)?.ok_or("Missing Library files folder")?;
@@ -346,7 +357,7 @@ impl PagedBrain {
             key: owner,
             edition,
         })?;
-        self.publish_media(
+        self.publish_media_with_guard(
             &root,
             Intent {
                 key: owner,
@@ -357,6 +368,7 @@ impl PagedBrain {
             },
             edit,
             Some(file),
+            &guard,
         )
     }
 
@@ -801,6 +813,17 @@ impl PagedBrain {
         source: Option<&File>,
     ) -> Result<()> {
         let guard = self.journal.lock_library_publication()?;
+        self.publish_media_with_guard(root, intent, edit, source, &guard)
+    }
+
+    fn publish_media_with_guard(
+        &mut self,
+        root: &Directory<'_>,
+        intent: Intent,
+        edit: Edit,
+        source: Option<&File>,
+        guard: &crate::storage::LibraryPublication,
+    ) -> Result<()> {
         write_intent(root, &intent)?;
         let result = (|| -> Result<()> {
             for link in &intent.links {
@@ -810,7 +833,7 @@ impl PagedBrain {
                 move_file(root, step, true)?;
             }
             let before = self.projection_stamp();
-            let update = self.journal.append_with_publication(edit.clone(), &guard)?;
+            let update = self.journal.append_with_publication(edit.clone(), guard)?;
             if !update.is_empty() {
                 let _ = self.advance_projection(&before, &edit);
             }
@@ -1258,26 +1281,75 @@ fn verify_backup(
     root: &Directory<'_>,
     hash: &str,
     media: &Media,
-    replacement: Option<&StagedMedia>,
+    replacement: Option<&File>,
 ) -> Result<Option<File>> {
     let path = backup_path(hash);
     match verify_path(root, &path, media) {
-        Err(error) if replacement.is_some() && error.to_string() == Directory::DIFFERS => {
+        Err(error) if error.to_string() == Directory::DIFFERS => {
+            let Some(replacement) = replacement else {
+                return Err(error);
+            };
             let (folder, name) =
                 parent(root, &path, false)?.ok_or("Missing Library files folder")?;
+            let damaged = folder.open_file(OsStr::new(name))?;
+            let damaged_inode = Inode::of(&damaged)?;
             let kept = root.child(OsStr::new(DAMAGED), true)?;
             let mut number = 0_u32;
             loop {
                 let aside = format!("{name}.{number}");
-                match folder.rename(name, &kept, &aside) {
-                    Ok(()) => return Ok(None),
+                match kept.link(&damaged, &aside) {
+                    Ok(()) => break,
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
                     Err(error) => return Err(error.into()),
                 }
             }
+            let mut attempt = 0_u32;
+            let staged_name = loop {
+                let candidate = format!(".{name}.replace.{attempt}");
+                match kept.link(replacement, &candidate) {
+                    Ok(()) => break candidate,
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            let current = folder.open_file(OsStr::new(name))?;
+            if Inode::of(&current)? != damaged_inode {
+                let _ = fs::remove_file(kept.fd_path().join(&staged_name));
+                return Err(OCCUPIED.into());
+            }
+            if let Err(error) = replace_entry(&kept, &staged_name, &folder, name) {
+                let _ = fs::remove_file(kept.fd_path().join(&staged_name));
+                return Err(error.into());
+            }
+            verify_path(root, &path, media)
         }
         other => other,
     }
+}
+
+fn replace_entry(
+    source: &Directory<'_>,
+    before: &str,
+    target: &Directory<'_>,
+    after: &str,
+) -> io::Result<()> {
+    let before = CString::new(before.as_bytes())?;
+    let after = CString::new(after.as_bytes())?;
+    // Atomically replace the verified damaged backup entry in place so no
+    // concurrent reader or backup sees a missing `files/<sha256>` entry.
+    if unsafe {
+        libc::renameat(
+            source.file.as_raw_fd(),
+            before.as_ptr(),
+            target.file.as_raw_fd(),
+            after.as_ptr(),
+        )
+    } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    target.file.sync_all()?;
+    source.file.sync_all()
 }
 
 fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<()> {
@@ -2304,5 +2376,137 @@ mod tests {
             .insert("publisher".into(), json!("Small Press"));
         let preview2 = brain.preview_edition_filing(key2, &corrected2).unwrap();
         assert!(!preview2.is_empty());
+    }
+
+    #[test]
+    fn media_repair_never_exposes_missing_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        // (a) Filed PDF repair under competing shared publication lock.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original pdf bytes");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(&readable).unwrap();
+        fs::remove_file(&backed).unwrap();
+        fs::write(&backed, b"damaged pdf bytes").unwrap();
+
+        let staged = stage(&library, &pdf);
+        let publish_lock = File::open(library.join("store/publish.lock")).unwrap();
+        publish_lock.lock_shared().unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let hash = media.sha256.clone();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = brain.restore_media(key, &hash, Some(&staged));
+            (brain, result)
+        });
+        started_rx.recv().unwrap();
+
+        let damaged = library.join(format!("{DAMAGED}/{}.0", media.sha256));
+        let mut saw_missing = false;
+        let mut saw_quarantined = false;
+        for _ in 0..30 {
+            if !backed.exists() {
+                saw_missing = true;
+            }
+            if damaged.exists() {
+                saw_quarantined = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(publish_lock);
+
+        let (mut brain, result) = handle.join().unwrap();
+        result.unwrap();
+        assert!(
+            !saw_missing,
+            "filed PDF backup vanished while backup held the shared publication lock"
+        );
+        assert!(
+            !saw_quarantined,
+            "filed PDF backup was quarantined before acquiring the publication lock"
+        );
+        assert_eq!(fs::read(&damaged).unwrap(), b"damaged pdf bytes");
+        assert_eq!(fs::read(&backed).unwrap(), fs::read(&pdf).unwrap());
+        assert_eq!(
+            fs::metadata(&backed).unwrap().ino(),
+            fs::metadata(&readable).unwrap().ino()
+        );
+
+        // (b) Legacy (unfiled) audio repair under competing shared publication lock.
+        let audio = write_audio(temp.path(), "note.wav", b"RIFF0000WAVEfmt original audio");
+        let legacy_media = import_media(&library, &audio).unwrap();
+        let mut legacy_ed = edition_with_author("Field Note", "Rao", 2024);
+        legacy_ed.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy_ed).unwrap();
+        let legacy_backed = library.join(backup_path(&legacy_media.sha256));
+        fs::remove_file(&legacy_backed).unwrap();
+        fs::write(&legacy_backed, b"damaged audio bytes").unwrap();
+
+        let staged_audio = stage(&library, &audio);
+        let publish_lock = File::open(library.join("store/publish.lock")).unwrap();
+        publish_lock.lock_shared().unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let audio_hash = legacy_media.sha256.clone();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = brain.restore_media(legacy_key, &audio_hash, Some(&staged_audio));
+            (brain, result)
+        });
+        started_rx.recv().unwrap();
+
+        let legacy_damaged = library.join(format!("{DAMAGED}/{}.0", legacy_media.sha256));
+        let mut legacy_missing = false;
+        let mut legacy_quarantined = false;
+        for _ in 0..30 {
+            if !legacy_backed.exists() {
+                legacy_missing = true;
+            }
+            if legacy_damaged.exists() {
+                legacy_quarantined = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(publish_lock);
+
+        let (brain, result) = handle.join().unwrap();
+        result.unwrap();
+        assert!(
+            !legacy_missing,
+            "legacy audio backup vanished while backup held the shared publication lock"
+        );
+        assert!(
+            !legacy_quarantined,
+            "legacy audio backup was quarantined before acquiring the publication lock"
+        );
+        assert_eq!(fs::read(&legacy_damaged).unwrap(), b"damaged audio bytes");
+        assert_eq!(fs::read(&legacy_backed).unwrap(), fs::read(&audio).unwrap());
+
+        drop(brain);
+        let mut reopened = PagedBrain::open_library(&library, &cache).unwrap();
+        assert!(
+            reopened
+                .open_filed_media(key, &media.sha256, || false)
+                .is_ok()
+        );
+        assert!(
+            reopened
+                .open_filed_media(legacy_key, &legacy_media.sha256, || false)
+                .is_ok()
+        );
     }
 }
