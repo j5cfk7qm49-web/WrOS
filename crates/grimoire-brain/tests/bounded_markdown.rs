@@ -365,7 +365,7 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
 
     // Simulate a stop after a later export staged its files and wrote its
     // temporary LATEST file, but before it renamed either into place.
-    let staging = dest.join(".staging-999-1");
+    let staging = dest.join(".staging-4294967294-1");
     fs::create_dir(&staging).expect("simulate staging folder");
     fs::write(
         staging.join(".wros-markdown-export-folder"),
@@ -373,9 +373,9 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
     )
     .expect("simulate exporter staging folder marker");
     fs::write(staging.join(INDEX_FILENAME), "half-written").expect("simulate staged file");
-    let owned_latest_tmp = staging.join(".wros-latest.tmp-999-1");
+    let owned_latest_tmp = staging.join(".wros-latest.tmp-4294967294-1");
     fs::write(&owned_latest_tmp, "export-9999\n").expect("simulate owned temporary LATEST");
-    let loose_latest_tmp = dest.join("LATEST.txt.tmp-999-1");
+    let loose_latest_tmp = dest.join("LATEST.txt.tmp-4294967294-1");
     fs::write(&loose_latest_tmp, "export-9999\n").expect("simulate loose LATEST.txt.tmp");
 
     let named = latest_markdown_export(&dest)
