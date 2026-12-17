@@ -1604,7 +1604,9 @@ impl App {
         }
         let report = self.project.save_dirty();
         if !report.saved.is_empty() {
-            self.deck.shell.backup.sync.saved(Instant::now());
+            let now = Instant::now();
+            self.deck.shell.backup.sync.saved(now);
+            self.deck.shell.backup.auto.observe(now, true);
         }
         for (i, copy) in &report.parked {
             self.take_disk_change(*i, DiskChange::Parked(copy.clone()));
@@ -7999,6 +8001,75 @@ synopsis: Restored synopsis
 "
         );
         assert!(app.msg.contains("changed since the search"), "{}", app.msg);
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn project_replace_arms_backup_between_ticks() {
+        let root = book("replace-arms-backup");
+        let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        fs::write(
+            &scene,
+            "lantern on the quay.
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let t0 = Instant::now();
+        app.deck.shell.backup.auto.observe(t0, false);
+        assert!(!app.deck.shell.backup.auto.due(t0 + backup::AUTO_PAUSE * 6));
+
+        // No-op replace (query not present) must not arm a backup.
+        app.open_find_book("nonexistent".into());
+        app.on_overlay_key(Key::Tab);
+        app.on_overlay_key(Key::Char('X'));
+        app.replace_all_key();
+        let after_noop = Instant::now();
+        app.deck.shell.backup.auto.observe(after_noop, false);
+        assert!(
+            !app.deck
+                .shell
+                .backup
+                .auto
+                .due(after_noop + backup::AUTO_PAUSE * 6),
+            "no-op replace must not arm automatic backup"
+        );
+
+        // Real project-wide replace marks dirty and commits in one action, with no intermediate tick.
+        app.open_find_book("lantern".into());
+        app.on_overlay_key(Key::Tab);
+        for c in "beacon".chars() {
+            app.on_overlay_key(Key::Char(c));
+        }
+        app.replace_all_key();
+        app.on_overlay_key(Key::Char('y'));
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "beacon on the quay.
+"
+        );
+        assert_eq!(app.project.dirty_count(), 0);
+
+        // Next clean observation finishes the dirty edge; due after AUTO_PAUSE, not before.
+        let clean_at = Instant::now();
+        app.deck.shell.backup.auto.observe(clean_at, false);
+        assert!(
+            !app.deck
+                .shell
+                .backup
+                .auto
+                .due(clean_at + backup::AUTO_PAUSE - Duration::from_secs(1)),
+            "backup must not be due before AUTO_PAUSE"
+        );
+        assert!(
+            app.deck
+                .shell
+                .backup
+                .auto
+                .due(clean_at + backup::AUTO_PAUSE),
+            "project replace must arm automatic backup after AUTO_PAUSE"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }
