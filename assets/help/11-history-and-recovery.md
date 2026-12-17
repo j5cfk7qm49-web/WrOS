@@ -12,7 +12,7 @@ On WrOS, every project keeps a timeline of small saves, writing sessions and cha
 
 - `H` in the outline (or *Scene history* in `Ctrl-K`) shows the scene's history. `↑` `↓` choose a version and the pane shows what's different from now.
 - `PgUp` `PgDn` or `Space` scroll the differences.
-- `Enter` restores that version. Restoring is itself undoable, and today's words go into the history first.
+- `Enter` restores that full scene, including its front matter details such as synopsis and compile settings. When those details differ from now, the preview warns you before you restore. Restoring is itself undoable, and today's words go into the history first.
 
 Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A copy from before the first change in a sitting is still kept there, and if the timeline is unavailable you can use the saved copies. Outside WrOS, scene history still keeps dated copies as you work, before the first change of a session and before a restore or a replace across the project.
 
