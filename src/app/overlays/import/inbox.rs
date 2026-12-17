@@ -844,6 +844,10 @@ impl PartialEq for StagedDrop {
 #[derive(Debug)]
 pub(crate) enum StagedDropResult {
     Media(StagedDrop),
+    ReviewMedia {
+        entry: DropEntry,
+        staged: Box<crate::catalogue::review::StagedMedia>,
+    },
     Epub {
         entry: DropEntry,
         staged: Box<grimoire_brain::library::epub::StagedEpub>,
@@ -1540,6 +1544,17 @@ impl App {
             return;
         }
         match result {
+            Ok(StagedDropResult::ReviewMedia { entry, staged }) => {
+                let project = self.project.root.clone();
+                self.overlay = Overlay::None;
+                use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
+                let target = MediaTarget {
+                    project,
+                    purpose: MediaPurpose::Add(None),
+                };
+                self.review_staged_media(target, *staged);
+                self.set_pdf_drop(entry);
+            }
             Ok(StagedDropResult::Epub { entry, staged }) => {
                 self.overlay = Overlay::None;
                 self.review_drop_epub(entry, *staged);
@@ -1611,31 +1626,43 @@ impl App {
             return;
         };
         let staged = review.staged;
-        let name = staged.entry.name.clone();
-        let entry = Some(Box::new(staged.entry.clone()));
+        let entry = staged.entry.clone();
         let job = service::spawn_work("Media import", move |cancel, _| {
             let media =
                 crate::catalogue::review::stage_local_media(&library, &staged.staged_path, cancel)?;
             if media.media.sha256 != staged.sha256 {
                 return Err("The staged copy changed. Refresh and try again.".into());
             }
+            let entry = staged.entry.clone();
             drop(staged);
-            Ok(media)
+            Ok(StagedDropResult::ReviewMedia {
+                entry,
+                staged: Box::new(media),
+            })
         });
         match job {
             Ok(job) => {
-                use crate::app::read::pdf::review::{MediaPurpose, MediaTarget};
-                self.import_media.media = Some(MediaTarget {
-                    project: self.project.root.clone(),
-                    purpose: MediaPurpose::Add(None),
-                });
-                self.overlay = Overlay::Import(ImportState {
-                    stage: ImportStage::CopyingMedia { job, name, entry },
-                    open_on_enter: None,
-                    sel: 0,
-                });
+                if let Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(inbox),
+                    sel,
+                    ..
+                }) = &mut self.overlay
+                {
+                    inbox.stage_job = Some((entry, job));
+                    *sel = 0;
+                }
             }
-            Err(error) => self.msg = error,
+            Err(error) => {
+                if let Overlay::Import(ImportState {
+                    stage: ImportStage::DropInbox(inbox),
+                    ..
+                }) = &mut self.overlay
+                {
+                    inbox.error = Some((error, Some(entry)));
+                } else {
+                    self.msg = error;
+                }
+            }
         }
     }
 }
@@ -1930,7 +1957,7 @@ mod tests {
         .unwrap()
         {
             StagedDropResult::Media(media) => media,
-            StagedDropResult::Epub { .. } => panic!("expected pdf"),
+            StagedDropResult::Epub { .. } | StagedDropResult::ReviewMedia { .. } => panic!("expected pdf"),
         };
 
         // Confirm import into Commonplace store.
@@ -2359,5 +2386,87 @@ mod tests {
             store.match_entry(&original, dir.path()).is_none(),
             "legacy receipt without full local fingerprint must be treated as unverified"
         );
+    }
+
+    #[test]
+    fn rc36_cr249_051_keeps_inbox_on_second_check_cancel_and_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        let entry = DropEntry {
+            source: DropSource::Local,
+            path: dir.path().join("book.pdf"),
+            name: "book.pdf".into(),
+            size: 10,
+            kind: DropKind::Pdf,
+            local: None,
+            status: DropStatus::Ready,
+            drive: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut inbox = DropInboxState::empty(dir.path().to_path_buf());
+        inbox.local_entries = vec![entry.clone()];
+        inbox.local_total = 1;
+        inbox.selected = 0;
+        inbox.stage_job = Some((
+            entry.clone(),
+            service::Job {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress: service::Shared::default(),
+                result: rx,
+            },
+        ));
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(inbox)),
+            open_on_enter: None,
+            sel: 3, // Esc pressed while checking
+        });
+        tx.send(Err("boom".into())).unwrap();
+        app.tick_drop_inbox();
+        match &app.overlay {
+            Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(inbox),
+                ..
+            }) => {
+                assert_eq!(inbox.selected, 0);
+                assert!(inbox.stage_job.is_none());
+                assert!(inbox.error.is_none());
+            }
+            other => panic!("cancel must stay in DropInbox, got: {other:?}"),
+        }
+
+        // Now verify error shows inbox retry screen instead of discarding inbox.
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        if let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(inbox),
+            sel,
+            ..
+        }) = &mut app.overlay
+        {
+            *sel = 0;
+            inbox.stage_job = Some((
+                entry,
+                service::Job {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    progress: service::Shared::default(),
+                    result: rx2,
+                },
+            ));
+        }
+        tx2.send(Err("check failed".into())).unwrap();
+        app.tick_drop_inbox();
+        match &app.overlay {
+            Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(inbox),
+                ..
+            }) => {
+                assert_eq!(
+                    inbox.error.as_ref().map(|(msg, _)| msg.as_str()),
+                    Some("check failed")
+                );
+            }
+            other => panic!("error must show DropInbox retry screen, got: {other:?}"),
+        }
     }
 }
