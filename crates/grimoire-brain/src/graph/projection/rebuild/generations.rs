@@ -1056,6 +1056,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
         space: &dyn SpaceChecker,
         fail_before_commit: bool,
         fail_manifest_sync: bool,
+        cancel: &crate::graph::query::CancelHandle,
     ) -> Result<GenerationRecord, RebuildError> {
         check_space(&self.root, staged.staged_bytes, budget, space)?;
 
@@ -1128,6 +1129,12 @@ impl<B: GenerationBackend> GenerationManager<B> {
             active: new_record.clone(),
             previous: previous.clone(),
         };
+        if cancel.is_cancelled() {
+            guard
+                .backend
+                .remove_generation_files(staged.generation, &staged.final_path);
+            return Err(RebuildError::Cancelled);
+        }
         let manifest_bytes = serde_json::to_vec(&manifest)?;
         if let Err(err) = replace_checked(&self.root.join(ACTIVE_MANIFEST), &manifest_bytes) {
             // `ACTIVE` still names the previous generation.

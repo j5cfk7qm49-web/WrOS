@@ -1116,6 +1116,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     self.space.as_ref(),
                     self.config.fail_activation_before_commit,
                     self.config.fail_activation_manifest_sync,
+                    cancel,
                 )?;
                 drop(publish_guard);
 
