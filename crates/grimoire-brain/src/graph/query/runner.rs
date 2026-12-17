@@ -1473,8 +1473,8 @@ mod rc36_r158b_tests {
         let saved = crate::graph::query::SavedDefinition::from_legacy(
             crate::schema::SavedQuery::Text("alpha".to_string()),
         );
-        let checked = crate::graph::query::check_definition(&saved, Limits::default())
-            .expect("check legacy");
+        let checked =
+            crate::graph::query::check_definition(&saved, Limits::default()).expect("check legacy");
         let stamp = ReadStamp {
             revision: Revision {
                 library: crate::graph::LibraryId(1),

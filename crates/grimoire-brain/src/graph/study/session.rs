@@ -346,10 +346,7 @@ mod rc36_r158b_tests {
             &self.stamp
         }
 
-        fn item(
-            &self,
-            _id: NodeId,
-        ) -> Result<crate::graph::projection::ItemRead, ProjectionError> {
+        fn item(&self, _id: NodeId) -> Result<crate::graph::projection::ItemRead, ProjectionError> {
             unimplemented!()
         }
 
@@ -383,7 +380,8 @@ mod rc36_r158b_tests {
 
     #[test]
     fn rc36_cr250_058() {
-        let history = crate::graph::publication::History::new(BTreeMap::new(), BTreeMap::new()).expect("empty history");
+        let history = crate::graph::publication::History::new(BTreeMap::new(), BTreeMap::new())
+            .expect("empty history");
         let study = StudyState::replay(&history).expect("replay empty history");
         let mut stale_frontier = BTreeSet::new();
         stale_frontier.insert(crate::graph::OperationId::Legacy(crate::graph::OpId {
