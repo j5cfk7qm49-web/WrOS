@@ -689,9 +689,12 @@ impl Project {
                 }
                 continue;
             }
-            if !path.is_dir() {
-                continue;
-            }
+            let stat_err = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => None,
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => Some(Unavailable::from_io(&e)),
+            };
             let idx = p.push(Node {
                 kind: Kind::Category,
                 area,
@@ -714,10 +717,15 @@ impl Project {
                 parked: false,
                 clash: false,
                 copy_of: None,
-                disk: DiskState::default(),
+                disk: DiskState {
+                    unavailable: stat_err,
+                    ..DiskState::default()
+                },
             });
-            let kids = p.scan(idx, &path, 1, area);
-            p.nodes[idx].children = kids;
+            if p.nodes[idx].disk.unavailable.is_none() {
+                let kids = p.scan(idx, &path, 1, area);
+                p.nodes[idx].children = kids;
+            }
             p.roots.push(idx);
         }
         p.mark_clashes();
@@ -787,7 +795,14 @@ impl Project {
         // Sorted by the name each entry stands for: an iCloud stub
         // `.01-Scene.md.icloud` takes the place of `01-Scene.md`.
         let mut entries: Vec<(std::ffi::OsString, PathBuf, bool)> = Vec::new();
-        for e in rd.filter_map(|e| e.ok()) {
+        for entry in rd {
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    self.nodes[at].disk.unavailable = Some(Unavailable::from_io(&e));
+                    continue;
+                }
+            };
             let name = e.file_name();
             let path = e.path();
             if let Some(real) = icloud_stub_for(&path) {
@@ -1291,7 +1306,14 @@ impl Project {
         self.nodes
             .iter()
             .enumerate()
-            .filter(|(i, n)| n.in_manuscript && n.never_read() && !n.parked && !self.in_trash(*i))
+            .filter(|(i, n)| {
+                n.in_manuscript
+                    && !n.parked
+                    && !self.in_trash(*i)
+                    && (n.never_read()
+                        || (matches!(n.kind, Kind::Category | Kind::Container)
+                            && n.disk.unavailable.is_some()))
+            })
             .map(|(_, n)| n.title.clone())
             .collect()
     }
@@ -5378,5 +5400,53 @@ sections = [\"nested-keep\"]
 
             fs::remove_dir_all(&root).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_chapter_blocks_export() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("incomplete-chapter-export");
+        let ch1 = root.join("manuscript/01-Readable");
+        let ch2 = root.join("manuscript/02-Unreadable");
+        fs::create_dir_all(&ch1).unwrap();
+        fs::create_dir_all(&ch2).unwrap();
+        fs::write(ch1.join("01-One.md"), "Readable prose.\n").unwrap();
+        fs::write(ch2.join("01-Two.md"), "Hidden prose.\n").unwrap();
+
+        fs::set_permissions(&ch2, fs::Permissions::from_mode(0o000)).unwrap();
+        // Skip permission-deny assertions if running as root (chmod 000 is still readable).
+        let denied = fs::read_dir(&ch2).is_err();
+        if denied {
+            let p = Project::load(&root).unwrap();
+            let missing = p.missing_from_manuscript();
+            assert!(!missing.is_empty(), "unreadable chapter must be reported missing");
+            assert!(p.ensure_whole().is_err(), "ensure_whole must block incomplete manuscript");
+
+            let opts = crate::export::ExportOptions {
+                markdown: true,
+                docx: false,
+                epub: false,
+                ..Default::default()
+            };
+            assert!(crate::export::export(&p, &opts).is_err());
+        }
+
+        fs::set_permissions(&ch2, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut p = Project::load(&root).unwrap();
+        assert!(p.missing_from_manuscript().is_empty());
+        assert!(p.ensure_whole().is_ok());
+
+        // Simulated mid-list iterator error on a readable chapter still blocks export.
+        let ch1_idx = p.nodes.iter().position(|n| n.path == ch1).unwrap();
+        p.nodes[ch1_idx].disk.unavailable = Some(Unavailable::from_io(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "simulated read_dir error",
+        )));
+        assert!(p.nodes.iter().any(|n| n.path == ch1.join("01-One.md")));
+        assert!(p.ensure_whole().is_err());
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }
