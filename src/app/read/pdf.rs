@@ -208,6 +208,15 @@ impl ReadPdf {
         }
     }
 
+    /// An empty reader to open into, so the open one stays until the new one opens.
+    pub(in crate::app) fn empty_like(&self) -> Self {
+        Self {
+            #[cfg(test)]
+            data: self.data.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(in crate::app) fn clear(&mut self) {
         self.review = None;
         self.chooser = None;

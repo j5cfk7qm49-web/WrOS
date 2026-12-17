@@ -536,11 +536,12 @@ impl CommonplaceDesk {
             return;
         }
         #[cfg(target_os = "linux")]
-        if self
+        if let Some(edit) = self
             .outline
-            .as_ref()
-            .is_some_and(|outline| outline.epub_edit.is_some())
+            .as_mut()
+            .and_then(|outline| outline.epub_edit.as_mut())
         {
+            edit.edit_history(redo);
             return;
         }
         if let Some(editor) = self
@@ -2067,7 +2068,7 @@ impl App {
                                     .into(),
                             ));
                         }
-                        let mut next = super::read::pdf::ReadPdf::default();
+                        let mut next = self.commonplace.read.pdf.empty_like();
                         next.open_at_source(store, &reference)?;
                         self.commonplace.read.pdf = next;
                         return Ok(Ok(()));
@@ -2084,7 +2085,7 @@ impl App {
                                 user_note,
                                 old_reference: *reference,
                             };
-                            let mut next = super::read::pdf::ReadPdf::default();
+                            let mut next = self.commonplace.read.pdf.empty_like();
                             next.open_for_reattach(store, pending, &file)?;
                             self.commonplace.read.pdf = next;
                             Ok(Ok(()))
@@ -3101,7 +3102,42 @@ mod tests {
                 .is_some()
         );
 
+        let before = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .epub_edit
+            .as_mut()
+            .unwrap()
+            .active_text();
+        app.commonplace.paste("Z");
+        let typed = app
+            .commonplace
+            .outline
+            .as_mut()
+            .unwrap()
+            .epub_edit
+            .as_mut()
+            .unwrap()
+            .active_text();
+        assert_ne!(
+            typed, before,
+            "precondition: the paste reached the EPUB form"
+        );
         app.undo_desk_input(false);
+        assert_eq!(
+            app.commonplace
+                .outline
+                .as_mut()
+                .unwrap()
+                .epub_edit
+                .as_mut()
+                .unwrap()
+                .active_text(),
+            before,
+            "Undo while the EPUB source editor is open must undo the typing in its form"
+        );
         assert!(
             app.commonplace
                 .outline
