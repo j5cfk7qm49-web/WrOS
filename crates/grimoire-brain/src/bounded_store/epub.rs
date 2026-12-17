@@ -980,20 +980,34 @@ fn verify_path(root: &Directory<'_>, path: &str, media: &Media) -> Result<Option
     }
 }
 
-fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
+fn verified_inode(
+    root: &Directory<'_>,
+    path: &str,
+    media: &Media,
+    inode: &Inode,
+) -> Result<Option<File>> {
     let Some(file) = verify_path(root, path, media)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if Inode::of(&file)? != *inode {
         return Err(OCCUPIED.into());
     }
-    Ok(true)
+    Ok(Some(file))
 }
 
-/// Like `matches_inode`, but a different file at the path is "not ours", not an error.
-fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
+fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
+    Ok(verified_inode(root, path, media, inode)?.is_some())
+}
+
+/// Like `verified_inode`, but a different file at the path is "not ours", not an error.
+fn holds_inode_file(
+    root: &Directory<'_>,
+    path: &str,
+    media: &Media,
+    inode: &Inode,
+) -> Result<Option<File>> {
     let Some((folder, name)) = parent(root, path, false)? else {
-        return Ok(false);
+        return Ok(None);
     };
     match fs::symlink_metadata(folder.fd_path().join(name)) {
         Ok(metadata)
@@ -1001,16 +1015,21 @@ fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -
                 || metadata.dev() != inode.device
                 || metadata.ino() != inode.number =>
         {
-            return Ok(false);
+            return Ok(None);
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
         Ok(_) => {}
     }
-    match matches_inode(root, path, media, inode) {
-        Err(error) if is_unrelated(error.as_ref()) => Ok(false),
+    match verified_inode(root, path, media, inode) {
+        Err(error) if is_unrelated(error.as_ref()) => Ok(None),
         other => other,
     }
+}
+
+/// Like `matches_inode`, but a different file at the path is "not ours", not an error.
+fn holds_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
+    Ok(holds_inode_file(root, path, media, inode)?.is_some())
 }
 
 fn is_unrelated(error: &(dyn std::error::Error + Send + Sync)) -> bool {
@@ -1106,6 +1125,33 @@ fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode)
 }
 
 fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
+    move_file_with_hook(root, step, forward, || {})
+}
+
+fn remove_if_holds_inode(
+    root: &Directory<'_>,
+    path: &str,
+    media: &Media,
+    inode: &Inode,
+) -> Result<()> {
+    if holds_inode(root, path, media, inode)?
+        && let Some((source, name)) = parent(root, path, false)?
+    {
+        match fs::remove_file(source.fd_path().join(name)) {
+            Ok(()) => source.file.sync_all()?,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn move_file_with_hook(
+    root: &Directory<'_>,
+    step: &Move,
+    forward: bool,
+    before_publish: impl FnOnce(),
+) -> Result<()> {
     let (from, to) = if forward {
         (&step.before, &step.after)
     } else {
@@ -1113,21 +1159,24 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
     };
     // Undoing a move that never happened can find an unrelated file at the
     // name it would have moved to. Leave that file alone and keep rolling back.
-    let at_source = if forward {
-        matches_inode(root, from, &step.media, &step.inode)?
+    let source_file = if forward {
+        verified_inode(root, from, &step.media, &step.inode)?
     } else {
-        holds_inode(root, from, &step.media, &step.inode)?
+        holds_inode_file(root, from, &step.media, &step.inode)?
     };
     let at_target = matches_inode(root, to, &step.media, &step.inode)?;
-    match (at_source, at_target) {
-        (false, true) => Ok(()),
-        (true, false) => {
-            let (source, before) = parent(root, from, false)?.ok_or("Missing EPUB folder")?;
+    before_publish();
+    match (source_file, at_target) {
+        (None, true) => Ok(()),
+        (Some(_), true) => remove_if_holds_inode(root, from, &step.media, &step.inode),
+        (Some(verified_source), false) => {
             let (destination, after) = parent(root, to, true)?.ok_or("Missing EPUB folder")?;
-            source.rename(before, &destination, after)?;
+            destination.link(&verified_source, after)?;
+            require_inode(root, to, &step.media, &step.inode)?;
+            remove_if_holds_inode(root, from, &step.media, &step.inode)?;
             Ok(())
         }
-        _ => Err("An EPUB move conflicts with an outside change in Commonplace".into()),
+        (None, false) => Err("An EPUB move conflicts with an outside change in Commonplace".into()),
     }
 }
 
@@ -2653,5 +2702,48 @@ mod tests {
             fs::metadata(&readable).unwrap().ino()
         );
         assert!(brain.open_epub(key, &media.sha256).is_ok());
+    }
+
+    #[test]
+    fn rc36_cr214_006() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let before = "Books/Rao_Mira/Tide.epub";
+        let after = "Books/Lee_Mira/After.epub";
+        let before_path = library.join(before);
+        let after_path = library.join(after);
+        let orig_inode = Inode::of(&File::open(&before_path).unwrap()).unwrap();
+        let step = Move {
+            media: media.clone(),
+            before: before.into(),
+            after: after.into(),
+            inode: orig_inode.clone(),
+        };
+
+        let root = Directory::open(&library).unwrap();
+        let swapped = library.join("Books/Rao_Mira/.swap-tmp");
+        move_file_with_hook(&root, &step, true, || {
+            // Simulate another local operation replacing the source entry after
+            // the inode check and before publication.
+            fs::write(&swapped, b"outside replacement bytes").unwrap();
+            fs::rename(&swapped, &before_path).unwrap();
+        })
+        .unwrap();
+
+        // The destination must hold the verified EPUB inode, never the replacement.
+        assert_eq!(sha256_hex(&after_path), media.sha256);
+        assert!(Inode::of(&File::open(&after_path).unwrap()).unwrap() == orig_inode);
+        // The replacement that took the old name must not be moved or deleted.
+        assert_eq!(
+            fs::read(&before_path).unwrap(),
+            b"outside replacement bytes"
+        );
+        let mut book = EpubReader::open(File::open(&after_path).unwrap()).unwrap();
+        assert!(first_readable_spine(&mut book).is_ok());
+        let _ = key;
     }
 }
