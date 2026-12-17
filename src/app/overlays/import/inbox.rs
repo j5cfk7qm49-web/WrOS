@@ -905,7 +905,17 @@ fn stage_drop_entry_with_reserve(
             let temp = tempfile::Builder::new()
                 .prefix(".wros-drop-stage-")
                 .tempdir_in(library)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| {
+        if error.chain().any(|cause| {
+            cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io_err| io_err.kind() == io::ErrorKind::NotFound)
+        }) {
+            "That EPUB file is no longer there. Press R to rescan.".to_owned()
+        } else {
+            error.to_string()
+        }
+    })?;
             let staged_path = temp.path().join(&entry.name);
             let mut dest = OpenOptions::new()
                 .write(true)
@@ -1967,6 +1977,31 @@ mod tests {
         assert!(
             progress.lock().unwrap().is_none(),
             "no bytes should be copied when the opened EPUB does not match the pinned fingerprint"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_066() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("library");
+        fs::create_dir_all(&lib).unwrap();
+        let missing = dir.path().join("book.epub");
+        let entry = DropEntry {
+            source: DropSource::Local,
+            path: missing,
+            name: "book.epub".into(),
+            size: 10,
+            kind: DropKind::Epub,
+            local: None,
+            status: DropStatus::Ready,
+            drive: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let shared = service::Shared::default();
+        let err = stage_local_epub(&lib, &entry, &cancel, &shared).unwrap_err();
+        assert!(
+            err.contains("Press R to rescan"),
+            "missing EPUB error must tell the writer to press R to rescan, got: {err}"
         );
     }
 }
