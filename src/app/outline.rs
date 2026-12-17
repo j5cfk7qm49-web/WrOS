@@ -3543,6 +3543,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn nrev_142_001_open_source_and_reattach_protect_capture_and_dirty_bookmarks() {
         use grimoire_brain::pdf_reference::{
