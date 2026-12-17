@@ -1958,7 +1958,9 @@ mod tests {
         fs::rename(&staging.path, tmp.path().join("staging-moved"))?;
         std::os::unix::fs::symlink(&elsewhere, &staging.path)?;
 
-        let _ = stage_file(&mut staging, "INDEX.md", b"new");
+        let moved = tmp.path().join("staging-moved");
+        stage_file(&mut staging, "SENTINEL.md", b"new")?;
+        assert_eq!(fs::read(moved.join("SENTINEL.md"))?, b"new");
         let published = staging.publish(&cancel);
 
         assert_eq!(fs::read(elsewhere.join("INDEX.md"))?, b"keep");
