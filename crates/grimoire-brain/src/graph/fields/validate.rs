@@ -820,13 +820,22 @@ pub fn disambiguate_fields(
     for label in &labels {
         *label_counts.entry(label.disambiguated.clone()).or_default() += 1;
     }
+    let mut reserved: BTreeSet<String> = labels
+        .iter()
+        .filter(|l| label_counts.get(&l.disambiguated).copied().unwrap_or(0) == 1)
+        .map(|l| l.disambiguated.clone())
+        .collect();
     for label in &mut labels {
         if label_counts.get(&label.disambiguated).copied().unwrap_or(0) > 1 {
-            label.disambiguated = format!(
-                "{} [{}]",
-                label.disambiguated,
-                format_field_fallback(label.field)
-            );
+            let base = label.disambiguated.clone();
+            let id_tag = format_field_fallback(label.field);
+            let mut candidate = format!("{base} [{id_tag}]");
+            let mut counter = 2usize;
+            while !reserved.insert(candidate.clone()) {
+                candidate = format!("{base} [{id_tag} #{counter}]");
+                counter += 1;
+            }
+            label.disambiguated = candidate;
         }
     }
     labels
@@ -913,5 +922,50 @@ mod rc36_tests {
             "entry without field definition must not be reported as agreed, got {:?}",
             detailed.validation.agreed
         );
+    }
+
+    #[test]
+    fn rc36_cr250_021() {
+        let source_ty = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        }));
+        let mut taxonomy = StaticTaxonomy::default();
+        taxonomy.set_type_name(source_ty, "Source");
+
+        let f1 = FieldId::Custom(OpId {
+            clock: 10,
+            device: 1,
+        });
+        let f2 = FieldId::Custom(OpId {
+            clock: 11,
+            device: 1,
+        });
+        let f3 = FieldId::Custom(OpId {
+            clock: 12,
+            device: 1,
+        });
+        let f1_suffix = format_field_fallback(f1);
+        let colliding_name = format!("Date (Source) [{f1_suffix}]");
+
+        let labels = disambiguate_fields(
+            &[
+                (f1, "Date", &[source_ty]),
+                (f2, "Date", &[source_ty]),
+                (f3, colliding_name.as_str(), &[source_ty]),
+            ],
+            &taxonomy,
+        );
+        let unique: BTreeSet<&str> = labels.iter().map(|l| l.disambiguated.as_str()).collect();
+        assert_eq!(
+            unique.len(),
+            labels.len(),
+            "all disambiguated labels must be unique after suffixing, got {:?}",
+            labels
+                .iter()
+                .map(|l| l.disambiguated.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(labels[2].disambiguated, colliding_name);
     }
 }
