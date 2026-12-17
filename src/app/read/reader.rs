@@ -466,6 +466,7 @@ impl Reader {
                                 notice = rendered.notice.or(notice);
                                 if let Some(found) = rendered.source
                                     && self.source.is_some()
+                                    && !self.pending_source
                                 {
                                     notice = self.show_source(found).or(notice);
                                 }
@@ -2415,6 +2416,123 @@ mod tests {
         assert!(
             reader.source.is_none(),
             "source passage should be opened and cleared after the follow-up reflow"
+        );
+    }
+
+    #[test]
+    fn nrev_140_001_newer_mark_overrides_inflight_source_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reader = open_text(
+            temp.path(),
+            "Alpha passage on the shore.
+
+Beta passage in the hills.
+",
+        );
+
+        let make_mark = |reader: &mut Reader, needle: &str, capture_id: &str| {
+            let (block, anchor) = {
+                let model = &reader.chapter.as_ref().unwrap().model;
+                model
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, b)| match &b.kind {
+                        grimoire_core::epub::BlockKind::Paragraph { runs } => {
+                            let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+                            text.starts_with(needle).then(|| (i, b.anchor.clone()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            reader.selection = Some(LogicalPosition {
+                block_index: block,
+                anchor: anchor.clone(),
+                byte_offset: 0,
+            });
+            reader.caret = Some(LogicalPosition {
+                block_index: block,
+                anchor,
+                byte_offset: needle.len() - 1,
+            });
+            let captured = reader.capture(true).unwrap();
+            reader.clear_selection();
+            capture::SavedMark {
+                node: grimoire_brain::model::NodeId::Builtin(grimoire_brain::model::Builtin::Book),
+                user_note: String::new(),
+                reference: grimoire_brain::epub_reference::EpubSourceReference {
+                    version: grimoire_brain::epub_reference::RECORD_VERSION,
+                    target: grimoire_brain::epub_reference::EpubSourceTarget {
+                        edition: reader.edition,
+                        media_sha256: HASH.into(),
+                    },
+                    display: grimoire_brain::epub_reference::EpubSourceDisplay {
+                        title: "Tide".into(),
+                        credits: String::new(),
+                        section: captured.section,
+                        quote: captured.quote,
+                    },
+                    locator: captured.locator,
+                    capture: capture_id.into(),
+                },
+            }
+        };
+
+        let mark_a = make_mark(&mut reader, "Alpha passage", "mark-a");
+        let mark_b = make_mark(&mut reader, "Beta passage", "mark-b");
+
+        // Case 1: two exact highlights queued before polling the worker.
+        reader.marks = vec![mark_a.clone(), mark_b.clone()];
+        let mut msg = String::new();
+        reader.marks_key(KeyCode::Enter, 0, &mut msg);
+        assert!(reader.loading.is_some());
+        reader.marks_key(KeyCode::Enter, 1, &mut msg);
+        assert!(reader.pending_source);
+        settle(&mut reader);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "no recovery panel should open when second exact highlight replaces first"
+        );
+        assert_eq!(
+            reader.capture(true).ok().and_then(|c| c.quote).as_deref(),
+            Some("Beta passage"),
+            "second highlight must be selected, not the superseded first highlight"
+        );
+
+        // Case 2: unresolved first locator superseded by an exact second highlight.
+        let mut unresolved_a = mark_a;
+        unresolved_a.reference.locator.start.block = 0;
+        unresolved_a.reference.locator.start.grapheme = 0;
+        unresolved_a.reference.locator.start.element = vec![99, 99];
+        unresolved_a.reference.locator.start.cfi = None;
+        unresolved_a.reference.locator.start.excerpt = "Nonexistent passage".into();
+        unresolved_a.reference.locator.start.before.clear();
+        unresolved_a.reference.locator.start.after.clear();
+        if let Some(span) = &mut unresolved_a.reference.locator.span {
+            span.exact_quote = "Nonexistent passage".into();
+            span.end.block = 0;
+            span.end.grapheme = 10;
+            span.end.element = vec![99, 99];
+            span.end.cfi = None;
+            span.prefix.clear();
+            span.suffix.clear();
+        }
+        reader.clear_selection();
+        reader.marks = vec![unresolved_a, mark_b];
+        reader.marks_key(KeyCode::Enter, 0, &mut msg);
+        assert!(reader.loading.is_some());
+        reader.marks_key(KeyCode::Enter, 1, &mut msg);
+        assert!(reader.pending_source);
+        settle(&mut reader);
+        assert!(
+            !matches!(reader.panel, Some(Panel::Recover)),
+            "stale unresolved first locator must not open the recovery panel"
+        );
+        assert_eq!(
+            reader.capture(true).ok().and_then(|c| c.quote).as_deref(),
+            Some("Beta passage"),
+            "second highlight must be selected after superseding an unresolved first locator"
         );
     }
 }
