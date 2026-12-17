@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CString, OsStr};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirEntryExt, MetadataExt};
+use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use grimoire_core::epub_names::{self, AuthorName, collision_key};
@@ -828,15 +828,43 @@ impl PagedBrain {
     fn publish_media_with_guard(
         &mut self,
         root: &Directory<'_>,
-        intent: Intent,
+        mut intent: Intent,
         edit: Edit,
         source: Option<&File>,
         guard: &crate::storage::LibraryPublication,
     ) -> Result<()> {
         write_intent(root, &intent)?;
         let result = (|| -> Result<()> {
-            for link in &intent.links {
-                link_entry(root, link, source)?;
+            let mut rehydrated: Option<File> = None;
+            for index in 0..intent.links.len() {
+                let active = rehydrated.as_ref().or(source);
+                match link_entry(root, &intent.links[index], active) {
+                    Ok(()) => {}
+                    Err(error)
+                        if index == 0
+                            && rehydrated.is_none()
+                            && error
+                                .downcast_ref::<io::Error>()
+                                .is_some_and(|err| err.kind() == ErrorKind::NotFound)
+                            && let Some(src) = source
+                            && src.metadata()?.nlink() == 0 =>
+                    {
+                        // A prior rollback unlinked the O_TMPFILE's only link,
+                        // clearing I_LINKABLE so linkat returns ENOENT. Clone
+                        // the still-open verified descriptor into a fresh
+                        // O_TMPFILE and update the intent before linking.
+                        let fresh = rehydrate_unlinked_source(root, src, &intent.links[0].media)?;
+                        let fresh_inode = Inode::of(&fresh)?;
+                        for link in &mut intent.links {
+                            link.inode = fresh_inode.clone();
+                        }
+                        clear_intent(root)?;
+                        write_intent(root, &intent)?;
+                        rehydrated = Some(fresh);
+                        link_entry(root, &intent.links[0], rehydrated.as_ref())?;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             for step in &intent.moves {
                 move_file(root, step, true)?;
@@ -988,6 +1016,41 @@ impl PagedBrain {
         sync(&root.file)?;
         clear_intent(root)
     }
+}
+
+fn rehydrate_unlinked_source(root: &Directory<'_>, source: &File, media: &Media) -> Result<File> {
+    crate::library::epub::ensure_space(&root.file, media.size)?;
+    let mut stage = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE)
+        .open(root.fd_path())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut offset = 0u64;
+    loop {
+        let n = source.read_at(&mut buf, offset)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        hasher.update(chunk);
+        stage.write_all(chunk)?;
+        offset = offset.saturating_add(n as u64);
+        if offset > media.size {
+            return Err(Directory::DIFFERS.into());
+        }
+    }
+    let hash = format!("{:x}", hasher.finalize());
+    if offset != media.size || hash != media.sha256 {
+        return Err(Directory::DIFFERS.into());
+    }
+    stage.set_permissions(fs::Permissions::from_mode(0o444))?;
+    stage.sync_all()?;
+    Ok(File::open(
+        Path::new("/proc/self/fd").join(stage.as_raw_fd().to_string()),
+    )?)
 }
 
 fn link_entry(root: &Directory<'_>, link: &Link, source: Option<&File>) -> Result<()> {
@@ -2785,6 +2848,99 @@ mod tests {
         assert!(
             err.to_string().to_lowercase().contains("missing"),
             "expected missing-attachment error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_024() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let pdf = write_pdf(
+            temp.path(),
+            "Archive.pdf",
+            "staged payload for rollback retry",
+        );
+        let staged = stage(&library, &pdf);
+        let media = staged.media().clone();
+
+        // Simulate a file taking the planned readable path after planning:
+        // the hash link succeeds, then the readable link fails with EEXIST,
+        // and rollback removes the hash link (the O_TMPFILE's only link).
+        let occupant = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::create_dir_all(occupant.parent().unwrap()).unwrap();
+        fs::write(&occupant, b"appeared after planning").unwrap();
+
+        let root = Directory::open(&library).unwrap();
+        let saved_backup = backup_path(&media.sha256);
+        let planned_filed = "Books/Rao_Mira/Archive.pdf";
+        let mut ed = edition_with_author("Archive", "Rao", 2024);
+        set_filing(&mut ed, &media, planned_filed);
+        ed.files.push(media.clone());
+        let after = fingerprint(&ed).unwrap();
+        brain.refresh_view().unwrap();
+        let edit = brain
+            .local_edit(Change::CreateWork {
+                place: Place::default(),
+                edition: ed,
+            })
+            .unwrap();
+        let key = EditionKey {
+            work: NodeId::Note(edit.id),
+            edition: edit.id,
+        };
+        let links = [saved_backup.as_str(), planned_filed]
+            .into_iter()
+            .map(|p| Link {
+                media: media.clone(),
+                path: p.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            })
+            .collect();
+        let intent = Intent {
+            key,
+            before: None,
+            after,
+            links,
+            moves: Vec::new(),
+        };
+        assert!(
+            brain
+                .publish_media(&root, intent, edit, Some(&staged.file))
+                .is_err()
+        );
+        assert!(!library.join(&saved_backup).exists());
+        assert!(!library.join(INTENT).exists());
+        assert_eq!(fs::read(&occupant).unwrap(), b"appeared after planning");
+
+        // Pressing Save again with the same staged descriptor must succeed
+        // using a free readable filename.
+        let (retry_key, retry_media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .expect("retrying import with the same staged copy after rollback must succeed"),
+        );
+        drop(staged);
+
+        assert_eq!(retry_media.sha256, media.sha256);
+        let attachments = brain.media_attachments(retry_key).unwrap();
+        let refiled = attachments[0].filed_path.as_deref().unwrap();
+        assert_ne!(refiled, planned_filed);
+        assert_eq!(fs::read(&occupant).unwrap(), b"appeared after planning");
+        assert_eq!(
+            fs::metadata(library.join(refiled)).unwrap().ino(),
+            fs::metadata(library.join(&saved_backup)).unwrap().ino()
+        );
+        assert!(
+            brain
+                .open_filed_media(retry_key, &media.sha256, || false)
+                .is_ok()
         );
     }
 }
