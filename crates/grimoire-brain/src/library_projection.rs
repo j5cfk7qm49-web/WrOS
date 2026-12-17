@@ -96,7 +96,7 @@ pub(crate) fn find_editions(
          WHERE EXISTS(SELECT 1 FROM note_tags AS t WHERE t.node=e.work
              AND json_extract(t.target,'$.Builtin') IN {SOURCE_KINDS})
          AND instr(lower(e.title||' '||e.author||' '||e.identifiers||' '||n.body),lower(?1))>0
-         ORDER BY e.title COLLATE NOCASE,e.creation LIMIT ?2",
+         ORDER BY (lower(trim(e.title))=lower(trim(?1))) DESC,e.title COLLATE NOCASE,e.creation LIMIT ?2",
     ))?;
     fetch_editions(&mut query, params![text.trim(), count.min(120)])
 }

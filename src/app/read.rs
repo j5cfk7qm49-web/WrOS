@@ -626,14 +626,9 @@ impl ReadDesk {
         while let Some(record) = records.front() {
             let source = Edition::new(record.clone(), Utc::now().timestamp());
             let fingerprint = sources::library_fingerprint(record)?;
-            let same = store
-                .find_editions(source.title(), 32)
-                .map_err(anyhow::Error::msg)?
-                .into_iter()
-                .any(|(_, existing)| {
-                    sources::library_fingerprint(&existing.source_bibliography())
-                        .is_ok_and(|found| found == fingerprint)
-                });
+            let same = matching_edition(store, source.title(), &fingerprint, None)?
+                .0
+                .is_some();
             if !same {
                 store
                     .create_work(Place::default(), source)
@@ -878,33 +873,93 @@ fn resolve_open_library_names(mut hit: Hit, fetch: &dyn Fetch, path: PathBuf) ->
     hit.record
 }
 
+fn same_catalogue_work(record: &sources::Record, existing: &Edition) -> bool {
+    let Some(catalogue) = record.get("x-wros-catalogue") else {
+        return false;
+    };
+    let Some(existing) = existing.bibliography.get("x-wros-catalogue") else {
+        return false;
+    };
+    ["openlibrary_work", "doi"].into_iter().any(|field| {
+        catalogue[field]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && existing[field].as_str() == Some(id))
+    })
+}
+
+/// Check identity across all matching editions without stopping at a fixed
+/// 32-item prefix cap. Returns `(exact_edition_key, matching_work_id)`.
+fn matching_edition(
+    store: &mut PagedBrain,
+    title: &str,
+    fingerprint: &str,
+    catalogue_record: Option<&sources::Record>,
+) -> anyhow::Result<(Option<EditionKey>, Option<NodeId>)> {
+    let fast = store
+        .find_editions(title, 120)
+        .map_err(anyhow::Error::msg)?;
+    let mut matched_work = None;
+    for (key, existing) in &fast {
+        if sources::library_fingerprint(&existing.source_bibliography())
+            .is_ok_and(|found| found == fingerprint)
+        {
+            return Ok((Some(*key), Some(key.work)));
+        }
+        if matched_work.is_none()
+            && catalogue_record.is_some_and(|rec| same_catalogue_work(rec, existing))
+        {
+            matched_work = Some(key.work);
+        }
+    }
+    if fast.len() < 120 {
+        return Ok((None, matched_work));
+    }
+    // More than 120 editions matched the title substring; scan bounded pages of
+    // all matching works so no existing identity can be hidden past the cap.
+    let filter = Filter {
+        text: title.to_owned(),
+        ..Filter::default()
+    };
+    let mut offset: u32 = 0;
+    loop {
+        let (works, total) = store
+            .library_works_with_count(&filter, offset, 120)
+            .map_err(anyhow::Error::msg)?;
+        if works.is_empty() {
+            break;
+        }
+        for work in &works {
+            for (key, existing) in store.work_editions(work.id).map_err(anyhow::Error::msg)? {
+                if sources::library_fingerprint(&existing.source_bibliography())
+                    .is_ok_and(|found| found == fingerprint)
+                {
+                    return Ok((Some(key), Some(key.work)));
+                }
+                if matched_work.is_none()
+                    && catalogue_record.is_some_and(|rec| same_catalogue_work(rec, &existing))
+                {
+                    matched_work = Some(key.work);
+                }
+            }
+        }
+        offset = offset.saturating_add(u32::try_from(works.len()).unwrap_or(u32::MAX));
+        if u64::from(offset) >= total {
+            break;
+        }
+    }
+    Ok((None, matched_work))
+}
+
 pub(crate) fn keep_in_commonplace(
     store: &mut PagedBrain,
     record: &sources::Record,
 ) -> anyhow::Result<EditionKey> {
     let edition = Edition::new(record.clone(), Utc::now().timestamp());
     let fingerprint = sources::library_fingerprint(record)?;
-    let candidates = store
-        .find_editions(edition.title(), 32)
-        .map_err(anyhow::Error::msg)?;
-    if let Some((key, _)) = candidates.iter().find(|(_, existing)| {
-        sources::library_fingerprint(&existing.source_bibliography())
-            .is_ok_and(|found| found == fingerprint)
-    }) {
-        return Ok(*key);
+    let (exact, work) = matching_edition(store, edition.title(), &fingerprint, Some(record))?;
+    if let Some(key) = exact {
+        return Ok(key);
     }
-
-    let work = record.get("x-wros-catalogue").and_then(|catalogue| {
-        candidates.into_iter().find_map(|(key, existing)| {
-            let existing = existing.bibliography.get("x-wros-catalogue")?;
-            let same = ["openlibrary_work", "doi"].into_iter().any(|field| {
-                catalogue[field]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty() && existing[field].as_str() == Some(id))
-            });
-            same.then_some(key.work)
-        })
-    });
     match work {
         Some(work) => store.add_edition(work, edition),
         None => store.create_work(Place::default(), edition),
@@ -1571,6 +1626,65 @@ mod tests {
         assert!(
             app.commonplace.read.epub.book.is_some(),
             "open EPUB and its pending bookmarks must not be discarded on failed switch"
+        );
+    }
+
+    #[test]
+    fn nrisk_141_001_reimport_and_catalogue_pick_reuse_edition_past_32_prefix_matches() {
+        fn record(val: serde_json::Value) -> sources::Record {
+            val.as_object().cloned().unwrap()
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = PagedBrain::open(&dir.path().join("store"), 1).unwrap();
+        // Seed 32 titles sorting before "Study" in COLLATE NOCASE order.
+        for i in 1..=32 {
+            let rec = record(serde_json::json!({
+                "type": "book",
+                "title": format!("A Study {i:02}"),
+                "author": [{"family": "Author", "given": "A."}]
+            }));
+            keep_in_commonplace(&mut store, &rec).unwrap();
+        }
+        let study = record(serde_json::json!({
+            "type": "book",
+            "title": "Study",
+            "author": [{"family": "Author", "given": "S."}],
+            "issued": {"date-parts": [[2020]]}
+        }));
+        let first_key = keep_in_commonplace(&mut store, &study).unwrap();
+        let (_, count_before) = store
+            .library_works_with_count(&Filter::default(), 0, 1)
+            .unwrap();
+        assert_eq!(count_before, 33);
+
+        // Picking the identical Study again must reuse the original key.
+        let second_key = keep_in_commonplace(&mut store, &study).unwrap();
+        assert_eq!(
+            second_key, first_key,
+            "catalogue pick past 32 prefix matches must reuse the original edition key"
+        );
+        let (_, count_after_pick) = store
+            .library_works_with_count(&Filter::default(), 0, 1)
+            .unwrap();
+        assert_eq!(count_after_pick, 33, "work count must stay unchanged");
+
+        // Reimporting via accept_import must also keep the work count unchanged.
+        let mut desk = ReadDesk {
+            import: Some((
+                std::collections::VecDeque::from([study]),
+                vec!["Study.json".to_string()],
+            )),
+            ..Default::default()
+        };
+        let msg = desk.accept_import(&mut store).unwrap();
+        assert_eq!(msg.as_deref(), Some("0 works added"));
+        let (_, count_after_import) = store
+            .library_works_with_count(&Filter::default(), 0, 1)
+            .unwrap();
+        assert_eq!(
+            count_after_import, 33,
+            "reimport must not create a duplicate work"
         );
     }
 }
