@@ -17,8 +17,10 @@ use grimoire_brain::epub_reference::{
 use grimoire_brain::library::{Edition, EditionKey};
 use grimoire_brain::model::{NodeId, Place as BrainPlace};
 use grimoire_core::editor::Editor;
-use grimoire_core::epub::reading::{Place, block_text};
-use grimoire_core::epub::{ChapterStream, LogicalPosition};
+use grimoire_core::epub::reading::{
+    Place, block_text, description_position, figure_description, is_figure_description,
+};
+use grimoire_core::epub::{BlockKind, ChapterStream, LogicalPosition, NodeAnchor};
 use grimoire_core::unicode_segmentation::UnicodeSegmentation;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -57,12 +59,17 @@ pub(crate) fn capture_span(
     start: &LogicalPosition,
     end: &LogicalPosition,
 ) -> Result<(EpubLocator, String), &'static str> {
-    let (start, end) = if order(start) <= order(end) {
-        (start, end)
+    let first_pt = point(chapter, start);
+    let last_pt = point(chapter, end);
+    let (start, end, first_pt, last_pt) = if first_pt <= last_pt {
+        (start, end, first_pt, last_pt)
     } else {
-        (end, start)
+        (end, start, last_pt, first_pt)
     };
-    let quote = span_text(chapter, order(start), order(end))
+    if (!first_pt.1 || !last_pt.1) && (first_pt.0 != last_pt.0 || first_pt.1 != last_pt.1) {
+        return Err("Select either the image description or the caption to save a highlight.");
+    }
+    let quote = span_text(chapter, first_pt, last_pt)
         .ok_or("The selected passage is no longer available.")?;
     if quote.trim().is_empty() {
         return Err("Select words in the book first (v, then Shift+arrows).");
@@ -75,8 +82,8 @@ pub(crate) fn capture_span(
         record_place(&Place::capture(chapter, start).ok_or(unavailable)?).ok_or(unavailable)?;
     let last =
         record_place(&Place::capture(chapter, end).ok_or(unavailable)?).ok_or(unavailable)?;
-    let start_text = block_text(&chapter.blocks[start.block_index]);
-    let end_text = block_text(&chapter.blocks[end.block_index]);
+    let start_text = slice_text(&chapter.blocks[start.block_index], !first_pt.1);
+    let end_text = slice_text(&chapter.blocks[end.block_index], !last_pt.1);
     let end_byte = grapheme_end(&end_text, end.byte_offset).ok_or(unavailable)?;
     let prefix = tail_within(&start_text[..start.byte_offset], MAX_CONTEXT_BYTES);
     let suffix = head_within(&end_text[end_byte..], MAX_CONTEXT_BYTES);
@@ -121,10 +128,31 @@ pub(crate) fn resolve(chapter: &ChapterStream, locator: &EpubLocator) -> Resolut
             None => Resolution::Unresolved,
         };
     };
-    if let (Some(first), Some(last)) = (direct(chapter, &locator.start), direct(chapter, &span.end))
-        && first <= last
-        && span_text(chapter, first, last).as_deref() == Some(span.exact_quote.as_str())
-    {
+    let mut exact = None;
+    for first in direct_points(chapter, &locator.start) {
+        for last in direct_points(chapter, &span.end) {
+            if first <= last
+                && span_text(chapter, first, last).as_deref() == Some(span.exact_quote.as_str())
+            {
+                let start_text = slice_text(&chapter.blocks[first.0], !first.1);
+                let end_text = slice_text(&chapter.blocks[last.0], !last.1);
+                let Some(end_byte) = grapheme_end(&end_text, last.2) else {
+                    continue;
+                };
+                if !start_text[..first.2].ends_with(&span.prefix)
+                    || !end_text[end_byte..].starts_with(&span.suffix)
+                {
+                    continue;
+                }
+                if exact.is_some() {
+                    exact = None;
+                    break;
+                }
+                exact = Some((first, last));
+            }
+        }
+    }
+    if let Some((first, last)) = exact {
         return Resolution::Exact {
             start: position(chapter, first),
             end: Some(position(chapter, last)),
@@ -139,33 +167,49 @@ pub(crate) fn resolve(chapter: &ChapterStream, locator: &EpubLocator) -> Resolut
     }
 }
 
-/// The saved point, only where the same text version and element still hold it.
-fn direct(chapter: &ChapterStream, place: &EpubPlace) -> Option<(usize, usize)> {
+/// Every matching saved point (caption and/or figure description) where the
+/// same text version and element still hold it.
+fn direct_points(chapter: &ChapterStream, place: &EpubPlace) -> Vec<SpanPoint> {
+    let mut out = Vec::new();
     if place.version != chapter.version {
-        return None;
+        return out;
     }
-    let index = usize::try_from(place.block).ok()?;
-    let block = chapter.blocks.get(index)?;
+    let Ok(index) = usize::try_from(place.block) else {
+        return out;
+    };
+    let Some(block) = chapter.blocks.get(index) else {
+        return out;
+    };
     if block.anchor.element_path != place.element {
-        return None;
+        return out;
+    }
+    let Ok(grapheme) = usize::try_from(place.grapheme) else {
+        return out;
+    };
+    let matches = |text: &str| {
+        let byte = text
+            .grapheme_indices(true)
+            .nth(grapheme)
+            .map(|(at, _)| at)?;
+        let rest = text.get(byte..)?;
+        (text[..byte].ends_with(&place.before) && rest.starts_with(&place.excerpt)).then_some(byte)
+    };
+    if let BlockKind::Figure(fig) = &block.kind
+        && let Some(desc) = figure_description(fig)
+        && let Some(byte) = matches(&desc)
+    {
+        out.push((index, false, byte));
     }
     let text = block_text(block);
-    let grapheme = usize::try_from(place.grapheme).ok()?;
-    let byte = text
-        .grapheme_indices(true)
-        .nth(grapheme)
-        .map(|(at, _)| at)?;
-    let rest = text.get(byte..)?;
-    (text[..byte].ends_with(&place.before) && rest.starts_with(&place.excerpt))
-        .then_some((index, byte))
+    if let Some(byte) = matches(&text) {
+        out.push((index, true, byte));
+    }
+    out
 }
 
 /// Every occurrence of the exact words with their context, overlaps
 /// included; `None` unless there is exactly one.
-fn unique_match(
-    chapter: &ChapterStream,
-    span: &EpubSpan,
-) -> Option<((usize, usize), (usize, usize))> {
+fn unique_match(chapter: &ChapterStream, span: &EpubSpan) -> Option<(SpanPoint, SpanPoint)> {
     let texts: Vec<String> = chapter.blocks.iter().map(block_text).collect();
     let mut joined = String::new();
     let mut starts = Vec::with_capacity(texts.len());
@@ -186,13 +230,43 @@ fn unique_match(
             {
                 continue;
             }
-            let Some(last) = last_grapheme(&texts, &starts, at + span.exact_quote.len()) else {
+            let Some((last_idx, last_byte)) =
+                last_grapheme(&texts, &starts, at + span.exact_quote.len())
+            else {
                 continue;
             };
             if found.is_some() {
                 return None;
             }
-            found = Some(((index, byte), last));
+            found = Some(((index, true, byte), (last_idx, true, last_byte)));
+        }
+    }
+    for (index, block) in chapter.blocks.iter().enumerate() {
+        let BlockKind::Figure(fig) = &block.kind else {
+            continue;
+        };
+        let Some(desc) = figure_description(fig) else {
+            continue;
+        };
+        for (byte, _) in desc.grapheme_indices(true) {
+            let rest = &desc[byte..];
+            if !rest.starts_with(&span.exact_quote)
+                || !desc[..byte].ends_with(&span.prefix)
+                || !rest[span.exact_quote.len()..].starts_with(&span.suffix)
+            {
+                continue;
+            }
+            let end = byte + span.exact_quote.len();
+            let Some((last_byte, _)) = desc
+                .grapheme_indices(true)
+                .find(|(at, cluster)| at + cluster.len() == end)
+            else {
+                continue;
+            };
+            if found.is_some() {
+                return None;
+            }
+            found = Some(((index, false, byte), (index, false, last_byte)));
         }
     }
     found
@@ -214,15 +288,30 @@ fn last_grapheme(texts: &[String], starts: &[usize], end: usize) -> Option<(usiz
         .map(|(at, _)| (index, at))
 }
 
+fn slice_text(block: &grimoire_core::epub::Block, is_description: bool) -> String {
+    if is_description
+        && let BlockKind::Figure(fig) = &block.kind
+        && let Some(desc) = figure_description(fig)
+    {
+        return desc;
+    }
+    block_text(block)
+}
+
 /// The words from `first` to the grapheme starting at `last`, inclusive,
-/// with one line break between blocks.
-fn span_text(
-    chapter: &ChapterStream,
-    first: (usize, usize),
-    last: (usize, usize),
-) -> Option<String> {
+/// with one line break between blocks. Returns `None` when a figure
+/// description is mixed with a caption or another block.
+fn span_text(chapter: &ChapterStream, first: SpanPoint, last: SpanPoint) -> Option<String> {
     if first > last || last.0 >= chapter.blocks.len() {
         return None;
+    }
+    if !first.1 || !last.1 {
+        if first.0 != last.0 || first.1 != last.1 {
+            return None;
+        }
+        let text = slice_text(&chapter.blocks[first.0], true);
+        let to = grapheme_end(&text, last.2)?;
+        return text.get(first.2..to).map(str::to_owned);
     }
     let mut out = String::new();
     for (index, block) in chapter
@@ -233,9 +322,9 @@ fn span_text(
         .skip(first.0)
     {
         let text = block_text(block);
-        let from = if index == first.0 { first.1 } else { 0 };
+        let from = if index == first.0 { first.2 } else { 0 };
         let to = if index == last.0 {
-            grapheme_end(&text, last.1)?
+            grapheme_end(&text, last.2)?
         } else {
             text.len()
         };
@@ -279,15 +368,38 @@ fn head_within(text: &str, limit: usize) -> String {
     out
 }
 
+/// `(block_index, is_caption, byte_offset)`.
+/// Figure descriptions use `false` and captions (plus all other blocks) use `true`,
+/// matching rendered order with descriptions above captions.
+pub(super) type SpanPoint = (usize, bool, usize);
+
 fn position(
     chapter: &ChapterStream,
-    (block_index, byte_offset): (usize, usize),
+    (block_index, is_caption, byte_offset): SpanPoint,
 ) -> LogicalPosition {
-    grimoire_core::epub::reading::position(&chapter.blocks[block_index], block_index, byte_offset)
+    let block = &chapter.blocks[block_index];
+    if !is_caption && matches!(block.kind, BlockKind::Figure(_)) {
+        description_position(block, block_index, byte_offset)
+    } else {
+        grimoire_core::epub::reading::position(block, block_index, byte_offset)
+    }
 }
 
-fn order(position: &LogicalPosition) -> (usize, usize) {
-    (position.block_index, position.byte_offset)
+pub(super) fn point(chapter: &ChapterStream, pos: &LogicalPosition) -> SpanPoint {
+    cell_point(chapter, pos.block_index, &pos.anchor, pos.byte_offset)
+}
+
+pub(super) fn cell_point(
+    chapter: &ChapterStream,
+    block_index: usize,
+    anchor: &NodeAnchor,
+    byte_offset: usize,
+) -> SpanPoint {
+    let is_description = chapter
+        .blocks
+        .get(block_index)
+        .is_some_and(|block| is_figure_description(block, anchor));
+    (block_index, !is_description, byte_offset)
 }
 
 fn truncate(input: &str, max_bytes: usize) -> String {
@@ -334,8 +446,8 @@ pub(crate) enum MarkPlace {
     Elsewhere,
     /// Saved here, but its words are not found exactly once. Never drawn.
     Lost,
-    /// The first and last marked grapheme, inclusive, as (block, byte).
-    Shown((usize, usize), (usize, usize)),
+    /// The first and last marked grapheme, inclusive, as (block, is_caption, byte).
+    Shown(SpanPoint, SpanPoint),
 }
 
 /// Only an exact or uniquely recovered passage is drawn: the same test
@@ -347,9 +459,11 @@ pub(crate) fn place_mark(chapter: &ChapterStream, locator: &EpubLocator) -> Mark
     match resolve(chapter, locator) {
         Resolution::Exact { start, end } => {
             let end = end.unwrap_or_else(|| start.clone());
-            MarkPlace::Shown(order(&start), order(&end))
+            MarkPlace::Shown(point(chapter, &start), point(chapter, &end))
         }
-        Resolution::Recovered { start, end } => MarkPlace::Shown(order(&start), order(&end)),
+        Resolution::Recovered { start, end } => {
+            MarkPlace::Shown(point(chapter, &start), point(chapter, &end))
+        }
         Resolution::Unresolved => MarkPlace::Lost,
     }
 }
