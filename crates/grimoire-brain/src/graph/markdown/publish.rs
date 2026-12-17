@@ -710,7 +710,7 @@ impl StagingDir {
         // Steps 4 to 6 run under an exclusive lock on the marker file, so a
         // second export cannot remove this folder between its promotion and
         // the pointer update, or move LATEST.txt back to an older folder.
-        let _publication = lock_publication(&self.destination)?;
+        let _publication = lock_publication(&self.destination, cancel)?;
 
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
@@ -1060,10 +1060,28 @@ impl Default for PublishHooks<fn(&Path)> {
 /// Take the exclusive publication lock for `destination`: a lock on its
 /// [`EXPORT_MARKER`] file, which every export writes before staging and
 /// cleanup never removes. Dropping the returned file releases the lock.
-fn lock_publication(destination: &Path) -> io::Result<File> {
+fn lock_publication(destination: &Path, cancel: &CancelHandle) -> Result<File, ExportError> {
     let marker = open_regular_no_follow(&destination.join(EXPORT_MARKER))?;
-    marker.lock()?;
-    Ok(marker)
+    let mut backoff = std::time::Duration::from_millis(5);
+    let max_backoff = std::time::Duration::from_millis(50);
+    loop {
+        if cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
+        }
+        match marker.try_lock() {
+            Ok(()) => {
+                if cancel.is_cancelled() {
+                    return Err(ExportError::Cancelled);
+                }
+                return Ok(marker);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(max_backoff);
+            }
+            Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+        }
+    }
 }
 
 fn strip_single_trailing_newline(raw: &str) -> &str {
@@ -1950,6 +1968,36 @@ mod tests {
             "a swapped staging folder is not published"
         );
         assert_eq!(latest_markdown_export(&out)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn rc36_cr253_032() -> TestResult {
+        let tmp = TempDir::new()?;
+        let out = tmp.path().join("export");
+        fs::create_dir(&out)?;
+        let marker = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(out.join(EXPORT_MARKER))?;
+        marker.lock()?;
+
+        let cancel = CancelHandle::default();
+        let cancel_clone = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            cancel_clone.cancel();
+        });
+
+        let result = lock_publication(&out, &cancel);
+        canceller.join().expect("canceller thread");
+        drop(marker);
+        assert!(
+            matches!(result, Err(ExportError::Cancelled)),
+            "expected Cancelled while marker lock is held, got {result:?}"
+        );
         Ok(())
     }
 
