@@ -1,9 +1,10 @@
 //! Publish EPUBs and edition updates under the Commonplace writer and backup locks.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::path::Path;
 
@@ -191,9 +192,16 @@ impl PagedBrain {
         let Some((owner, mut edition)) = self.epub_owner(hash, true)? else {
             let root = Directory::open(self.library_root()?)?;
             let path = backup_path(hash);
-            if verify_backup(&root, hash, &attachment.media, replacement)?.is_none() {
+            let _guard = self.journal.lock_library_publication()?;
+            if verify_backup(
+                &root,
+                hash,
+                &attachment.media,
+                replacement.map(|staged| &staged.file),
+            )?
+            .is_none()
+            {
                 let file = &replacement.ok_or("Locate the original EPUB")?.file;
-                let _guard = self.journal.lock_library_publication()?;
                 let (folder, name) = parent(&root, &path, true)?.ok_or("Missing EPUB folder")?;
                 folder.link(file, name)?;
             }
@@ -203,29 +211,38 @@ impl PagedBrain {
         let root = Directory::open(&root_path)?;
         let path = attachment.filed_path.ok_or("Missing EPUB filing path")?;
         let backed = backup_path(hash);
-        let backup = verify_backup(&root, hash, &attachment.media, replacement)?;
+        let guard = self.journal.lock_library_publication()?;
         let readable = verify_path(&root, &path, &attachment.media);
         if let Ok(Some(existing)) = readable {
-            // The readable name survived: it can rebuild a missing backup link.
+            // The readable name survived: it can rebuild a missing or damaged
+            // backup link under the held publication guard.
+            let backup = verify_backup(
+                &root,
+                hash,
+                &attachment.media,
+                replacement.map(|_| &existing),
+            )?;
             if let Some(backup) = &backup {
                 if Inode::of(&existing)? != Inode::of(backup)? {
                     return Err("The readable EPUB and its backup are separate files. Move the readable copy aside, then try restoring again.".into());
                 }
             } else {
-                let _guard = self.journal.lock_library_publication()?;
-                let existing =
-                    verify_path(&root, &path, &attachment.media)?.ok_or("Missing EPUB")?;
                 let (folder, name) = parent(&root, &backed, true)?.ok_or("Missing EPUB folder")?;
                 folder.link(&existing, name)?;
             }
             return Ok(());
         }
+        let backup = verify_backup(
+            &root,
+            hash,
+            &attachment.media,
+            replacement.map(|staged| &staged.file),
+        )?;
         let file = backup
             .as_ref()
             .or_else(|| replacement.map(|staged| &staged.file))
             .ok_or("Locate the original EPUB")?;
         if matches!(readable, Ok(None)) {
-            let _guard = self.journal.lock_library_publication()?;
             if backup.is_none() {
                 let (folder, name) = parent(&root, &backed, true)?.ok_or("Missing EPUB folder")?;
                 folder.link(file, name)?;
@@ -264,7 +281,7 @@ impl PagedBrain {
             key: owner,
             edition,
         })?;
-        self.publish_epub(
+        self.publish_epub_with_guard(
             &root,
             Intent {
                 key: owner,
@@ -275,6 +292,7 @@ impl PagedBrain {
             },
             edit,
             Some(file),
+            &guard,
         )
     }
 
@@ -647,6 +665,17 @@ impl PagedBrain {
         source: Option<&File>,
     ) -> Result<()> {
         let guard = self.journal.lock_library_publication()?;
+        self.publish_epub_with_guard(root, intent, edit, source, &guard)
+    }
+
+    fn publish_epub_with_guard(
+        &mut self,
+        root: &Directory<'_>,
+        intent: Intent,
+        edit: Edit,
+        source: Option<&File>,
+        guard: &crate::storage::LibraryPublication,
+    ) -> Result<()> {
         write_intent(root, &intent)?;
         let result = (|| -> Result<()> {
             for link in &intent.links {
@@ -658,7 +687,7 @@ impl PagedBrain {
                 move_file(root, step, true)?;
             }
             let before = self.projection_stamp();
-            let update = self.journal.append_with_publication(edit.clone(), &guard)?;
+            let update = self.journal.append_with_publication(edit.clone(), guard)?;
             if !update.is_empty() {
                 let _ = self.advance_projection(&before, &edit);
             }
@@ -989,33 +1018,84 @@ fn is_unrelated(error: &(dyn std::error::Error + Send + Sync)) -> bool {
     text == OCCUPIED || text == Directory::DIFFERS
 }
 
-/// Verify the backup entry. A damaged entry is set aside under its own name when
-/// a verified original is at hand, so the original can take its place.
+/// Verify the backup entry under the held publication guard. A damaged entry is
+/// preserved in `.wros-damaged-epub` and atomically replaced with the verified
+/// original so `files/<sha256>` is never absent.
 fn verify_backup(
     root: &Directory<'_>,
     hash: &str,
     media: &Media,
-    replacement: Option<&StagedEpub>,
+    replacement: Option<&File>,
 ) -> Result<Option<File>> {
     let path = backup_path(hash);
     match verify_path(root, &path, media) {
-        Err(error) if replacement.is_some() && error.to_string() == Directory::DIFFERS => {
+        Err(error) if error.to_string() == Directory::DIFFERS => {
+            let Some(replacement) = replacement else {
+                return Err(error);
+            };
             // Backup inventories refuse any name in `files/` that is not a
-            // fingerprint, so the damaged copy goes to its own folder.
+            // fingerprint, so the damaged copy and staging name live in their
+            // own folder while `files/<sha256>` is atomically replaced.
             let (folder, name) = parent(root, &path, false)?.ok_or("Missing EPUB folder")?;
+            let damaged = folder.open_file(OsStr::new(name))?;
+            let damaged_inode = Inode::of(&damaged)?;
             let kept = root.child(OsStr::new(DAMAGED), true)?;
             let mut number = 0_u32;
             loop {
                 let aside = format!("{name}.{number}");
-                match folder.rename(name, &kept, &aside) {
-                    Ok(()) => return Ok(None),
+                match kept.link(&damaged, &aside) {
+                    Ok(()) => break,
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
                     Err(error) => return Err(error.into()),
                 }
             }
+            let mut attempt = 0_u32;
+            let staged_name = loop {
+                let candidate = format!(".{name}.replace.{attempt}");
+                match kept.link(replacement, &candidate) {
+                    Ok(()) => break candidate,
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            let current = folder.open_file(OsStr::new(name))?;
+            if Inode::of(&current)? != damaged_inode {
+                let _ = fs::remove_file(kept.fd_path().join(&staged_name));
+                return Err(OCCUPIED.into());
+            }
+            if let Err(error) = replace_entry(&kept, &staged_name, &folder, name) {
+                let _ = fs::remove_file(kept.fd_path().join(&staged_name));
+                return Err(error.into());
+            }
+            verify_path(root, &path, media)
         }
         other => other,
     }
+}
+
+fn replace_entry(
+    source: &Directory<'_>,
+    before: &str,
+    target: &Directory<'_>,
+    after: &str,
+) -> io::Result<()> {
+    let before = CString::new(before.as_bytes())?;
+    let after = CString::new(after.as_bytes())?;
+    // Atomically replace the verified damaged backup entry in place so no
+    // concurrent reader or backup sees a missing `files/<sha256>` entry.
+    if unsafe {
+        libc::renameat(
+            source.file.as_raw_fd(),
+            before.as_ptr(),
+            target.file.as_raw_fd(),
+            after.as_ptr(),
+        )
+    } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    target.file.sync_all()?;
+    source.file.sync_all()
 }
 
 fn require_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<()> {
@@ -2508,6 +2588,69 @@ mod tests {
                 .bibliography
                 .get("publisher"),
             Some(&json!("East Press"))
+        );
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+    }
+
+    #[test]
+    fn rc36_cr214_014() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let readable = library.join("Books/Rao_Mira/Tide.epub");
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(&readable).unwrap();
+        fs::remove_file(&backed).unwrap();
+        fs::write(&backed, b"damaged bytes").unwrap();
+
+        let staged = stage(&library, &source);
+        let publish_lock = File::open(library.join("store/publish.lock")).unwrap();
+        publish_lock.lock_shared().unwrap();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let hash = media.sha256.clone();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = brain.restore_epub(key, &hash, Some(&staged));
+            (brain, result)
+        });
+        started_rx.recv().unwrap();
+
+        // While a backup holds the shared publication lock, repair must not
+        // quarantine or remove files/<sha256> out from under it.
+        let mut saw_missing = false;
+        let mut saw_quarantined = false;
+        let damaged = library.join(format!("{DAMAGED}/{}.0", media.sha256));
+        for _ in 0..30 {
+            if !backed.exists() {
+                saw_missing = true;
+            }
+            if damaged.exists() {
+                saw_quarantined = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(publish_lock);
+
+        let (mut brain, result) = handle.join().unwrap();
+        result.unwrap();
+
+        assert!(
+            !saw_missing,
+            "files/<sha256> vanished while backup held the shared publication lock"
+        );
+        assert!(
+            !saw_quarantined,
+            "damaged backup was quarantined before acquiring the publication lock"
+        );
+        assert_eq!(fs::read(&damaged).unwrap(), b"damaged bytes");
+        assert_eq!(sha256_hex(&backed), media.sha256);
+        assert_eq!(
+            fs::metadata(&backed).unwrap().ino(),
+            fs::metadata(&readable).unwrap().ino()
         );
         assert!(brain.open_epub(key, &media.sha256).is_ok());
     }
