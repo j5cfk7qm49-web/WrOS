@@ -286,6 +286,42 @@ impl ReadRevision for ReferenceRead {
         }))
     }
 
+    fn unfiled_roots(&self) -> Result<Vec<NodeId>, ProjectionError> {
+        let placed: BTreeSet<NodeId> = self
+            .state
+            .placements
+            .values()
+            .filter(|placement| placement.lifecycle == Lifecycle::Live)
+            .map(|placement| placement.child)
+            .collect();
+        let roots = self
+            .state
+            .items
+            .iter()
+            .filter(|(id, read)| {
+                let is_schema_def = self
+                    .state
+                    .types
+                    .get(&TypeId::Item(**id))
+                    .is_some_and(|def| def.lifecycle == Lifecycle::Live)
+                    || self
+                        .state
+                        .tags
+                        .get(id)
+                        .is_some_and(|def| def.lifecycle == Lifecycle::Live);
+                !is_schema_def
+                    && matches!(read.status, ItemStatus::Live | ItemStatus::Unfiled)
+                    && read
+                        .item
+                        .as_ref()
+                        .is_some_and(|item| item.lifecycle == Lifecycle::Live)
+                    && !placed.contains(id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        Ok(roots)
+    }
+
     fn children(
         &self,
         parent: Parent,

@@ -116,7 +116,14 @@ pub fn render_revision<R: ReadRevision>(
 
     // Pass 1b: Unfiled roots and their reachable descendants (visited at most once).
     if options.include_unfiled {
-        for &unfiled_id in &supplement.unfiled_roots {
+        let mut candidate_unfiled = supplement.unfiled_roots.clone();
+        let mut seen_unfiled: BTreeSet<NodeId> = candidate_unfiled.iter().copied().collect();
+        for id in read.unfiled_roots()? {
+            if seen_unfiled.insert(id) {
+                candidate_unfiled.push(id);
+            }
+        }
+        for unfiled_id in candidate_unfiled {
             check_cancel(cancel)?;
             if canonical.contains_key(&unfiled_id) {
                 continue;

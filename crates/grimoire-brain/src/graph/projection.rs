@@ -202,6 +202,9 @@ pub trait ReadRevision {
         check_cancelled(cancel)?;
         Err(NotBuiltYet.into())
     }
+    fn unfiled_roots(&self) -> Result<Vec<NodeId>, ProjectionError> {
+        Ok(Vec::new())
+    }
     fn preview_schema(
         &self,
         _proposal: &[FactChange],

@@ -368,4 +368,87 @@ mod rc36_tests {
             "no export should be published when sink skipped writing files"
         );
     }
+
+    #[test]
+    fn rc36_cr250_065() {
+        use crate::graph::Lifecycle;
+        use crate::graph::items::{Item, ItemStatus};
+        use crate::graph::projection::{Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead};
+        use crate::graph::{GraphOpId, OperationId};
+        use crate::model::OpId;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let note_id = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let base_rev = Revision {
+            library: LibraryId(1),
+            frontier: BTreeSet::new(),
+            schema: GRAPH_PROJECTION_SCHEMA,
+        };
+        let next_rev = Revision {
+            library: LibraryId(1),
+            frontier: [OperationId::Graph(GraphOpId {
+                clock: 1,
+                device: 1,
+            })]
+            .into_iter()
+            .collect(),
+            schema: GRAPH_PROJECTION_SCHEMA,
+        };
+        let mut projection = ReferenceProjection::new(base_rev.clone());
+        let delta = Delta {
+            from: base_rev,
+            to: next_rev,
+            changes: vec![FactChange::Item(
+                note_id,
+                Some(ItemRead {
+                    status: ItemStatus::Live,
+                    item: Some(Item {
+                        id: note_id,
+                        lifecycle: Lifecycle::Live,
+                        body: "Unplaced note body".to_owned(),
+                        tokens: Vec::new(),
+                    }),
+                }),
+            )],
+        };
+        projection.apply_delta(&delta).expect("apply delta");
+        let read = projection.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+
+        let report = export_markdown(&read, dir.path(), &cancel).expect("export_markdown");
+        assert!(
+            report
+                .files
+                .iter()
+                .any(|f| f.is_unfiled && f.filename == UNFILED_FILENAME),
+            "default export must include unfiled.md for live unplaced notes, got {:?}",
+            report.files
+        );
+        assert_eq!(report.unfiled_items, 1);
+        let unfiled = std::fs::read_to_string(report.published_dir.join(UNFILED_FILENAME))
+            .expect("read unfiled.md");
+        assert!(
+            unfiled.contains("Unplaced note body"),
+            "unfiled.md must contain the note body:\n{unfiled}"
+        );
+
+        let opt_out = export_markdown_with_options(
+            &read,
+            dir.path(),
+            &ExportOptions {
+                include_unfiled: false,
+                ..ExportOptions::default()
+            },
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("export with include_unfiled: false");
+        assert!(
+            opt_out.files.iter().all(|f| !f.is_unfiled),
+            "include_unfiled: false must still omit unfiled.md"
+        );
+    }
 }
