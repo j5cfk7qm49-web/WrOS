@@ -86,6 +86,19 @@ case "$1" in
     d="$OUT/text-loro-history"; rm -rf "$d"; mkdir -p "$d"
     step text loro history "$d"
     ;;
+  history-sync)
+    # Loro only: trimming across devices and real snapshot sizes, for a normal and a
+    # revision-heavy writer (12 deletions a day instead of 5).
+    for dels in 5 12; do
+      d="$OUT/text-loro-sync-$dels"; rm -rf "$d"; mkdir -p "$d"
+      export BAKEOFF_DELS=$dels; step text loro history-sync "$d"
+      for f in snap-600.bin text-600.txt full-600.bin; do
+        printf '%s dels=%s %s raw=%s gzip9=%s zstd19=%s\n' "sizes" "$dels" "$f" \
+          "$(stat -c %s "$d/$f")" "$(gzip -9 -c "$d/$f" | wc -c)" \
+          "$(nix shell nixpkgs#zstd -c zstd -19 -q -c "$d/$f" | wc -c)" | tee -a "$OUT/snapshot-sizes.txt"
+      done
+    done
+    ;;
   graph)
     shift
     for e in "${@:-sqlite ladybug grafeo}"; do

@@ -30,6 +30,11 @@ pub enum Op {
     TrimPoint,
 }
 
+/// Deletions per writing day: 5 by default; `BAKEOFF_DELS` raises it for a revision-heavy writer.
+fn deletions_per_day() -> usize {
+    std::env::var("BAKEOFF_DELS").ok().and_then(|v| v.parse().ok()).unwrap_or(5)
+}
+
 /// The main device's script and the offline device's script (applied after the fork).
 pub fn script() -> (Vec<Op>, Vec<Op>) {
     let mut rng = Rng::new(36_037);
@@ -72,7 +77,7 @@ pub fn script() -> (Vec<Op>, Vec<Op>) {
             }
             ops.push(Op::Commit);
         }
-        for _ in 0..5 {
+        for _ in 0..deletions_per_day() {
             let ch = rng.below(base as u64 + 1) as usize;
             let len = 60 + rng.below(90) as usize;
             if lens[ch] > len + 200 {
@@ -739,10 +744,138 @@ fn loro_history(dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// Loro only: trimming across devices, and what snapshots really cost.
+/// A is the main device. On day 600, B takes a full copy (it synced everything). A trims at day 570,
+/// C trims at day 580; each then writes 10 sentences and they sync.
+fn loro_history_sync(dir: &Path) -> Res<()> {
+    const TRIM_C_DAY: u32 = 580;
+    let (ops, _) = script();
+    let mut a = Loro::fresh()?;
+    let (mut trim_a, mut trim_c) = (None, None);
+    let mut group = Vec::new();
+    // Per-day snapshot cost: whole manuscript vs only the chapters touched that day.
+    let (mut touched, mut day_started) = (std::collections::BTreeSet::new(), false);
+    let (mut whole_sum, mut changed_sum, mut writing_days) = (0u64, 0u64, 0u64);
+    let mut end_of_day = |a: &Loro, touched: &mut std::collections::BTreeSet<usize>| -> Res<()> {
+        if !touched.is_empty() {
+            writing_days += 1;
+            whole_sum += (0..CHAPTERS).map(|c| a.t(c).len_utf8() as u64).sum::<u64>();
+            changed_sum += touched.iter().map(|&c| a.t(c).len_utf8() as u64).sum::<u64>();
+            touched.clear();
+        }
+        Ok(())
+    };
+    for op in &ops {
+        match op {
+            Op::Commit => {
+                a.apply(&group)?;
+                group.clear();
+            }
+            Op::Day(d) => {
+                if day_started {
+                    end_of_day(&a, &mut touched)?;
+                }
+                day_started = true;
+                if *d == TRIM_C_DAY {
+                    trim_c = Some(a.doc.oplog_frontiers());
+                }
+            }
+            Op::TrimPoint => trim_a = Some(a.doc.oplog_frontiers()),
+            Op::Fork => {}
+            other => {
+                if let Op::Ins { ch, .. } | Op::Del { ch, .. } = other {
+                    touched.insert(*ch);
+                }
+                group.push(other.clone());
+            }
+        }
+    }
+    end_of_day(&a, &mut touched)?;
+    let (trim_a, trim_c) = (trim_a.ok_or("no trim A")?, trim_c.ok_or("no trim C")?);
+    let full = a.doc.export(loro::ExportMode::Snapshot)?;
+    let text = a.text()?;
+    let state = a.doc.export(loro::ExportMode::state_only(None))?;
+    std::fs::write(dir.join("snap-600.bin"), &state)?;
+    std::fs::write(dir.join("text-600.txt"), &text)?;
+    std::fs::write(dir.join("full-600.bin"), &full)?;
+    let sentinel = SENTINEL.trim().as_bytes();
+    let has = |b: &[u8]| b.windows(sentinel.len()).any(|w| w == sentinel);
+    let load = |bytes: &[u8], peer: u64| -> Res<loro::LoroDoc> {
+        let d = loro::LoroDoc::new();
+        d.import(bytes)?;
+        d.set_peer_id(peer)?;
+        Ok(d)
+    };
+    let write10 = |d: &loro::LoroDoc, tag: &str| -> Res<()> {
+        let t = d.get_text(format!("c{}", CHAPTERS - 1));
+        for _ in 0..10 {
+            t.insert(t.len_unicode(), &format!("{tag} sentence. "))?;
+            d.commit();
+        }
+        Ok(())
+    };
+    let pending = |r: Result<loro::ImportStatus, loro::LoroError>| -> Result<(), String> {
+        match r {
+            Ok(st) if st.pending.is_none() => Ok(()),
+            Ok(st) => Err(format!("pending: {:?}", st.pending)),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+
+    // Case 1: trimmed A meets full B. B's full snapshot goes into A; A's new edits go into B.
+    let a_trim = load(&a.doc.export(loro::ExportMode::shallow_snapshot(&trim_a))?, 11)?;
+    let b_full = load(&full, 12)?;
+    let a_before = a_trim.export(loro::ExportMode::Snapshot)?;
+    write10(&a_trim, "AAFTERTRIM")?;
+    write10(&b_full, "BFULLDEVICE")?;
+    let b_into_a_snapshot = pending(a_trim.import(&b_full.export(loro::ExportMode::Snapshot)?));
+    let b_into_a_updates = pending(a_trim.import(&b_full.export(loro::ExportMode::updates(&a_trim.oplog_vv()))?));
+    let a_into_b = pending(b_full.import(&a_trim.export(loro::ExportMode::updates(&b_full.oplog_vv()))?));
+    let a_after = a_trim.export(loro::ExportMode::Snapshot)?;
+    let a_txt = a_trim.get_text(format!("c{}", CHAPTERS - 1)).to_string();
+    let b_txt = b_full.get_text(format!("c{}", CHAPTERS - 1)).to_string();
+
+    // Case 2: A trimmed at 570 and C trimmed at 580, each writes, then they sync both ways.
+    let a2 = load(&a.doc.export(loro::ExportMode::shallow_snapshot(&trim_a))?, 21)?;
+    let c2 = load(&a.doc.export(loro::ExportMode::shallow_snapshot(&trim_c))?, 22)?;
+    write10(&a2, "ATRIM570")?;
+    write10(&c2, "CTRIM580")?;
+    let c_into_a = pending(a2.import(&c2.export(loro::ExportMode::updates(&a2.oplog_vv()))?));
+    let a_into_c = pending(c2.import(&a2.export(loro::ExportMode::updates(&c2.oplog_vv()))?));
+    let a2_txt: String = (0..CHAPTERS).map(|c| a2.get_text(format!("c{c}")).to_string()).collect();
+    let c2_txt: String = (0..CHAPTERS).map(|c| c2.get_text(format!("c{c}")).to_string()).collect();
+
+    emit(json!({
+        "axis": "text", "engine": "loro", "phase": "history-sync",
+        "deletions_per_day": deletions_per_day(),
+        "words": text.split_whitespace().count(), "text_bytes": text.len(),
+        "full_history_bytes": full.len(),
+        "trimmed_570_bytes": a.doc.export(loro::ExportMode::shallow_snapshot(&trim_a))?.len(),
+        "state_snapshot_600_bytes": state.len(),
+        "writing_days": writing_days,
+        "avg_daily_whole_snapshot_text_bytes": whole_sum / writing_days.max(1),
+        "avg_daily_changed_chapters_text_bytes": changed_sum / writing_days.max(1),
+        "case1_trimmed_a_imports_full_b_snapshot": b_into_a_snapshot,
+        "case1_trimmed_a_imports_full_b_updates": b_into_a_updates,
+        "case1_full_b_imports_trimmed_a_updates": a_into_b,
+        "case1_a_is_shallow_after": a_trim.is_shallow(),
+        "case1_a_snapshot_bytes_before_after": [a_before.len(), a_after.len()],
+        "case1_a_regained_deleted_marker": has(&a_after),
+        "case1_b_still_holds_deleted_marker": has(&b_full.export(loro::ExportMode::Snapshot)?),
+        "case1_a_has_b_sentences": a_txt.matches("BFULLDEVICE").count(),
+        "case1_b_has_a_sentences": b_txt.matches("AAFTERTRIM").count(),
+        "case2_c_into_a": c_into_a, "case2_a_into_c": a_into_c,
+        "case2_texts_equal": a2_txt == c2_txt,
+        "case2_both_sets_present": [a2_txt.matches("ATRIM570").count(), a2_txt.matches("CTRIM580").count()],
+    }));
+    Ok(())
+}
+
 pub fn run(engine: &str, phase: &str, dir: &Path) -> Res<()> {
     std::fs::create_dir_all(dir)?;
     match engine {
         "loro" if phase == "history" => loro_history(dir),
+        "loro" if phase == "history-sync" => loro_history_sync(dir),
         "loro" => dispatch::<Loro>(engine, phase, dir),
         "yrs-gc" => dispatch::<Yrs<true>>(engine, phase, dir),
         "yrs-keep" => dispatch::<Yrs<false>>(engine, phase, dir),
