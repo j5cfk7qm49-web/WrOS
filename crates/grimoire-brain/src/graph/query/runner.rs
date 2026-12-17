@@ -126,16 +126,17 @@ pub struct RunStats {
 pub struct CompleteQueryRun {
     pub request_id: RequestId,
     pub stamp: ReadStamp,
+    pub offset: usize,
     pub page: QueryPage,
     pub stats: RunStats,
 }
 
 impl CompleteQueryRun {
-    /// True only when the query completed AND was not truncated by `limits.rows`
-    /// and has no remaining pages, making it safe to drive a Study session or
-    /// batch action without missing items.
+    /// True only when the query completed from offset zero AND was not
+    /// truncated by `limits.rows` and has no remaining pages, making it safe
+    /// to drive a Study session or batch action without missing items.
     pub fn is_authoritative_full_set(&self) -> bool {
-        !self.page.truncated && self.page.page.next.is_none()
+        self.offset == 0 && !self.page.truncated && self.page.page.next.is_none()
     }
 
     /// Authoritative rows from this completed page.
@@ -339,6 +340,7 @@ pub fn run_reference_query(
             Ok(RunOutcome::Complete(CompleteQueryRun {
                 request_id: req.request_id,
                 stamp: stamp.clone(),
+                offset,
                 page: QueryPage {
                     page: Page { rows, next },
                     truncated: page_truncated,
@@ -584,6 +586,7 @@ pub fn run_sqlite_query(
             Ok(RunOutcome::Complete(CompleteQueryRun {
                 request_id,
                 stamp: stamp.clone(),
+                offset,
                 page: QueryPage {
                     page: Page { rows, next },
                     truncated,
@@ -1421,5 +1424,43 @@ impl QueryCoordinator {
                 Err(_) => return None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::projection::IndexStatus;
+
+    #[test]
+    fn rc36_cr250_047() {
+        let make_run = |offset: usize, next: Option<Cursor>| CompleteQueryRun {
+            request_id: RequestId(1),
+            stamp: ReadStamp {
+                revision: Revision {
+                    library: crate::graph::LibraryId(1),
+                    frontier: std::collections::BTreeSet::new(),
+                    schema: 1,
+                },
+                status: IndexStatus::Current,
+            },
+            offset,
+            page: QueryPage {
+                page: Page {
+                    rows: Vec::new(),
+                    next,
+                },
+                truncated: false,
+            },
+            stats: RunStats {
+                rounds: 1,
+                staged_candidates: 0,
+                scratch_bytes: 0,
+                elapsed: Duration::ZERO,
+            },
+        };
+
+        assert!(make_run(0, None).is_authoritative_full_set());
+        assert!(!make_run(2, None).is_authoritative_full_set());
     }
 }
