@@ -356,3 +356,86 @@ fn readable_keeps_root_paragraphs() {
             .contains("# Root Heading\n\nSecond paragraph.\nThird line.\n")
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn readable_rejects_redirected_directory() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("Brain");
+    let cache = fixture.path().join("cache");
+    let copies = root.join("readable");
+    let outside = fixture.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
+    let page = brain
+        .create_note_with_text(Place::default(), "Live Page\n\nOriginal body.")
+        .unwrap();
+    let live_name = format!("{}.md", page.external_id());
+    let wait_for = |brain: &PagedBrain, path: &std::path::Path, needle: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !std::fs::read_to_string(path).is_ok_and(|p| p.contains(needle)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Missing {needle:?} in {path:?}: {:?}. Worker reported {:?}",
+                std::fs::read_to_string(path),
+                brain.readable_error()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait_for(&brain, &copies.join(&live_name), "Original body.");
+    drop(brain);
+
+    let stale_day = outside.join("d-2026-12-01.md");
+    let outside_live = outside.join(&live_name);
+    let outside_version = outside.join(".version");
+    std::fs::write(&stale_day, "STALE-DAY-SENTINEL").unwrap();
+    std::fs::write(&outside_live, "OUTSIDE-LIVE-SENTINEL").unwrap();
+    std::fs::write(&outside_version, "OUTSIDE-VERSION-SENTINEL").unwrap();
+
+    // Replace Brain/readable with a symlink pointing outside and force a rebuild.
+    std::fs::remove_dir_all(&copies).unwrap();
+    symlink(&outside, &copies).unwrap();
+    std::fs::remove_file(cache.join("live.sqlite")).unwrap();
+
+    let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
+    assert!(brain.note(page).unwrap().is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut err = None;
+    while err.is_none() && std::time::Instant::now() < deadline {
+        err = brain.readable_error();
+        if err.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    assert!(
+        err.is_some(),
+        "worker must report an error when Brain/readable is a symlink"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&stale_day).unwrap(),
+        "STALE-DAY-SENTINEL"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_live).unwrap(),
+        "OUTSIDE-LIVE-SENTINEL"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_version).unwrap(),
+        "OUTSIDE-VERSION-SENTINEL"
+    );
+    drop(brain);
+
+    // Repair the directory and reopen: the real readable copies rebuild cleanly.
+    std::fs::remove_file(&copies).unwrap();
+    let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
+    assert!(brain.note(page).unwrap().is_some());
+    wait_for(&brain, &copies.join(&live_name), "Original body.");
+    assert_eq!(
+        std::fs::read_to_string(&stale_day).unwrap(),
+        "STALE-DAY-SENTINEL"
+    );
+}

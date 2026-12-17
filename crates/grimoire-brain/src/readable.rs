@@ -1,7 +1,7 @@
 //! Publish affected Markdown pages from a consistent SQLite read snapshot.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -11,7 +11,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{Change, NodeId};
 use crate::projection::{Result, op_key};
-use crate::{search, storage};
+use crate::search;
+#[cfg(not(target_os = "linux"))]
+use crate::storage;
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -181,30 +183,27 @@ impl Drop for ReadableWorker {
 }
 
 fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Result<()> {
+    let dir = ReadableDir::open_or_create(directory)?;
     let db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
-    fs::create_dir_all(directory)?;
     if first {
-        recover_copies(&db, directory, stop)?;
+        recover_copies(&db, &dir, stop)?;
     }
     let reset: Option<Vec<u8>> = db
         .query_row("SELECT stamp FROM readable_reset", [], |row| row.get(0))
         .optional()?;
     if let Some(reset) = reset {
-        for file in fs::read_dir(directory)? {
+        for name in dir.list_names()? {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let file = file?;
-            let name = file.file_name();
             if let Some(id) = name
-                .to_str()
-                .and_then(|name| name.strip_suffix(".md"))
-                .and_then(|name| name.parse::<NodeId>().ok())
+                .strip_suffix(".md")
+                .and_then(|stem| stem.parse::<NodeId>().ok())
                 && !is_page(&db, &serde_json::to_string(&id)?)?
             {
-                remove_copy(&file.path())?;
+                dir.remove_file(&name)?;
             }
         }
         db.execute("DELETE FROM readable_reset WHERE stamp=?1", [reset])?;
@@ -223,11 +222,8 @@ fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Resu
             read.commit()?;
             if let Some(stamp) = stamp {
                 let version = stamp_text(&stamp);
-                let file = directory.join(".version");
-                if fs::read_to_string(&file).ok().as_deref() != Some(&version) {
-                    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-                    temporary.write_all(version.as_bytes())?;
-                    publish(temporary, &file)?;
+                if dir.read_to_string(".version").ok().as_deref() != Some(&version) {
+                    dir.write_atomic(".version", version.as_bytes())?;
                 }
             }
             let _: (i64, i64, i64) = db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
@@ -236,17 +232,17 @@ fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Resu
             return Ok(());
         };
         let id: NodeId = serde_json::from_str(&page)?;
-        let path = directory.join(format!("{}.md", id.external_id()));
+        let file_name = format!("{}.md", id.external_id());
         if is_page(&read, &page)? {
-            let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-            if !render(&read, &mut temporary, id, &page, stop)? {
+            let mut rendered = Vec::new();
+            if !render(&read, &mut rendered, id, &page, stop)? {
                 return Ok(());
             }
             read.commit()?;
-            publish(temporary, &path)?;
+            dir.write_atomic(&file_name, &rendered)?;
         } else {
             read.commit()?;
-            remove_copy(&path)?;
+            dir.remove_file(&file_name)?;
         }
         db.prepare_cached("DELETE FROM readable_pending WHERE page=?1 AND stamp=?2")?
             .execute(params![page, stamp])?;
@@ -264,7 +260,7 @@ fn stamp_text(stamp: &[u8]) -> String {
     text
 }
 
-fn recover_copies(db: &Connection, directory: &Path, stop: &AtomicBool) -> Result<()> {
+fn recover_copies(db: &Connection, dir: &ReadableDir, stop: &AtomicBool) -> Result<()> {
     let stamp: Option<Vec<u8>> = db
         .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
         .optional()?;
@@ -275,11 +271,11 @@ fn recover_copies(db: &Connection, directory: &Path, stop: &AtomicBool) -> Resul
         db.query_row("SELECT EXISTS(SELECT 1 FROM readable_pending)", [], |row| {
             row.get(0)
         })?;
-    let version = fs::read_to_string(directory.join(".version")).ok();
+    let version = dir.read_to_string(".version").ok();
     if !pending && version.as_deref() != Some(&stamp_text(&stamp)) {
         return rebuilt(db, &stamp);
     }
-    // Detect a removed copy even when the last recorded version is current.
+    // Detect a removed or truncated copy even when the last recorded version is current.
     let mut last = String::new();
     while !stop.load(Ordering::Relaxed) {
         let keys: Vec<String> = db
@@ -293,11 +289,11 @@ fn recover_copies(db: &Connection, directory: &Path, stop: &AtomicBool) -> Resul
         };
         for key in &keys {
             let node: NodeId = serde_json::from_str(key)?;
-            let copy = directory.join(format!("{}.md", node.external_id()));
-            let needs_refresh = if !copy.is_file() {
+            let copy_name = format!("{}.md", node.external_id());
+            let needs_refresh = if !dir.is_regular_file(&copy_name) {
                 true
             } else {
-                copy_missing_root_body(db, node, key, &copy)?
+                copy_missing_root_body(db, node, key, dir, &copy_name)?
             };
             if needs_refresh {
                 db.prepare_cached("INSERT OR IGNORE INTO readable_pending VALUES (?1,?2)")?
@@ -311,7 +307,13 @@ fn recover_copies(db: &Connection, directory: &Path, stop: &AtomicBool) -> Resul
 
 /// Detect pre-existing copies written before multiline root bodies were rendered,
 /// even when `.version` already matches the current store stamp.
-fn copy_missing_root_body(db: &Connection, node: NodeId, key: &str, copy: &Path) -> Result<bool> {
+fn copy_missing_root_body(
+    db: &Connection,
+    node: NodeId,
+    key: &str,
+    dir: &ReadableDir,
+    copy_name: &str,
+) -> Result<bool> {
     let title: String = db
         .prepare_cached("SELECT body FROM live_notes WHERE node=?1")?
         .query_row([key], |row| row.get(0))?;
@@ -336,7 +338,7 @@ fn copy_missing_root_body(db: &Connection, node: NodeId, key: &str, copy: &Path)
         expected.push_str(line);
         expected.push('\n');
     }
-    let existing = fs::read_to_string(copy).unwrap_or_default();
+    let existing = dir.read_to_string(copy_name).unwrap_or_default();
     Ok(!existing.contains(&expected))
 }
 
@@ -346,26 +348,287 @@ fn is_page(db: &Connection, key: &str) -> Result<bool> {
         .query_row([key], |row| row.get(0))?)
 }
 
-fn publish(temporary: tempfile::NamedTempFile, path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing Markdown directory"))?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    storage::sync_directory(parent)?;
-    Ok(())
+#[cfg(target_os = "linux")]
+struct ReadableDir {
+    fd: std::os::fd::OwnedFd,
 }
 
-fn remove_copy(path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing Markdown directory"))?;
-    match fs::remove_file(path) {
-        Ok(()) => storage::sync_directory(parent)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+#[cfg(target_os = "linux")]
+impl ReadableDir {
+    fn open_or_create(directory: &Path) -> Result<Self> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        let parent = directory
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let leaf = directory
+            .file_name()
+            .ok_or_else(|| io::Error::other("missing Markdown directory name"))?;
+        fs::create_dir_all(parent)?;
+        let parent_c = CString::new(parent.as_os_str().as_bytes())
+            .map_err(|_| io::Error::other("invalid Markdown parent directory path"))?;
+        let leaf_c = CString::new(leaf.as_bytes())
+            .map_err(|_| io::Error::other("invalid Markdown directory name"))?;
+        // SAFETY: valid NUL-terminated C strings passed to open/mkdirat/openat; returned fds are owned.
+        let parent_fd = unsafe {
+            let raw = libc::open(
+                parent_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            );
+            if raw < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            OwnedFd::from_raw_fd(raw)
+        };
+        let mk = unsafe { libc::mkdirat(parent_fd.as_raw_fd(), leaf_c.as_ptr(), 0o777) };
+        if mk < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::AlreadyExists {
+                return Err(err.into());
+            }
+        }
+        let dir_fd = unsafe {
+            let raw = libc::openat(
+                parent_fd.as_raw_fd(),
+                leaf_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            );
+            if raw < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    return Err(io::Error::other(
+                        "Markdown copies directory must not be a symlink",
+                    )
+                    .into());
+                }
+                return Err(err.into());
+            }
+            OwnedFd::from_raw_fd(raw)
+        };
+        Ok(Self { fd: dir_fd })
     }
-    Ok(())
+
+    fn list_names(&self) -> Result<Vec<String>> {
+        use std::ffi::CStr;
+        use std::os::fd::AsRawFd;
+
+        let dup = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if dup < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let stream = unsafe { libc::fdopendir(dup) };
+        if stream.is_null() {
+            let err = io::Error::last_os_error();
+            unsafe { libc::close(dup) };
+            return Err(err.into());
+        }
+        let mut names = Vec::new();
+        loop {
+            unsafe { *libc::__errno_location() = 0 };
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                let err = unsafe { *libc::__errno_location() };
+                unsafe { libc::closedir(stream) };
+                if err != 0 {
+                    return Err(io::Error::from_raw_os_error(err).into());
+                }
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let bytes = name.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                names.push(text.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    fn is_regular_file(&self, name: &str) -> bool {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+
+        let Ok(c_name) = CString::new(name) else {
+            return false;
+        };
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        let rc = unsafe {
+            libc::fstatat(
+                self.fd.as_raw_fd(),
+                c_name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            return false;
+        }
+        let st = unsafe { stat.assume_init() };
+        (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+    }
+
+    fn read_to_string(&self, name: &str) -> io::Result<String> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let c_name =
+            CString::new(name).map_err(|_| io::Error::other("invalid Markdown copy file name"))?;
+        let raw = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = unsafe { fs::File::from_raw_fd(raw) };
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let rc = unsafe { libc::fsync(self.fd.as_raw_fd()) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn write_atomic(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::sync::atomic::AtomicU64;
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let c_dest =
+            CString::new(name).map_err(|_| io::Error::other("invalid Markdown copy file name"))?;
+        let tmp_name = format!(
+            ".readable-{}-{}.tmp",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let c_tmp = CString::new(tmp_name.as_str())
+            .map_err(|_| io::Error::other("invalid temporary copy file name"))?;
+        let raw = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c_tmp.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o666,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let write_result = (|| -> io::Result<()> {
+            let mut file = unsafe { fs::File::from_raw_fd(raw) };
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            let rc = unsafe {
+                libc::renameat(
+                    self.fd.as_raw_fd(),
+                    c_tmp.as_ptr(),
+                    self.fd.as_raw_fd(),
+                    c_dest.as_ptr(),
+                )
+            };
+            if rc < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self.sync()
+        })();
+        if let Err(err) = write_result {
+            unsafe { libc::unlinkat(self.fd.as_raw_fd(), c_tmp.as_ptr(), 0) };
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    fn remove_file(&self, name: &str) -> Result<()> {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+
+        let c_name =
+            CString::new(name).map_err(|_| io::Error::other("invalid Markdown copy file name"))?;
+        let rc = unsafe { libc::unlinkat(self.fd.as_raw_fd(), c_name.as_ptr(), 0) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(err.into());
+        }
+        self.sync()?;
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct ReadableDir {
+    path: PathBuf,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl ReadableDir {
+    fn open_or_create(directory: &Path) -> Result<Self> {
+        if let Ok(meta) = fs::symlink_metadata(directory) {
+            if meta.file_type().is_symlink() {
+                return Err(
+                    io::Error::other("Markdown copies directory must not be a symlink").into(),
+                );
+            }
+        }
+        fs::create_dir_all(directory)?;
+        Ok(Self {
+            path: directory.to_path_buf(),
+        })
+    }
+
+    fn list_names(&self) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.path)? {
+            if let Ok(name) = entry?.file_name().into_string() {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    fn is_regular_file(&self, name: &str) -> bool {
+        fs::symlink_metadata(self.path.join(name)).is_ok_and(|meta| meta.file_type().is_file())
+    }
+
+    fn read_to_string(&self, name: &str) -> io::Result<String> {
+        fs::read_to_string(self.path.join(name))
+    }
+
+    fn write_atomic(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let mut temporary = tempfile::NamedTempFile::new_in(&self.path)?;
+        temporary.write_all(bytes)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(self.path.join(name))?;
+        storage::sync_directory(&self.path)?;
+        Ok(())
+    }
+
+    fn remove_file(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.path.join(name)) {
+            Ok(()) => storage::sync_directory(&self.path)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
 }
 
 fn render(
