@@ -646,6 +646,10 @@ fn tag_study_handles_over_ten_thousand_matching_notes() {
     let session = brain
         .study_session_for_saved_query(1_700_000_000, Some(&SavedQuery::Tagged(tag)))
         .expect("saved tag filter past 10,000 notes should start Study");
+    assert_eq!(
+        session.filter_items().expect("saved filter items").len(),
+        10_001
+    );
     assert_eq!(session.due_count(), 1);
     assert_eq!(session.next_due().expect("due card").prompt, "Deep sea");
 }
