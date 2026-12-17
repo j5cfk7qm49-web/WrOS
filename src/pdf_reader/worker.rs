@@ -159,9 +159,9 @@ fn serve(pdfium: &Pdfium, doc: *mut c_void, source: Source<'_>, pipe: &mut File)
                         }
                     }
                     Request::PageHasText(_) => {
-                        let has = crop_box(b, page.cast())
-                            .is_some_and(|crop| page_has_visible_text(b, page.cast(), crop));
-                        Ok(vec![u8::from(has)])
+                        page_has_text_reply(crop_box(b, page.cast()), |crop| {
+                            page_has_visible_text(b, page.cast(), crop)
+                        })
                     }
                     Request::Metadata => unreachable!(),
                 };
@@ -551,10 +551,12 @@ fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u3
             return false;
         }
         let flags = page_content(b, page.cast());
-        let has_text = crop_box(b, page.cast())
-            .is_some_and(|crop| page_has_visible_text(b, page.cast(), crop));
+        let has_text_or_error = match crop_box(b, page.cast()) {
+            Some(crop) => page_has_visible_text(b, page.cast(), crop).unwrap_or(true),
+            None => true,
+        };
         unsafe { b.FPDF_ClosePage(page) };
-        if has_text || flags & PAGE_OTHER_CONTENT != 0 {
+        if has_text_or_error || flags & PAGE_OTHER_CONTENT != 0 {
             return false;
         }
         if flags & PAGE_IMAGES != 0 {
@@ -564,10 +566,22 @@ fn is_image_only(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, page_count: u3
     saw_image
 }
 
-fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void, crop: Rect) -> bool {
+fn page_has_text_reply(
+    crop: Option<Rect>,
+    check: impl FnOnce(Rect) -> Result<bool, Failure>,
+) -> Result<Vec<u8>, Failure> {
+    let crop = crop.ok_or(Failure::InvalidPage)?;
+    check(crop).map(|has| vec![u8::from(has)])
+}
+
+fn page_has_visible_text(
+    b: &dyn PdfiumLibraryBindings,
+    page: *mut c_void,
+    crop: Rect,
+) -> Result<bool, Failure> {
     let text_page = unsafe { b.FPDFText_LoadPage(page.cast()) };
     if text_page.is_null() {
-        return false;
+        return Err(Failure::Text);
     }
     let count = unsafe { b.FPDFText_CountChars(text_page) };
     let limit = count.clamp(0, 4096);
@@ -602,7 +616,7 @@ fn page_has_visible_text(b: &dyn PdfiumLibraryBindings, page: *mut c_void, crop:
         }
     }
     unsafe { b.FPDFText_ClosePage(text_page) };
-    visible
+    Ok(visible)
 }
 
 fn clean_meta_string(raw: &str) -> Option<String> {
@@ -1578,5 +1592,25 @@ mod tests {
         assert!(!decoded.shortened.xmp_doi);
         assert!(!decoded.shortened.xmp_isbn);
         assert_eq!(decoded.xmp.doi.as_deref(), Some("10.1000/intact"));
+    }
+
+    #[test]
+    fn rc36_cr256_arch_2_uncheckable_page_reports_error_instead_of_no_text() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 612.0,
+            top: 792.0,
+        };
+        assert_eq!(
+            page_has_text_reply(None, |_| Ok(false)),
+            Err(Failure::InvalidPage)
+        );
+        assert_eq!(
+            page_has_text_reply(Some(crop), |_| Err(Failure::Text)),
+            Err(Failure::Text)
+        );
+        assert_eq!(page_has_text_reply(Some(crop), |_| Ok(false)), Ok(vec![0]));
+        assert_eq!(page_has_text_reply(Some(crop), |_| Ok(true)), Ok(vec![1]));
     }
 }
