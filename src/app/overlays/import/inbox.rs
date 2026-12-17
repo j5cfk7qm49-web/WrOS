@@ -1165,6 +1165,7 @@ pub(crate) struct DropInboxState {
     pub(crate) stage_job: Option<(DropEntry, Job<StagedDropResult>)>,
     pub(crate) review: Option<DropReview>,
     pub(crate) error: Option<(String, Option<DropEntry>)>,
+    pub(crate) row_hits: std::cell::RefCell<Vec<(Rect, usize)>>,
 }
 
 impl DropInboxState {
@@ -1294,6 +1295,7 @@ impl App {
             stage_job: None,
             review: None,
             error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -1676,6 +1678,37 @@ impl DropEntry {
     }
 }
 
+impl App {
+    pub(in crate::app) fn drop_inbox_click(&mut self, x: u16, y: u16) -> bool {
+        let Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(inbox),
+            sel,
+            ..
+        }) = &mut self.overlay
+        else {
+            return false;
+        };
+        if inbox.stage_job.is_some() || inbox.error.is_some() {
+            return true;
+        }
+        let hit_row = inbox
+            .row_hits
+            .borrow()
+            .iter()
+            .find(|(rect, _)| crate::app::hit(*rect, x, y))
+            .map(|(_, idx)| *idx);
+        if let Some(idx) = hit_row {
+            if let Some(review) = &mut inbox.review {
+                if idx < review.actions().len() {
+                    review.choice = idx;
+                }
+            } else if idx < inbox.visible_entries().len() {
+                *sel = idx;
+            }
+        }
+        true
+    }
+}
 pub(super) fn draw_drop_inbox(
     f: &mut Frame,
     inbox: &DropInboxState,
@@ -1689,6 +1722,7 @@ pub(super) fn draw_drop_inbox(
     let inner = block.inner(box_area);
     f.render_widget(block, box_area);
     let width = inner.width.saturating_sub(2) as usize;
+    inbox.row_hits.borrow_mut().clear();
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let mut active_sel = sel;
@@ -1789,7 +1823,20 @@ pub(super) fn draw_drop_inbox(
         .saturating_sub(lines.len() + 2)
         .max(1);
     let start = (active_sel + 1).saturating_sub(room);
+    let mut hits = inbox.row_hits.borrow_mut();
     for (i, row) in rows.iter().enumerate().skip(start).take(room) {
+        let row_y = inner.y.saturating_add(lines.len() as u16);
+        if row_y < inner.bottom() {
+            hits.push((
+                Rect {
+                    x: inner.x,
+                    y: row_y,
+                    width: inner.width,
+                    height: 1,
+                },
+                i,
+            ));
+        }
         let on = i == active_sel;
         let text = format!(" {} {}", if on { "▸" } else { " " }, row);
         lines.push(Line::from(Span::styled(
@@ -1801,6 +1848,7 @@ pub(super) fn draw_drop_inbox(
             },
         )));
     }
+    drop(hits);
     lines.push(Line::from(""));
     lines.push(hint_line(hint, t));
     f.render_widget(Paragraph::new(lines), inner);
@@ -2188,6 +2236,7 @@ mod tests {
             stage_job: None,
             review: None,
             error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
         };
         app.overlay = Overlay::Import(ImportState {
             stage: ImportStage::DropInbox(Box::new(state)),
@@ -2236,6 +2285,7 @@ mod tests {
             stage_job: None,
             review: None,
             error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
         };
         app.overlay = Overlay::Import(ImportState {
             stage: ImportStage::DropInbox(Box::new(state)),
@@ -2432,6 +2482,7 @@ mod tests {
             stage_job: Some((entry.clone(), cancel_job)),
             review: None,
             error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
         };
         app.overlay = Overlay::Import(ImportState {
             stage: ImportStage::DropInbox(Box::new(inbox)),
@@ -2497,6 +2548,70 @@ mod tests {
                 );
             }
             other => panic!("error must show DropInbox retry screen, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rc36_rb249_004_drop_inbox_rows_are_clickable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(dir.path()).unwrap();
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let mut app = App::new(project).unwrap();
+        let mk = |name: &str| DropEntry {
+            source: DropSource::Local,
+            path: dir.path().join(name),
+            name: name.into(),
+            size: 10,
+            kind: DropKind::Pdf,
+            local: None,
+            status: DropStatus::Ready,
+            drive: None,
+        };
+        let inbox = DropInboxState {
+            local_dir: dir.path().to_path_buf(),
+            local_notice: None,
+            local_entries: vec![mk("first.pdf"), mk("second.pdf")],
+            local_total: 2,
+            local_offset: 0,
+            local_has_more: false,
+            drive_notice: None,
+            drive_entries: Vec::new(),
+            drive_total: 0,
+            drive_offset: 0,
+            drive_has_more: false,
+            prev_offsets: Vec::new(),
+            drive_job: None,
+            stage_job: None,
+            review: None,
+            error: None,
+            row_hits: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let theme = crate::theme::Theme::default();
+        terminal
+            .draw(|f| draw_drop_inbox(f, &inbox, 0, f.area(), &theme))
+            .unwrap();
+        let second_rect = inbox
+            .row_hits
+            .borrow()
+            .iter()
+            .find(|(_, idx)| *idx == 1)
+            .map(|(rect, _)| *rect)
+            .expect("second inbox row must register a click hit rect");
+        app.overlay = Overlay::Import(ImportState {
+            stage: ImportStage::DropInbox(Box::new(inbox)),
+            open_on_enter: None,
+            sel: 0,
+        });
+        app.on_click(second_rect.x + 1, second_rect.y);
+        match &app.overlay {
+            Overlay::Import(ImportState {
+                stage: ImportStage::DropInbox(_),
+                sel,
+                ..
+            }) => assert_eq!(*sel, 1, "clicking the second row must select index 1"),
+            other => panic!("click must keep DropInbox open, got: {other:?}"),
         }
     }
 }
