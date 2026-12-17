@@ -441,9 +441,13 @@ fn inspect_staged_pdf(file: &File, cancel: &AtomicBool) -> Result<StagedPdfInspe
                 Ok(Reply::Metadata(meta)) => {
                     let extracted = ExtractedMetadata::from(*meta);
                     if extracted.image_only && pages > 3 {
+                        let preempted = Arc::new(AtomicBool::new(false));
+                        session.mark_background(Arc::clone(&preempted));
                         let (status, handle) =
                             spawn_image_only_scan(3, pages, move |page, watch| {
-                                let cancelled = || watch.is_cancelled();
+                                let cancelled = || {
+                                    watch.is_cancelled() || preempted.load(Ordering::Acquire)
+                                };
                                 match session.request(Request::PageHasText(page), cancelled) {
                                     Ok(Reply::PageHasText(true)) => PageTextProbe::FoundText,
                                     Ok(Reply::PageHasText(false)) => PageTextProbe::NoText,

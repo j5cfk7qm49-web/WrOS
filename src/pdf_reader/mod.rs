@@ -10,6 +10,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::worker_pipe::Pipe;
@@ -29,6 +30,9 @@ pub use text::{
 
 const DEADLINE: Duration = Duration::from_secs(5);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static BACKGROUND_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static PDF_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -97,7 +101,7 @@ impl Session {
         let check = deadline(timeout, &cancelled);
         check().map_err(transport_error)?;
         file_len(file).map_err(Error::Pdf)?;
-        let permit = Permit::take()?;
+        let permit = Permit::take(&cancelled)?;
         let (host, worker) = UnixStream::pair().map_err(|_| Error::Unavailable)?;
         let child = command
             .env_clear()
@@ -131,6 +135,12 @@ impl Session {
 
     pub fn page_count(&self) -> u32 {
         self.page_count
+    }
+
+    pub fn mark_background(&mut self, cancel: Arc<AtomicBool>) {
+        if let Some(worker) = self.worker.as_mut() {
+            worker._permit.mark_background(cancel);
+        }
     }
 
     /// A worker/protocol failure retires the session. A document error can be local to a page.
@@ -194,19 +204,58 @@ impl Session {
     }
 }
 
-struct Permit;
+struct Permit {
+    background: Option<Arc<AtomicBool>>,
+}
 
 impl Permit {
-    fn take() -> Result<Self, Error> {
-        ACTIVE
+    fn take(cancelled: &dyn Fn() -> bool) -> Result<Self, Error> {
+        if ACTIVE
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .map(|_| Self)
-            .map_err(|_| Error::Busy)
+            .is_ok()
+        {
+            return Ok(Self { background: None });
+        }
+        let bg = BACKGROUND_CANCEL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(bg_cancel) = bg else {
+            return Err(Error::Busy);
+        };
+        bg_cancel.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if ACTIVE
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Ok(Self { background: None });
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(Error::Busy)
+    }
+
+    fn mark_background(&mut self, cancel: Arc<AtomicBool>) {
+        self.background = Some(Arc::clone(&cancel));
+        *BACKGROUND_CANCEL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cancel);
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
+        if let Some(mine) = self.background.take() {
+            let mut slot = BACKGROUND_CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &mine)) {
+                *slot = None;
+            }
+        }
         ACTIVE.store(false, Ordering::Release);
     }
 }
@@ -375,4 +424,36 @@ fn read_text(pipe: &mut impl Read, len: usize) -> Result<Vec<Glyph>, Error> {
         next_offset = offset + 1;
     }
     Ok(chars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cr258_arch_3_foreground_permit_preempts_background_scan() {
+        let _guard = PDF_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bg_permit = Permit::take(&|| false).expect("background permit");
+        let bg_cancel = Arc::new(AtomicBool::new(false));
+        bg_permit.mark_background(Arc::clone(&bg_cancel));
+        let bg_cancel_thread = Arc::clone(&bg_cancel);
+        let bg_thread = std::thread::spawn(move || {
+            let _permit = bg_permit;
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !bg_cancel_thread.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let fg = Permit::take(&|| false);
+        assert!(
+            fg.is_ok(),
+            "foreground open must preempt background scan instead of failing with {:?}",
+            fg.err()
+        );
+        assert!(bg_cancel.load(Ordering::Acquire));
+        // A foreground permit must NOT be preempted by a second foreground open.
+        assert_eq!(Permit::take(&|| false).err(), Some(Error::Busy));
+        drop(fg);
+        bg_thread.join().unwrap();
+    }
 }
