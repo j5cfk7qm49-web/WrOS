@@ -437,8 +437,96 @@ mod tests {
         );
         assert_eq!(
             pictures.select_candidate(&missing, &layer, Instant::now()),
-            Some(small),
+            Some(small.clone()),
             "scheduler must skip the over-budget first candidate and pick the smaller picture"
+        );
+
+        // Also exercise Pictures::frame end-to-end with a real Worker and verify
+        // the fitting second picture (not the over-budget first one) is submitted.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = temp.path().join("draft");
+        let ch_dir = project.join("manuscript/01-Part/01-Chapter");
+        std::fs::create_dir_all(&ch_dir).unwrap();
+        std::fs::write(project.join("novel.toml"), "title = \"Pics\"").unwrap();
+        std::fs::write(ch_dir.join("01-Scene.md"), "Hello world.\n").unwrap();
+        let report = grimoire_core::export::export(
+            &grimoire_core::project::Project::load(&project).unwrap(),
+            &grimoire_core::export::ExportOptions {
+                docx: false,
+                pdf: false,
+                epub: true,
+                markdown: false,
+                paperback: false,
+                paperback_pdf: false,
+                trim: None,
+                parts: None,
+                scope: grimoire_core::export::Scope::Whole,
+            },
+        )
+        .unwrap();
+        let epub_path = report
+            .files
+            .into_iter()
+            .find(|path| path.extension().is_some_and(|ext| ext == "epub"))
+            .unwrap();
+        let epub_file = std::fs::File::open(epub_path).expect("open epub");
+        let worker = Worker::spawn(epub_file, "Pics".into()).expect("spawn worker");
+        let archive_files: std::collections::HashSet<String> =
+            ["OEBPS/large.png".to_string(), "OEBPS/small.png".to_string()]
+                .into_iter()
+                .collect();
+        let model = Arc::new(
+            grimoire_core::epub::parse_xhtml_chapter(
+                "OEBPS/ch1.xhtml",
+                r#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><figure><img src="large.png" alt="Large"/></figure><figure><img src="small.png" alt="Small"/></figure></body></html>"#,
+                false,
+                &archive_files,
+            )
+            .expect("parse chapter"),
+        );
+        let layout = grimoire_core::epub::layout::ChapterLayout::layout_chapter(
+            &model,
+            grimoire_core::epub::layout::LayoutOptions::for_width(80),
+        )
+        .expect("layout chapter");
+        let mut chapter = Chapter {
+            model,
+            layout,
+            heading: None,
+            note: false,
+            total_rows: 24,
+        };
+        let body = Rect::new(0, 0, 80, 24);
+        pictures.geometry = Some((body, Instant::now() - SETTLE));
+        pictures.probes = VecDeque::from([
+            Probe {
+                path: "OEBPS/large.png".into(),
+                source: Some((300, 300)),
+                failed_at: None,
+                retry_after: None,
+            },
+            Probe {
+                path: "OEBPS/small.png".into(),
+                source: Some((16, 16)),
+                failed_at: None,
+                retry_after: None,
+            },
+        ]);
+        pictures.reflow = true;
+        let mut frame_layer = vec![Placement::centered(0, 0, 80, body, Arc::clone(&held))];
+        let mut top = 0;
+        pictures.frame(
+            &mut chapter,
+            &mut top,
+            body,
+            false,
+            &mut frame_layer,
+            Some(&worker),
+        );
+        assert_eq!(
+            pictures.pending.as_ref().map(|job| job.path.as_str()),
+            Some("OEBPS/small.png"),
+            "Pictures::frame must submit the fitting second picture when the first exceeds budget"
         );
     }
 
