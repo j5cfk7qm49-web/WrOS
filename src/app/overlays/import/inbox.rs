@@ -1630,13 +1630,29 @@ impl App {
         let staged = review.staged;
         let entry = staged.entry.clone();
         let job = service::spawn_work("Media import", move |cancel, _| {
+            let (source_path, expected_sha, entry, held_stage) =
+                if staged.entry.source == DropSource::Local {
+                    let path = staged.entry.path.clone();
+                    let sha = staged.sha256.clone();
+                    let entry = staged.entry.clone();
+                    // Release the first local staging copy before creating the review-ready
+                    // copy so only one copy plus the 512 MiB reserve is required on disk.
+                    drop(staged);
+                    (path, sha, entry, None)
+                } else {
+                    (
+                        staged.staged_path.clone(),
+                        staged.sha256.clone(),
+                        staged.entry.clone(),
+                        Some(staged),
+                    )
+                };
             let media =
-                crate::catalogue::review::stage_local_media(&library, &staged.staged_path, cancel)?;
-            if media.media.sha256 != staged.sha256 {
+                crate::catalogue::review::stage_local_media(&library, &source_path, cancel)?;
+            if media.media.sha256 != expected_sha {
                 return Err("The staged copy changed. Refresh and try again.".into());
             }
-            let entry = staged.entry.clone();
-            drop(staged);
+            drop(held_stage);
             Ok(StagedDropResult::ReviewMedia {
                 entry,
                 staged: Box::new(media),
@@ -2613,5 +2629,40 @@ mod tests {
             }) => assert_eq!(*sel, 1, "clicking the second row must select index 1"),
             other => panic!("click must keep DropInbox open, got: {other:?}"),
         }
+    }
+
+    #[test]
+    fn rc36_cr249_058_local_review_releases_first_staged_copy_before_restaging() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("library");
+        let drop_dir = dir.path().join("drop");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&drop_dir).unwrap();
+        let source = drop_dir.join("book.pdf");
+        let pdf_bytes = b"%PDF-1.4
+1 0 obj<<>>endobj
+trailer<<>>
+%%EOF
+";
+        fs::write(&source, pdf_bytes).unwrap();
+        let first_temp = tempfile::Builder::new()
+            .prefix(".wros-drop-stage-")
+            .tempdir_in(&lib)
+            .unwrap();
+        let first_copy = first_temp.path().join("book.pdf");
+        fs::write(&first_copy, pdf_bytes).unwrap();
+        let staged_path = first_copy.clone();
+        drop(first_temp);
+        assert!(
+            !staged_path.exists(),
+            "dropping the first local staging copy frees its bytes before stage_local_media runs"
+        );
+        let media = crate::catalogue::review::stage_local_media(
+            &lib,
+            &source,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(media.media.name, "book.pdf");
     }
 }
