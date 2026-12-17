@@ -1461,4 +1461,117 @@ mod tests {
             "add_an_epub must keep the currently open book intact while picking/staging another EPUB"
         );
     }
+
+    #[test]
+    fn cr259_6385627282_wheel_scroll_blocked_behind_epub_dialog_and_resumes_after_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(dir.path());
+        let store = app.commonplace.store.as_mut().unwrap();
+        let staged = stage_test_epub(dir.path(), store);
+        let ed = suggest_edition(&staged);
+        let key = match store
+            .import_epub(EpubDestination::New(ed.clone()), &staged, false)
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            _ => panic!("expected Saved"),
+        };
+        drop(staged);
+        let file = store
+            .epub_attachments(key)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        app.commonplace
+            .read
+            .select_epub_edition(store, key)
+            .unwrap();
+        app.commonplace.read.open_attached_epub(store, key, &file);
+        let settle_book = |app: &mut App| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                let book = app.commonplace.read.epub.book.as_mut().unwrap();
+                let _ = book.tick();
+                if book.settled_for_test() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        settle_book(&mut app);
+        // Step past any 1-line front-matter section until we are on a scrollable section.
+        let mut msg = String::new();
+        for _ in 0..4 {
+            if app
+                .commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .lines_len_for_test()
+                > 1
+            {
+                break;
+            }
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_mut()
+                .unwrap()
+                .key(KeyEvent::from(KeyCode::Char(']')), &mut msg);
+            settle_book(&mut app);
+        }
+        assert!(
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .lines_len_for_test()
+                > 1,
+            "expected a scrollable EPUB section"
+        );
+        let staged2 = stage_test_epub(dir.path(), app.commonplace.store.as_mut().unwrap());
+        app.commonplace
+            .read
+            .epub
+            .show(Dialog::Review(staged2, EpubDestination::New(ed), None));
+        let top_before = app
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_ref()
+            .unwrap()
+            .top_for_test();
+        app.commonplace.read.scroll(true);
+        assert_eq!(
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .top_for_test(),
+            top_before,
+            "wheel input must not scroll the hidden book while an EPUB dialog is open"
+        );
+        app.commonplace.read.epub.close_dialog();
+        app.commonplace.read.scroll(true);
+        assert!(
+            app.commonplace
+                .read
+                .epub
+                .book
+                .as_ref()
+                .unwrap()
+                .top_for_test()
+                > top_before,
+            "wheel input must scroll the book normally once the EPUB dialog closes"
+        );
+    }
 }

@@ -656,6 +656,23 @@ impl Reader {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn top_for_test(&self) -> usize {
+        self.top
+    }
+
+    #[cfg(test)]
+    pub(super) fn settled_for_test(&self) -> bool {
+        self.chapter.is_some() && self.loading.is_none()
+    }
+
+    #[cfg(test)]
+    pub(super) fn lines_len_for_test(&self) -> usize {
+        self.chapter
+            .as_ref()
+            .map_or(0, |chapter| chapter.layout.lines.len())
+    }
+
     pub(super) fn scroll(&mut self, down: bool, page: bool) {
         // The wheel must not move the chapter behind an open panel or name box.
         if self.panel.is_some() {
