@@ -308,53 +308,23 @@ fn run_loop(
                         search.skipped_no_text = search.skipped_no_text.saturating_add(1);
                     } else {
                         let room = MAX_SEARCH_HITS.saturating_sub(search.hits_found);
-                        let found = fitted.search_with_cancel(&search.query, room, stop_page);
+                        let (found, completed) =
+                            fitted.search_with_cancel(&search.query, room, stop_page);
                         if cancelled() {
                             return;
                         }
-                        if search.cancel.load(Ordering::Relaxed) {
-                            let _ = replies.send(Event::SearchDone {
-                                id: search.id,
-                                status: SearchStatus::Cancelled,
-                                skipped_no_text: search.skipped_no_text,
-                                failed_pages: search.failed_pages,
-                            });
-                            continue;
-                        }
-                        if search.budget_exhausted(started.elapsed()) {
-                            let _ = replies.send(Event::SearchDone {
-                                id: search.id,
-                                status: SearchStatus::TimedOut,
-                                skipped_no_text: search.skipped_no_text,
-                                failed_pages: search.failed_pages,
-                            });
-                            continue;
-                        }
-                        if !found.is_empty() {
-                            search.hits_found += found.len();
-                            let hits: Vec<SearchHit> = found
-                                .into_iter()
-                                .map(|m| SearchHit {
-                                    page: index,
-                                    label: facts.label.clone(),
-                                    fitted_start: m.fitted_start,
-                                    fitted_end: m.fitted_end,
-                                    source_start: m.source_start,
-                                    source_end: m.source_end,
-                                    snippet: m.snippet,
-                                })
-                                .collect();
-                            if replies
-                                .send(Event::SearchHits {
-                                    id: search.id,
-                                    hits,
-                                    skipped_no_text: search.skipped_no_text,
-                                    failed_pages: search.failed_pages,
-                                })
-                                .is_err()
-                            {
-                                return;
-                            }
+                        match finish_page_matches(
+                            &mut search,
+                            index,
+                            &facts,
+                            found,
+                            completed,
+                            started.elapsed(),
+                            replies,
+                        ) {
+                            PageSearchStep::Continue => {}
+                            PageSearchStep::Done => continue,
+                            PageSearchStep::Disconnected => return,
                         }
                     }
                 }
@@ -478,6 +448,77 @@ fn search_page_outcome(
         return SearchPageOutcome::TimedOut;
     }
     SearchPageOutcome::Continue
+}
+
+enum PageSearchStep {
+    Continue,
+    Done,
+    Disconnected,
+}
+
+fn finish_page_matches(
+    search: &mut ActiveSearch,
+    index: u32,
+    facts: &PageFacts,
+    found: Vec<crate::pdf_reader::PageMatch>,
+    completed: bool,
+    elapsed: Duration,
+    replies: &mpsc::SyncSender<Event>,
+) -> PageSearchStep {
+    if search.cancel.load(Ordering::Relaxed) {
+        let _ = replies.send(Event::SearchDone {
+            id: search.id,
+            status: SearchStatus::Cancelled,
+            skipped_no_text: search.skipped_no_text,
+            failed_pages: search.failed_pages,
+        });
+        return PageSearchStep::Done;
+    }
+    if !completed {
+        let _ = replies.send(Event::SearchDone {
+            id: search.id,
+            status: SearchStatus::TimedOut,
+            skipped_no_text: search.skipped_no_text,
+            failed_pages: search.failed_pages,
+        });
+        return PageSearchStep::Done;
+    }
+    if !found.is_empty() {
+        search.hits_found += found.len();
+        let hits: Vec<SearchHit> = found
+            .into_iter()
+            .map(|m| SearchHit {
+                page: index,
+                label: facts.label.clone(),
+                fitted_start: m.fitted_start,
+                fitted_end: m.fitted_end,
+                source_start: m.source_start,
+                source_end: m.source_end,
+                snippet: m.snippet,
+            })
+            .collect();
+        if replies
+            .send(Event::SearchHits {
+                id: search.id,
+                hits,
+                skipped_no_text: search.skipped_no_text,
+                failed_pages: search.failed_pages,
+            })
+            .is_err()
+        {
+            return PageSearchStep::Disconnected;
+        }
+    }
+    if search.hits_found < MAX_SEARCH_HITS && search.budget_exhausted(elapsed) {
+        let _ = replies.send(Event::SearchDone {
+            id: search.id,
+            status: SearchStatus::TimedOut,
+            skipped_no_text: search.skipped_no_text,
+            failed_pages: search.failed_pages,
+        });
+        return PageSearchStep::Done;
+    }
+    PageSearchStep::Continue
 }
 
 fn page_steps<S>(
@@ -711,5 +752,79 @@ mod tests {
             "Request::Text must not run when search was cancelled or expired during Request::Page"
         );
         assert!(matches!(result, Ok((_, Err(Error::Cancelled)))));
+    }
+
+    #[test]
+    fn cr258_4964284216_emits_completed_page_hits_before_timed_out() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut search = ActiveSearch::new(7, "needle".into(), 0, 2, cancel);
+        search.active_time = SEARCH_SCAN_LIMIT - Duration::from_millis(5);
+        let facts = PageFacts {
+            width: 612.0,
+            height: 792.0,
+            rotation: 0,
+            crop: crate::pdf_reader::Rect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 612.0,
+                top: 792.0,
+            },
+            images: false,
+            other_content: false,
+            label: Some("1".into()),
+        };
+        let found = vec![crate::pdf_reader::PageMatch {
+            fitted_start: 0,
+            fitted_end: 6,
+            source_start: 0,
+            source_end: 6,
+            snippet: "needle".into(),
+        }];
+        let (tx, rx) = mpsc::sync_channel(8);
+        let step = finish_page_matches(
+            &mut search,
+            0,
+            &facts,
+            found.clone(),
+            true,
+            Duration::from_millis(10),
+            &tx,
+        );
+        assert!(matches!(step, PageSearchStep::Done));
+        let events: Vec<Event> = rx.try_iter().collect();
+        assert!(
+            matches!(events.first(), Some(Event::SearchHits { hits, .. }) if hits.len() == 1),
+            "completed page hits must be emitted before TimedOut even when budget elapsed"
+        );
+        assert!(matches!(
+            events.get(1),
+            Some(Event::SearchDone {
+                status: SearchStatus::TimedOut,
+                ..
+            })
+        ));
+
+        // Interrupted mid-page scans must still drop partial hits and report TimedOut.
+        let (tx2, rx2) = mpsc::sync_channel(8);
+        let mut search2 = ActiveSearch::new(8, "needle".into(), 0, 2, Arc::new(AtomicBool::new(false)));
+        let step2 = finish_page_matches(
+            &mut search2,
+            0,
+            &facts,
+            found,
+            false,
+            Duration::from_millis(10),
+            &tx2,
+        );
+        assert!(matches!(step2, PageSearchStep::Done));
+        let events2: Vec<Event> = rx2.try_iter().collect();
+        assert_eq!(events2.len(), 1);
+        assert!(matches!(
+            events2[0],
+            Event::SearchDone {
+                status: SearchStatus::TimedOut,
+                ..
+            }
+        ));
     }
 }
