@@ -2379,25 +2379,80 @@ const ORIGINS: &str = ".origins";
 
 /// Where something in the Trash was before it was deleted, if the Trash
 /// remembers (things deleted before 0.7.3 have no record).
-pub fn trashed_from(root: &Path, trashed: &Path) -> Option<PathBuf> {
-    // Something inside a deleted folder was wherever that folder was.
-    let inside = trashed.strip_prefix(trash_dir(root)).ok()?;
-    let mut parts = inside.components();
-    let name = parts.next()?.as_os_str().to_string_lossy().to_string();
-    let rest = parts.as_path();
-    let text = fs::read_to_string(trash_dir(root).join(ORIGINS)).ok()?;
-    text.lines().rev().find_map(|l| {
-        let (went, from) = l.split_once('\t')?;
-        (went == name).then(|| {
-            let was = root.join(from);
-            // (Joining an empty path would add a trailing slash.)
-            if rest.as_os_str().is_empty() {
-                was
-            } else {
-                was.join(rest)
+fn is_safe_rel_path(path: &Path) -> bool {
+    let mut has_part = false;
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(_) => has_part = true,
+            _ => return false,
+        }
+    }
+    has_part
+}
+
+fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
+    let rel = dir
+        .strip_prefix(root)
+        .with_context(|| format!("that {label} path isn't inside the project"))?;
+    if !rel.as_os_str().is_empty() && !is_safe_rel_path(rel) {
+        anyhow::bail!("that {label} path isn't inside the project");
+    }
+    let mut cur = root.to_path_buf();
+    for part in rel.components() {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                anyhow::bail!("won't restore through linked folder {}", cur.display());
             }
-        })
-    })
+            Ok(meta) if !meta.is_dir() => {
+                anyhow::bail!("{} is not a folder", cur.display());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", cur.display())),
+        }
+    }
+    Ok(())
+}
+
+fn trashed_from_checked(root: &Path, trashed: &Path) -> Result<Option<PathBuf>> {
+    let Ok(inside) = trashed.strip_prefix(trash_dir(root)) else {
+        return Ok(None);
+    };
+    let mut parts = inside.components();
+    let Some(first) = parts.next() else {
+        return Ok(None);
+    };
+    let name = first.as_os_str().to_string_lossy().to_string();
+    let rest = parts.as_path();
+    if !rest.as_os_str().is_empty() && !is_safe_rel_path(rest) {
+        anyhow::bail!("that trash path isn't inside the project");
+    }
+    let Ok(text) = fs::read_to_string(trash_dir(root).join(ORIGINS)) else {
+        return Ok(None);
+    };
+    let Some((_, from)) = text
+        .lines()
+        .rev()
+        .find_map(|l| l.split_once('\t').filter(|(went, _)| *went == name))
+    else {
+        return Ok(None);
+    };
+    let from_path = Path::new(from);
+    if !is_safe_rel_path(from_path) {
+        anyhow::bail!("the trash record for {name} points outside the project");
+    }
+    let was = root.join(from_path);
+    // (Joining an empty path would add a trailing slash.)
+    Ok(Some(if rest.as_os_str().is_empty() {
+        was
+    } else {
+        was.join(rest)
+    }))
+}
+
+pub fn trashed_from(root: &Path, trashed: &Path) -> Option<PathBuf> {
+    trashed_from_checked(root, trashed).ok().flatten()
 }
 
 /// Take something out of the Trash and put it back where it was: in its old
@@ -2433,8 +2488,13 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         _ => after_stamp,
     }
     .to_string();
-    let mut wanted =
-        trashed_from(root, trashed).unwrap_or_else(|| root.join("manuscript").join(&original_name));
+    if let Some(source_parent) = trashed.parent() {
+        reject_linked_ancestors(root, source_parent, "trash")?;
+    }
+    let mut wanted = trashed_from_checked(root, trashed)?
+        .unwrap_or_else(|| root.join("manuscript").join(&original_name));
+    let wanted_parent = wanted.parent().context("nowhere to put it back")?;
+    reject_linked_ancestors(root, wanted_parent, "restore")?;
     let mut note = None;
     // From inside a deleted folder whose old home is gone: rather than
     // building a folder nobody asked for, the top of its section, in view.
@@ -2455,6 +2515,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         .parent()
         .context("nowhere to put it back")?
         .to_path_buf();
+    reject_linked_ancestors(root, &dir, "restore")?;
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let mut target = wanted.clone();
     let mut n = 2;
@@ -4895,5 +4956,55 @@ mod tests {
 
         fs::remove_dir_all(&root).unwrap();
         fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_stays_inside_project() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("restore-stays-root");
+        let other = temp_dir("restore-stays-other");
+        let ch = root.join("manuscript/01-Chapter");
+        fs::create_dir_all(&ch).unwrap();
+        fs::create_dir_all(other.join("manuscript")).unwrap();
+
+        // Case 1: deleted scene whose old parent is replaced with a symlink to sibling project.
+        let scene = ch.join("01-One.md");
+        fs::write(&scene, "Original scene.\n").unwrap();
+        let trashed = trash(&root, &scene).unwrap();
+        let origins_path = trash_dir(&root).join(ORIGINS);
+        let orig_origins = fs::read_to_string(&origins_path).unwrap();
+        fs::remove_dir_all(&ch).unwrap();
+        symlink(other.join("manuscript"), &ch).unwrap();
+        let err = restore(&root, &trashed).unwrap_err();
+        assert!(err.to_string().contains("linked folder"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), orig_origins);
+        assert!(fs::read_dir(other.join("manuscript")).unwrap().next().is_none());
+
+        // Clean symlink before testing record escapes.
+        fs::remove_file(&ch).unwrap();
+
+        // Case 2: absolute path in .origins.
+        let trash_name = trashed.file_name().unwrap().to_string_lossy().to_string();
+        let abs_target = other.join("abs/01-One.md");
+        let abs_origins = format!("{trash_name}\t{}\n", abs_target.display());
+        fs::write(&origins_path, &abs_origins).unwrap();
+        assert!(restore(&root, &trashed).is_err());
+        assert!(!other.join("abs").exists());
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), abs_origins);
+
+        // Case 3: parent-relative ../ path in .origins.
+        let rel_origins = format!("{trash_name}\t../{}/escaped/01-One.md\n", other.file_name().unwrap().to_string_lossy());
+        fs::write(&origins_path, &rel_origins).unwrap();
+        assert!(restore(&root, &trashed).is_err());
+        assert!(!other.join("escaped").exists());
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "Original scene.\n");
+        assert_eq!(fs::read_to_string(&origins_path).unwrap(), rel_origins);
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&other).unwrap();
     }
 }
