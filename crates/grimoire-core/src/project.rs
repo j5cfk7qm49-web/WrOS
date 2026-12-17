@@ -911,7 +911,9 @@ impl Project {
         let originals: HashSet<&str> = out
             .iter()
             .enumerate()
-            .filter(|(_, i)| self.nodes[**i].kind == Kind::Scene && self.nodes[**i].copy_of.is_none())
+            .filter(|(_, i)| {
+                self.nodes[**i].kind == Kind::Scene && self.nodes[**i].copy_of.is_none()
+            })
             .map(|(pos, _)| stems[pos].as_str())
             .collect();
         let mut copies_by_orig: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -3097,7 +3099,9 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
             && key.trim() == "sections"
         {
             if done {
-                anyhow::bail!("{fname} has more than one sections entry, so the section order wasn't saved");
+                anyhow::bail!(
+                    "{fname} has more than one sections entry, so the section order wasn't saved"
+                );
             }
             let Some(end) = sections_assignment_end(&lines, i, rhs) else {
                 anyhow::bail!("{fname} uses a sections layout WrOS won't rewrite automatically");
@@ -3122,12 +3126,8 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     let mut new_table: toml::Table = toml::from_str(&out).with_context(|| {
         format!("updated {fname} would not be valid TOML, so the section order wasn't saved")
     })?;
-    let expected_val = toml::Value::Array(
-        wanted_keys
-            .into_iter()
-            .map(toml::Value::String)
-            .collect(),
-    );
+    let expected_val =
+        toml::Value::Array(wanted_keys.into_iter().map(toml::Value::String).collect());
     if new_table.get("sections") != Some(&expected_val) {
         anyhow::bail!("updated {fname} did not match the intended section order");
     }
@@ -5296,7 +5296,9 @@ mod tests {
                 kind: Kind::Scene,
                 area: Area::Manuscript,
                 title: format!("{orig_stem} (copy)"),
-                path: PathBuf::from(format!("/tmp/synthetic-copies/manuscript/{orig_stem} (copy).md")),
+                path: PathBuf::from(format!(
+                    "/tmp/synthetic-copies/manuscript/{orig_stem} (copy).md"
+                )),
                 depth: 1,
                 expanded: false,
                 children: Vec::new(),
@@ -5356,10 +5358,17 @@ mod tests {
         let mut stem_calls = 0usize;
         let ordered = p.copies_after_originals_counted(out, &mut stem_calls);
         assert_eq!(ordered.len(), 2000);
-        assert!(stem_calls <= 2000, "expected linear stem lookups, got {stem_calls}");
+        assert!(
+            stem_calls <= 2000,
+            "expected linear stem lookups, got {stem_calls}"
+        );
         for n in 0..1000usize {
             assert_eq!(ordered[n * 2], orig_ids[n], "original {n} out of place");
-            assert_eq!(ordered[n * 2 + 1], copy_ids[n], "copy {n} not adjacent to original");
+            assert_eq!(
+                ordered[n * 2 + 1],
+                copy_ids[n],
+                "copy {n} not adjacent to original"
+            );
         }
     }
 
@@ -5385,7 +5394,10 @@ sections = [\"nested-keep\"]
             save_section_order(&root, &new_order).unwrap();
             let updated = fs::read_to_string(&settings).unwrap();
             let parsed: toml::Table = toml::from_str(&updated).unwrap();
-            assert_eq!(parsed.get("title").and_then(|v| v.as_str()), Some("Salt House"));
+            assert_eq!(
+                parsed.get("title").and_then(|v| v.as_str()),
+                Some("Salt House")
+            );
             assert_eq!(
                 parsed.get("sections").and_then(|v| v.as_array()).unwrap(),
                 &vec![
@@ -5395,7 +5407,10 @@ sections = [\"nested-keep\"]
                 ]
             );
             assert_eq!(
-                parsed.get("sections_extra").and_then(|v| v.as_array()).unwrap(),
+                parsed
+                    .get("sections_extra")
+                    .and_then(|v| v.as_array())
+                    .unwrap(),
                 &vec![toml::Value::String("keep-me".into())]
             );
             assert_eq!(
@@ -5436,8 +5451,14 @@ sections = [\"nested-keep\"]
         if denied {
             let p = Project::load(&root).unwrap();
             let missing = p.missing_from_manuscript();
-            assert!(!missing.is_empty(), "unreadable chapter must be reported missing");
-            assert!(p.ensure_whole().is_err(), "ensure_whole must block incomplete manuscript");
+            assert!(
+                !missing.is_empty(),
+                "unreadable chapter must be reported missing"
+            );
+            assert!(
+                p.ensure_whole().is_err(),
+                "ensure_whole must block incomplete manuscript"
+            );
 
             let opts = crate::export::ExportOptions {
                 markdown: true,
@@ -5478,7 +5499,10 @@ sections = [\"nested-keep\"]
         symlink(&ms_self, &self_link).unwrap();
 
         let err = Project::load(&root_self).unwrap_err();
-        assert!(err.to_string().contains("linked"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("linked"),
+            "unexpected error: {err}"
+        );
         let mut listed = std::collections::BTreeSet::new();
         list_tree(&ms_self, &mut listed);
         assert!(!listed.contains(&self_link));
@@ -5496,8 +5520,14 @@ sections = [\"nested-keep\"]
         symlink(&outside_file, &scene_link).unwrap();
 
         let err = Project::load(&root_ext).unwrap_err();
-        assert!(err.to_string().contains("linked"), "unexpected error: {err}");
-        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "Outside prose.\n");
+        assert!(
+            err.to_string().contains("linked"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_file).unwrap(),
+            "Outside prose.\n"
+        );
         let mut listed = std::collections::BTreeSet::new();
         list_tree(&ch, &mut listed);
         assert!(!listed.contains(&scene_link));
