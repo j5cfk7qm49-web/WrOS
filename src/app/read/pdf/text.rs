@@ -598,6 +598,18 @@ pub(super) fn render_page_lines(
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut current_style = base;
         let mut buf = String::new();
+        let trailing_caret = caret_pos == Some(line.end) && page.row_for_unit(line.end) == row;
+        let line_width: usize = page
+            .fitted
+            .units
+            .get(line.start..line.end)
+            .unwrap_or_default()
+            .iter()
+            .map(|u| char_cells(u.ch))
+            .sum();
+        let full_width_trailing_caret = trailing_caret
+            && line.end > line.start
+            && line_width >= usize::from(page.wrapped_width);
 
         for (idx, unit) in page
             .fitted
@@ -614,7 +626,7 @@ pub(super) fn render_page_lines(
                 hit_style
             } else if marks.iter().any(|&(a, b)| idx >= a && idx < b) {
                 base.fg(theme.accent)
-            } else if caret_pos == Some(idx) {
+            } else if caret_pos == Some(idx) || (full_width_trailing_caret && idx + 1 == line.end) {
                 caret_style
             } else {
                 base
@@ -630,7 +642,7 @@ pub(super) fn render_page_lines(
         if !buf.is_empty() {
             spans.push(Span::styled(buf, current_style));
         }
-        if caret_pos == Some(line.end) && page.row_for_unit(line.end) == row {
+        if trailing_caret && !full_width_trailing_caret {
             spans.push(Span::styled(" ", caret_style));
         }
         out.push(Line::from(spans));
@@ -1069,5 +1081,66 @@ mod tests {
         );
         assert!(sel3.move_caret(&page3, KeyCode::Down, false));
         assert_eq!(page3.row_for_unit(sel3.caret), 2);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // small test fixtures
+    #[test]
+    fn nrev_141_008_end_on_full_width_final_row_renders_caret_inside_viewport() {
+        let crop = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 600.0,
+            top: 800.0,
+        };
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop,
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<Glyph> = "a abcde"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph {
+                offset: i as u32,
+                value: ch,
+                bounds: Some(Rect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        page.ensure_wrapped(5);
+        assert_eq!(page.wrapped_lines().len(), 2);
+
+        // Move to End on the full-width final row ("abcde" at width 5).
+        let mut sel = SelectionState::enter(&page, 1).expect("usable");
+        assert!(sel.move_caret(&page, KeyCode::End, false));
+        assert_eq!(sel.caret, page.fitted.units.len());
+
+        // Render into a 5x2 TestBackend and verify a REVERSED caret cell is visible inside 0..5.
+        let theme = crate::theme::default_theme();
+        let lines = render_page_lines(&page, Some(&sel), None, &[], &theme);
+        let backend = ratatui::backend::TestBackend::new(5, 2);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(ratatui::widgets::Paragraph::new(lines), f.area());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let has_visible_caret =
+            (0..5u16).any(|x| buf[(x, 1)].modifier.contains(Modifier::REVERSED));
+        assert!(
+            has_visible_caret,
+            "End on a full-width final row must render a visible caret cell inside the 5-col viewport"
+        );
     }
 }
