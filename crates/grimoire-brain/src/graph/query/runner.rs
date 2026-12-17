@@ -877,13 +877,14 @@ fn execute_staged_plan(
             .map_err(|e| wrap_err(e, rounds, staged_candidates))?;
     }
 
-    // Create private temp tables and indexes for all rules.
+    // Register cleanup before creating each rule's temp objects so a partial
+    // failure (e.g. table created, index fails) still drops the table.
     for spec in &staged.rule_tables {
+        cleanup_ddls.extend(spec.drop_ddl.iter().cloned());
         for ddl in &spec.create_ddl {
             conn.execute_batch(ddl)
                 .map_err(|e| wrap_err(e, rounds, staged_candidates))?;
         }
-        cleanup_ddls.extend(spec.drop_ddl.iter().cloned());
     }
 
     // Check scratch space after DDL creation.
@@ -1502,6 +1503,54 @@ mod rc36_r158b_tests {
         )
         .expect("run sqlite query");
         assert!(matches!(outcome, RunOutcome::Complete(_)));
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn rc36_cr250_051() {
+        let conn = Connection::open_in_memory().expect("open sqlite");
+        let staged = StagedRulePlan {
+            needs_tag_under: false,
+            needs_effective_type: false,
+            rule_tables: vec![crate::graph::query::rules::RuleTableSpec {
+                rule_name: "r".to_string(),
+                table_name: "temp._r_0".to_string(),
+                delta_table_name: "temp._d_0".to_string(),
+                next_table_name: "temp._n_0".to_string(),
+                needs_delta_tables: false,
+                column_count: 1,
+                create_ddl: vec![
+                    "CREATE TEMP TABLE temp._r_0 (c0 TEXT)".to_string(),
+                    "THIS IS INVALID INDEX SQL".to_string(),
+                ],
+                drop_ddl: vec!["DROP TABLE IF EXISTS temp._r_0".to_string()],
+            }],
+            strata: Vec::new(),
+            final_query: crate::graph::query::sql::CompiledSql {
+                sql: "SELECT 1".to_string(),
+                params: Vec::new(),
+                columns: Vec::new(),
+            },
+            columns: Vec::new(),
+        };
+        let mut cleanup_ddls = Vec::new();
+        let cancel = CancelHandle::new();
+        let res = execute_staged_plan(
+            &conn,
+            &staged,
+            RunnerConfig::default(),
+            &cancel,
+            Instant::now() + Duration::from_secs(5),
+            &mut cleanup_ddls,
+        );
+        assert!(res.is_err(), "invalid second DDL must fail");
+        assert!(
+            cleanup_ddls.iter().any(|sql| sql.contains("_r_0")),
+            "cleanup must be registered before second DDL fails: {cleanup_ddls:?}"
+        );
+        for drop_sql in cleanup_ddls.iter().rev() {
+            conn.execute_batch(drop_sql).expect("cleanup must succeed");
+        }
     }
 }
 
