@@ -48,12 +48,17 @@ What this means:
   that, but merging still wouldn't exist).
 - **Loro and Yrs are close.** Both open in about 10 ms, save in about 3 ms, write 100 to 200 bytes per
   sentence, and merge offline work cleanly.
-  - **Loro keeps history and can trim it,** which is what the 30-day history and named versions need.
-    Trimming really forgets: the deleted marker is gone from the trimmed file.
-  - **The catch, found by this test:** once Loro has trimmed past a point, a device that went offline
-    *before* that point can no longer merge in ("required history was trimmed"). For WrOS this means
-    trimming at 30 days must wait until every known device has synced past the trim point, or a
-    device that comes back after more than 30 offline days gets a conflict copy instead of a merge.
+  - **Loro keeps history and can trim it.** Trimming really forgets: the deleted marker is gone from
+    the trimmed file.
+  - **A device that went offline before the trim point can't merge in afterwards** ("required
+    history was trimmed"). A device that synced *after* the trim point merges in fine: a second
+    device synced on day 580, ten days after the trim, wrote 20 sentences offline, and all 20 merged
+    into the trimmed file. (Separate `history` step, `results-2026-12-17-history.jsonl`.)
+  - **Named versions don't survive a trim.** A version marked on day 300 opens from the full file but
+    not from the trimmed one ("you cannot switch a document to a version before the shallow
+    history's start version"). Kept as its own snapshot instead, that version opened correctly and
+    took 268 KB (the manuscript as it was on day 300). So named versions need their own stored
+    snapshot, outside the trimmed history.
   - **Yrs with GC forgets deleted text immediately** and still merges, but keeps no history at all.
     Versions would have to be separate snapshots WrOS manages itself.
 
@@ -73,7 +78,8 @@ What this means:
 | Full-text search | 0.06 ms | 1.3 ms | 0.01 ms |
 | New note + 4 links, saved | 3.2 ms | 5.8 ms | 0.25 ms* |
 
-\* Grafeo's write isn't synced to disk the same way; not a like-for-like number.
+\* I didn't check how durably LadybugDB or Grafeo commit, so their write times may not be
+like-for-like with SQLite's (which syncs to disk in this test).
 
 What this means:
 
@@ -85,8 +91,9 @@ What this means:
   a fix for its bundled Thrift on GCC 16, and rearranging headers; full-text search is a separate
   C++ add-on that otherwise downloads from the vendor's server.
 - **Grafeo is pure Rust and fast at simple lookups,** but loads everything into memory (0.7 s open,
-  170 MB), and its shortest-path query ran past its 30-second limit whenever no path existed
-  (13 of 20 pairs). That may be how I wrote the query, but it didn't finish.
+  170 MB), and its shortest-path query ran past its 30-second limit on at least one pair (the test stops a
+  query at its first error; the other engines found a path for 7 of the 20 pairs). That may be how I
+  wrote the query, but it didn't finish.
 
 ## Recommendation
 
@@ -96,15 +103,46 @@ That is the shape Brain already has since rc25 (paged Loro with a SQLite project
 Loro 1.20.0 and rusqlite 0.43.0; this test used 1.21.1 and 0.44.0), so the big update adds no new
 engine. Writing would move into the same design.
 
-- Use Loro's history for the 30-day edit history and named versions, with one rule from this test:
-  **only trim past a point once every known device has synced past it.**
+- Use Loro's history for the 30-day edit history, and **keep each named version as its own
+  snapshot** (about the size of the manuscript at that point), since trimming removes older versions.
+- **Trimming and devices: your call.** You decided edit history is kept 30 days, then trimmed for
+  good. This test shows what that means for a device that's been offline longer than 30 days:
+  - **Trim on schedule regardless (what you decided).** A device that was offline more than 30 days
+    can't merge its offline work; it comes back as a conflict copy you sort out by hand.
+  - **Wait for known devices.** Trim only past the point every device WrOS knows about has synced.
+    Merges always work, but one device left in a drawer holds history (and deleted text) on all the
+    others until it syncs or you remove it.
+  - **Both:** wait for devices up to a limit (say 90 days), then trim anyway.
+  I'd lean to the third, but this is a privacy and convenience trade, so it's yours.
 - Keep SQLite a rebuildable index, never the only copy, so it never needs merging.
 - **Don't adopt LadybugDB or Grafeo.** Neither does anything WrOS needs that SQLite doesn't do
   faster, smaller and with less memory, and both cost far more memory on a 4 GB laptop.
 
 ## Still unknown
 
+- What *Forget history* means across devices: trimming on one device while another still holds the
+  full history. The other device would keep the deleted text until it trims too, and may send old
+  history back when they sync. Needs its own test before the design is final.
 - Real timings on the HP Stream's CPU and eMMC (run this test there).
 - Whether a different form of Grafeo's path query finishes.
 - How Loro behaves at five or ten manuscripts open at once, and with images.
 - SQLite with paragraph rows instead of chapter rows (only matters if SQLite were the truth).
+
+## Sources
+
+- Code and results: this folder (`src/text.rs`, `src/graph.rs`, `run.sh`, `results-*.jsonl`) on
+  branch `research/storage-bakeoff`.
+- Engines: Loro 1.21.1, Yrs 0.28.2, Automerge 0.12.0, rusqlite 0.44.0 (bundled SQLite), lbug 0.23.1,
+  Grafeo 0.6.3, all from crates.io; LadybugDB built from its v0.23.1 tag
+  (https://github.com/LadybugDB/ladybug) with the `extension` submodule at
+  3e6d45bba993dbcb0a2b80921b9fa5f544b44bb6.
+- LadybugDB packaging: the `lbug` crate's `build.rs` (0.23.1) uses `LBUG_LIBRARY_DIR` and
+  `LBUG_INCLUDE_DIR` when set, otherwise tries `scripts/download_lbug.sh` for a prebuilt library and
+  falls back to building from source. Its `include/lbug_rs.h` includes `lbug.h` and `lbug.hpp`
+  together, as the release package lays them out. The full-text add-on otherwise comes from
+  `INSTALL fts`, which downloads from https://extension.ladybugdb.com/.
+- Loro trimming: `ExportMode::shallow_snapshot` and `ExportMode::state_only` in loro-internal 1.21.1;
+  the two error messages quoted above are Loro's own.
+- Yrs saves: `Doc::observe_update_v1` in yrs 0.28.2, which gives each transaction's own update.
+- HP Stream: `docs/HARDWARE_CHECKLIST.md` (Celeron N4000, 4 GB) and rc25's on-laptop Brain results,
+  `docs/evidence/rc25-brain-alternatives.md`.
