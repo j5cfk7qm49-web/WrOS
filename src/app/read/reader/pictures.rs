@@ -296,14 +296,22 @@ impl Pictures {
         layer: &[Placement],
         now: Instant,
     ) -> Option<String> {
-        for &(path, want) in missing {
-            if self.retry_after(path).is_some_and(|until| now < until) {
-                continue;
+        // Schedule first-attempt pictures before retries so repeated timeouts
+        // on earlier pictures cannot crowd out a later visible picture.
+        for retries in [false, true] {
+            for &(path, want) in missing {
+                let retry_until = self.retry_after(path);
+                if retry_until.is_some() != retries {
+                    continue;
+                }
+                if retry_until.is_some_and(|until| now < until) {
+                    continue;
+                }
+                if !self.make_room(want, layer) {
+                    continue;
+                }
+                return Some(path.clone());
             }
-            if !self.make_room(want, layer) {
-                continue;
-            }
-            return Some(path.clone());
         }
         None
     }
@@ -469,6 +477,36 @@ mod tests {
             ),
             Some(slow_path),
             "timed-out picture must remain retryable once its backoff expires"
+        );
+    }
+
+    #[test]
+    fn cr259_6385627282_arch_first_attempts_run_before_expired_retries() {
+        let mut pictures = Pictures::default();
+        let slow_a = String::from("slow_a.png");
+        let fresh_b = String::from("fresh_b.png");
+        let job = Request {
+            path: slow_a.clone(),
+            bounds: (600, 400),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        pictures.pending = Some(job.clone());
+        pictures.complete(
+            job,
+            Decoded {
+                source: None,
+                bitmap: None,
+                cache_full: false,
+                transient: true,
+            },
+        );
+        // Even after slow_a's retry cooldown has expired, fresh_b must be tried first.
+        let after_cooldown = Instant::now() + TRANSIENT_RETRY + Duration::from_secs(1);
+        let missing = vec![(&slow_a, None), (&fresh_b, None)];
+        assert_eq!(
+            pictures.select_candidate(&missing, &[], after_cooldown),
+            Some(fresh_b),
+            "first-attempt picture must run ahead of an expired retry"
         );
     }
 }
