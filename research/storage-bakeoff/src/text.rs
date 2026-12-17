@@ -659,9 +659,90 @@ mod sql {
     }
 }
 
+/// Loro only: what trimming does to named versions, and to a device that synced after the trim.
+/// A named version is marked on day 300; history is trimmed at day 570; device C syncs on day 580,
+/// goes offline and writes 20 sentences, then merges into the trimmed file.
+fn loro_history(dir: &Path) -> Res<()> {
+    const NAMED_DAY: u32 = 300;
+    const LATE_SYNC_DAY: u32 = 580;
+    const LATE: &str = "LATESYNCC";
+    let (ops, _) = script();
+    let mut a = Loro::fresh()?;
+    let (mut named, mut named_text, mut trim_at, mut late) = (None, String::new(), None, None);
+    let mut group = Vec::new();
+    for op in &ops {
+        match op {
+            Op::Commit => {
+                a.apply(&group)?;
+                group.clear();
+            }
+            Op::Day(NAMED_DAY) => {
+                named = Some(a.doc.oplog_frontiers());
+                named_text = a.text()?;
+            }
+            Op::Day(LATE_SYNC_DAY) => {
+                let c = a.doc.fork();
+                c.set_peer_id(4)?;
+                late = Some((c, a.doc.oplog_vv()));
+            }
+            Op::TrimPoint => trim_at = Some(a.doc.oplog_frontiers()),
+            Op::Day(_) | Op::Fork => {}
+            other => group.push(other.clone()),
+        }
+    }
+    let (named, trim_at) = (named.ok_or("no named version")?, trim_at.ok_or("no trim point")?);
+    let (c, c_vv) = late.ok_or("no late device")?;
+    let ct = c.get_text(format!("c{}", CHAPTERS - 1));
+    for _ in 0..20 {
+        ct.insert(ct.len_unicode(), &format!("{LATE} late sentence. "))?;
+        c.commit();
+    }
+    let late_updates = c.export(loro::ExportMode::updates(&c_vv))?;
+    let full = a.doc.export(loro::ExportMode::Snapshot)?;
+    let trimmed = a.doc.export(loro::ExportMode::shallow_snapshot(&trim_at))?;
+
+    // 1. The named version from the full file (control) and from the trimmed file.
+    let open_named = |bytes: &[u8]| -> Res<bool> {
+        let d = loro::LoroDoc::new();
+        d.import(bytes)?;
+        d.checkout(&named)?;
+        let t: String = (0..CHAPTERS).map(|c| d.get_text(format!("c{c}")).to_string()).collect();
+        Ok(t == named_text)
+    };
+    let named_from_full = open_named(&full);
+    let named_from_trim = open_named(&trimmed);
+    // 2. Keeping a named version as its own snapshot, separate from the trimmed history.
+    let kept = a.doc.export(loro::ExportMode::state_only(Some(&named)))?;
+    let kept_ok = {
+        let d = loro::LoroDoc::new();
+        d.import(&kept)?;
+        let t: String = (0..CHAPTERS).map(|c| d.get_text(format!("c{c}")).to_string()).collect();
+        t == named_text
+    };
+    // 3. A device that synced after the trim point merges into the trimmed file.
+    let d = loro::LoroDoc::new();
+    d.import(&trimmed)?;
+    let merged = d.import(&late_updates).map_err(|e| e.to_string()).and_then(|st| match st.pending {
+        Some(p) => Err(format!("changes left pending: {p:?}")),
+        None => Ok(()),
+    });
+    let late_present = d.get_text(format!("c{}", CHAPTERS - 1)).to_string().matches(LATE).count();
+    emit(json!({
+        "axis": "text", "engine": "loro", "phase": "history",
+        "named_version_from_full": named_from_full.as_ref().map_err(|e| e.to_string()).copied(),
+        "named_version_from_trim": named_from_trim.as_ref().map_err(|e| e.to_string()).copied(),
+        "named_version_kept_separately_ok": kept_ok, "named_version_kept_bytes": kept.len(),
+        "late_device_merge_into_trim_ok": merged.is_ok(),
+        "late_device_merge_error": merged.err(),
+        "late_sentences_present": late_present, "late_sentences_expected": 20,
+    }));
+    Ok(())
+}
+
 pub fn run(engine: &str, phase: &str, dir: &Path) -> Res<()> {
     std::fs::create_dir_all(dir)?;
     match engine {
+        "loro" if phase == "history" => loro_history(dir),
         "loro" => dispatch::<Loro>(engine, phase, dir),
         "yrs-gc" => dispatch::<Yrs<true>>(engine, phase, dir),
         "yrs-keep" => dispatch::<Yrs<false>>(engine, phase, dir),

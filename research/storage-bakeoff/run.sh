@@ -81,6 +81,11 @@ case "$1" in
       done
     done
     ;;
+  history)
+    # Loro only: named versions and a late-syncing device against a trimmed file.
+    d="$OUT/text-loro-history"; rm -rf "$d"; mkdir -p "$d"
+    step text loro history "$d"
+    ;;
   graph)
     shift
     for e in "${@:-sqlite ladybug grafeo}"; do
