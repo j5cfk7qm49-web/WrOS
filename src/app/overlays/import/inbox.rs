@@ -252,11 +252,20 @@ impl ReceiptStore {
     }
 
     pub(crate) fn save(&self, library: &Path) -> io::Result<()> {
-        let file = ReceiptFile {
-            version: 1,
-            receipts: self.receipts.clone(),
+        let mut receipts = self.receipts.clone();
+        let bytes = loop {
+            let file = ReceiptFile {
+                version: 1,
+                receipts: receipts.clone(),
+            };
+            let encoded = serde_json::to_vec(&file).map_err(io::Error::other)?;
+            if encoded.len() as u64 <= MAX_RECEIPT_FILE_BYTES || receipts.is_empty() {
+                break encoded;
+            }
+            // Drop oldest entries first so the newest receipts fit under the load limit.
+            let drop_count = (receipts.len() / 8).max(1);
+            receipts.drain(..drop_count);
         };
-        let bytes = serde_json::to_vec(&file).map_err(io::Error::other)?;
         let mut temp = tempfile::Builder::new()
             .prefix(".wros-inbox-receipts-tmp-")
             .tempfile_in(library)?;
@@ -2214,6 +2223,53 @@ mod tests {
             (back.local_offset, back.drive_offset),
             (50, 50),
             "going back from (50, 100) must restore the previous combined page (50, 50)"
+        );
+    }
+
+    #[test]
+    fn rc36_cr249_052() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = ReceiptStore::default();
+        let sha = "a".repeat(64);
+        // 1,800 receipts with long quoted names exceed 1 MiB if saved untrimmed.
+        for i in 0..1_800usize {
+            let name = format!("f{i:04}-{}.pdf", "q\"".repeat(120));
+            let entry = DropEntry {
+                source: DropSource::Local,
+                name: name.clone(),
+                path: dir.path().join(&name),
+                kind: DropKind::Pdf,
+                size: 100,
+                status: DropStatus::Ready,
+                local: Some(LocalFingerprint {
+                    dev: 1,
+                    ino: i as u64 + 1,
+                    size: 100,
+                    mtime_secs: 1,
+                    mtime_nanos: 0,
+                    ctime_secs: 1,
+                    ctime_nanos: 0,
+                }),
+                drive: None,
+            };
+            store.record(&entry, &sha);
+        }
+        let newest_key = store.receipts.last().unwrap().source_key.clone();
+        store.save(dir.path()).unwrap();
+        let size = fs::metadata(dir.path().join(RECEIPTS_FILE)).unwrap().len();
+        assert!(
+            size <= MAX_RECEIPT_FILE_BYTES,
+            "saved receipt file ({size} bytes) must fit within load limit ({MAX_RECEIPT_FILE_BYTES})"
+        );
+        let reloaded = ReceiptStore::load(dir.path());
+        assert!(
+            !reloaded.receipts.is_empty(),
+            "reloading trimmed receipts must preserve recent history"
+        );
+        assert_eq!(
+            reloaded.receipts.last().unwrap().source_key,
+            newest_key,
+            "newest receipt must be kept when trimming to fit"
         );
     }
 }
