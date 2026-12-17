@@ -164,6 +164,16 @@ impl CausalGraph {
         self.deps.insert(operation, dependencies);
     }
 
+    fn tips(&self) -> BTreeSet<OperationId> {
+        let mut frontier: BTreeSet<OperationId> = self.deps.keys().copied().collect();
+        for deps in self.deps.values() {
+            for dep in deps {
+                frontier.remove(dep);
+            }
+        }
+        frontier
+    }
+
     fn depends_on(&self, operation: OperationId, target: OperationId) -> bool {
         if target.clock() >= operation.clock() {
             return false;
@@ -1413,8 +1423,11 @@ impl EdgeReplayStepper {
                             }
                         }
                     } else {
+                        let causal = std::mem::take(&mut self.causal);
+                        let tips = causal.tips();
                         self.state = EdgeState {
-                            causal: std::mem::take(&mut self.causal),
+                            causal,
+                            tips,
                             pending: std::mem::take(&mut self.pending),
                             ..EdgeState::default()
                         };
@@ -1612,3 +1625,66 @@ fn lifecycle(live: bool) -> Lifecycle {
 
 #[cfg(test)]
 mod r124_tests;
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr250_004() {
+        let mut graph = EdgeGraph::default();
+        let op1 = OperationId::Graph(GraphOpId {
+            clock: 1,
+            device: 1,
+        });
+        let op2 = OperationId::Graph(GraphOpId {
+            clock: 2,
+            device: 1,
+        });
+        let edge_id = EdgeId::Created(Creation {
+            operation: GraphOpId {
+                clock: 1,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let a = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let b = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        graph
+            .insert(
+                op1,
+                BTreeSet::new(),
+                vec![EdgeCommand::CreateEdge {
+                    id: edge_id,
+                    from: a,
+                    to: b,
+                    kind: EdgeKind::Plain,
+                    details: None,
+                }],
+            )
+            .expect("insert create");
+
+        let mut state = graph.replay().expect("replay");
+        assert!(state.edge(edge_id).expect("edge exists").is_live());
+
+        state
+            .apply_edge(
+                op2,
+                &EdgeCommand::DeleteEdge {
+                    id: edge_id,
+                    observed: BTreeSet::new(),
+                },
+            )
+            .expect("apply_edge delete");
+        assert!(
+            !state.edge(edge_id).expect("edge exists").is_live(),
+            "deleting a replayed edge via apply_edge must supersede the create"
+        );
+    }
+}

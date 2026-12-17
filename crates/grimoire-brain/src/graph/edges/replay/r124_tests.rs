@@ -153,8 +153,10 @@ fn replay_ready_operations_reference(
     all_ops.extend(legacy_actions.keys().copied());
     all_ops.extend(graph_actions.keys().copied());
 
+    let tips = causal.tips();
     let mut state = EdgeState {
         causal,
+        tips,
         pending,
         ..EdgeState::default()
     };
