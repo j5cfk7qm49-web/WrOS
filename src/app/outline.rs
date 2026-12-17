@@ -2014,9 +2014,13 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    fn open_selected_pdf_source(&mut self, reattach: bool) {
+    pub(in crate::app) fn open_selected_pdf_source(&mut self, reattach: bool) {
         if self.commonplace.read.pdf.has_review() {
             self.msg = "Finish or cancel the open PDF review first.".into();
+            return;
+        }
+        if self.commonplace.read.pdf.has_capture() {
+            self.msg = "Finish or cancel the open PDF note first.".into();
             return;
         }
         let selected = self
@@ -2079,6 +2083,9 @@ impl App {
                                     .into(),
                             ));
                         }
+                        if let Some(notice) = self.commonplace.read.flush_pdf() {
+                            return Ok(Err(notice));
+                        }
                         let mut next = self.commonplace.read.pdf.empty_like();
                         next.open_at_source(store, &reference)?;
                         self.commonplace.read.pdf = next;
@@ -2096,6 +2103,9 @@ impl App {
                                 user_note,
                                 old_reference: *reference,
                             };
+                            if let Some(notice) = self.commonplace.read.flush_pdf() {
+                                return Ok(Err(notice));
+                            }
                             let mut next = self.commonplace.read.pdf.empty_like();
                             next.open_for_reattach(store, pending, &file)?;
                             self.commonplace.read.pdf = next;
@@ -3530,6 +3540,200 @@ mod tests {
                 .last_change
                 .is_some(),
             "Ctrl-Z during a running query must not fall through and undo a saved placement"
+        );
+    }
+
+    #[test]
+    fn nrev_142_001_open_source_and_reattach_protect_capture_and_dirty_bookmarks() {
+        use grimoire_brain::pdf_reference::{
+            PdfSourceDisplay, PdfSourceReference, PdfSourceTarget, RECORD_VERSION,
+        };
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        app.switch_desk_view(DeskView::Outline);
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+        let pdf_src = dir.path().join("target.pdf");
+        std::fs::write(&pdf_src, pdf_bytes).unwrap();
+        let alt_bytes = b"%PDF-1.4\n1 0 obj<< /Alt 1 >>endobj\ntrailer<<>>\n%%EOF\n";
+        let alt_src = dir.path().join("replacement.pdf");
+        std::fs::write(&alt_src, alt_bytes).unwrap();
+
+        let (ed_same, media_same, note_same, _ed_reattach, note_reattach) = {
+            let store = app.commonplace.open_store().unwrap();
+            let ed_same = store
+                .create_work(
+                    Place::default(),
+                    grimoire_brain::library::Edition::new(
+                        grimoire_brain::library::bibliography_for_work(
+                            grimoire_brain::model::Builtin::Book,
+                            "Same PDF",
+                            &[],
+                        ),
+                        0,
+                    ),
+                )
+                .unwrap();
+            let media_same = store.attach_media(ed_same, &pdf_src).unwrap();
+            let ref_same = PdfSourceReference {
+                version: RECORD_VERSION,
+                target: PdfSourceTarget {
+                    edition: ed_same,
+                    media_sha256: media_same.sha256.clone(),
+                    page_index: 0,
+                },
+                display: PdfSourceDisplay {
+                    title: "Same PDF".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(1),
+                    quote: None,
+                },
+                anchor: None,
+            };
+            let today = store.ensure_today(date).unwrap();
+            let note_same = store
+                .save_pdf_capture(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "open source note",
+                    &ref_same,
+                )
+                .unwrap();
+
+            let ed_reattach = store
+                .create_work(
+                    Place::default(),
+                    grimoire_brain::library::Edition::new(
+                        grimoire_brain::library::bibliography_for_work(
+                            grimoire_brain::model::Builtin::Book,
+                            "Replaced PDF",
+                            &[],
+                        ),
+                        0,
+                    ),
+                )
+                .unwrap();
+            let _replacement = store.attach_media(ed_reattach, &alt_src).unwrap();
+            let ref_old = PdfSourceReference {
+                version: RECORD_VERSION,
+                target: PdfSourceTarget {
+                    edition: ed_reattach,
+                    media_sha256: "a".repeat(64),
+                    page_index: 0,
+                },
+                display: PdfSourceDisplay {
+                    title: "Replaced PDF".into(),
+                    credits: String::new(),
+                    page_label: None,
+                    page_count: Some(1),
+                    quote: None,
+                },
+                anchor: None,
+            };
+            let note_reattach = store
+                .save_pdf_capture(
+                    Place {
+                        parent: Some(today),
+                        after: None,
+                    },
+                    "reattach note",
+                    &ref_old,
+                )
+                .unwrap();
+            (ed_same, media_same, note_same, ed_reattach, note_reattach)
+        };
+
+        // Seed an open PDF with an unsaved capture form draft.
+        let open_sha = "b".repeat(64);
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(ed_same, open_sha.clone(), 2, &pdf_data);
+        app.commonplace.read.pdf.seed_test_capture(
+            ed_same,
+            open_sha.clone(),
+            2,
+            "My unsaved draft note",
+        );
+
+        let select_note = |app: &mut App, target_id: grimoire_brain::model::NodeId| {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            let pos = outline
+                .rows
+                .iter()
+                .position(|row| row.id == target_id)
+                .expect("note in outline");
+            outline.location.selected = pos;
+        };
+
+        // Both Open source (Shift-O) and Reattach (Shift-R) must refuse and keep the draft.
+        select_note(&mut app, note_same);
+        app.open_selected_pdf_source(false);
+        assert!(app.msg.contains("open PDF note"), "msg: {}", app.msg);
+        assert_eq!(
+            app.commonplace.read.pdf.test_capture_text().as_deref(),
+            Some("My unsaved draft note")
+        );
+
+        select_note(&mut app, note_reattach);
+        app.open_selected_pdf_source(true);
+        assert!(app.msg.contains("open PDF note"), "msg: {}", app.msg);
+        assert_eq!(
+            app.commonplace.read.pdf.test_capture_text().as_deref(),
+            Some("My unsaved draft note")
+        );
+
+        // Clear capture, add a pending bookmark, and force a bookmark write failure by making
+        // the sidecar path a directory (rename over a directory fails with EISDIR).
+        let sidecar = pdf_data.join("reader").join(format!("{open_sha}.pdf.json"));
+        std::fs::create_dir_all(&sidecar).unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(ed_same, open_sha.clone(), 2, &pdf_data);
+        app.commonplace
+            .read
+            .pdf
+            .push_test_dirty_bookmark(2, "Unsaved mark");
+
+        select_note(&mut app, note_same);
+        app.open_selected_pdf_source(false);
+        assert_eq!(
+            app.commonplace.read.pdf.test_open_sha256(),
+            Some(open_sha.as_str()),
+            "failed bookmark flush must keep the open PDF"
+        );
+        assert!(
+            app.commonplace.read.pdf.test_has_bookmark("Unsaved mark"),
+            "failed bookmark flush must keep the pending bookmark"
+        );
+
+        // Once the blocking directory is removed, retrying flushes the bookmark and opens target.
+        std::fs::remove_dir(&sidecar).unwrap();
+        app.open_selected_pdf_source(false);
+        assert!(
+            sidecar.is_file(),
+            "pending bookmark must be flushed on retry"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(saved["bookmarks"][0]["name"].as_str(), Some("Unsaved mark"));
+        assert_eq!(
+            app.commonplace.read.pdf.test_open_sha256(),
+            Some(media_same.sha256.as_str())
         );
     }
 }

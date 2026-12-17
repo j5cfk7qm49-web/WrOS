@@ -141,8 +141,10 @@ link. If the file is missing or its bytes changed, your note and quote stay
 readable. When bytes changed, press Shift-R in Outline to choose a new page
 and confirm reattach.
 
-If a PDF review is open in Read, finish or cancel it first. Until then,
-**Open source** and reattach say so and leave the review as it is.
+If a PDF review or note box is open in Read, finish or cancel it first.
+Until then, **Open source** and reattach say so and leave your draft as
+it is. If WrOS can't save your current PDF place or bookmarks, it keeps
+the open PDF until the save works.
 
 If the backup link in `files/` is missing while the filed copy under
 `Books/<Author>/<Title>.pdf` is still intact, **Open source** (`Shift-O`)

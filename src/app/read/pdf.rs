@@ -46,6 +46,12 @@ impl ReadPdf {
         self.review.is_some()
     }
 
+    pub(in crate::app) fn has_capture(&self) -> bool {
+        self.book
+            .as_ref()
+            .is_some_and(|book| book.capture.is_some())
+    }
+
     pub(super) fn active(&self) -> bool {
         self.review.is_some() || self.book.is_some() || self.chooser.is_some()
     }
@@ -223,6 +229,61 @@ impl ReadPdf {
 
     pub(super) fn flush(&mut self) -> Option<String> {
         self.book.as_mut()?.flush()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn seed_test_capture(
+        &mut self,
+        edition: EditionKey,
+        sha256: String,
+        page: u32,
+        text: &str,
+    ) {
+        let mut form = capture::CaptureForm::for_new_capture(
+            grimoire_brain::pdf_reference::PdfSourceTarget {
+                edition,
+                media_sha256: sha256,
+                page_index: page,
+            },
+            None,
+            "Same PDF",
+            Some(5),
+            None,
+            None,
+            false,
+        );
+        form.note = grimoire_core::editor::Editor::from_text(text);
+        self.book.as_mut().expect("open pdf").capture = Some(form);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn test_capture_text(&self) -> Option<String> {
+        self.book
+            .as_ref()
+            .and_then(|b| b.capture.as_ref())
+            .map(|c| c.note.text())
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn push_test_dirty_bookmark(&mut self, page: u32, name: &str) {
+        let book = self.book.as_mut().expect("open pdf");
+        book.record.bookmarks.push(state::Bookmark {
+            name: name.into(),
+            page,
+        });
+        book.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn test_has_bookmark(&self, name: &str) -> bool {
+        self.book
+            .as_ref()
+            .is_some_and(|b| b.record.bookmarks.iter().any(|m| m.name == name))
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn test_open_sha256(&self) -> Option<&str> {
+        self.book.as_ref().map(|b| b.media.sha256.as_str())
     }
 
     #[cfg(test)]
