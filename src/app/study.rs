@@ -69,12 +69,17 @@ struct ConflictReview {
     /// carries a card set. Saving that text unchanged keeps its cards as
     /// they are.
     picked_text: Option<String>,
+    /// True when the writer picked an earlier version whose text/card-set pair
+    /// was superseded by incoming edits. The draft text is retained, but saving
+    /// requires picking a fresh version or explicitly choosing to rebuild cards.
+    superseded_pick: bool,
     editing: bool,
     multi_token: bool,
 }
 
 fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
     let draft_text = prev.editor.text();
+    let had_pick = prev.picked_text.is_some() || prev.superseded_pick;
     let keep_picked = prev.picked_text.as_deref() == Some(draft_text.as_str())
         && prev.preferred_cards.is_some()
         && updated
@@ -85,9 +90,11 @@ fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
     if keep_picked {
         updated.picked_text = prev.picked_text;
         updated.preferred_cards = prev.preferred_cards;
+        updated.superseded_pick = false;
     } else {
         updated.picked_text = None;
         updated.preferred_cards = None;
+        updated.superseded_pick = had_pick;
     }
 }
 
@@ -176,6 +183,7 @@ impl ConflictReview {
             editor,
             preferred_cards,
             picked_text,
+            superseded_pick: false,
             editing: false,
             multi_token: conflict.multi_token,
         }
@@ -196,6 +204,11 @@ impl ConflictReview {
                 option.label,
                 option.display
             ));
+        }
+        if self.superseded_pick {
+            out.push_str(
+                "\n\nYour earlier version pick was superseded, so its card set is gone. Your draft text is kept. Pick a version (1-9), or press B to save this draft and rebuild cards from it.",
+            );
         }
         if self.multi_token {
             out.push_str(
@@ -426,6 +439,11 @@ impl StudyDesk {
         let Some(conflict) = &self.conflict else {
             return Ok(String::new());
         };
+        if conflict.superseded_pick {
+            anyhow::bail!(
+                "Earlier version pick was superseded; pick a version (1-9) or press B to rebuild cards from your draft"
+            );
+        }
         let text = conflict.editor.text();
         let exact_card_set_pick = matches!(
             (&conflict.picked_text, &conflict.preferred_cards),
@@ -535,6 +553,7 @@ impl StudyDesk {
                             .is_some()
                             .then(|| option.text.clone());
                         conflict.preferred_cards = option.preferred_cards;
+                        conflict.superseded_pick = false;
                         conflict.editing = true;
                         return Ok(Some(format!(
                             "Picked version {}. Edit or press Enter to save",
@@ -549,6 +568,10 @@ impl StudyDesk {
                 KeyCode::Char('e') => {
                     conflict.editing = true;
                     return Ok(None);
+                }
+                KeyCode::Char('b') if conflict.superseded_pick => {
+                    conflict.superseded_pick = false;
+                    return Ok(Some(self.save_conflict_resolution(store)?));
                 }
                 KeyCode::Char('s') if key.kind == KeyEventKind::Press => {
                     let item = conflict.item;
@@ -734,6 +757,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect, theme: &Theme) 
     } else if let Some(conflict) = &desk.conflict {
         if conflict.editing {
             "Enter/Ctrl-S Save resolution · Esc Back"
+        } else if conflict.superseded_pick {
+            "1–9 Pick version · E Edit · B Rebuild cards · S Set aside · ↑↓ Scroll · F Filter"
         } else {
             "1–9 Pick version · E Edit · S Set aside · ↑↓ Scroll · F Filter"
         }
