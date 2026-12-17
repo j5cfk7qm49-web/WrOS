@@ -230,6 +230,15 @@ where
     if !is_book(root) {
         bail!("{} isn't a project", root.display());
     }
+    let canon_root =
+        fs::canonicalize(root).with_context(|| format!("checking {}", root.display()))?;
+    let canon_into = canonical_or_ancestor(into)?;
+    if canon_into == canon_root || canon_into.starts_with(&canon_root) {
+        bail!(
+            "can't save a copy into the project's own folder ({}); move this project outside Copies first",
+            into.display()
+        );
+    }
     fs::create_dir_all(into).with_context(|| format!("creating {}", into.display()))?;
     let name = file_name_for(title, root);
     let name_with_date = format!("{name} {}.zip", today.format("%Y-%m-%d"));
@@ -302,6 +311,29 @@ where
         &name_with_date,
         unique(into, &name_with_date),
     )
+}
+
+fn canonical_or_ancestor(path: &Path) -> Result<PathBuf> {
+    let mut cur = path.to_path_buf();
+    let mut suffix = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        if !cur.pop() {
+            break;
+        }
+    }
+    let mut base = if cur.exists() {
+        fs::canonicalize(&cur).with_context(|| format!("checking {}", cur.display()))?
+    } else {
+        cur
+    };
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    Ok(base)
 }
 
 fn open_regular_nofollow(path: &Path) -> Result<fs::File> {
@@ -1075,6 +1107,64 @@ mod tests {
             fs::read_to_string(&secret).unwrap(),
             "TOP-SECRET-SENTINEL",
             "outside target must remain unchanged"
+        );
+    }
+
+    #[test]
+    fn copy_refuses_its_own_output_folder() {
+        let d = tmp("maj-c-021");
+        let root = book(&d, "Copies");
+        let private_zip = root.join("Other Private Book 2026-11-16.zip");
+        fs::write(&private_zip, b"PRIVATE-ZIP-BYTES").unwrap();
+
+        // 1. Equal destination (saving into the project folder itself).
+        let err = save_copy(&root, "Copies", &root, day())
+            .expect_err("destination equal to project folder must be refused")
+            .to_string();
+        assert!(
+            err.contains("outside Copies"),
+            "error should explain moving outside Copies: {err}"
+        );
+        assert_eq!(fs::read(&private_zip).unwrap(), b"PRIVATE-ZIP-BYTES");
+
+        // 2. Nested destination inside the project (not yet created).
+        let nested = root.join("sub/output");
+        assert!(
+            save_copy(&root, "Copies", &nested, day()).is_err(),
+            "nested destination inside project must be refused"
+        );
+        assert!(
+            !nested.exists(),
+            "refused nested destination must not be created"
+        );
+        assert_eq!(fs::read(&private_zip).unwrap(), b"PRIVATE-ZIP-BYTES");
+
+        // 3. Aliased destination (symlink pointing to the project folder).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let alias = d.join("copies-alias");
+            symlink(&root, &alias).unwrap();
+            assert!(
+                save_copy(&root, "Copies", &alias, day()).is_err(),
+                "aliased destination to project folder must be refused"
+            );
+            assert!(
+                save_copy(&root, "Copies", &alias.join("nested"), day()).is_err(),
+                "nested destination under project alias must be refused"
+            );
+            assert_eq!(fs::read(&private_zip).unwrap(), b"PRIVATE-ZIP-BYTES");
+        }
+
+        // 4. Separate directory round-trips cleanly and keeps unrelated ZIP attachments intact.
+        let outside = d.join("SafeCopies");
+        let saved = save_copy(&root, "Copies", &outside, day())
+            .expect("saving to a separate folder must succeed");
+        let home = d.join("Opened");
+        let reopened = open_copy(&saved, &home).expect("copy must reopen cleanly");
+        assert_eq!(
+            fs::read(reopened.join("Other Private Book 2026-11-16.zip")).unwrap(),
+            b"PRIVATE-ZIP-BYTES"
         );
     }
 }
