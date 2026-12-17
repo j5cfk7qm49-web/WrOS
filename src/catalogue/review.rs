@@ -1181,6 +1181,8 @@ pub struct ReviewLookup {
     selected: usize,
     edition_selected: usize,
     resolving: Option<(u64, u64, &'static str, Receiver<sources::Record>)>,
+    #[cfg(test)]
+    retired_resolving: Vec<Receiver<sources::Record>>,
     notice: Option<String>,
     auto_applied_generation: Option<u64>,
     needs_reconcile: bool,
@@ -1199,6 +1201,8 @@ impl ReviewLookup {
             selected: 0,
             edition_selected: 0,
             resolving: None,
+            #[cfg(test)]
+            retired_resolving: Vec::new(),
             notice: None,
             auto_applied_generation: None,
             needs_reconcile: false,
@@ -1327,13 +1331,33 @@ impl ReviewLookup {
     }
 
     pub fn begin_resolve(&mut self, provider: &'static str, receiver: Receiver<sources::Record>) {
-        self.resolve_generation += 1;
+        self.cancel_resolve();
         self.resolving = Some((self.generation, self.resolve_generation, provider, receiver));
     }
 
     pub fn cancel_resolve(&mut self) {
         self.resolve_generation += 1;
+        #[cfg(test)]
+        if let Some((_, _, _, rx)) = self.resolving.take() {
+            self.retired_resolving.push(rx);
+            return;
+        }
         self.resolving = None;
+    }
+
+    #[cfg(test)]
+    pub fn wait_retired_resolves(&mut self, timeout: std::time::Duration) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        for rx in self.retired_resolving.drain(..) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(remaining) {
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err("timed out waiting for cancelled resolver thread".into());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn apply_ready(

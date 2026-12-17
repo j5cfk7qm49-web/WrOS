@@ -1145,4 +1145,17 @@ impl App {
             .map(|r| r.lookup.candidates().iter().map(|c| c.provider).collect())
             .unwrap_or_default()
     }
+
+    pub(crate) fn wait_retired_review_resolves(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        self.commonplace
+            .read
+            .pdf
+            .review
+            .as_mut()
+            .map(|r| r.lookup.wait_retired_resolves(timeout))
+            .unwrap_or(Ok(()))
+    }
 }
