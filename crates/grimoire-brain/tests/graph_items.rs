@@ -1235,11 +1235,16 @@ fn advancing_by_one_local_command_matches_a_full_replay() {
 
     let mut fast = 0;
     let mut graph = a.graph();
-    let mut check = |a: &Writer, graph: &mut ItemGraph, command: GraphOpId| {
+    let mut check = |a: &Writer, graph: &mut ItemGraph, command: GraphOpId, expect_delta: bool| {
         let history = a.history();
         let full = ItemGraph::replay(&history).unwrap();
         let before = graph.clone();
-        if graph.advance(&history, command).unwrap() {
+        let took_delta = graph.advance(&history, command).unwrap();
+        assert_eq!(
+            took_delta, expect_delta,
+            "unexpected delta/full-replay path for {command:?}"
+        );
+        if took_delta {
             fast += 1;
             assert_eq!(*graph, full, "delta differs from replay for {command:?}");
         } else {
@@ -1252,31 +1257,31 @@ fn advancing_by_one_local_command_matches_a_full_replay() {
     };
 
     let (first, p_first, cmd, _) = a.create_item(Parent::Item(page), None, "first");
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (_, p_tail, cmd, _) = a.create_item(
         Parent::Item(page),
         Some(PlacementId::Legacy(notes[5])),
         "tail",
     );
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (child, p_child, cmd, _) = a.create_item(Parent::Item(first), None, "child");
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (shared, cmd, _) = a.place_existing(child, Parent::Item(notes[2]), None);
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (cmd, _, _) = a.move_placement(PlacementId::Legacy(notes[4]), Parent::Item(page), None);
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (cmd, _, _) = a.move_placement(
         PlacementId::Legacy(notes[1]),
         Parent::Item(first),
         Some(p_child),
     );
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (cmd, _, _) = a.move_placement(p_tail, Parent::Item(page), Some(p_first));
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (cmd, _) = a.remove_placement(shared);
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     let (cmd, _) = a.remove_placement(PlacementId::Legacy(notes[3]));
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     // A create after an anchor that v1 shows still appends its canonical v1
     // member, so the old forest is not renumbered and the delta applies.
     let (_, _, cmd, _) = a.create_item(
@@ -1284,13 +1289,13 @@ fn advancing_by_one_local_command_matches_a_full_replay() {
         Some(PlacementId::Legacy(notes[0])),
         "middle",
     );
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, true);
     // Deletion, restore and undo replay in full.
     let (cmd, _) = a.delete_item(child);
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, false);
     let (cmd, _) = a.undo(OperationId::Graph(cmd));
-    check(&a, &mut graph, cmd);
+    check(&a, &mut graph, cmd, false);
 
     assert_eq!(graph, a.graph());
-    assert!(fast >= 10, "only {fast} commands took the delta path");
+    assert_eq!(fast, 10, "expected exactly 10 commands on the delta path, got {fast}");
 }
