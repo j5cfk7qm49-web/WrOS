@@ -26,9 +26,10 @@ shows the fix.
   asks for a note by its title or ID. Leave it empty to use the note you
   chose. Then move to the spot with the arrows and press `Enter`. The note
   goes below the row you picked.
-  While you are placing a note, **Item locations**, **Remove this
-  placement**, and **Delete item everywhere…** stay hidden from the menu
-  and `Ctrl-K` until you press `Enter` to place or `Esc` to cancel.
+  While you are placing a note, `Ctrl-K` hides **Item locations**,
+  **Remove this placement**, and **Delete item everywhere…** until you press
+  `Enter` to place or `Esc` to cancel. **Edit** still lists them and rejects
+  them with "Finish or cancel placing first."
 - `I` shows a note's details and every place it sits, with the way back to
   each. Press `1` to `9` to jump to a route on the current page. When there
   are more than 9 routes, `Page Down` and `Page Up` move between pages so you
