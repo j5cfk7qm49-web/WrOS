@@ -189,6 +189,14 @@ impl App {
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
             return false;
         }
+        if self
+            .productivity
+            .ledger
+            .fold_if_needed(&now.day())
+            .unwrap_or(false)
+        {
+            self.productivity.ledger.reload();
+        }
         self.refresh_productivity_snapshot();
         let reading = self.productivity.sprint.as_ref().and_then(|s| {
             self.productivity

@@ -5,7 +5,9 @@ use crate::history::{self, Piece};
 use crate::statefile::{Store, Validate};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+
+pub const VARIANT_MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +135,19 @@ impl VariantStore {
     }
 
     pub fn load(book_root: &Path) -> Result<Store<Self>> {
-        crate::story_state::load(book_root, "variants", Self::default())
+        match std::fs::symlink_metadata(book_root.join(".grimoire/variants.json")) {
+            Ok(_) => anyhow::bail!(
+                "legacy story metadata exists; original preserved; migration required"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        Store::load_with_limit(
+            book_root,
+            Path::new(".grimoire/writingdeck/variants.json"),
+            Self::default(),
+            VARIANT_MAX_BYTES,
+        )
     }
 
     pub fn save_variant(
@@ -217,7 +231,13 @@ impl Validate for VariantStore {
             self.schema_version == 2,
             "prototype scene identities require explicit migration; original preserved"
         );
-        crate::story_state::identities(1, self.next_id, self.variants.iter().map(|v| v.id))?;
+        let mut seen = BTreeSet::new();
+        for v in &self.variants {
+            ensure!(
+                v.id > 0 && v.id <= self.next_id && seen.insert(v.id),
+                "invalid or duplicate story identity"
+            );
+        }
         for v in &self.variants {
             ensure!(v.scene_id > 0, "invalid document identity");
             ensure!(!v.name.trim().is_empty(), "variant name cannot be empty");
@@ -367,6 +387,53 @@ mod tests {
             Some("Scene A historical text.")
         );
         assert_eq!(reloaded_store.value.get_scene_snapshot(ms_id, id_b), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn variant_store_saves_past_1_mib_and_refuses_over_64_mib() {
+        let root =
+            std::env::temp_dir().join(format!("grimoire-variant-64mib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut store = VariantStore::load(&root).unwrap();
+        let body = "a".repeat(20_000);
+        for i in 1..=51 {
+            store
+                .update(|v| {
+                    v.save_variant(1, format!("v{i}"), body.clone())?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let recovery = "b".repeat(40_000);
+        store
+            .update(|v| {
+                v.save_variant(1, "recovery copy", recovery.clone())?;
+                Ok(())
+            })
+            .expect("variant store should accept saves past 1 MiB");
+
+        let path = VariantStore::path(&root);
+        assert!(std::fs::metadata(&path).unwrap().len() as usize > crate::statefile::MAX_BYTES);
+
+        let reloaded = VariantStore::load(&root).unwrap();
+        assert_eq!(reloaded.value.variants.len(), 52);
+
+        let oversize = vec![b'x'; 64 * 1024 * 1024 + 1];
+        std::fs::write(&path, &oversize).unwrap();
+        let err = VariantStore::load(&root)
+            .err()
+            .expect("variant store over 64 MiB must be refused");
+        assert!(
+            err.to_string().contains("64 MiB"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len() as usize,
+            oversize.len()
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
