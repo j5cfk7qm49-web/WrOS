@@ -1173,12 +1173,16 @@ fn read_active_catalog_xmp(
     };
     let &meta_offset = offsets.get(&meta_ref)?;
     let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
-    let stream_pos = find_bytes(&meta_raw, b"stream")?;
-    let dict = &meta_raw[..stream_pos];
-    if find_bytes(dict, b"/Filter").is_some() {
+    let (dict_start, dict_end) = parse_pdf_dict_slice(&meta_raw)?;
+    let dict = &meta_raw[dict_start..dict_end];
+    if find_top_level_dict_value(dict, b"/Filter").is_some() {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     }
-    let mut data_start = stream_pos + b"stream".len();
+    let after_dict = skip_pdf_ws_and_comments(&meta_raw, dict_end);
+    if !meta_raw[after_dict..].starts_with(b"stream") {
+        return None;
+    }
+    let mut data_start = after_dict + b"stream".len();
     if meta_raw.get(data_start) == Some(&b'\r') && meta_raw.get(data_start + 1) == Some(&b'\n') {
         data_start += 2;
     } else if meta_raw.get(data_start) == Some(&b'\n') {
@@ -1864,6 +1868,44 @@ mod tests {
             parsed.doi.as_deref(),
             Some("10.1000/after-endobj-note"),
             "catalog /Note containing endobj must not hide /Metadata"
+        );
+    }
+
+    #[test]
+    fn cr258_4964284377_xmp_stream_header_ignores_filter_and_stream_inside_strings() {
+        let xmp = "<x:xmpmeta><rdf:RDF><prism:doi>10.1000/unfiltered-note</prism:doi></rdf:RDF></x:xmpmeta>";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let o1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n");
+        let o2 = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Note (/Filter /FlateDecode downstream) /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &pdf).unwrap();
+        let source = Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        let (parsed, _) = read_xmp(source);
+        assert_eq!(
+            parsed.doi.as_deref(),
+            Some("10.1000/unfiltered-note"),
+            "strings containing /Filter or downstream must not break XMP stream header parsing"
         );
     }
 }
