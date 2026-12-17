@@ -280,6 +280,11 @@ impl App {
             self.msg = format!("{notice} · so the copy stays unopened for now");
             return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(notice) = self.commonplace.read.flush_pdf() {
+            self.msg = format!("{notice} · so the copy stays unopened for now");
+            return;
+        }
         let root = match grimoire_core::shelf::open_copy(file, &self.books_home) {
             Ok(root) => root,
             Err(e) => {
@@ -965,5 +970,98 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
         assert_eq!(saved["last"].as_u64(), Some(3));
+    }
+
+    #[test]
+    fn rc36_cr256_4955906970_open_copy_checks_pdf_save_before_extracting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let book_a = dir.path().join("book-a");
+        let source_book = dir.path().join("source-book");
+        let copies_dir = dir.path().join("copies");
+        let books_home = dir.path().join("books-home");
+        fs::create_dir_all(&book_a).unwrap();
+        fs::create_dir_all(&source_book).unwrap();
+        fs::create_dir_all(&books_home).unwrap();
+        project::Template::Blank.scaffold(&book_a, None).unwrap();
+        project::Template::Blank
+            .scaffold(&source_book, None)
+            .unwrap();
+        let copy_zip = grimoire_core::shelf::save_copy(
+            &source_book,
+            "Backup Copy",
+            &copies_dir,
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap(),
+        )
+        .unwrap();
+
+        let proj_a = Project::load(&book_a).unwrap();
+        let mut app = App::with(
+            proj_a,
+            Setup {
+                music: Default::default(),
+                theme: crate::theme::default_theme(),
+                settings: Default::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.books_home = books_home.clone();
+
+        let pdf_data = dir.path().join("pdf-data");
+        app.set_pdf_data_dir(pdf_data.clone());
+        let sha = "b".repeat(64);
+        let sidecar_dir = pdf_data.join("reader");
+        fs::create_dir_all(&sidecar_dir).unwrap();
+        let sidecar = sidecar_dir.join(format!("{sha}.pdf.json"));
+        fs::write(&sidecar, b"{corrupt").unwrap();
+
+        let lib_dir = dir.path().join("library");
+        let cache_dir = dir.path().join("cache");
+        let mut store =
+            grimoire_brain::bounded_store::PagedBrain::open_library(&lib_dir, &cache_dir).unwrap();
+        let edition = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                grimoire_brain::library::Edition::new(
+                    grimoire_brain::library::bibliography_for_work(
+                        grimoire_brain::model::Builtin::Book,
+                        "Sample PDF",
+                        &[],
+                    ),
+                    0,
+                ),
+            )
+            .unwrap();
+        app.commonplace
+            .read
+            .pdf
+            .seed_dirty_page_for_test(edition, sha, 4, &pdf_data);
+
+        // Preflight fails: archive must stay unextracted and current PDF must stay open.
+        app.open_copy(&copy_zip);
+        assert!(
+            app.msg.contains("copy stays unopened"),
+            "unexpected message: {}",
+            app.msg
+        );
+        assert!(
+            fs::read_dir(&books_home).unwrap().next().is_none(),
+            "failed PDF save must not leave an extracted project folder"
+        );
+        assert!(app.pdf_book_open());
+
+        // Fixing the unreadable record allows the copy to extract and open cleanly.
+        fs::remove_file(&sidecar).unwrap();
+        app.open_copy(&copy_zip);
+        assert!(
+            app.msg.contains("opened the copy"),
+            "unexpected message after recovery: {}",
+            app.msg
+        );
+        assert!(
+            fs::read_dir(&books_home).unwrap().next().is_some(),
+            "successful preflight must extract and open the copy"
+        );
+        assert!(sidecar.is_file());
     }
 }
