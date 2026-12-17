@@ -214,11 +214,11 @@ impl PagedBrain {
         let root_path = self.library_root()?.to_owned();
         let root = Directory::open(&root_path)?;
         let backup = backup_path(hash);
-        let has_backup = open_existing(&root, &backup)?.is_some();
+        let backup_file = open_existing(&root, &backup)?;
         if let Some(filed) = attachment.filed_path.as_deref() {
-            let has_filed = open_existing(&root, filed)?.is_some();
-            match (has_backup, has_filed) {
-                (false, true) => {
+            let filed_file = open_existing(&root, filed)?;
+            match (backup_file, filed_file) {
+                (None, Some(_)) => {
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, &backup)?.is_none() {
                         let readable = verify_path(&root, filed, &attachment.media)?
@@ -228,7 +228,7 @@ impl PagedBrain {
                         folder.link(&readable, name)?;
                     }
                 }
-                (true, false) => {
+                (Some(_), None) => {
                     let _guard = self.journal.lock_library_publication()?;
                     if open_existing(&root, filed)?.is_none() {
                         let stored = verify_path(&root, &backup, &attachment.media)?
@@ -238,8 +238,19 @@ impl PagedBrain {
                         folder.link(&stored, name)?;
                     }
                 }
-                _ => {}
+                (Some(backup_file), Some(filed_file)) => {
+                    if Inode::of(&backup_file)? != Inode::of(&filed_file)? {
+                        verify_path(&root, &backup, &attachment.media)?
+                            .ok_or("The stored attachment is missing")?;
+                    } else if backup_file.metadata()?.len() != attachment.media.size {
+                        return Err(Directory::DIFFERS.into());
+                    }
+                }
+                (None, None) => {}
             }
+        } else if backup_file.is_some() {
+            verify_path(&root, &backup, &attachment.media)?
+                .ok_or("The stored attachment is missing")?;
         }
         Ok(())
     }
@@ -2627,5 +2638,58 @@ mod tests {
             Some(&json!("East Press"))
         );
         assert!(brain.open_filed_media(key, &media.sha256, || false).is_ok());
+    }
+
+    #[test]
+    fn rc36_cr249_064() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        // (a) Filed PDF: replacing files/<sha256> with wrong bytes must fail.
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "verified pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        brain.ensure_media_available(key, &media.sha256).unwrap();
+
+        let backup = library.join(backup_path(&media.sha256));
+        let wrong_same_size = vec![b'X'; media.size as usize];
+        fs::remove_file(&backup).unwrap();
+        fs::write(&backup, &wrong_same_size).unwrap();
+        assert!(
+            brain.ensure_media_available(key, &media.sha256).is_err(),
+            "ensure_media_available must reject a regular file with wrong bytes at files/<sha256>"
+        );
+
+        // (b) Legacy unfiled PDF: replacing files/<sha256> with wrong bytes must fail.
+        let pdf2 = write_pdf(temp.path(), "Legacy.pdf", "legacy pdf payload");
+        let legacy_media = import_media(&library, &pdf2).unwrap();
+        let mut legacy_ed = edition_with_author("Legacy", "Rao", 2024);
+        legacy_ed.files.push(legacy_media.clone());
+        let legacy_key = brain.create_work(Place::default(), legacy_ed).unwrap();
+        brain
+            .ensure_media_available(legacy_key, &legacy_media.sha256)
+            .unwrap();
+
+        let legacy_backup = library.join(backup_path(&legacy_media.sha256));
+        let wrong_legacy = vec![b'Y'; legacy_media.size as usize];
+        fs::remove_file(&legacy_backup).unwrap();
+        fs::write(&legacy_backup, &wrong_legacy).unwrap();
+        assert!(
+            brain
+                .ensure_media_available(legacy_key, &legacy_media.sha256)
+                .is_err(),
+            "ensure_media_available must reject a legacy backup with wrong bytes"
+        );
     }
 }
