@@ -272,27 +272,30 @@ fn run_loop(
             if cancelled() {
                 return;
             }
-            if search.cancel.load(Ordering::Relaxed) {
-                let _ = replies.send(Event::SearchDone {
-                    id: search.id,
-                    status: SearchStatus::Cancelled,
-                    skipped_no_text: search.skipped_no_text,
-                    failed_pages: search.failed_pages,
-                });
-                continue;
-            }
-            if matches!(
-                result,
-                Err(Error::Cancelled) | Ok((_, Err(Error::Cancelled)))
-            ) || search.budget_exhausted(started.elapsed())
-            {
-                let _ = replies.send(Event::SearchDone {
-                    id: search.id,
-                    status: SearchStatus::TimedOut,
-                    skipped_no_text: search.skipped_no_text,
-                    failed_pages: search.failed_pages,
-                });
-                continue;
+            match search_page_outcome(&result, &search, started.elapsed()) {
+                SearchPageOutcome::Fatal(error) => {
+                    let _ = replies.send(Event::Failed(message(error).into()));
+                    return;
+                }
+                SearchPageOutcome::Cancelled => {
+                    let _ = replies.send(Event::SearchDone {
+                        id: search.id,
+                        status: SearchStatus::Cancelled,
+                        skipped_no_text: search.skipped_no_text,
+                        failed_pages: search.failed_pages,
+                    });
+                    continue;
+                }
+                SearchPageOutcome::TimedOut => {
+                    let _ = replies.send(Event::SearchDone {
+                        id: search.id,
+                        status: SearchStatus::TimedOut,
+                        skipped_no_text: search.skipped_no_text,
+                        failed_pages: search.failed_pages,
+                    });
+                    continue;
+                }
+                SearchPageOutcome::Continue => {}
             }
 
             match result {
@@ -443,6 +446,38 @@ fn facts(
 
 pub(super) type PageData = (PageFacts, Result<Vec<Glyph>, Error>);
 
+#[derive(Debug, PartialEq, Eq)]
+enum SearchPageOutcome {
+    Fatal(Error),
+    Cancelled,
+    TimedOut,
+    Continue,
+}
+
+fn search_page_outcome(
+    result: &Result<PageData, Error>,
+    search: &ActiveSearch,
+    elapsed: Duration,
+) -> SearchPageOutcome {
+    match result {
+        Ok((_, Err(error))) | Err(error) if !matches!(error, Error::Pdf(_) | Error::Cancelled) => {
+            return SearchPageOutcome::Fatal(*error);
+        }
+        _ => {}
+    }
+    if search.cancel.load(Ordering::Relaxed) {
+        return SearchPageOutcome::Cancelled;
+    }
+    if matches!(
+        result,
+        Err(Error::Cancelled) | Ok((_, Err(Error::Cancelled)))
+    ) || search.budget_exhausted(elapsed)
+    {
+        return SearchPageOutcome::TimedOut;
+    }
+    SearchPageOutcome::Continue
+}
+
 fn page(
     session: &mut Session,
     index: u32,
@@ -549,5 +584,70 @@ mod tests {
         assert!(!search.budget_exhausted(Duration::from_millis(50)));
         assert!(search.budget_exhausted(Duration::from_millis(100)));
         assert!(search.budget_exhausted(Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn rc36_cr256_4955906975_fatal_helper_error_precedes_search_cancel_and_timeout() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut search = ActiveSearch::new(1, "needle".into(), 0, 5, Arc::clone(&cancel));
+        search.active_time = SEARCH_SCAN_LIMIT - Duration::from_secs(1);
+
+        let facts = PageFacts {
+            width: 612.0,
+            height: 792.0,
+            rotation: 0,
+            crop: crate::pdf_reader::Rect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 612.0,
+                top: 792.0,
+            },
+            images: false,
+            other_content: false,
+            label: None,
+        };
+
+        // Helper timeout or exit retires the session and must report Fatal even when the
+        // search scan budget is exhausted.
+        assert_eq!(
+            search_page_outcome(&Err(Error::TimedOut), &search, Duration::from_secs(5)),
+            SearchPageOutcome::Fatal(Error::TimedOut)
+        );
+        assert_eq!(
+            search_page_outcome(
+                &Ok((facts.clone(), Err(Error::Exited))),
+                &search,
+                Duration::from_secs(5),
+            ),
+            SearchPageOutcome::Fatal(Error::Exited)
+        );
+
+        // Non-fatal page errors still respect ordinary search timeout and cancellation.
+        assert_eq!(
+            search_page_outcome(
+                &Err(Error::Pdf(Failure::Text)),
+                &search,
+                Duration::from_secs(5),
+            ),
+            SearchPageOutcome::TimedOut
+        );
+        assert_eq!(
+            search_page_outcome(&Err(Error::Cancelled), &search, Duration::from_millis(10)),
+            SearchPageOutcome::TimedOut
+        );
+
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            search_page_outcome(&Err(Error::Exited), &search, Duration::from_millis(10)),
+            SearchPageOutcome::Fatal(Error::Exited)
+        );
+        assert_eq!(
+            search_page_outcome(
+                &Ok((facts, Err(Error::Pdf(Failure::Text)))),
+                &search,
+                Duration::from_millis(10),
+            ),
+            SearchPageOutcome::Cancelled
+        );
     }
 }
