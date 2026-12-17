@@ -1522,7 +1522,7 @@ pub(crate) fn encode_hash(hash: &[u8; 32]) -> String {
 }
 
 fn decode_hash(raw: &str) -> Option<[u8; 32]> {
-    if raw.len() != 64 {
+    if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -1552,5 +1552,21 @@ fn encode_stable_cell_ref(cell: &Cell) -> String {
         Cell::Value(Value::Text(s)) => s.clone(),
         Cell::Value(Value::Number(n)) => String::from(*n),
         Cell::Value(Value::Date(d)) => d.format("%Y-%m-%d").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc36_cr250_044() {
+        let malformed = format!("aé{}", "0".repeat(61));
+        assert_eq!(malformed.len(), 64);
+        assert_eq!(decode_hash(&malformed), None);
+
+        let valid = "a0".repeat(32);
+        let decoded = decode_hash(&valid).expect("valid hex hash");
+        assert_eq!(encode_hash(&decoded), valid);
     }
 }
