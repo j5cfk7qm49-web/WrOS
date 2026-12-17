@@ -37,7 +37,8 @@ case "$1" in
       cmake -S . -B '$LB_BUILD' -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHELL=OFF \
         -DBUILD_SINGLE_FILE_HEADER=ON -DAUTO_UPDATE_GRAMMAR=OFF -DBUILD_EXTENSIONS=fts \
         -DOPENSSL_INCLUDE_DIR='$ssldev/include' -DOPENSSL_CRYPTO_LIBRARY='$ssl/lib/libcrypto.so' \
-        -DOPENSSL_SSL_LIBRARY='$ssl/lib/libssl.so' > '$OUT/ladybug-cmake.log' 2>&1 &&
+        -DOPENSSL_SSL_LIBRARY='$ssl/lib/libssl.so' \
+        -DCMAKE_CXX_FLAGS='-include cstdint' >'$OUT/ladybug-cmake.log' 2>&1 &&
       cmake --build '$LB_BUILD' -j4 > '$OUT/ladybug-build.log' 2>&1" || {
         for f in "$OUT/ladybug-cmake.log" "$OUT/ladybug-build.log"; do echo "== $f"; tail -n 30 "$f"; done; exit 1; }
     lib=$(find "$LB_BUILD" -name 'liblbug.so' | head -1)
