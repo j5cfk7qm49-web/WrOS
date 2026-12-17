@@ -267,7 +267,9 @@ fn run_loop(
             // Only closing the reader may interrupt the helper mid-reply: an interrupted
             // request retires the session, and the next page would then fail. Search
             // cancel and the deadline are checked between pages and while matching.
-            let result = page(session, index, cancelled);
+            let result = page_for_search(session, index, cancelled, || {
+                search.cancel.load(Ordering::Relaxed) || search.budget_exhausted(started.elapsed())
+            });
 
             if cancelled() {
                 return;
@@ -478,19 +480,46 @@ fn search_page_outcome(
     SearchPageOutcome::Continue
 }
 
+fn page_steps<S>(
+    state: &mut S,
+    fetch_facts: impl FnOnce(&mut S) -> Result<PageFacts, Error>,
+    stop_before_text: impl FnOnce() -> bool,
+    fetch_text: impl FnOnce(&mut S) -> Result<Vec<Glyph>, Error>,
+) -> Result<PageData, Error> {
+    let facts = fetch_facts(state)?;
+    if stop_before_text() {
+        return Ok((facts, Err(Error::Cancelled)));
+    }
+    let text = fetch_text(state);
+    Ok((facts, text))
+}
+
 fn page(
     session: &mut Session,
     index: u32,
     cancelled: impl Fn() -> bool,
 ) -> Result<PageData, Error> {
-    let facts = facts(session, index, &cancelled)?;
-    let text = session
-        .request(Request::Text(index), cancelled)
-        .and_then(|reply| match reply {
-            Reply::Text(text) => Ok(text),
-            _ => Err(Error::InvalidReply),
-        });
-    Ok((facts, text))
+    page_for_search(session, index, cancelled, || false)
+}
+
+fn page_for_search(
+    session: &mut Session,
+    index: u32,
+    cancelled: impl Fn() -> bool,
+    stop_before_text: impl FnOnce() -> bool,
+) -> Result<PageData, Error> {
+    page_steps(
+        session,
+        |s| facts(s, index, &cancelled),
+        stop_before_text,
+        |s| {
+            s.request(Request::Text(index), &cancelled)
+                .and_then(|reply| match reply {
+                    Reply::Text(text) => Ok(text),
+                    _ => Err(Error::InvalidReply),
+                })
+        },
+    )
 }
 
 fn labels(
@@ -649,5 +678,38 @@ mod tests {
             ),
             SearchPageOutcome::Cancelled
         );
+    }
+
+    #[test]
+    fn cr258_4964284194_skips_text_request_when_search_cancelled_or_expired_after_facts() {
+        let facts = PageFacts {
+            width: 612.0,
+            height: 792.0,
+            rotation: 0,
+            crop: crate::pdf_reader::Rect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 612.0,
+                top: 792.0,
+            },
+            images: false,
+            other_content: false,
+            label: None,
+        };
+        let mut text_called = false;
+        let result = page_steps(
+            &mut text_called,
+            |_| Ok(facts.clone()),
+            || true,
+            |called| {
+                *called = true;
+                Ok(Vec::new())
+            },
+        );
+        assert!(
+            !text_called,
+            "Request::Text must not run when search was cancelled or expired during Request::Page"
+        );
+        assert!(matches!(result, Ok((_, Err(Error::Cancelled)))));
     }
 }
