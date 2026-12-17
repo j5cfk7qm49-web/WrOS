@@ -1056,6 +1056,7 @@ pub struct ReviewLookup {
     resolving: Option<(u64, u64, &'static str, Receiver<sources::Record>)>,
     notice: Option<String>,
     auto_applied_generation: Option<u64>,
+    needs_reconcile: bool,
     closed: bool,
 }
 
@@ -1073,6 +1074,7 @@ impl ReviewLookup {
             resolving: None,
             notice: None,
             auto_applied_generation: None,
+            needs_reconcile: false,
             closed: false,
         }
     }
@@ -1120,12 +1122,14 @@ impl ReviewLookup {
         self.candidates.clear();
         self.selected = 0;
         self.edition_selected = 0;
+        self.search.close_editions();
         self.cancel_resolve();
         self.auto_applied_generation = None;
         self.notice = None;
         self.search.edit(&plan.query, now);
         self.search.submit(now);
         self.active = Some((self.generation, plan));
+        self.needs_reconcile = true;
         Ok(())
     }
 
@@ -1135,6 +1139,7 @@ impl ReviewLookup {
         self.active = None;
         self.cancel_resolve();
         self.candidates.clear();
+        self.needs_reconcile = false;
         self.search.close_editions();
     }
 
@@ -1146,6 +1151,7 @@ impl ReviewLookup {
             self.active = None;
             self.cancel_resolve();
             self.candidates.clear();
+            self.needs_reconcile = false;
             self.search.close_editions();
         }
     }
@@ -1269,7 +1275,9 @@ impl ReviewLookup {
             }
         }
 
-        if self.search.tick(now) {
+        let search_changed = self.search.tick(now);
+        if search_changed || self.needs_reconcile {
+            self.needs_reconcile = false;
             changed = true;
             self.reconcile_hits(form);
         }
@@ -2679,6 +2687,49 @@ mod tests {
         assert_eq!(
             status.summary(),
             "PDF · 6 pages · text check did not finish"
+        );
+    }
+
+    #[test]
+    fn nrev_141_009_repeating_same_isbn_lookup_keeps_selectable_candidate_without_refetch() {
+        let isbn = "9780807083697";
+        let expected_url = crate::catalogue::openlibrary::isbn_url(isbn);
+        let fetch = Arc::new(FixtureFetch::new().reply(
+            &expected_url,
+            200,
+            &openlibrary_isbn_body("Kindred", isbn, "Beacon Press", "1979"),
+        ));
+        let meta = ExtractedMetadata {
+            xmp: ExtractedXmp {
+                isbn: Some(isbn.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut form = ReviewForm::from_local("kindred.pdf", MediaKind::Pdf, Some(&meta));
+        let mut lookup = ReviewLookup::new(fetch.clone(), true, "sha-repeat".into());
+
+        // First lookup settles with 1 candidate and 1 request.
+        let plan = LookupPlan::from_form(&form);
+        lookup.start(plan.clone(), Instant::now()).unwrap();
+        tick_until_done(&mut lookup, &mut form, "sha-repeat", Duration::from_secs(2));
+        assert_eq!(lookup.candidates().len(), 1);
+        assert!(lookup.selected_hit().is_some());
+        assert_eq!(fetch.requests().len(), 1);
+
+        // Repeating the exact same lookup must still yield 1 selectable candidate and 1 request total.
+        lookup.start(plan, Instant::now()).unwrap();
+        tick_until_done(&mut lookup, &mut form, "sha-repeat", Duration::from_secs(2));
+        assert_eq!(
+            lookup.candidates().len(),
+            1,
+            "repeating a cached ISBN lookup must reconcile candidates"
+        );
+        assert!(lookup.selected_hit().is_some());
+        assert_eq!(
+            fetch.requests().len(),
+            1,
+            "cached repeat lookup must not issue a second fixture request"
         );
     }
 }
