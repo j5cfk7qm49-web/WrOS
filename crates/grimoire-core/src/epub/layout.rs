@@ -300,7 +300,20 @@ impl ChapterLayout {
         {
             return Some(figure.start_line);
         }
-        // Exact cell match first.
+        // Exact anchor + cell match first (distinguishes figure description from caption).
+        for (line_idx, line) in self.lines.iter().enumerate() {
+            if line.block_index != pos.block_index {
+                continue;
+            }
+            if line
+                .cells
+                .iter()
+                .any(|m| m.byte_offset() == pos.byte_offset && line.cell_anchor(m) == &pos.anchor)
+            {
+                return Some(line_idx);
+            }
+        }
+        // Fallback to byte-offset match within the block.
         for (line_idx, line) in self.lines.iter().enumerate() {
             if line.block_index != pos.block_index {
                 continue;
@@ -391,6 +404,18 @@ impl ChapterLayout {
 
     /// Forward map: find the exact visual `(line_index, start_cell)` for `pos`.
     pub fn cell_for_position(&self, pos: &LogicalPosition) -> Option<(usize, usize)> {
+        for (line_idx, line) in self.lines.iter().enumerate() {
+            if line.block_index != pos.block_index {
+                continue;
+            }
+            if let Some(m) = line
+                .cells
+                .iter()
+                .find(|m| m.byte_offset() == pos.byte_offset && line.cell_anchor(m) == &pos.anchor)
+            {
+                return Some((line_idx, m.start_cell()));
+            }
+        }
         for (line_idx, line) in self.lines.iter().enumerate() {
             if line.block_index != pos.block_index {
                 continue;
@@ -2727,5 +2752,40 @@ mod tests {
         tight.max_memory_bytes = 256;
         let err = ChapterLayout::layout_chapter(&ch, tight).unwrap_err();
         assert_eq!(err, EpubError::LimitExceeded(LimitKind::LayoutMemoryBytes));
+    }
+
+    #[test]
+    fn rc36_cr214_021_figure_caption_and_description_distinguished_by_anchor() {
+        let fig_anchor = anchor(&[1, 2, 1]);
+        let cap_anchor = anchor(&[1, 2, 1, 2]);
+        let ch = stream_of(vec![Block {
+            anchor: fig_anchor,
+            kind: BlockKind::Figure(crate::epub::chapter::FigureBlock {
+                figure_id: "fig1".into(),
+                image_path: None,
+                alt: Some("Map".into()),
+                caption: vec![plain_run(&[1, 2, 1, 2], "Coast")],
+            }),
+        }]);
+        let mut opts = LayoutOptions::for_width(80);
+        opts.default_figure_height = 0;
+        let layout = ChapterLayout::layout_chapter(&ch, opts).unwrap();
+        let cap_pos = LogicalPosition {
+            block_index: 0,
+            anchor: cap_anchor,
+            byte_offset: 0,
+        };
+        let cap_line_idx = layout.line_for_position(&cap_pos).expect("caption line");
+        assert_eq!(
+            layout.lines[cap_line_idx].plain_text(),
+            "Coast",
+            "line_for_position resolved caption to description line"
+        );
+        let (cell_line_idx, _col) = layout.cell_for_position(&cap_pos).expect("caption cell");
+        assert_eq!(
+            layout.lines[cell_line_idx].plain_text(),
+            "Coast",
+            "cell_for_position resolved caption to description line"
+        );
     }
 }

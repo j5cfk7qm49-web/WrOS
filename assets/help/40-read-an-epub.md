@@ -16,7 +16,8 @@ If read is part of the saved arrangement on screen, close the book with Esc
 or close the read view to take the book out of that arrangement. Your place
 in the book stays on this laptop.
 If the screens change while a reader box is open, such as **Add
-bookmark…** or **Find in book…**, WrOS waits for you to finish or cancel.
+bookmark…**, **Find in book…** or **Quote into draft…**, WrOS waits for you to
+finish or cancel.
 It also waits during **Choose an EPUB**, **Find the EPUB again…**, an EPUB
 import review or **Correct EPUB**. It then checks which screens are connected
 and restores their arrangement. If you unplugged the extra screen before
@@ -33,6 +34,10 @@ way as short ones.
 Press [ or ] for the previous or next section. Press **t** for **Contents**.
 Choose an entry with the arrows and press Enter to jump. If the view is
 still resizing, Contents stays open so you can try again.
+
+Some books include group headings in Contents that do not link to a section.
+Pressing Enter on a group heading leaves Contents open so you can pick a
+linked chapter below it.
 
 Books use your WrOS type and colours. Headings, lists, emphasis, verse and
 simple tables keep their structure. A table too complex to draw shows the notice
@@ -67,6 +72,9 @@ Resizing read keeps your selection. If you scroll while the text reflows, read
 applies the keys in order when the new lines are ready. If you open **Find in
 book…** first, the scroll waits until you close Find. Jumping to a result uses
 the result's place.
+While **Choose an EPUB**, an import review or the form for a highlight or
+note is open, the mouse wheel leaves the book where it is. The wheel scrolls
+the book again once you close it.
 
 ## Quote into a draft
 
@@ -149,6 +157,8 @@ Press **m** for **Brain marks**, every note saved on this book in reading
 order. Choose one with the arrows and press Enter to go to its passage, or
 **o** to **Open note in Outline**. With the caret or a selection on a mark,
 **o** opens its note too.
+If its section is still loading and you choose another mark, WrOS goes to
+the one you chose last. The earlier one doesn't open **Open source** for it.
 
 If the saved words no longer fit exactly one place in the section, WrOS
 leaves them unmarked rather than mark the wrong words. The status line

@@ -205,6 +205,10 @@ pub(super) struct QuotePreview {
 }
 
 impl QuotePreview {
+    pub(crate) fn is_pdf(&self) -> bool {
+        matches!(self.origin, QuoteOrigin::Pdf { .. })
+    }
+
     pub(crate) fn is_cite_only(&self) -> bool {
         matches!(
             self.origin,

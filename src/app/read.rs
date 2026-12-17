@@ -311,6 +311,10 @@ impl ReadDesk {
             return;
         }
         #[cfg(target_os = "linux")]
+        if self.epub.active() || self.epub.capture.is_some() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if let Some(book) = &mut self.epub.book {
             book.scroll(down, false);
             return;

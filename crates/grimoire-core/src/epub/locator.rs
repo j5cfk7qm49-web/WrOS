@@ -157,9 +157,18 @@ fn suggest_chapter_number(
     let mut markers: BTreeMap<Vec<u32>, Option<String>> = BTreeMap::new();
 
     for nav in &package.toc {
-        if nav.depth > 0 || nav.path.as_deref() != Some(chapter.path.as_str()) {
+        if nav.path.as_deref() != Some(chapter.path.as_str()) {
             continue;
         }
+        let number = if nav.depth == 0 {
+            extract_chapter_number(&nav.label)
+        } else {
+            let explicit = extract_explicit_chapter_number(&nav.label);
+            if explicit.is_none() {
+                continue;
+            }
+            explicit
+        };
         let element_path = match nav.fragment.as_deref() {
             Some(id) => match chapter.ids.get(id) {
                 Some(anchor) => element_order(&anchor.element_path),
@@ -167,7 +176,6 @@ fn suggest_chapter_number(
             },
             None => Vec::new(),
         };
-        let number = extract_chapter_number(&nav.label);
         if number.is_some() {
             markers.insert(element_path, number);
         } else {
@@ -175,18 +183,26 @@ fn suggest_chapter_number(
         }
     }
 
-    let mut chapter_heading_level = 2;
+    let mut chapter_heading_level: Option<u8> = None;
     for block in &chapter.blocks {
         if let BlockKind::Heading { level, runs } = &block.kind {
             let text: String = runs.iter().map(|r| r.text.as_str()).collect();
             let number = extract_chapter_number(&text);
             let path = element_order(&block.anchor.element_path);
-            if *level <= chapter_heading_level || number.is_some() || markers.contains_key(&path) {
+            let effective_level = chapter_heading_level.unwrap_or(2);
+            if *level <= effective_level || number.is_some() || markers.contains_key(&path) {
                 let marker = markers.entry(path).or_insert(None);
                 if marker.is_none() {
                     *marker = number;
                 }
-                chapter_heading_level = *level;
+                if marker.is_some() {
+                    chapter_heading_level = Some(*level);
+                } else {
+                    chapter_heading_level = Some(match chapter_heading_level {
+                        Some(prev) => prev.min(*level),
+                        None => *level,
+                    });
+                }
             }
         }
     }
@@ -214,6 +230,33 @@ pub(crate) fn extract_chapter_number(label: &str) -> Option<String> {
     }
 
     // Form 1: explicit "Chapter <num>" or "Ch. <num>" / "Ch <num>" (case-insensitive).
+    if let Some(num) = extract_explicit_chapter_number(trimmed) {
+        return Some(num);
+    }
+
+    // Form 2: leading "<num>. <Title>", "<num>: <Title>", "<num> - <Title>", or bare "<num>".
+    let token = take_number_token(trimmed);
+    if !token.is_empty() && is_arabic_or_roman(token) {
+        let after = &trimmed[token.len()..];
+        let is_decimal_subsection =
+            after.starts_with('.') && after.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+        if !is_decimal_subsection
+            && (after.is_empty()
+                || after.starts_with('.')
+                || after.starts_with(':')
+                || after.starts_with(" -")
+                || after.starts_with(" –")
+                || after.starts_with(" —"))
+        {
+            return Some(token.to_owned());
+        }
+    }
+
+    None
+}
+
+fn extract_explicit_chapter_number(label: &str) -> Option<String> {
+    let trimmed = label.trim();
     let lower = trimmed.to_ascii_lowercase();
     for prefix in ["chapter ", "ch. ", "ch "] {
         if let Some(rest_lower) = lower.strip_prefix(prefix) {
@@ -225,22 +268,6 @@ pub(crate) fn extract_chapter_number(label: &str) -> Option<String> {
             }
         }
     }
-
-    // Form 2: leading "<num>. <Title>", "<num>: <Title>", "<num> - <Title>", or bare "<num>".
-    let token = take_number_token(trimmed);
-    if !token.is_empty() && is_arabic_or_roman(token) {
-        let after = &trimmed[token.len()..];
-        if after.is_empty()
-            || after.starts_with('.')
-            || after.starts_with(':')
-            || after.starts_with(" -")
-            || after.starts_with(" –")
-            || after.starts_with(" —")
-        {
-            return Some(token.to_owned());
-        }
-    }
-
     None
 }
 
@@ -577,5 +604,83 @@ mod tests {
 
         // Ensure unused HashMap import isn't needed if not used.
         let _ = HashMap::<String, NodeAnchor>::new();
+    }
+
+    #[test]
+    fn rc36_cr214_022_nested_toc_chapter_entry_suggests_chapter_number() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <h1 id="h1">The Journey</h1>
+  <p id="p1">Opening sentence.</p>
+</body>
+</html>"#;
+        let ch = parse_ch("OEBPS/ch2.xhtml", xhtml);
+        let pkg = make_pkg(
+            &["OEBPS/ch2.xhtml"],
+            vec![
+                NavPoint {
+                    label: "Part I".into(),
+                    path: None,
+                    fragment: None,
+                    depth: 0,
+                },
+                NavPoint {
+                    label: "Chapter 2: The Journey".into(),
+                    path: Some("OEBPS/ch2.xhtml".into()),
+                    fragment: Some("h1".into()),
+                    depth: 1,
+                },
+            ],
+            Vec::new(),
+        );
+        let p1 = ch.ids.get("p1").unwrap();
+        assert_eq!(
+            suggest_locator(&pkg, &ch, p1, p1),
+            SuggestedLocator::Chapter("2".into())
+        );
+    }
+
+    #[test]
+    fn rc36_cr214_059_decimal_subsection_does_not_clear_enclosing_chapter() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <h2 id="c3">Chapter 3: Tides</h2>
+  <h3 id="s31">3.1 Intro</h3>
+  <h3 id="bg">Background</h3>
+  <p id="p1">Still in chapter 3.</p>
+</body>
+</html>"#;
+        let ch = parse_ch("OEBPS/ch3.xhtml", xhtml);
+        let pkg = make_pkg(&["OEBPS/ch3.xhtml"], Vec::new(), Vec::new());
+        let p1 = ch.ids.get("p1").unwrap();
+        assert_eq!(
+            suggest_locator(&pkg, &ch, p1, p1),
+            SuggestedLocator::Chapter("3".into())
+        );
+    }
+
+    #[test]
+    fn cr259_4955345425_unnumbered_peer_heading_after_part_clears_chapter() {
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <h1 id="part1">Part I</h1>
+  <h2 id="c3">Chapter 3: Tides</h2>
+  <p id="p1">Inside chapter 3.</p>
+  <h2 id="epi">Epilogue</h2>
+  <p id="p2">After chapter 3.</p>
+</body>
+</html>"#;
+        let ch = parse_ch("OEBPS/part1.xhtml", xhtml);
+        let pkg = make_pkg(&["OEBPS/part1.xhtml"], Vec::new(), Vec::new());
+        let p1 = ch.ids.get("p1").unwrap();
+        let p2 = ch.ids.get("p2").unwrap();
+        assert_eq!(
+            suggest_locator(&pkg, &ch, p1, p1),
+            SuggestedLocator::Chapter("3".into())
+        );
+        assert_eq!(suggest_locator(&pkg, &ch, p2, p2), SuggestedLocator::None);
     }
 }
