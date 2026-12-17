@@ -156,6 +156,8 @@ Press **m** for **Brain marks**, every note saved on this book in reading
 order. Choose one with the arrows and press Enter to go to its passage, or
 **o** to **Open note in Outline**. With the caret or a selection on a mark,
 **o** opens its note too.
+If its section is still loading and you choose another mark, WrOS goes to
+the one you chose last. The earlier one doesn't open **Open source** for it.
 
 If the saved words no longer fit exactly one place in the section, WrOS
 leaves them unmarked rather than mark the wrong words. The status line
