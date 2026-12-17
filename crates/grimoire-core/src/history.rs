@@ -63,11 +63,23 @@ pub fn versions(root: &Path, scene: &Path) -> Vec<Version> {
 }
 
 /// The newest kept version that can be read, reading no more than it must.
+#[cfg(test)]
 fn newest(root: &Path, scene: &Path) -> Option<Version> {
     stamped(root, scene).into_iter().find_map(|(file, when)| {
         let text = fs::read_to_string(&file).ok()?;
         Some(Version { file, when, text })
     })
+}
+
+/// The newest kept version no later than `now` that can be read.
+fn newest_not_after(root: &Path, scene: &Path, now: DateTime<Local>) -> Option<Version> {
+    stamped(root, scene)
+        .into_iter()
+        .filter(|(_, when)| *when <= now)
+        .find_map(|(file, when)| {
+            let text = fs::read_to_string(&file).ok()?;
+            Some(Version { file, when, text })
+        })
 }
 
 /// Every kept version's file and time, newest first, without reading them.
@@ -129,7 +141,7 @@ fn snapshot_at(
 ) -> Result<bool> {
     // Every keystroke-pause lands here: read only the newest copy, not the
     // whole history.
-    let newest = newest(root, scene);
+    let newest = newest_not_after(root, scene, now);
     if let Some(v) = &newest {
         if v.text == text {
             return Ok(false);
@@ -464,6 +476,53 @@ mod tests {
         assert!(
             v[0].file
                 .starts_with(d.join(".grimoire/history/manuscript/01-Act-One/01-Gravel"))
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn rc36_risk_c_003() {
+        let d = root("risk-c-003");
+        let scene = d.join("manuscript/01-Gravel.md");
+        let future = Local.with_ymd_and_hms(2027, 9, 16, 21, 0, 0).unwrap();
+        let now = Local.with_ymd_and_hms(2026, 9, 16, 21, 0, 0).unwrap();
+
+        assert!(
+            snapshot_at(&d, &scene, "future draft", Some(GAP), future).unwrap(),
+            "future snapshot is recorded"
+        );
+        assert!(
+            snapshot_at(&d, &scene, "first after rollback", Some(GAP), now).unwrap(),
+            "first changed save after clock rollback must be kept"
+        );
+        assert!(
+            !snapshot_at(
+                &d,
+                &scene,
+                "too soon after rollback",
+                Some(GAP),
+                now + Span::seconds(30)
+            )
+            .unwrap(),
+            "save 30 seconds later must be suppressed"
+        );
+        assert!(
+            snapshot_at(
+                &d,
+                &scene,
+                "after six minutes",
+                Some(GAP),
+                now + Span::minutes(6)
+            )
+            .unwrap(),
+            "save 6 minutes later must be kept"
+        );
+
+        let v = versions(&d, &scene);
+        assert_eq!(
+            v.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+            ["future draft", "after six minutes", "first after rollback"],
+            "future version is retained for browsing in newest-first order"
         );
         fs::remove_dir_all(&d).unwrap();
     }
