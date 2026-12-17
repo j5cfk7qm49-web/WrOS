@@ -589,6 +589,27 @@ fn page_has_text_reply(
     check(crop).map(|has| vec![u8::from(has)])
 }
 
+fn scan_visible_text_chars(
+    count: i32,
+    limit: usize,
+    mut is_visible: impl FnMut(i32) -> bool,
+) -> Result<bool, Failure> {
+    if count < 0 {
+        return Err(Failure::Text);
+    }
+    let total = count as usize;
+    let scan = total.min(limit);
+    for index in 0..scan {
+        if is_visible(index as i32) {
+            return Ok(true);
+        }
+    }
+    if total > limit {
+        return Err(Failure::Text);
+    }
+    Ok(false)
+}
+
 fn page_has_visible_text(
     b: &dyn PdfiumLibraryBindings,
     page: *mut c_void,
@@ -599,9 +620,7 @@ fn page_has_visible_text(
         return Err(Failure::Text);
     }
     let count = unsafe { b.FPDFText_CountChars(text_page) };
-    let limit = count.clamp(0, 4096);
-    let mut visible = false;
-    for index in 0..limit {
+    let result = scan_visible_text_chars(count, MAX_CHARS, |index| {
         let scalar = unsafe { b.FPDFText_GetUnicode(text_page, index) };
         if let Some(ch) = char::from_u32(scalar)
             && !ch.is_whitespace()
@@ -624,14 +643,14 @@ fn page_has_visible_text(
                     top: raw.top,
                 };
                 if rect.valid() && rect.intersects(crop) {
-                    visible = true;
-                    break;
+                    return true;
                 }
             }
         }
-    }
+        false
+    });
     unsafe { b.FPDFText_ClosePage(text_page) };
-    Ok(visible)
+    result
 }
 
 fn clean_meta_string(raw: &str) -> (Option<String>, bool) {
@@ -1695,5 +1714,26 @@ mod tests {
         let encoded = encode_metadata(meta).expect("small reply encodes");
         let decoded: DocumentMetadata = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(decoded.xmp.identifiers, vec!["10.1000/intact"]);
+    }
+
+    #[test]
+    fn nrev_141_005_failed_or_truncated_char_count_cannot_yield_no_text() {
+        assert_eq!(
+            scan_visible_text_chars(-1, MAX_CHARS, |_| false),
+            Err(Failure::Text)
+        );
+        assert_eq!(
+            scan_visible_text_chars((MAX_CHARS + 1) as i32, MAX_CHARS, |_| false),
+            Err(Failure::Text)
+        );
+        assert_eq!(
+            scan_visible_text_chars((MAX_CHARS + 1) as i32, MAX_CHARS, |idx| idx == 4096),
+            Ok(true)
+        );
+        assert_eq!(
+            scan_visible_text_chars(4097, MAX_CHARS, |idx| idx == 4096),
+            Ok(true)
+        );
+        assert_eq!(scan_visible_text_chars(0, MAX_CHARS, |_| false), Ok(false));
     }
 }
