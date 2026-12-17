@@ -289,3 +289,70 @@ fn restart_refreshes_stale_markdown_and_moves_linked_anchors() {
         "70616765642d6f75746c696e65",
     );
 }
+
+#[test]
+fn readable_keeps_root_paragraphs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("Brain");
+    let cache = fixture.path().join("cache");
+    let copies = root.join("readable");
+    let wait_for = |brain: &PagedBrain, path: &std::path::Path, needle: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !std::fs::read_to_string(path).is_ok_and(|page| page.contains(needle)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Missing {needle:?} in {path:?}: {:?}. Worker reported {:?}",
+                std::fs::read_to_string(path),
+                brain.readable_error()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
+    let doc = brain
+        .create_note_with_text(
+            Place::default(),
+            "Root Heading\n\nSecond paragraph.\nThird line.",
+        )
+        .unwrap();
+    let child = brain
+        .create_note_with_text(
+            Place {
+                parent: Some(doc),
+                after: None,
+            },
+            "Moved Heading\n\nMoved body line.",
+        )
+        .unwrap();
+    brain.move_note(child, Place::default()).unwrap();
+
+    let doc_path = copies.join(format!("{}.md", doc.external_id()));
+    let child_path = copies.join(format!("{}.md", child.external_id()));
+    wait_for(&brain, &doc_path, "Second paragraph.");
+    wait_for(&brain, &child_path, "Moved body line.");
+
+    let doc_md = std::fs::read_to_string(&doc_path).unwrap();
+    assert!(doc_md.contains("# Root Heading\n\nSecond paragraph.\nThird line.\n"));
+    assert_eq!(doc_md.matches("Second paragraph.").count(), 1);
+    let child_md = std::fs::read_to_string(&child_path).unwrap();
+    assert!(child_md.contains("# Moved Heading\n\nMoved body line.\n"));
+    assert_eq!(child_md.matches("Moved body line.").count(), 1);
+    drop(brain);
+
+    // Reopen with a matching .version stamp and an older first-line-only copy:
+    // the worker must still repair the truncated copy.
+    std::fs::write(
+        &doc_path,
+        format!("<a id=\"{}\"></a>\n# Root Heading\n\n", doc.external_id()),
+    )
+    .unwrap();
+    let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
+    assert!(brain.note(doc).unwrap().is_some());
+    wait_for(&brain, &doc_path, "Second paragraph.");
+    assert!(
+        std::fs::read_to_string(&doc_path)
+            .unwrap()
+            .contains("# Root Heading\n\nSecond paragraph.\nThird line.\n")
+    );
+}

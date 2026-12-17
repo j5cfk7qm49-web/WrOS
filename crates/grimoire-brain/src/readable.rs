@@ -293,10 +293,13 @@ fn recover_copies(db: &Connection, directory: &Path, stop: &AtomicBool) -> Resul
         };
         for key in &keys {
             let node: NodeId = serde_json::from_str(key)?;
-            if !directory
-                .join(format!("{}.md", node.external_id()))
-                .is_file()
-            {
+            let copy = directory.join(format!("{}.md", node.external_id()));
+            let needs_refresh = if !copy.is_file() {
+                true
+            } else {
+                copy_missing_root_body(db, node, key, &copy)?
+            };
+            if needs_refresh {
                 db.prepare_cached("INSERT OR IGNORE INTO readable_pending VALUES (?1,?2)")?
                     .execute(params![key, stamp])?;
             }
@@ -304,6 +307,37 @@ fn recover_copies(db: &Connection, directory: &Path, stop: &AtomicBool) -> Resul
         last.clone_from(end);
     }
     Ok(())
+}
+
+/// Detect pre-existing copies written before multiline root bodies were rendered,
+/// even when `.version` already matches the current store stamp.
+fn copy_missing_root_body(db: &Connection, node: NodeId, key: &str, copy: &Path) -> Result<bool> {
+    let title: String = db
+        .prepare_cached("SELECT body FROM live_notes WHERE node=?1")?
+        .query_row([key], |row| row.get(0))?;
+    let rest: Vec<&str> = match node {
+        NodeId::Today(_) => title.lines().collect(),
+        NodeId::Builtin(_) if title.is_empty() => Vec::new(),
+        _ => {
+            let mut lines = title.lines();
+            let _ = lines.next();
+            lines.collect()
+        }
+    };
+    let start = rest
+        .iter()
+        .position(|line| !line.is_empty())
+        .unwrap_or(rest.len());
+    if start >= rest.len() {
+        return Ok(false);
+    }
+    let mut expected = String::new();
+    for line in &rest[start..] {
+        expected.push_str(line);
+        expected.push('\n');
+    }
+    let existing = fs::read_to_string(copy).unwrap_or_default();
+    Ok(!existing.contains(&expected))
 }
 
 fn is_page(db: &Connection, key: &str) -> Result<bool> {
@@ -344,10 +378,16 @@ fn render(
     let title: String = db
         .prepare_cached("SELECT body FROM live_notes WHERE node=?1")?
         .query_row([key], |row| row.get(0))?;
+    let mut lines = title.lines();
     let heading = match root {
         NodeId::Today(date) => date.to_string(),
         NodeId::Builtin(tag) if title.is_empty() => tag.name().into(),
-        _ => title.lines().next().unwrap_or("").into(),
+        _ => lines.next().unwrap_or("").into(),
+    };
+    let rest: Vec<&str> = match root {
+        NodeId::Today(_) => title.lines().collect(),
+        NodeId::Builtin(_) if title.is_empty() => Vec::new(),
+        _ => lines.collect(),
     };
     writeln!(
         output,
@@ -355,6 +395,16 @@ fn render(
         root.external_id(),
         heading
     )?;
+    let start = rest
+        .iter()
+        .position(|line| !line.is_empty())
+        .unwrap_or(rest.len());
+    if start < rest.len() {
+        for line in &rest[start..] {
+            writeln!(output, "{line}")?;
+        }
+        writeln!(output)?;
+    }
     write_details(db, output, root, "")?;
     let mut parents = vec![(key.to_owned(), -1)];
     while !parents.is_empty() {
