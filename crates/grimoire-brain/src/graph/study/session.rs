@@ -176,6 +176,9 @@ impl StudySession {
         let mut seen_keys = BTreeSet::new();
         let mut seen_conflict_items = BTreeSet::new();
         let mut conflicted = Vec::new();
+        let mut cached_cards: BTreeMap<NodeId, BTreeMap<CardKey, crate::graph::study::StudyCard>> =
+            BTreeMap::new();
+        let mut cached_child_answers: BTreeMap<NodeId, String> = BTreeMap::new();
 
         for key in due_keys {
             if !seen_keys.insert(key) {
@@ -224,11 +227,25 @@ impl StudySession {
                 continue;
             }
 
-            let Some(study_card) = study.card(key) else {
+            // Build each item's card views and child answer at most once per session.
+            let item_cards = cached_cards.entry(key.node).or_insert_with(|| {
+                study
+                    .cards_for_item(key.node)
+                    .into_iter()
+                    .map(|c| (c.key, c))
+                    .collect()
+            });
+            let Some(study_card) = item_cards.get(&key).cloned() else {
                 continue;
             };
             let answer = if study_card.from_children {
-                resolve_child_answer_from_read(read, key.node)?
+                if let Some(cached) = cached_child_answers.get(&key.node) {
+                    cached.clone()
+                } else {
+                    let resolved = resolve_child_answer_from_read(read, key.node)?;
+                    cached_child_answers.insert(key.node, resolved.clone());
+                    resolved
+                }
             } else {
                 study_card.answer
             };
