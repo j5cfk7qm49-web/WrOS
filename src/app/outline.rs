@@ -327,7 +327,22 @@ impl CommonplaceDesk {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_pending_source_edit(&self) -> bool {
+        let open = |outline: &Outline| outline.pdf_edit.is_some() || outline.epub_edit.is_some();
+        self.outline.as_ref().is_some_and(open) || self.other_outline.as_ref().is_some_and(open)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn has_pending_source_edit(&self) -> bool {
+        false
+    }
+
     pub(super) fn close_project_pane(&mut self) {
+        if self.has_pending_source_edit() {
+            self.notice = Some("Finish or cancel the open source note edit first.".into());
+            return;
+        }
         self.select_side(false);
         self.other_outline = None;
         self.side_visible = false;
@@ -614,6 +629,15 @@ impl CommonplaceDesk {
         {
             // A failed save let the store go; open it again from disk.
             self.open_store()?;
+        }
+        #[cfg(target_os = "linux")]
+        if self
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.pdf_edit.is_some() || outline.epub_edit.is_some())
+        {
+            self.notice = Some("Finish or cancel the open source note edit first.".into());
+            return Ok(false);
         }
         let (Some(store), Some(outline)) = (&mut self.store, &mut self.outline) else {
             return Ok(false);
