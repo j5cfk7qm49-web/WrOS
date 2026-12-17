@@ -994,7 +994,7 @@ mod tests {
         let byte = block_text(&chapter.blocks[block])
             .find(needle)
             .expect(needle);
-        position(chapter, (block, byte))
+        position(chapter, (block, true, byte))
     }
 
     const TEXT: &str = "<p>Morning came slowly over the marsh.</p>\
@@ -1027,8 +1027,8 @@ mod tests {
             else {
                 panic!("highlight at width {width}");
             };
-            assert_eq!((found.block_index, found.byte_offset), order(&start));
-            assert_eq!((last.block_index, last.byte_offset), order(&end));
+            assert_eq!((found.block_index, found.byte_offset), (start.block_index, start.byte_offset));
+            assert_eq!((last.block_index, last.byte_offset), (end.block_index, end.byte_offset));
             assert!(layout.cell_for_position(&found).is_some());
             assert!(layout.cell_for_position(&last).is_some());
             assert_eq!(
@@ -1059,7 +1059,7 @@ mod tests {
         };
         assert_eq!(start.block_index, 2);
         assert_eq!(
-            span_text(&moved, order(&start), order(&end)).as_deref(),
+            span_text(&moved, point(&moved, &start), point(&moved, &end)).as_deref(),
             Some("tide turned along the b")
         );
 
@@ -1087,8 +1087,8 @@ mod tests {
     fn a_long_selection_and_a_blank_one_are_refused() {
         let long = "word ".repeat(600);
         let book = chapter(&format!("<p>{long}</p>"));
-        let start = position(&book, (0, 0));
-        let end = position(&book, (0, block_text(&book.blocks[0]).len() - 1));
+        let start = position(&book, (0, true, 0));
+        let end = position(&book, (0, true, block_text(&book.blocks[0]).len() - 1));
         assert!(capture_span(&book, &start, &end).is_err());
     }
 
@@ -1098,7 +1098,7 @@ mod tests {
         let book = chapter(&format!("<p>Before {family} after {family} end.</p>"));
         let text = block_text(&book.blocks[0]);
         let first = text.find(family).expect("family");
-        let start = position(&book, (0, first));
+        let start = position(&book, (0, true, first));
         let (locator, quote) = capture_span(&book, &start, &start).expect("one grapheme");
         assert_eq!(quote, family);
         let mut stale = locator;
