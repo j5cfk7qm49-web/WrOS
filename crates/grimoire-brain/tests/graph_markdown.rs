@@ -1171,7 +1171,11 @@ fn pagination_reserved_names_unfiled_links_and_invalid_destination() -> TestResu
         anchor_id(unfiled)
     )));
     assert!(
-        idx_md.contains(&format!("Link: [CON]({}.md)", con_page.external_id())),
+        idx_md.contains(&format!(
+            "Link: [CON]({}.md#{})",
+            con_page.external_id(),
+            anchor_id(con_page)
+        )),
         "second page of outgoing links must be rendered: {idx_md}"
     );
     assert!(idx_md.contains("Digest: sha256:abababab"));
