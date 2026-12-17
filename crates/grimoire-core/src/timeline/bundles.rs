@@ -214,7 +214,40 @@ pub fn mark_uploaded(root: &Path, bundle: &Bundle) -> Result<()> {
     }
     let name = format!("{UPLOADED}{}", bundle.number);
     git(root, ["update-ref", &name, &bundle.tip]).stdout()?;
+    if bundle.full {
+        retire_superseded_markers(root, bundle.number);
+    }
     Ok(())
+}
+
+/// Drop local upload markers strictly below a confirmed full bundle so later
+/// edits resume incremental uploads. Runs only after the full marker is stored.
+fn retire_superseded_markers(root: &Path, full_number: u32) {
+    let Ok(refs) = git(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname:strip=3) %(refname)",
+            UPLOADED,
+        ],
+    )
+    .text() else {
+        return;
+    };
+    let mut old: Vec<(u32, &str)> = refs
+        .lines()
+        .filter_map(|line| {
+            let (num, refname) = line.split_once(' ')?;
+            let n = num.parse::<u32>().ok()?;
+            (n < full_number).then_some((n, refname))
+        })
+        .collect();
+    // Delete newest-first so an interrupted cleanup leaves older missing
+    // markers behind, erring toward another full upload.
+    old.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    for (_, refname) in old {
+        let _ = git(root, ["update-ref", "-d", refname]).stdout();
+    }
 }
 
 /// Whether the local timeline's HEAD or the objects it references are unreadable.
@@ -512,6 +545,105 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        clean_book(&root, &dir);
+    }
+
+    #[test]
+    fn repair_resumes_incremental_uploads() {
+        let Some(dir) = book("timeline-bundle-repair-resume") else {
+            return;
+        };
+        let root = dir.join("book");
+        let out = dir.join("bundles");
+
+        // Upload 1 (full), edit, upload 2 (incremental).
+        let _first = upload(&root, &out, &[], 16);
+        save(
+            &root,
+            "Second draft.
+",
+        );
+        let second = upload(&root, &out, &[1], 16);
+
+        // Lose bundle 1 on Drive (only 2 remains).
+        // Simulate failure before acknowledgement: create bundle 3 without mark_uploaded.
+        let unacked = next_bundle(&root, &out, &[2], date(16)).unwrap().unwrap();
+        assert_eq!(unacked.number, 3);
+        assert!(unacked.full);
+        // Without mark_uploaded, baseline must not advance: next call still requests full 3.
+        let repaired = upload(&root, &out, &[2], 16);
+        assert_eq!(repaired.number, 3);
+        assert!(repaired.full);
+        assert!(prerequisites(&repaired).is_empty());
+
+        // After full repair 3 is acknowledged, edit and require incremental 4 based on 3.
+        save(
+            &root,
+            "Third draft.
+",
+        );
+        let fourth = upload(&root, &out, &[2, 3], 17);
+        assert_eq!(fourth.number, 4);
+        assert!(
+            !fourth.full,
+            "after full repair 3 is acknowledged, bundle 4 must be incremental"
+        );
+        assert_eq!(prerequisites(&fourth), [repaired.tip.as_str()]);
+
+        // Lose 3 on Drive (only 2 and 4 remain) -> must require a new full repair 5.
+        let fifth = upload(&root, &out, &[2, 4], 17);
+        assert_eq!(fifth.number, 5);
+        assert!(
+            fifth.full,
+            "losing full repair 3 must force a new full repair"
+        );
+        assert!(prerequisites(&fifth).is_empty());
+
+        // Simulate partial marker cleanup: leave a stale marker below 5 (say marker 1)
+        // and verify next_bundle errs toward another full upload.
+        git(&root, ["update-ref", "refs/wros/uploaded/1", &second.tip])
+            .stdout()
+            .unwrap();
+        save(
+            &root,
+            "Fourth draft.
+",
+        );
+        let sixth = upload(&root, &out, &[2, 4, 5], 17);
+        assert_eq!(sixth.number, 6);
+        assert!(
+            sixth.full,
+            "interrupted marker cleanup leaving a missing marker below 5 must err toward full"
+        );
+        // Once 6 is confirmed, stale marker 1 is retired and 7 is incremental on 6.
+        save(
+            &root,
+            "Fifth draft.
+",
+        );
+        let seventh = upload(&root, &out, &[2, 4, 5, 6], 18);
+        assert_eq!(seventh.number, 7);
+        assert!(!seventh.full);
+        assert_eq!(prerequisites(&seventh), [sixth.tip.as_str()]);
+
+        // Rebuild from retained bundles [2, 4, 5, 6, 7] succeeds with full history.
+        let rebuilt = rebuild(
+            &root,
+            &[
+                ("laptop".into(), second.path),
+                ("laptop".into(), fourth.path),
+                ("laptop".into(), fifth.path),
+                ("laptop".into(), sixth.path),
+                ("laptop".into(), seventh.path),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rebuilt, Some(seventh.tip));
+        assert_eq!(
+            git(&root, ["rev-list", "--count", "HEAD"]).text().unwrap(),
+            "5"
+        );
+        cleanup(&[&damaged_copy(&root)]);
         clean_book(&root, &dir);
     }
 
