@@ -5498,7 +5498,9 @@ sections = [\"nested-keep\"]
         let self_link = ms_self.join("02-Self");
         symlink(&ms_self, &self_link).unwrap();
 
-        let err = Project::load(&root_self).unwrap_err();
+        let err = Project::load(&root_self)
+            .err()
+            .expect("self-linked folder must be refused");
         assert!(
             err.to_string().contains("linked"),
             "unexpected error: {err}"
@@ -5519,7 +5521,9 @@ sections = [\"nested-keep\"]
         let scene_link = ch.join("01-Ext.md");
         symlink(&outside_file, &scene_link).unwrap();
 
-        let err = Project::load(&root_ext).unwrap_err();
+        let err = Project::load(&root_ext)
+            .err()
+            .expect("linked outside scene must be refused");
         assert!(
             err.to_string().contains("linked"),
             "unexpected error: {err}"
