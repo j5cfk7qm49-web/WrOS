@@ -39,7 +39,7 @@ Right-click a row in the manuscript outline in Write to select it and open the P
 
 On a note in the notebook, `i` sets its **other names**, with commas between (*Kae, the Wren*). The notebook lights those up in your prose too.
 
-`↑` `↓` move between them, `Enter` saves, and `Esc` leaves everything as it was. It's all kept in the scene's frontmatter, the same lines you could write by hand.
+`↑` `↓` move between them, `Enter` saves, and `Esc` leaves everything as it was. It's all kept in the scene's frontmatter, the same lines you could write by hand. Read-only or unread scenes refuse detail edits instead of claiming they saved.
 
 ## Moving things
 
