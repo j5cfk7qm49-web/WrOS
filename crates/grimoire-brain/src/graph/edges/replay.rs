@@ -1190,6 +1190,27 @@ impl EdgeReplayStepper {
         budget: usize,
         cancel: &CancelHandle,
     ) -> Result<StepStatus<EdgeState>, EdgeError> {
+        self.step_inner(history, budget, cancel, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step_with_unit_hook(
+        &mut self,
+        history: Option<&History>,
+        budget: usize,
+        cancel: &CancelHandle,
+        on_unit: impl FnMut(usize),
+    ) -> Result<StepStatus<EdgeState>, EdgeError> {
+        self.step_inner(history, budget, cancel, on_unit)
+    }
+
+    fn step_inner(
+        &mut self,
+        history: Option<&History>,
+        budget: usize,
+        cancel: &CancelHandle,
+        mut on_unit: impl FnMut(usize),
+    ) -> Result<StepStatus<EdgeState>, EdgeError> {
         assert!(budget >= 1, "a step budget must be at least 1");
         if cancel.is_cancelled() {
             return Ok(StepStatus::More { units: 0 });
@@ -1200,6 +1221,7 @@ impl EdgeReplayStepper {
             if cancel.is_cancelled() {
                 return Ok(StepStatus::More { units });
             }
+            let units_before = units;
 
             match self.stage {
                 EdgeReplayStage::CopyLegacyPending { ref mut cursor } => {
@@ -1496,6 +1518,9 @@ impl EdgeReplayStepper {
                         units,
                     });
                 }
+            }
+            if units > units_before {
+                on_unit(units);
             }
         }
 

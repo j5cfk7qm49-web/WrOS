@@ -934,3 +934,73 @@ fn undo_link_source_after_removal_replays() {
         Err(EdgeError::UnknownEdge(id)) if id == EdgeId::Legacy { from: c, to: a }
     ));
 }
+
+#[test]
+fn rc36_cr255_001() {
+    let history = rich_edge_history();
+    let expected = replay_history_reference(&history).expect("reference replay");
+    let no_cancel = CancelHandle::default();
+
+    // Discover the first step index of every sub-stage.
+    let mut probe = EdgeReplayStepper::new();
+    let mut stage_first: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut step_idx = 0usize;
+    loop {
+        let stage = probe.stage_name();
+        stage_first.entry(stage).or_insert(step_idx);
+        match probe.step(Some(&history), 1, &no_cancel).expect("probe") {
+            StepStatus::More { .. } => step_idx += 1,
+            StepStatus::Done { .. } => break,
+        }
+    }
+
+    for (stage_name, start_at) in stage_first {
+        let mut stepper = EdgeReplayStepper::new();
+        for _ in 0..start_at {
+            match stepper
+                .step(Some(&history), 1, &no_cancel)
+                .expect("advance to stage")
+            {
+                StepStatus::More { .. } => {}
+                StepStatus::Done { .. } => panic!("finished before {stage_name}"),
+            }
+        }
+        assert_eq!(stepper.stage_name(), stage_name);
+
+        // Start uncancelled with a multi-unit budget and cancel immediately after
+        // the first charged work unit so the in-loop cancellation check must stop it.
+        let cancel = CancelHandle::default();
+        let status = stepper
+            .step_with_unit_hook(Some(&history), 7, &cancel, |charged| {
+                if charged == 1 {
+                    cancel.cancel();
+                }
+            })
+            .expect("mid-step cancel must not return Err");
+        match status {
+            StepStatus::More { units } => {
+                assert_eq!(
+                    units, 1,
+                    "in-loop cancel in {stage_name} must stop after 1 charged unit, got {units}"
+                );
+            }
+            StepStatus::Done { .. } => {
+                panic!("in-loop cancel in {stage_name} returned Done instead of stopping");
+            }
+        }
+
+        // Calling again while still cancelled makes zero further progress.
+        let after = stepper
+            .step(Some(&history), 7, &cancel)
+            .expect("cancelled follow-up");
+        assert!(matches!(after, StepStatus::More { units: 0 }));
+
+        // Resuming cleanly produces the exact expected state.
+        let resumed = run_to_completion(3, &no_cancel, |b, c| stepper.step(Some(&history), b, c))
+            .expect("resume after mid-step cancel");
+        assert_eq!(
+            resumed, expected,
+            "resumed state diverged after mid-step cancel in {stage_name}"
+        );
+    }
+}
