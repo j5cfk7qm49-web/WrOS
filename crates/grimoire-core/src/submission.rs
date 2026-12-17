@@ -803,7 +803,8 @@ title = \"After MLA\"
                 name: "New Student".into(),
                 ..crate::project::MlaDetails::default()
             };
-            save_mla(&d, &mla, true, None).unwrap();
+            let seen = Some(crate::sync::Fingerprint::of(&after));
+            save_mla(&d, &mla, true, seen).unwrap();
             let after_mla = std::fs::read_to_string(&path).unwrap();
             assert!(
                 after_mla.contains("[[research]]\n# keep first research note\ntitle = \"Notes\"")
