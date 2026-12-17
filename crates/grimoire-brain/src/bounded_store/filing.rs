@@ -242,6 +242,8 @@ impl PagedBrain {
                     if Inode::of(&backup_file)? != Inode::of(&filed_file)? {
                         verify_path(&root, &backup, &attachment.media)?
                             .ok_or("The stored attachment is missing")?;
+                        verify_path(&root, filed, &attachment.media)?
+                            .ok_or("The stored attachment is missing")?;
                     } else if backup_file.metadata()?.len() != attachment.media.size {
                         return Err(Directory::DIFFERS.into());
                     }
@@ -2691,5 +2693,52 @@ mod tests {
                 .is_err(),
             "ensure_media_available must reject a legacy backup with wrong bytes"
         );
+    }
+
+    #[test]
+    fn rc36_cr249_065() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original readable pdf");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+
+        // Same inode: does not hash on the desk thread.
+        reset_verify_hashes();
+        brain.ensure_media_available(key, &media.sha256).unwrap();
+        assert_eq!(verify_hash_count(), 0);
+
+        // Replace Books/.../Archive.pdf with different bytes while leaving files/<sha256> intact.
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        fs::remove_file(&readable).unwrap();
+        fs::write(
+            &readable,
+            b"%PDF-1.7
+%tampered readable copy
+%%EOF
+",
+        )
+        .unwrap();
+        assert!(
+            brain.ensure_media_available(key, &media.sha256).is_err(),
+            "ensure_media_available must reject a replaced readable PDF with different bytes"
+        );
+
+        // A distinct-inode copy with matching bytes verifies cleanly.
+        fs::remove_file(&readable).unwrap();
+        fs::copy(&pdf, &readable).unwrap();
+        brain.ensure_media_available(key, &media.sha256).unwrap();
     }
 }
