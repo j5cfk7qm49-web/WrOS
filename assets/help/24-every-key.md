@@ -22,7 +22,7 @@ Hold an editing key to repeat it.
 | `Tab` | the next pane; `Shift-Tab` the one before |
 | `Ctrl-S` | save now (autosave already does) |
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
-| `Ctrl-Z` | undo typing in the page or an EPUB search or bookmark box, or undo an outline change |
+| `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, or a source editor, or undo an outline change |
 | `Ctrl-Y` | redo in the same places |
 | `Ctrl-F` | find in the scene; again for the whole project |
 | `Ctrl-D` | focus mode |

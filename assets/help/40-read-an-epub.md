@@ -126,7 +126,8 @@ shows its section. Press Shift-O for **Open source** to go back to the
 passage with the words selected, or to the saved place.
 
 In Outline, Shift-E opens **Edit Brain note** to change the note, quote,
-title, author or section. The saved passage stays where it is. Shift-R
+title, author or section. `Ctrl-Z` and `Ctrl-Y` undo and redo in the active
+field. The saved passage stays where it is. Shift-R
 opens the book at the saved passage so you can **Choose a new target**.
 Nothing changes until you press Enter, and Esc keeps the old one. Edits
 you make to the note meanwhile stay. If the note's target changed some
