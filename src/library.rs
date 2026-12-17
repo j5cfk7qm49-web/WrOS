@@ -56,7 +56,93 @@ fn download_agent() -> ureq::Agent {
 }
 
 const AUTO_ADVANCE_RETRY_AFTER: Duration = Duration::from_secs(30);
+const MAX_TRACK_BYTES: u64 = 512 * 1024 * 1024;
+const FREE_SPACE_RESERVE: u64 = 512 * 1024 * 1024;
 static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy)]
+struct DownloadLimits {
+    max_bytes: u64,
+    reserve_bytes: u64,
+    #[cfg(test)]
+    available_override: Option<u64>,
+}
+
+impl Default for DownloadLimits {
+    fn default() -> Self {
+        Self {
+            max_bytes: MAX_TRACK_BYTES,
+            reserve_bytes: FREE_SPACE_RESERVE,
+            #[cfg(test)]
+            available_override: None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn available_bytes(dir: &Path) -> Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| anyhow!("temp directory path contains a NUL byte"))?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c_path` is a valid NUL-terminated path and `statvfs` initializes `info` on success.
+    if unsafe { libc::statvfs(c_path.as_ptr(), info.as_mut_ptr()) } == -1 {
+        return Err(anyhow!(
+            "cannot check free space: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `statvfs` returned 0, so `info` is initialized.
+    let info = unsafe { info.assume_init() };
+    let available = u128::from(info.f_bavail) * u128::from(info.f_frsize);
+    Ok(u64::try_from(available).unwrap_or(u64::MAX))
+}
+
+#[cfg(not(unix))]
+fn available_bytes(_dir: &Path) -> Result<u64> {
+    Ok(MAX_TRACK_BYTES.saturating_add(FREE_SPACE_RESERVE))
+}
+
+fn download_budget(available: u64, limits: DownloadLimits) -> Result<u64> {
+    if available <= limits.reserve_bytes {
+        return Err(anyhow!(
+            "not enough free space to cache this track while keeping the reserve"
+        ));
+    }
+    Ok(available
+        .saturating_sub(limits.reserve_bytes)
+        .min(limits.max_bytes))
+}
+
+fn copy_with_budget(
+    reader: &mut dyn std::io::Read,
+    writer: &mut dyn std::io::Write,
+    max_bytes: u64,
+) -> Result<u64> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    loop {
+        let remaining = max_bytes.saturating_sub(written);
+        let to_read = buf
+            .len()
+            .min(usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX));
+        let n = match reader.read(&mut buf[..to_read]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let next = written.saturating_add(n as u64);
+        if next > max_bytes {
+            return Err(anyhow!(
+                "track exceeds the {max_bytes}-byte download budget"
+            ));
+        }
+        writer.write_all(&buf[..n])?;
+        written = next;
+    }
+    Ok(written)
+}
 
 /// A unique temp file for each staged download, so a new fetch never overwrites
 /// the file the active decoder is still reading.
@@ -220,7 +306,7 @@ impl Catalog for Plex {
 
 // ── the player ───────────────────────────────────────────────────────
 
-trait TrackLoader {
+trait TrackLoader: Send {
     fn fetch(
         &self,
         track: &TrackRef,
@@ -228,7 +314,7 @@ trait TrackLoader {
     ) -> Result<()>;
 }
 
-trait SinkBackend {
+trait SinkBackend: Send {
     fn load_and_play(&mut self, path: &Path) -> Result<()>;
     fn is_paused(&self) -> bool;
     fn play(&mut self);
@@ -337,6 +423,7 @@ pub struct Jukebox {
     started: bool,
     playing_file: Option<PathBuf>,
     auto_retry_at: Option<Instant>,
+    limits: DownloadLimits,
     sink: Option<Box<dyn SinkBackend>>,
 }
 
@@ -365,6 +452,7 @@ impl Jukebox {
             started: false,
             playing_file: None,
             auto_retry_at: None,
+            limits: DownloadLimits::default(),
             sink: None,
         }
     }
@@ -384,6 +472,7 @@ impl Jukebox {
             started: false,
             playing_file: None,
             auto_retry_at: None,
+            limits: DownloadLimits::default(),
             sink: Some(sink),
         }
     }
@@ -455,9 +544,23 @@ impl Jukebox {
             return Ok(());
         };
         let tmp = staged_track_file();
+        let available = {
+            #[cfg(test)]
+            {
+                match self.limits.available_override {
+                    Some(bytes) => bytes,
+                    None => available_bytes(tmp.parent().unwrap_or_else(|| Path::new(".")))?,
+                }
+            }
+            #[cfg(not(test))]
+            {
+                available_bytes(tmp.parent().unwrap_or_else(|| Path::new(".")))?
+            }
+        };
+        let budget = download_budget(available, self.limits)?;
         let copy_res = self.loader.fetch(&track, &mut |reader| {
             let mut out = std::fs::File::create(&tmp)?;
-            std::io::copy(reader, &mut out)?;
+            copy_with_budget(reader, &mut out, budget)?;
             Ok(())
         });
         if let Err(err) = copy_res {
@@ -528,10 +631,7 @@ impl Jukebox {
         if !self.started || !ended {
             return;
         }
-        if self
-            .auto_retry_at
-            .is_some_and(|at| Instant::now() < at)
-        {
+        if self.auto_retry_at.is_some_and(|at| Instant::now() < at) {
             return;
         }
         match self.step(1) {
@@ -596,12 +696,11 @@ mod tests {
 
     #[test]
     fn nrev_141_012_failed_skip_keeps_playing_track_and_backs_off_auto_advance() {
-        use std::cell::RefCell;
         use std::collections::HashMap;
-        use std::rc::Rc;
+        use std::sync::{Arc, Mutex};
 
         struct ScriptedLoader {
-            calls: Rc<RefCell<Vec<String>>>,
+            calls: Arc<Mutex<Vec<String>>>,
             responses: HashMap<String, Result<Vec<u8>, String>>,
         }
         impl TrackLoader for ScriptedLoader {
@@ -610,7 +709,7 @@ mod tests {
                 track: &TrackRef,
                 read: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
             ) -> Result<()> {
-                self.calls.borrow_mut().push(track.title.clone());
+                self.calls.lock().unwrap().push(track.title.clone());
                 match self.responses.get(&track.url) {
                     Some(Ok(bytes)) => {
                         let mut cursor = std::io::Cursor::new(bytes.as_slice());
@@ -631,11 +730,11 @@ mod tests {
             empty: bool,
             fail_decode_prefix: Vec<u8>,
         }
-        struct FakeSink(Rc<RefCell<SinkState>>);
+        struct FakeSink(Arc<Mutex<SinkState>>);
         impl SinkBackend for FakeSink {
             fn load_and_play(&mut self, path: &Path) -> Result<()> {
                 let bytes = std::fs::read(path)?;
-                let mut s = self.0.borrow_mut();
+                let mut s = self.0.lock().unwrap();
                 if !s.fail_decode_prefix.is_empty() && bytes.starts_with(&s.fail_decode_prefix) {
                     return Err(anyhow!("decode failed"));
                 }
@@ -647,23 +746,23 @@ mod tests {
                 Ok(())
             }
             fn is_paused(&self) -> bool {
-                self.0.borrow().paused
+                self.0.lock().unwrap().paused
             }
             fn play(&mut self) {
-                self.0.borrow_mut().paused = false;
+                self.0.lock().unwrap().paused = false;
             }
             fn pause(&mut self) {
-                self.0.borrow_mut().paused = true;
+                self.0.lock().unwrap().paused = true;
             }
             fn position(&self) -> f64 {
-                self.0.borrow().pos
+                self.0.lock().unwrap().pos
             }
             fn empty(&self) -> bool {
-                self.0.borrow().empty
+                self.0.lock().unwrap().empty
             }
         }
 
-        let calls = Rc::new(RefCell::new(Vec::new()));
+        let calls = Arc::new(Mutex::new(Vec::new()));
         let mut responses = HashMap::new();
         responses.insert("u://a".to_string(), Ok(b"TRACK_A_BYTES".to_vec()));
         responses.insert("u://b".to_string(), Err("B unavailable".to_string()));
@@ -690,17 +789,17 @@ mod tests {
         ];
 
         // 1. Fail B before download while A is playing.
-        let sink_state = Rc::new(RefCell::new(SinkState::default()));
+        let sink_state = Arc::new(Mutex::new(SinkState::default()));
         let mut p = Jukebox::with_test_io(
             Box::new(Fake(tracks.clone())),
             Box::new(ScriptedLoader {
-                calls: Rc::clone(&calls),
+                calls: Arc::clone(&calls),
                 responses,
             }),
-            Box::new(FakeSink(Rc::clone(&sink_state))),
+            Box::new(FakeSink(Arc::clone(&sink_state))),
         );
         p.play_at(0).unwrap();
-        let a_file = sink_state.borrow().active_path.clone().unwrap();
+        let a_file = sink_state.lock().unwrap().active_path.clone().unwrap();
         assert_eq!(p.current().unwrap().title, "A");
         assert_eq!(p.index(), 0);
         assert_eq!(p.progress().0, 42.0);
@@ -719,28 +818,28 @@ mod tests {
         // Manual Next from the moved cursor reaches C.
         p.step(1).unwrap();
         assert_eq!(p.current().unwrap().title, "C");
-        assert_eq!(sink_state.borrow().active_bytes, b"TRACK_C_BYTES");
+        assert_eq!(sink_state.lock().unwrap().active_bytes, b"TRACK_C_BYTES");
 
         // 2. Fail B during decode while A is playing: A's file must not be truncated.
-        let calls2 = Rc::new(RefCell::new(Vec::new()));
+        let calls2 = Arc::new(Mutex::new(Vec::new()));
         let mut responses2 = HashMap::new();
         responses2.insert("u://a".to_string(), Ok(b"TRACK_A_BYTES".to_vec()));
         responses2.insert("u://b".to_string(), Ok(b"CORRUPT_B_BYTES".to_vec()));
         responses2.insert("u://c".to_string(), Ok(b"TRACK_C_BYTES".to_vec()));
-        let sink_state2 = Rc::new(RefCell::new(SinkState {
+        let sink_state2 = Arc::new(Mutex::new(SinkState {
             fail_decode_prefix: b"CORRUPT_".to_vec(),
             ..Default::default()
         }));
         let mut p2 = Jukebox::with_test_io(
             Box::new(Fake(tracks.clone())),
             Box::new(ScriptedLoader {
-                calls: Rc::clone(&calls2),
+                calls: Arc::clone(&calls2),
                 responses: responses2,
             }),
-            Box::new(FakeSink(Rc::clone(&sink_state2))),
+            Box::new(FakeSink(Arc::clone(&sink_state2))),
         );
         p2.play_at(0).unwrap();
-        let a_file2 = sink_state2.borrow().active_path.clone().unwrap();
+        let a_file2 = sink_state2.lock().unwrap().active_path.clone().unwrap();
         assert!(p2.play_at(1).is_err());
         assert_eq!(p2.current().unwrap().title, "A");
         assert_eq!(std::fs::read(&a_file2).unwrap(), b"TRACK_A_BYTES");
@@ -749,31 +848,144 @@ mod tests {
         assert_eq!(p2.current().unwrap().title, "C");
 
         // 3. Empty sink with all downloads failing must back off after one attempt.
-        let calls3 = Rc::new(RefCell::new(Vec::new()));
+        let calls3 = Arc::new(Mutex::new(Vec::new()));
         let mut responses3 = HashMap::new();
         responses3.insert("u://a".to_string(), Ok(b"TRACK_A_BYTES".to_vec()));
         responses3.insert("u://b".to_string(), Err("offline".to_string()));
         responses3.insert("u://c".to_string(), Err("offline".to_string()));
-        let sink_state3 = Rc::new(RefCell::new(SinkState::default()));
+        let sink_state3 = Arc::new(Mutex::new(SinkState::default()));
         let mut p3 = Jukebox::with_test_io(
             Box::new(Fake(tracks)),
             Box::new(ScriptedLoader {
-                calls: Rc::clone(&calls3),
+                calls: Arc::clone(&calls3),
                 responses: responses3,
             }),
-            Box::new(FakeSink(Rc::clone(&sink_state3))),
+            Box::new(FakeSink(Arc::clone(&sink_state3))),
         );
         p3.play_at(0).unwrap();
-        sink_state3.borrow_mut().empty = true;
-        calls3.borrow_mut().clear();
+        sink_state3.lock().unwrap().empty = true;
+        calls3.lock().unwrap().clear();
 
         p3.advance_if_finished();
         p3.advance_if_finished();
         p3.advance_if_finished();
         assert_eq!(
-            calls3.borrow().len(),
+            calls3.lock().unwrap().len(),
             1,
             "consecutive polls must not hammer failing downloads"
         );
+    }
+
+    #[test]
+    fn nrev_141_013_download_over_budget_fails_without_partial_file() {
+        struct GeneratedReader {
+            remaining: usize,
+        }
+        impl std::io::Read for GeneratedReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 {
+                    return Ok(0);
+                }
+                let n = buf.len().min(self.remaining);
+                buf[..n].fill(b'x');
+                self.remaining -= n;
+                Ok(n)
+            }
+        }
+
+        struct SizedLoader {
+            len: usize,
+        }
+        impl TrackLoader for SizedLoader {
+            fn fetch(
+                &self,
+                _track: &TrackRef,
+                read: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
+            ) -> Result<()> {
+                let mut r = GeneratedReader {
+                    remaining: self.len,
+                };
+                read(&mut r)
+            }
+        }
+
+        struct NoopSink;
+        impl SinkBackend for NoopSink {
+            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+                Ok(())
+            }
+            fn is_paused(&self) -> bool {
+                false
+            }
+            fn play(&mut self) {}
+            fn pause(&mut self) {}
+            fn position(&self) -> f64 {
+                0.0
+            }
+            fn empty(&self) -> bool {
+                false
+            }
+        }
+
+        // Small injected capacity: 1024 available, 768 reserve => 256 byte budget.
+        let limits = DownloadLimits {
+            max_bytes: 1024,
+            reserve_bytes: 768,
+            available_override: Some(1024),
+        };
+        let budget = download_budget(1024, limits).unwrap();
+        assert_eq!(budget, 256);
+
+        let before: std::collections::HashSet<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with(&format!("grimoire-now-playing-{}-", std::process::id()))
+                })
+            })
+            .collect();
+
+        // One byte over budget (257 bytes) must fail and leave no partial file.
+        let mut p = Jukebox::with_test_io(
+            Box::new(Fake(vec![t("Concert")])),
+            Box::new(SizedLoader { len: 257 }),
+            Box::new(NoopSink),
+        );
+        p.limits = limits;
+        let err = p.play_at(0).unwrap_err();
+        assert!(
+            err.to_string().contains("budget"),
+            "unexpected error: {err}"
+        );
+        assert!(p.playing_file.is_none());
+
+        let after: std::collections::HashSet<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with(&format!("grimoire-now-playing-{}-", std::process::id()))
+                })
+            })
+            .collect();
+        let leaked: Vec<_> = after.difference(&before).collect();
+        assert!(
+            leaked.is_empty(),
+            "partial temp files must be removed on budget error: {leaked:?}"
+        );
+
+        // Exactly at budget (256 bytes) succeeds while keeping the reserve intact.
+        let mut p_ok = Jukebox::with_test_io(
+            Box::new(Fake(vec![t("Short")])),
+            Box::new(SizedLoader { len: 256 }),
+            Box::new(NoopSink),
+        );
+        p_ok.limits = limits;
+        p_ok.play_at(0).unwrap();
+        let staged = p_ok.playing_file.as_ref().unwrap();
+        assert_eq!(std::fs::metadata(staged).unwrap().len(), 256);
     }
 }
