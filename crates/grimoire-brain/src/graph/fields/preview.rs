@@ -115,7 +115,7 @@ pub fn preview_schema(
     let mut touched_types = BTreeSet::new();
 
     for (index, change) in proposal.iter().enumerate() {
-        check_budget(cancel, started, limits, index)?;
+        check_budget(cancel, started, limits, index + 1)?;
         let preview_op = OperationId::Graph(GraphOpId {
             clock: u64::MAX,
             device: index as u64,
@@ -374,5 +374,99 @@ fn term_depends_on(
         Term::Literal(Cell::Field(field)) => touched_fields.contains(field),
         Term::Literal(Cell::Type(ty)) => touched_types.contains(ty),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::LibraryId;
+    use crate::graph::fields::validate::StaticTaxonomy;
+    use crate::graph::fields::{FieldDefinition, Restrictions, ValueKind};
+    use crate::model::OpId;
+
+    fn test_revision() -> Revision {
+        Revision {
+            library: LibraryId(1),
+            frontier: BTreeSet::new(),
+            schema: 1,
+        }
+    }
+
+    #[test]
+    fn rc36_cr250_015() {
+        let store = FieldStore::default();
+        let taxonomy = StaticTaxonomy::default();
+        let revision = test_revision();
+        let cancel = CancelHandle::default();
+        let field = FieldId::Custom(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let proposal = vec![FactChange::Field(
+            field,
+            Some(FieldDefinition {
+                id: field,
+                name: "Status".into(),
+                kind: ValueKind::Text,
+                restrictions: Restrictions::default(),
+                choices: Vec::new(),
+                lifecycle: Lifecycle::Live,
+            }),
+        )];
+
+        // Empty proposal fits a zero candidate limit.
+        let zero_limits = Limits {
+            candidates: 0,
+            ..Limits::default()
+        };
+        assert!(
+            preview_schema(
+                &store,
+                &taxonomy,
+                &[],
+                revision.clone(),
+                &[],
+                zero_limits,
+                &cancel
+            )
+            .is_ok()
+        );
+
+        // One proposal change exceeds candidates: 0.
+        let err = preview_schema(
+            &store,
+            &taxonomy,
+            &[],
+            revision.clone(),
+            &proposal,
+            zero_limits,
+            &cancel,
+        );
+        assert!(
+            matches!(
+                err,
+                Err(ProjectionError::LimitReached(Limit::StagedCandidates))
+            ),
+            "expected StagedCandidates limit with candidates=0 and 1 change, got {err:?}"
+        );
+
+        // Exactly configured number of changes (1) passes with candidates: 1.
+        let one_limit = Limits {
+            candidates: 1,
+            ..Limits::default()
+        };
+        assert!(
+            preview_schema(
+                &store,
+                &taxonomy,
+                &[],
+                revision,
+                &proposal,
+                one_limit,
+                &cancel
+            )
+            .is_ok()
+        );
     }
 }
