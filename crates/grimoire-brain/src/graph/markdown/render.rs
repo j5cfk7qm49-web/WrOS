@@ -1367,4 +1367,50 @@ mod rc36_tests {
             "diagnosed unparseable entry must appear alongside agreed values:\n{out}"
         );
     }
+
+    #[test]
+    fn rc36_cr250_073() {
+        use crate::graph::projection::{edge_visits, placement_visits, reset_scan_counters};
+
+        let n: usize = 300;
+        let mut changes = Vec::with_capacity(n * 2);
+        for i in 1..=n as u64 {
+            let id = note(i);
+            changes.push(live_item_change(id, &format!("Note {i}")));
+            changes.push(placement_change(10_000 + i, id, Parent::Root, i));
+        }
+
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes,
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+
+        reset_scan_counters();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let p_visits = placement_visits();
+        let e_visits = edge_visits();
+
+        assert_eq!(output.stats.canonical_items, n);
+        // Without indexing, 300 flat roots cause 601 * 300 = 180,300 placement visits.
+        // With parent/edge indexes, only root children (n) are visited.
+        assert!(
+            p_visits <= n * 4,
+            "expected linear placement visits for {n} flat roots, got {p_visits}"
+        );
+        assert!(
+            e_visits <= n * 4,
+            "expected linear edge visits for {n} flat roots, got {e_visits}"
+        );
+    }
 }

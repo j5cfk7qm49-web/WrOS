@@ -23,6 +23,8 @@ use crate::review::{Card, CardKey, Review};
 mod codec;
 pub mod rebuild;
 mod reference;
+#[cfg(test)]
+pub(crate) use reference::{edge_visits, placement_visits, reset_scan_counters};
 #[cfg(feature = "runtime")]
 pub mod sqlite;
 

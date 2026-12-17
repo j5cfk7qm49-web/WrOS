@@ -27,12 +27,36 @@ use crate::library::{Edition, EditionKey};
 use crate::model::{FieldId, NodeId, OpId};
 use crate::review::{Card, CardKey, Review, Schedule};
 
+#[cfg(test)]
+static PLACEMENT_VISITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static EDGE_VISITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_scan_counters() {
+    PLACEMENT_VISITS.store(0, std::sync::atomic::Ordering::Relaxed);
+    EDGE_VISITS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn placement_visits() -> usize {
+    PLACEMENT_VISITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn edge_visits() -> usize {
+    EDGE_VISITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug)]
 struct ReferenceState {
     stamp: ReadStamp,
     items: BTreeMap<NodeId, ItemRead>,
     placements: BTreeMap<PlacementId, Placement>,
+    children_by_parent: BTreeMap<Parent, BTreeSet<PlacementId>>,
     edges: BTreeMap<EdgeId, EdgeRecord>,
+    outgoing_by_item: BTreeMap<NodeId, BTreeSet<EdgeId>>,
+    incoming_by_item: BTreeMap<NodeId, BTreeSet<EdgeId>>,
     types: BTreeMap<TypeId, TypeDefinition>,
     tags: BTreeMap<TagId, TagDefinition>,
     assignments: BTreeMap<RelationId, Assignment>,
@@ -55,7 +79,10 @@ impl ReferenceState {
             },
             items: BTreeMap::new(),
             placements: BTreeMap::new(),
+            children_by_parent: BTreeMap::new(),
             edges: BTreeMap::new(),
+            outgoing_by_item: BTreeMap::new(),
+            incoming_by_item: BTreeMap::new(),
             types: BTreeMap::new(),
             tags: BTreeMap::new(),
             assignments: BTreeMap::new(),
@@ -80,16 +107,74 @@ impl ReferenceState {
                 self.items.remove(id);
             }
             FactChange::Placement(id, Some(placement)) => {
+                if let Some(prev) = self.placements.get(id)
+                    && let Some(bucket) = self.children_by_parent.get_mut(&prev.position.parent)
+                {
+                    bucket.remove(id);
+                    if bucket.is_empty() {
+                        self.children_by_parent.remove(&prev.position.parent);
+                    }
+                }
+                if placement.lifecycle == Lifecycle::Live {
+                    self.children_by_parent
+                        .entry(placement.position.parent)
+                        .or_default()
+                        .insert(*id);
+                }
                 self.placements.insert(*id, placement.clone());
             }
             FactChange::Placement(id, None) => {
-                self.placements.remove(id);
+                if let Some(prev) = self.placements.remove(id)
+                    && let Some(bucket) = self.children_by_parent.get_mut(&prev.position.parent)
+                {
+                    bucket.remove(id);
+                    if bucket.is_empty() {
+                        self.children_by_parent.remove(&prev.position.parent);
+                    }
+                }
             }
             FactChange::Edge(id, Some(edge)) => {
+                if let Some(prev) = self.edges.get(id) {
+                    if let Some(bucket) = self.outgoing_by_item.get_mut(&prev.edge.from) {
+                        bucket.remove(id);
+                        if bucket.is_empty() {
+                            self.outgoing_by_item.remove(&prev.edge.from);
+                        }
+                    }
+                    if let Some(bucket) = self.incoming_by_item.get_mut(&prev.edge.to) {
+                        bucket.remove(id);
+                        if bucket.is_empty() {
+                            self.incoming_by_item.remove(&prev.edge.to);
+                        }
+                    }
+                }
+                if edge.edge.lifecycle == Lifecycle::Live {
+                    self.outgoing_by_item
+                        .entry(edge.edge.from)
+                        .or_default()
+                        .insert(*id);
+                    self.incoming_by_item
+                        .entry(edge.edge.to)
+                        .or_default()
+                        .insert(*id);
+                }
                 self.edges.insert(*id, edge.clone());
             }
             FactChange::Edge(id, None) => {
-                self.edges.remove(id);
+                if let Some(prev) = self.edges.remove(id) {
+                    if let Some(bucket) = self.outgoing_by_item.get_mut(&prev.edge.from) {
+                        bucket.remove(id);
+                        if bucket.is_empty() {
+                            self.outgoing_by_item.remove(&prev.edge.from);
+                        }
+                    }
+                    if let Some(bucket) = self.incoming_by_item.get_mut(&prev.edge.to) {
+                        bucket.remove(id);
+                        if bucket.is_empty() {
+                            self.incoming_by_item.remove(&prev.edge.to);
+                        }
+                    }
+                }
             }
             FactChange::Type(id, Some(def)) => {
                 self.types.insert(*id, def.clone());
@@ -343,11 +428,18 @@ impl ReadRevision for ReferenceRead {
             });
         }
 
-        let mut matching: Vec<(Vec<u8>, Vec<u8>, Placement)> = self
-            .state
-            .placements
-            .values()
+        let Some(child_ids) = self.state.children_by_parent.get(&parent) else {
+            return Ok(Page {
+                rows: Vec::new(),
+                next: None,
+            });
+        };
+        let mut matching: Vec<(Vec<u8>, Vec<u8>, Placement)> = child_ids
+            .iter()
+            .filter_map(|id| self.state.placements.get(id))
             .filter(|placement| {
+                #[cfg(test)]
+                PLACEMENT_VISITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 placement.lifecycle == Lifecycle::Live && placement.position.parent == parent
             })
             .filter_map(|placement| {
@@ -403,11 +495,22 @@ impl ReadRevision for ReferenceRead {
             });
         }
 
-        let mut matching: Vec<(Vec<u8>, Vec<u8>, EdgeRecord)> = self
-            .state
-            .edges
-            .values()
+        let edge_ids = match direction {
+            Direction::Outgoing => self.state.outgoing_by_item.get(&item),
+            Direction::Incoming => self.state.incoming_by_item.get(&item),
+        };
+        let Some(edge_ids) = edge_ids else {
+            return Ok(Page {
+                rows: Vec::new(),
+                next: None,
+            });
+        };
+        let mut matching: Vec<(Vec<u8>, Vec<u8>, EdgeRecord)> = edge_ids
+            .iter()
+            .filter_map(|id| self.state.edges.get(id))
             .filter(|record| {
+                #[cfg(test)]
+                EDGE_VISITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 record.edge.lifecycle == Lifecycle::Live
                     && match direction {
                         Direction::Outgoing => record.edge.from == item,
