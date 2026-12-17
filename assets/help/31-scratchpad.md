@@ -14,7 +14,7 @@ Scratchpad is a collection of ordinary original Notes, not a parallel manuscript
 | Tab | Active / archived / trashed references |
 | a / Delete | Archive or restore / Trash reference; never delete its original |
 | PgUp / PgDn, Home / End | Scroll this preview only |
-| r | Reload the notes and their sources. If the note you had picked is now hidden, WrOS picks the first one you can see instead |
+| r | Reload the notes and their sources. WrOS goes back to the note last saved as picked, which another open WrOS may have changed. If that note is now hidden, it picks the first one you can see |
 | Esc | Leave reader |
 
 Save genuine prose and link a scene before promotion. Promotion keeps every byte of the original note, retains Markdown/unknown YAML in the new scene and explicitly enables compile only in that new scene. This is an intentional independent snapshot: later edits do not synchronize. Repeated p does not duplicate or overwrite a ready scene. A moved/deleted ready target is not recreated.
