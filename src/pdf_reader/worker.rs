@@ -391,23 +391,38 @@ fn document_metadata(
     source: Source<'_>,
     page_count: u32,
 ) -> Result<Vec<u8>, Failure> {
+    let (title, _) = meta_text(b, doc, "Title");
+    let (author, _) = meta_text(b, doc, "Author");
+    let (subject, info_subject_shortened) = meta_text(b, doc, "Subject");
+    let (keywords, info_keywords_shortened) = meta_text(b, doc, "Keywords");
+    let (creator, _) = meta_text(b, doc, "Creator");
+    let (producer, _) = meta_text(b, doc, "Producer");
+    let (creation_date, _) = meta_text(b, doc, "CreationDate");
+    let (mod_date, _) = meta_text(b, doc, "ModDate");
     let info = InfoMetadata {
-        title: meta_text(b, doc, "Title"),
-        author: meta_text(b, doc, "Author"),
-        subject: meta_text(b, doc, "Subject"),
-        keywords: meta_text(b, doc, "Keywords"),
-        creator: meta_text(b, doc, "Creator"),
-        producer: meta_text(b, doc, "Producer"),
-        creation_date: meta_text(b, doc, "CreationDate"),
-        mod_date: meta_text(b, doc, "ModDate"),
+        title,
+        author,
+        subject,
+        keywords,
+        creator,
+        producer,
+        creation_date,
+        mod_date,
     };
-    let xmp = read_xmp(source);
+    let (xmp, mut shortened) = read_xmp(source);
+    shortened.info_subject |= info_subject_shortened;
+    shortened.info_keywords |= info_keywords_shortened;
+    shortened.reply |= shortened.info_subject
+        || shortened.info_keywords
+        || shortened.xmp_doi
+        || shortened.xmp_isbn
+        || shortened.xmp_identifiers;
     let image_only = is_image_only(b, doc, page_count);
     let meta = DocumentMetadata {
         info,
         xmp,
         image_only,
-        shortened: ShortenedMetadata::default(),
+        shortened,
     };
     encode_metadata(meta)
 }
@@ -526,15 +541,15 @@ fn encode_metadata(mut meta: DocumentMetadata) -> Result<Vec<u8>, Failure> {
     Err(Failure::Limit)
 }
 
-fn meta_text(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, tag: &str) -> Option<String> {
+fn meta_text(b: &dyn PdfiumLibraryBindings, doc: *mut c_void, tag: &str) -> (Option<String>, bool) {
     let len = unsafe { b.FPDF_GetMetaText(doc.cast(), tag, std::ptr::null_mut(), 0) };
     if len <= 2 || len as usize > MAX_METADATA_FIELD_BYTES * 2 || len % 2 != 0 {
-        return None;
+        return (None, false);
     }
     let mut units = vec![0u16; len as usize / 2];
     let written = unsafe { b.FPDF_GetMetaText(doc.cast(), tag, units.as_mut_ptr().cast(), len) };
     if written != len || units.pop() != Some(0) {
-        return None;
+        return (None, false);
     }
     clean_meta_string(&String::from_utf16_lossy(&units))
 }
@@ -619,9 +634,10 @@ fn page_has_visible_text(
     Ok(visible)
 }
 
-fn clean_meta_string(raw: &str) -> Option<String> {
+fn clean_meta_string(raw: &str) -> (Option<String>, bool) {
     let mut out = String::new();
     let mut last_space = true;
+    let mut truncated = false;
     for ch in raw.chars() {
         if is_forbidden_metadata_char(ch) && !ch.is_control() {
             continue;
@@ -634,13 +650,14 @@ fn clean_meta_string(raw: &str) -> Option<String> {
         if mapped == ' ' {
             if !last_space {
                 if out.len() + 1 > MAX_METADATA_FIELD_BYTES {
-                    break;
+                    continue;
                 }
                 out.push(' ');
                 last_space = true;
             }
         } else {
             if out.len() + mapped.len_utf8() > MAX_METADATA_FIELD_BYTES {
+                truncated = true;
                 break;
             }
             out.push(mapped);
@@ -650,7 +667,7 @@ fn clean_meta_string(raw: &str) -> Option<String> {
     while out.ends_with(' ') {
         out.pop();
     }
-    (!out.is_empty()).then_some(out)
+    ((!out.is_empty()).then_some(out), truncated)
 }
 
 fn read_slice_at(source: Source<'_>, offset: u64, max_len: usize) -> Option<Vec<u8>> {
@@ -1062,20 +1079,23 @@ fn parse_stream_length(
     usize::try_from(obj).ok()
 }
 
-fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpMetadata> {
+fn read_active_catalog_xmp(
+    source: Source<'_>,
+    max_packet: usize,
+) -> Option<(XmpMetadata, ShortenedMetadata)> {
     let startxref = parse_last_startxref(source)?;
     let (root_ref, offsets) = collect_xref_chain(source, startxref);
     let root_ref = root_ref?;
     let catalog = read_indirect_object(source, &offsets, root_ref, 64 * 1024)?;
     let Some(meta_ref) = parse_indirect_ref(&catalog, b"/Metadata") else {
-        return Some(XmpMetadata::default());
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     };
     let &meta_offset = offsets.get(&meta_ref)?;
     let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
     let stream_pos = find_bytes(&meta_raw, b"stream")?;
     let dict = &meta_raw[..stream_pos];
     if find_bytes(dict, b"/Filter").is_some() {
-        return Some(XmpMetadata::default());
+        return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     }
     let mut data_start = stream_pos + b"stream".len();
     if meta_raw.get(data_start) == Some(&b'\r') && meta_raw.get(data_start + 1) == Some(&b'\n') {
@@ -1086,11 +1106,11 @@ fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpM
     let rest = &meta_raw[data_start..];
     let stream_bytes = if let Some(declared_len) = parse_stream_length(dict, source, &offsets) {
         if declared_len > max_packet || declared_len > rest.len() {
-            return Some(XmpMetadata::default());
+            return Some((XmpMetadata::default(), ShortenedMetadata::default()));
         }
         let after_data = skip_pdf_ws(rest, declared_len);
         if !rest[after_data..].starts_with(b"endstream") {
-            return Some(XmpMetadata::default());
+            return Some((XmpMetadata::default(), ShortenedMetadata::default()));
         }
         &rest[..declared_len]
     } else {
@@ -1100,11 +1120,11 @@ fn read_active_catalog_xmp(source: Source<'_>, max_packet: usize) -> Option<XmpM
     if let Some(packet) = extract_xmp_packet(stream_bytes, max_packet) {
         Some(parse_xmp(packet))
     } else {
-        Some(XmpMetadata::default())
+        Some((XmpMetadata::default(), ShortenedMetadata::default()))
     }
 }
 
-fn read_xmp(source: Source<'_>) -> XmpMetadata {
+fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
     const WINDOW: u64 = 2 * 1024 * 1024;
     const MAX_PACKET: usize = 256 * 1024;
     if let Some(xmp) = read_active_catalog_xmp(source, MAX_PACKET) {
@@ -1123,7 +1143,7 @@ fn read_xmp(source: Source<'_>) -> XmpMetadata {
             return parse_xmp(packet);
         }
     }
-    XmpMetadata::default()
+    (XmpMetadata::default(), ShortenedMetadata::default())
 }
 
 fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<&str> {
@@ -1150,7 +1170,8 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn parse_xmp(xml: &str) -> XmpMetadata {
+fn parse_xmp(xml: &str) -> (XmpMetadata, ShortenedMetadata) {
+    let mut shortened = ShortenedMetadata::default();
     let mut xmp = XmpMetadata {
         title: xmp_list(xml, "dc:title")
             .into_iter()
@@ -1173,50 +1194,85 @@ fn parse_xmp(xml: &str) -> XmpMetadata {
         .next()
         .or_else(|| xmp_attr(xml, "dc:date"));
     xmp.create_date = xmp_scalar(xml, "xmp:CreateDate");
-    xmp.doi = xmp_scalar(xml, "prism:doi")
-        .or_else(|| xmp_scalar(xml, "pdfx:doi"))
-        .or_else(|| xmp_scalar(xml, "crossmark:DOI"));
-    xmp.isbn = xmp_scalar(xml, "prism:isbn");
+
+    for tag in ["prism:doi", "pdfx:doi", "crossmark:DOI"] {
+        let (val, cut) = xmp_scalar_flagged(xml, tag);
+        if val.is_some() {
+            xmp.doi = val;
+            shortened.xmp_doi = cut;
+            break;
+        }
+    }
+    let (isbn, isbn_cut) = xmp_scalar_flagged(xml, "prism:isbn");
+    xmp.isbn = isbn;
+    shortened.xmp_isbn = isbn_cut;
+
     xmp.container = xmp_scalar(xml, "prism:publicationName");
     xmp.edition = xmp_scalar(xml, "prism:edition").or_else(|| xmp_scalar(xml, "bibo:edition"));
-    xmp.identifiers = xmp_list(xml, "dc:identifier");
-    if xmp.identifiers.is_empty()
-        && let Some(id) = xmp_attr(xml, "dc:identifier")
-    {
-        xmp.identifiers.push(id);
+
+    // Discard overlong dc:identifier entries before tokenization so a cut at
+    // MAX_METADATA_FIELD_BYTES can never produce a partial DOI/ISBN while
+    // leaving separate intact identifiers usable.
+    let id_entries = xmp_list_flagged(xml, "dc:identifier");
+    if id_entries.is_empty() {
+        let (val, cut) = xmp_attr_flagged(xml, "dc:identifier");
+        if let Some(id) = val
+            && !cut
+        {
+            xmp.identifiers.push(id);
+        }
+    } else {
+        for (id, cut) in id_entries {
+            if !cut {
+                xmp.identifiers.push(id);
+            }
+        }
     }
+
     xmp.creators.truncate(MAX_METADATA_LIST);
     xmp.identifiers.truncate(MAX_METADATA_LIST);
-    xmp
+    (xmp, shortened)
 }
 
 fn xmp_scalar(xml: &str, tag: &str) -> Option<String> {
-    xmp_list(xml, tag)
-        .into_iter()
-        .next()
-        .or_else(|| xmp_attr(xml, tag))
+    xmp_scalar_flagged(xml, tag).0
+}
+
+fn xmp_scalar_flagged(xml: &str, tag: &str) -> (Option<String>, bool) {
+    if let Some((val, cut)) = xmp_list_flagged(xml, tag).into_iter().next() {
+        return (Some(val), cut);
+    }
+    xmp_attr_flagged(xml, tag)
 }
 
 fn xmp_list(xml: &str, tag: &str) -> Vec<String> {
+    xmp_list_flagged(xml, tag)
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect()
+}
+
+fn xmp_list_flagged(xml: &str, tag: &str) -> Vec<(String, bool)> {
     let Some(body) = element_body(xml, tag) else {
         return Vec::new();
     };
     let mut items = Vec::new();
     let mut rest = body;
     while let Some((item, after)) = next_element_body(rest, "rdf:li") {
-        if let Some(cleaned) = clean_meta_string(&decode_xml_entities(item)) {
-            items.push(cleaned);
+        let (cleaned, cut) = clean_meta_string(&decode_xml_entities(item));
+        if let Some(cleaned) = cleaned {
+            items.push((cleaned, cut));
             if items.len() >= MAX_METADATA_LIST {
                 break;
             }
         }
         rest = after;
     }
-    if items.is_empty()
-        && !body.contains('<')
-        && let Some(cleaned) = clean_meta_string(&decode_xml_entities(body))
-    {
-        items.push(cleaned);
+    if items.is_empty() && !body.contains('<') {
+        let (cleaned, cut) = clean_meta_string(&decode_xml_entities(body));
+        if let Some(cleaned) = cleaned {
+            items.push((cleaned, cut));
+        }
     }
     items
 }
@@ -1251,6 +1307,10 @@ fn next_element_body<'a>(xml: &'a str, tag: &str) -> Option<(&'a str, &'a str)> 
 }
 
 fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
+    xmp_attr_flagged(xml, attr).0
+}
+
+fn xmp_attr_flagged(xml: &str, attr: &str) -> (Option<String>, bool) {
     for quote in ['"', '\''] {
         let needle = format!("{attr}={quote}");
         let mut search = xml;
@@ -1259,16 +1319,16 @@ fn xmp_attr(xml: &str, attr: &str) -> Option<String> {
                 || search.as_bytes()[pos - 1].is_ascii_whitespace()
                 || search.as_bytes()[pos - 1] == b'<';
             let rest = &search[pos + needle.len()..];
-            if preceded_ok
-                && let Some(end) = rest.find(quote)
-                && let Some(cleaned) = clean_meta_string(&decode_xml_entities(&rest[..end]))
-            {
-                return Some(cleaned);
+            if preceded_ok && let Some(end) = rest.find(quote) {
+                let (cleaned, cut) = clean_meta_string(&decode_xml_entities(&rest[..end]));
+                if let Some(cleaned) = cleaned {
+                    return (Some(cleaned), cut);
+                }
             }
             search = rest;
         }
     }
-    None
+    (None, false)
 }
 
 fn decode_xml_entities(input: &str) -> String {
@@ -1429,7 +1489,7 @@ mod tests {
             len: pdf.len() as u64,
             position: 0,
         };
-        let xmp = read_xmp(source);
+        let (xmp, _) = read_xmp(source);
         assert_eq!(xmp.title.as_deref(), Some("Updated Title"));
         assert_eq!(xmp.doi.as_deref(), Some("10.1000/new"));
     }
@@ -1476,7 +1536,7 @@ mod tests {
             len: pdf.len() as u64,
             position: 0,
         };
-        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        let (parsed, _) = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
         assert_eq!(parsed.title.as_deref(), Some("About endstream and endobj"));
         assert_eq!(parsed.doi.as_deref(), Some("10.1000/len"));
     }
@@ -1510,7 +1570,7 @@ mod tests {
             len: pdf.len() as u64,
             position: 0,
         };
-        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        let (parsed, _) = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
         assert_eq!(parsed.title.as_deref(), Some("Real Stream Title"));
         assert_eq!(parsed.doi.as_deref(), Some("10.1000/real"));
     }
@@ -1544,7 +1604,7 @@ mod tests {
             len: pdf.len() as u64,
             position: 0,
         };
-        let parsed = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
+        let (parsed, _) = read_active_catalog_xmp(source, 256 * 1024).expect("active xmp");
         assert_eq!(parsed.title.as_deref(), Some("Escaped Name Title"));
     }
 
@@ -1612,5 +1672,28 @@ mod tests {
         );
         assert_eq!(page_has_text_reply(Some(crop), |_| Ok(false)), Ok(vec![0]));
         assert_eq!(page_has_text_reply(Some(crop), |_| Ok(true)), Ok(vec![1]));
+    }
+
+    #[test]
+    fn nrev_141_004_overlong_dc_identifier_is_discarded_while_intact_doi_survives() {
+        let pad = "x".repeat(4084);
+        let xml = format!(
+            "<x:xmpmeta><rdf:RDF>\
+             <dc:identifier><rdf:Bag>\
+             <rdf:li>{pad} 10.1000/abc-rest</rdf:li>\
+             <rdf:li>10.1000/intact</rdf:li>\
+             </rdf:Bag></dc:identifier>\
+             </rdf:RDF></x:xmpmeta>"
+        );
+        let (xmp, shortened) = parse_xmp(&xml);
+        let meta = DocumentMetadata {
+            info: InfoMetadata::default(),
+            xmp,
+            image_only: false,
+            shortened,
+        };
+        let encoded = encode_metadata(meta).expect("small reply encodes");
+        let decoded: DocumentMetadata = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.xmp.identifiers, vec!["10.1000/intact"]);
     }
 }

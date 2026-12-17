@@ -2568,4 +2568,84 @@ mod tests {
         assert_eq!(form.doi.value, "10.1000/intact");
         assert!(form.isbn.is_blank());
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nrev_141_004_overlong_xmp_identifier_does_not_populate_clipped_doi_in_review_form() {
+        use crate::pdf_reader::{Reply, Request, Session};
+        use std::fmt::Write as _;
+
+        // Build a minimal valid 1-page PDF with an XMP stream containing an overlong
+        // dc:identifier (4084 'x' + " 10.1000/abc-rest") and a separate intact DOI.
+        let build_pdf = |xmp: &str| -> Vec<u8> {
+            let objects: Vec<String> = vec![
+                "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".into(),
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+                format!(
+                    "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
+                    xmp.len()
+                ),
+            ];
+            let mut pdf = String::from("%PDF-1.4\n");
+            let mut offsets = vec![0usize];
+            for (idx, body) in objects.iter().enumerate() {
+                offsets.push(pdf.len());
+                let _ = writeln!(pdf, "{} 0 obj\n{body}\nendobj", idx + 1);
+            }
+            let xref_pos = pdf.len();
+            let _ = writeln!(pdf, "xref\n0 {}", objects.len() + 1);
+            pdf.push_str("0000000000 65535 f \n");
+            for off in &offsets[1..] {
+                let _ = writeln!(pdf, "{off:010} 00000 n ");
+            }
+            let _ = write!(
+                pdf,
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                objects.len() + 1
+            );
+            pdf.into_bytes()
+        };
+
+        let pad = "x".repeat(4084);
+        let dir = tempfile::tempdir().unwrap();
+
+        // Case 1: Only the overlong dc:identifier -> no clipped DOI may appear.
+        let xmp_clipped_only = format!(
+            "<x:xmpmeta><rdf:RDF><dc:identifier><rdf:Bag><rdf:li>{pad} 10.1000/abc-rest</rdf:li></rdf:Bag></dc:identifier></rdf:RDF></x:xmpmeta>"
+        );
+        let path1 = dir.path().join("clipped-only.pdf");
+        std::fs::write(&path1, build_pdf(&xmp_clipped_only)).unwrap();
+        let file1 = File::open(&path1).unwrap();
+        let Ok(mut session1) = Session::open(&file1, || false) else {
+            return;
+        };
+        let Reply::Metadata(meta1) = session1.request(Request::Metadata, || false).unwrap() else {
+            panic!("expected metadata reply");
+        };
+        drop(session1);
+        let extracted1 = ExtractedMetadata::from(*meta1);
+        let form1 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&extracted1));
+        assert!(
+            form1.doi.is_blank(),
+            "clipped DOI must not appear in ReviewForm, got {:?}",
+            form1.doi.value
+        );
+
+        // Case 2: Overlong dc:identifier plus a separate intact DOI -> intact DOI works.
+        let xmp_with_intact = format!(
+            "<x:xmpmeta><rdf:RDF><dc:identifier><rdf:Bag><rdf:li>{pad} 10.1000/abc-rest</rdf:li><rdf:li>10.1000/intact</rdf:li></rdf:Bag></dc:identifier></rdf:RDF></x:xmpmeta>"
+        );
+        let path2 = dir.path().join("with-intact.pdf");
+        std::fs::write(&path2, build_pdf(&xmp_with_intact)).unwrap();
+        let file2 = File::open(&path2).unwrap();
+        let mut session2 = Session::open(&file2, || false).unwrap();
+        let Reply::Metadata(meta2) = session2.request(Request::Metadata, || false).unwrap() else {
+            panic!("expected metadata reply");
+        };
+        drop(session2);
+        let extracted2 = ExtractedMetadata::from(*meta2);
+        let form2 = ReviewForm::from_local("paper.pdf", MediaKind::Pdf, Some(&extracted2));
+        assert_eq!(form2.doi.value, "10.1000/intact");
+    }
 }
