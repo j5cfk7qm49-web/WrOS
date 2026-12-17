@@ -3054,8 +3054,11 @@ impl App {
     }
 
     fn replace_current(&mut self, query: &str, with: &str) {
-        let is_match = self.editor.selected_text().is_some_and(|t| {
-            search::matches_with(&t, query, self.find_opts) == vec![(0, t.chars().count())]
+        let is_match = self.editor.selection().is_some_and(|((l1, s), (l2, e))| {
+            l1 == l2
+                && self.editor.lines.get(l1).is_some_and(|line| {
+                    search::matches_with(line, query, self.find_opts).contains(&(s, e))
+                })
         });
         if is_match {
             self.editor
@@ -7626,6 +7629,63 @@ synopsis: Restored synopsis
         assert_eq!(
             grimoire_core::project::split_frontmatter(&saved),
             (alt_front.into(), initial_body.into())
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn current_replace_respects_selection_boundaries() {
+        let root = book("replace-selection-boundaries");
+        let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
+        fs::write(
+            &scene, "planned
+",
+        )
+        .unwrap();
+
+        let mut app = open(&root);
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == scene)
+            .unwrap();
+        app.open_scene(idx);
+        app.find_opts.whole_words = true;
+
+        // Select "ann" inside "planned", open Find, Tab, type "X", hit Enter.
+        app.editor.select((0, 2), (0, 5));
+        app.open_find();
+        app.on_overlay_key(Key::Tab);
+        app.on_overlay_key(Key::Char('X'));
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(
+            app.editor.text(),
+            "planned
+",
+            "whole-words replace must not replace partial-word selection"
+        );
+        assert!(app.commit_saves());
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "planned
+"
+        );
+
+        // With whole words off, the exact same partial selection is replaced.
+        app.find_opts.whole_words = false;
+        app.editor.select((0, 2), (0, 5));
+        app.on_overlay_key(Key::Enter);
+        assert_eq!(
+            app.editor.text(),
+            "plXed
+"
+        );
+        assert!(app.commit_saves());
+        assert_eq!(
+            fs::read_to_string(&scene).unwrap(),
+            "plXed
+"
         );
 
         let _ = fs::remove_dir_all(&root);
