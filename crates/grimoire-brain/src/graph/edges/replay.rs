@@ -866,7 +866,7 @@ impl EdgeState {
                 AppliedEffect::EdgePresence {
                     id,
                     prior,
-                    new_value,
+                    new_value: _,
                 } => {
                     let Some(record) = self.edges.get_mut(id) else {
                         continue;
@@ -879,7 +879,11 @@ impl EdgeState {
                     ) {
                         continue;
                     }
-                    let inverse = if prior.is_empty() { false } else { !*new_value };
+                    let inverse = match prior.as_slice() {
+                        [] => false,
+                        [single] => single.value,
+                        multiple => presence_live(multiple),
+                    };
                     let undo_prior = if prior.len() > 1 {
                         restore_multiple_versions(
                             &mut record.alternatives.presence,
@@ -1055,7 +1059,7 @@ impl EdgeState {
                 AppliedEffect::KindPresence {
                     id,
                     prior,
-                    new_value,
+                    new_value: _,
                 } => {
                     let Some(state) = self.kinds.get_mut(id) else {
                         continue;
@@ -1063,7 +1067,11 @@ impl EdgeState {
                     if newer_observed_edit_exists(&state.presence, &self.causal, target, undo_op) {
                         continue;
                     }
-                    let inverse = !*new_value;
+                    let inverse = match prior.as_slice() {
+                        [] => false,
+                        [single] => single.value,
+                        multiple => presence_live(multiple),
+                    };
                     let undo_prior = if prior.len() > 1 {
                         restore_multiple_versions(&mut state.presence, &self.causal, target, prior)
                     } else {
@@ -1911,6 +1919,158 @@ mod rc36_tests {
         assert!(
             state.edge(edge_id).expect("edge exists").is_live(),
             "edge must stay live after rejected operation reuse"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_013() {
+        let mut state = EdgeState::default();
+        let a = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let b = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let kind_op = GraphOpId {
+            clock: 1,
+            device: 1,
+        };
+        let kind_id = Creation {
+            operation: kind_op,
+            slot: 0,
+        };
+        state
+            .apply_edge(
+                OperationId::Graph(kind_op),
+                &EdgeCommand::CreateKind {
+                    id: kind_id,
+                    label: "links".into(),
+                },
+            )
+            .expect("create kind");
+
+        let edge_op = GraphOpId {
+            clock: 2,
+            device: 1,
+        };
+        let edge_id = EdgeId::Created(Creation {
+            operation: edge_op,
+            slot: 0,
+        });
+        state
+            .apply_edge(
+                OperationId::Graph(edge_op),
+                &EdgeCommand::CreateEdge {
+                    id: edge_id,
+                    from: a,
+                    to: b,
+                    kind: EdgeKind::Named(kind_id),
+                    details: None,
+                },
+            )
+            .expect("create edge");
+
+        // Restore an already-live edge, then undo that Restore: edge must stay live.
+        let restore_edge_op = OperationId::Graph(GraphOpId {
+            clock: 3,
+            device: 1,
+        });
+        state
+            .apply_edge(
+                restore_edge_op,
+                &EdgeCommand::RestoreEdge {
+                    id: edge_id,
+                    observed: BTreeSet::new(),
+                },
+            )
+            .expect("restore live edge");
+        state
+            .apply_edge(
+                OperationId::Graph(GraphOpId {
+                    clock: 4,
+                    device: 1,
+                }),
+                &EdgeCommand::Undo {
+                    target: restore_edge_op,
+                    edge: None,
+                },
+            )
+            .expect("undo restore edge");
+        assert!(
+            state.edge(edge_id).expect("edge exists").is_live(),
+            "undoing Restore of an already-live edge must keep it live"
+        );
+
+        // Restore an already-live kind, then undo that Restore: kind must stay live.
+        let restore_kind_op = OperationId::Graph(GraphOpId {
+            clock: 5,
+            device: 1,
+        });
+        state
+            .apply_edge(
+                restore_kind_op,
+                &EdgeCommand::RestoreKind {
+                    id: kind_id,
+                    observed: BTreeSet::new(),
+                },
+            )
+            .expect("restore live kind");
+        state
+            .apply_edge(
+                OperationId::Graph(GraphOpId {
+                    clock: 6,
+                    device: 1,
+                }),
+                &EdgeCommand::Undo {
+                    target: restore_kind_op,
+                    edge: None,
+                },
+            )
+            .expect("undo restore kind");
+        assert_eq!(
+            state.named_kind(kind_id).expect("kind exists").lifecycle,
+            Lifecycle::Live,
+            "undoing Restore of an already-live kind must keep it live"
+        );
+
+        // Undoing a creation (no prior value) must still tombstone it.
+        let edge2_op = GraphOpId {
+            clock: 7,
+            device: 1,
+        };
+        let edge2_id = EdgeId::Created(Creation {
+            operation: edge2_op,
+            slot: 0,
+        });
+        state
+            .apply_edge(
+                OperationId::Graph(edge2_op),
+                &EdgeCommand::CreateEdge {
+                    id: edge2_id,
+                    from: b,
+                    to: a,
+                    kind: EdgeKind::Plain,
+                    details: None,
+                },
+            )
+            .expect("create edge 2");
+        state
+            .apply_edge(
+                OperationId::Graph(GraphOpId {
+                    clock: 8,
+                    device: 1,
+                }),
+                &EdgeCommand::Undo {
+                    target: OperationId::Graph(edge2_op),
+                    edge: None,
+                },
+            )
+            .expect("undo create edge 2");
+        assert!(
+            !state.edge(edge2_id).expect("edge 2 exists").is_live(),
+            "undoing CreateEdge must still tombstone it"
         );
     }
 }
