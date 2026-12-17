@@ -349,27 +349,22 @@ fn restart_mid_rebuild_cleans_staging_and_preserves_prior_generation() {
 
     // Simulate crash leftovers that Drop wouldn't have cleaned in a power cut:
     // a stray `ACTIVE.new`, a partial staging file, and an orphaned gen file.
-    fs::write(
-        manager.graph_cache_dir().join("ACTIVE.new"),
-        b"half-written",
-    )
-    .unwrap();
-    fs::write(
-        manager
-            .staging_dir()
-            .join("gen-00000000000000000002.staging.ref"),
-        b"partial-staging",
-    )
-    .unwrap();
-    fs::write(
-        manager
-            .generations_dir()
-            .join("gen-00000000000000000002.ref"),
-        b"orphaned-gen",
-    )
-    .unwrap();
+    let active_new = manager.graph_cache_dir().join("ACTIVE.new");
+    let staging_leftover = manager
+        .staging_dir()
+        .join("gen-00000000000000000002.staging.ref");
+    let orphan_gen = manager
+        .generations_dir()
+        .join("gen-00000000000000000002.ref");
     drop(rebuilder);
     drop(manager);
+    fs::write(&active_new, b"half-written").unwrap();
+    fs::write(&staging_leftover, b"partial-staging").unwrap();
+    fs::write(&orphan_gen, b"orphaned-gen").unwrap();
+    assert!(
+        staging_leftover.exists(),
+        "leftover staging file must exist immediately before restart"
+    );
 
     // Restart: reopen GenerationManager.
     let restarted = GenerationManager::open(cache_dir.path(), backend).unwrap();
