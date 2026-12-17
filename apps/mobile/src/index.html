@@ -709,11 +709,16 @@
       if (!same(stamp(s.text), seen)) {
         // the real backend parks this device's words beside the scene before
         // it refuses; the demo does the same so the outline tells the truth
-        const kept = path.replace(/\.md$/, " (from this phone).md");
-        if (!scenes.some(x => x.path === kept)) {
-          scenes.push({ ...s, path: kept, title: `${s.title} (from this phone)`, text, conflict_copy: true });
-          persist();
-        }
+        // and, like it, never on top of a copy already parked: "… 2", "… 3"
+        let n = 1, kept, title;
+        do {
+          const tag = n === 1 ? "(from this phone)" : `(from this phone ${n})`;
+          kept = path.replace(/\.md$/, ` ${tag}.md`);
+          title = `${s.title} ${tag}`;
+          n += 1;
+        } while (scenes.some(x => x.path === kept));
+        scenes.push({ ...s, path: kept, title, text, conflict_copy: true });
+        persist();
         return { result: "conflict", theirs: s.text, kept };
       }
       s.text = text;
@@ -769,6 +774,7 @@
   let timer = null;
   let saving = null;     // the save() call currently in flight, if any
   let leaving = false;   // true while leaveEditor() is draining saves
+  let parked_ = null;    // the text the last refused save parked beside the scene
 
   function show(name, { title, place, count } = {}) {
     for (const [key, node] of Object.entries(views)) node.hidden = key !== name;
@@ -875,6 +881,10 @@
   async function leaveEditor() {
     if (leaving) return false;
     leaving = true;
+    // Once Back is pressed, nothing more is typed into this scene: what is
+    // saved is what is in the box, and no words land in a detached editor.
+    el("scene-text").readOnly = true;
+    let left = false;
     try {
       while (open) {
         clearTimeout(timer);
@@ -889,9 +899,11 @@
         if (!ok || !el("conflict").hidden) return false;
       }
       open = null;
+      left = true;
       return true;
     } finally {
       leaving = false;
+      if (!left) el("scene-text").readOnly = false;
     }
   }
 
@@ -912,6 +924,7 @@
     seen_ = scene.seen;
     open.text = scene.text;   // the last text known to match the file
     el("scene-text").value = scene.text;
+    el("scene-text").readOnly = false;
     state("idle", scene.text.trim() ? "Opened" : "Empty scene — start writing");
     show("editor", { title: scene.title, place: row.place, count: `${words(scene.text).toLocaleString()} w` });
     el("back").onclick = async () => {
@@ -967,6 +980,7 @@
         const out = await call("save_scene", { path: target.path, text, front: target.front ?? null, seen: seen_ });
         if (out.result === "conflict") {
           kept_ = out.kept;
+          parked_ = text;
           el("mine-text").textContent = text.trim() || "(empty)";
           el("theirs-text").textContent = out.theirs.trim() || "(empty)";
           el("conflict").hidden = false;
@@ -1160,7 +1174,21 @@
   }
 
   el("keep-both").addEventListener("click", async () => {
-    // the guarded save already parked this phone's version beside the scene
+    // The guarded save parked this phone's version beside the scene. Words
+    // typed since (or still being saved) must be parked too before the box
+    // shows the other version, or "yours saved beside it" would not be true.
+    clearTimeout(timer);
+    timer = null;
+    if (saving) await saving;
+    if (el("scene-text").value !== parked_) {
+      // true: the file took these words after all; false: they were parked
+      // (parked_ now matches) or could not be saved at all.
+      const ok = await save();
+      if (!ok && el("scene-text").value !== parked_) {
+        state("conflict", "Could not keep your newest words — try again");
+        return;
+      }
+    }
     const fresh = await call("read_scene", { path: open.path });
     open.front = fresh.front ?? null;
     afterConflict(fresh.text, fresh.seen, "Kept both — yours saved beside it");
