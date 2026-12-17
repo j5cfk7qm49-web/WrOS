@@ -1332,7 +1332,10 @@ fn handle_image_element(
             + local_image.as_ref().map_or(0, String::len),
     )?;
 
-    if let Some(fig) = figure_stack.last_mut() {
+    if let Some(fig) = figure_stack
+        .last_mut()
+        .filter(|fig| fig.in_note == active_note.is_some())
+    {
         if fig.slot.is_none() {
             flush_active_into(active_block, active_pre, active_note, blocks, budget)?;
             let target = if fig.in_note {
@@ -2149,6 +2152,75 @@ mod rc36_chapter_tests {
             ),
             "figure block must follow the introductory paragraph: {:?}",
             ch.blocks
+        );
+    }
+
+    #[test]
+    fn cr259_4961674986_note_image_after_nested_figure_stays_in_note() {
+        let ch = parse_simple(
+            r#"<figure>
+                <aside role="doc-footnote" id="n">
+                    <figure><img src="a.png" alt="A"/></figure>
+                    <img src="b.png" alt="B"/>
+                </aside>
+            </figure>"#,
+        );
+        let main_alts: Vec<Option<&str>> = ch
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(fig) => Some(fig.alt.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            main_alts,
+            vec![None],
+            "image inside note must not attach to outer main-chapter figure: {:?}",
+            ch.blocks
+        );
+        let note = ch
+            .notes
+            .iter()
+            .find(|n| n.id == "n")
+            .expect("footnote n should be captured");
+        let alts: Vec<Option<&str>> = note
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(fig) => Some(fig.alt.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alts,
+            vec![Some("A"), Some("B")],
+            "both note images must remain in note n in order: {:?}",
+            note.blocks
+        );
+
+        let ch_with_outer = parse_simple(
+            r#"<figure>
+                <aside role="doc-footnote" id="n">
+                    <figure><img src="a.png" alt="A"/></figure>
+                    <img src="b.png" alt="B"/>
+                </aside>
+                <img src="c.png" alt="C"/>
+            </figure>"#,
+        );
+        let outer_alts: Vec<Option<&str>> = ch_with_outer
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure(fig) => Some(fig.alt.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            outer_alts,
+            vec![Some("C")],
+            "outer main-chapter figure should still receive its own image: {:?}",
+            ch_with_outer.blocks
         );
     }
 }
