@@ -2110,6 +2110,11 @@ impl App {
 
     // ---- undo, cut and paste -------------------------------------------
 
+    fn apply_frontmatter_and_reindex(&mut self, idx: usize, front: Option<String>) {
+        Self::apply_frontmatter(&mut self.project.nodes[idx], front);
+        self.rebuild_codex();
+    }
+
     fn apply_frontmatter(node: &mut grimoire_core::project::Node, front: Option<String>) {
         node.front = front;
         node.pov = node.meta("pov");
@@ -2134,7 +2139,7 @@ impl App {
                 && !self.project.nodes[i].read_only
                 && self.project.nodes[i].front != front
             {
-                Self::apply_frontmatter(&mut self.project.nodes[i], front);
+                self.apply_frontmatter_and_reindex(i, front);
                 front_changed = true;
             }
             self.flush();
@@ -2158,7 +2163,7 @@ impl App {
                 && !self.project.nodes[i].read_only
                 && self.project.nodes[i].front != front
             {
-                Self::apply_frontmatter(&mut self.project.nodes[i], front);
+                self.apply_frontmatter_and_reindex(i, front);
                 front_changed = true;
             }
             self.flush();
@@ -4886,7 +4891,7 @@ impl App {
         let old_front = self.project.nodes[idx].front.clone();
         let (front, body) = grimoire_core::project::split_frontmatter(text);
         let front_only = self.editor.text() == body && old_front != front;
-        Self::apply_frontmatter(&mut self.project.nodes[idx], front.clone());
+        self.apply_frontmatter_and_reindex(idx, front.clone());
         self.editor.set_text_with_meta(
             &body,
             grimoire_core::measure::Origin::Restore,
