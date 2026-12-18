@@ -512,8 +512,14 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
             // the external ID instead, so keep the entire body intact.
             let first_non_empty = item.body.lines().find(|line| !line.trim().is_empty());
             if first_non_empty.is_some_and(is_code_fence_line) {
+                let mut open_fence: Option<(u8, usize)> = None;
                 for line in lines {
                     let _ = writeln!(out, "{line}");
+                    update_open_fence(&mut open_fence, line);
+                }
+                if let Some((ch, min_len)) = open_fence {
+                    let closing: String = std::iter::repeat_n(ch as char, min_len).collect();
+                    let _ = writeln!(out, "{closing}");
                 }
                 if !item.body.is_empty() {
                     out.push('\n');
@@ -1002,13 +1008,43 @@ fn resolve_type_label<R: ReadRevision>(
     }
 }
 
-fn is_code_fence_line(line: &str) -> bool {
+fn code_fence_prefix(line: &str) -> Option<(u8, usize, &str)> {
     let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
     if leading_spaces > 3 {
-        return false;
+        return None;
     }
     let trimmed = &line[leading_spaces..];
-    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+    let ch = *trimmed.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == ch).count();
+    if count < 3 {
+        return None;
+    }
+    Some((ch, count, &trimmed[count..]))
+}
+
+fn update_open_fence(open_fence: &mut Option<(u8, usize)>, line: &str) {
+    let Some((ch, count, rest)) = code_fence_prefix(line) else {
+        return;
+    };
+    match *open_fence {
+        None => {
+            if ch != b'`' || !rest.contains('`') {
+                *open_fence = Some((ch, count));
+            }
+        }
+        Some((open_ch, min_len)) => {
+            if ch == open_ch && count >= min_len && rest.trim().is_empty() {
+                *open_fence = None;
+            }
+        }
+    }
+}
+
+fn is_code_fence_line(line: &str) -> bool {
+    code_fence_prefix(line).is_some()
 }
 
 fn item_heading(id: NodeId, body: &str) -> String {
@@ -1272,6 +1308,52 @@ mod rc36_tests {
         assert!(
             root_file.contents.contains("```rust\nfn main() {}\n```"),
             "full fenced code block must stay intact in body:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn cr265_4972635433_closes_unfinished_body_fence_before_children() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nlet x = 1;";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child note"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        let fence_end = root_file
+            .contents
+            .find("```rust\nlet x = 1;\n```\n")
+            .expect("unfinished body fence must be closed");
+        let child_pos = root_file
+            .contents
+            .find("Child note")
+            .expect("child bullet must be rendered");
+        assert!(
+            fence_end < child_pos,
+            "closing fence must precede child bullet:\n{}",
             root_file.contents
         );
     }
