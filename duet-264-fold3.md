@@ -8,6 +8,10 @@ Notes from Claude's review: 4976658532 and architecture finding 1 are the same h
 
 ## Architecture findings (CodeRabbit, whole-PR)
 
+**Added after CodeRabbit's fifth review (15:37):** rc36 takes ownership of replacing old ledger parts, but an already-running base writer does not participate in the new lock. If it successfully appends pending edits for a date after rc36 reads the part for folding but before rc36 archives it, the archive can contain the acknowledged edit while the active replacement does not. The old writer's guarded update succeeds against the still-live part; the fold checks that the file is regular before moving it, not that its contents still match the plan. Once the marker is removed, neither the normal active scan nor a routine retry reconciles the archived edit into the active history. The base had no fold to create this split. This requires overlapping versions and a write to the selected date, not a downgrade after all writers have stopped.
+
+Claude's note: before archiving each original, check it still matches what the plan read (size plus content hash, or inode and mtime), and abandon the fold for that day if it changed, so an rc35 writer's edit is never archived out of the active history.
+
 · The checkpoint gained authority to recover a pending date before opening…
 
 The checkpoint gained authority to recover a pending date before opening its checked metadata store, but it does not inherit the store's path checks. When measured edits are pending for a date whose directory is a project-controlled link, the checkpoint can enter recovery through that link. Recovery's rollback and unpublished-marker cleanup can then remove matching files in the linked directory under the invoking user's permissions. Checks on the marker and files themselves do not validate their parent. This requires neither a concurrent path swap nor a redirected archive. Ordinary project-open maintenance rejects linked date directories, check-config does not mutate, and the base checkpoint used the checked store without this recovery step. A later refusal to save the pending edits does not undo cleanup that already ran.
