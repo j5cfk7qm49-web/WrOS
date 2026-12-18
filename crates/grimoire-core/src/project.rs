@@ -3315,10 +3315,32 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     let mut old_without = old_table;
     old_without.remove("sections");
     new_table.remove("sections");
-    if old_without != new_table {
+    if !toml_tables_equal_with_nan(&old_without, &new_table) {
         anyhow::bail!("updating section order would alter unrelated settings in {fname}");
     }
     write_atomic(&path, &out)
+}
+
+
+fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(k, v)| b.get(k).is_some_and(|ov| toml_values_equal_with_nan(v, ov)))
+}
+
+fn toml_values_equal_with_nan(a: &toml::Value, b: &toml::Value) -> bool {
+    match (a, b) {
+        (toml::Value::Float(x), toml::Value::Float(y)) => (x.is_nan() && y.is_nan()) || x == y,
+        (toml::Value::Array(xs), toml::Value::Array(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|(x, y)| toml_values_equal_with_nan(x, y))
+        }
+        (toml::Value::Table(ta), toml::Value::Table(tb)) => toml_tables_equal_with_nan(ta, tb),
+        _ => a == b,
+    }
 }
 
 // ── settling a conflict copy ────────────────────────────────────────
@@ -5785,5 +5807,20 @@ sections = [\"nested-keep\"]
         let restored = restore(root, &gone).unwrap();
         assert_eq!(restored, alias);
         assert!(restored.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn cr264_4974106392_allows_section_order_save_with_unrelated_nan() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        scaffold(root).unwrap();
+        let cfg = root.join("novel.toml");
+        let mut contents = fs::read_to_string(&cfg).unwrap();
+        contents.push_str("\ncustom = nan\n");
+        fs::write(&cfg, contents).unwrap();
+        let mut p = Project::load(root).unwrap();
+        p.set_section_order(vec![Area::Notes, Area::Manuscript]).unwrap();
+        let after = fs::read_to_string(&cfg).unwrap();
+        assert!(after.contains("custom = nan"));
     }
 }
