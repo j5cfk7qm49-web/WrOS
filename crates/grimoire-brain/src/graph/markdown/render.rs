@@ -577,8 +577,7 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
         if let Some(closing) = crate::markdown_fence::unclosed_fence(&body) {
             let _ = writeln!(out, "{closing}");
         }
-        out.push('
-');
+        out.push('\n');
     }
 }
 
@@ -665,6 +664,7 @@ fn write_item_details<R: ReadRevision>(
             canonical,
             supplement,
             read,
+            stats,
         )?;
     }
 
@@ -697,6 +697,7 @@ fn write_item_details<R: ReadRevision>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_field_read<R: ReadRevision>(
     out: &mut String,
     indent: &str,
@@ -705,6 +706,7 @@ fn write_field_read<R: ReadRevision>(
     canonical: &BTreeMap<NodeId, CanonicalLocation>,
     supplement: &ExportSupplement,
     read: &R,
+    stats: &mut RenderStats,
 ) -> Result<(), ExportError> {
     let mut rendered_values: Vec<String> = Vec::new();
 
@@ -737,14 +739,24 @@ fn write_field_read<R: ReadRevision>(
                         continue;
                     };
                     let rendered = if let Some(typed) = &stored.typed {
-                        Some(format_field_value(
+                        match format_field_value(
                             typed,
                             field,
                             current_file,
                             canonical,
                             supplement,
                             read,
-                        )?)
+                        ) {
+                            Ok(val) => Some(val),
+                            Err(ExportError::Cancelled) => return Err(ExportError::Cancelled),
+                            Err(err) => {
+                                record_warning(
+                                    &mut stats.unfiled_discovery_error,
+                                    format!("skipped unreadable diagnosed value: {err}"),
+                                );
+                                stored.original.clone()
+                            }
+                        }
                     } else {
                         stored.original.clone()
                     };
