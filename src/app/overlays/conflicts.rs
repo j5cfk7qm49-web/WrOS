@@ -417,7 +417,7 @@ impl App {
                         let _ = self.reload_tree();
                         finish_overlay(self, false);
                         self.msg = format!(
-                            "couldn't move the Drive copy to Trash ({e}), and {title} changed on disk before rollback — review both files"
+                            "merge incomplete: couldn't move the Drive copy to Trash ({e}), and {title} changed on disk so rollback was skipped (earlier version saved in history) — review both files"
                         );
                     }
                     Err(rb_err) => {
@@ -441,7 +441,7 @@ impl App {
                             let _ = self.reload_tree();
                             finish_overlay(self, false);
                             self.msg = format!(
-                                "couldn't move the Drive copy to Trash ({e}) or roll back {title} ({rb_err}); check both files"
+                                "merge incomplete: couldn't move the Drive copy to Trash ({e}) or roll back {title} ({rb_err}); earlier version saved in history — check both files"
                             );
                         }
                     }
