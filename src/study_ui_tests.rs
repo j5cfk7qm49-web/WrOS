@@ -2696,3 +2696,163 @@ fn cr261_4967621010_edited_draft_is_not_called_superseded_when_its_pick_remains(
         "the edited draft is what gets saved"
     );
 }
+
+#[test]
+fn cr261_4967621023_b_rebuilds_a_kept_blank_no_cards_draft() {
+    let (mut h, note, token, mut peers) = three_peer_note("cr261-023");
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let a_next = OpId {
+        clock: 11,
+        device: 101,
+    };
+    // Peer 1 saves a blank version with no cards; peer 2 saves a card.
+    let e1 = peers[0]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            a,
+            BTreeSet::from([token]),
+            "",
+            Vec::new(),
+        ))
+        .unwrap();
+    let e2 = peers[1]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            b,
+            BTreeSet::from([token]),
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    press_version_from(&mut h, 101);
+
+    // Peer 1 replaces the blank version with a nonblank one.
+    let next_text = "Replacement :: text";
+    let e1_next = peers[0]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            a_next,
+            BTreeSet::from([a]),
+            next_text,
+            grimoire_brain::review::cards_for_text(next_text, &[], a_next),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1_next).unwrap();
+
+    h.d.key(KeyCode::Enter);
+    assert!(
+        h.d.app.msg.contains("Newer versions arrived"),
+        "expected the newer-versions notice, got: {}",
+        h.d.app.msg
+    );
+    assert!(h.d.shows("B Rebuild cards"));
+
+    // B saves the kept blank draft: the note resolves to no cards.
+    h.d.key(KeyCode::Char('b'));
+    assert!(
+        !h.d.app.msg.contains("cannot be blank"),
+        "B on the kept blank draft must not be refused as blank, got: {}",
+        h.d.app.msg
+    );
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert_eq!(store(&mut h.d).note(note).unwrap().unwrap(), "");
+    assert!(due_card_ids(&mut h, note).is_empty());
+}
+
+#[test]
+fn cr261_4967621023_b_still_refuses_a_draft_erased_after_the_pick_was_superseded() {
+    let (mut h, note, token, mut peers) = three_peer_note("cr261-023-erased");
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let a_next = OpId {
+        clock: 11,
+        device: 101,
+    };
+    let a_text = "Short";
+    let e1 = peers[0]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            a,
+            BTreeSet::from([token]),
+            a_text,
+            Vec::new(),
+        ))
+        .unwrap();
+    let e2 = peers[1]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            b,
+            BTreeSet::from([token]),
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    press_version_from(&mut h, 101);
+    let next_text = "Replacement :: text";
+    let e1_next = peers[0]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            a_next,
+            BTreeSet::from([a]),
+            next_text,
+            grimoire_brain::review::cards_for_text(next_text, &[], a_next),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1_next).unwrap();
+    h.d.key(KeyCode::Enter);
+    assert!(h.d.app.msg.contains("Newer versions arrived"));
+
+    // Erase the kept draft by hand, then press B: an accidental blank is refused.
+    h.d.key(KeyCode::Char('e'));
+    h.d.key(KeyCode::End);
+    for _ in 0..a_text.len() {
+        h.d.key(KeyCode::Backspace);
+    }
+    h.d.key(KeyCode::Esc);
+    h.d.key(KeyCode::Char('b'));
+    assert!(
+        h.d.app.msg.contains("cannot be blank"),
+        "an erased draft must still be refused, got: {}",
+        h.d.app.msg
+    );
+    assert!(!store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert!(
+        h.d.shows("B Rebuild cards"),
+        "B stays on offer after a refused save"
+    );
+}

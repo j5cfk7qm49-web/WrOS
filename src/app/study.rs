@@ -73,6 +73,10 @@ struct ConflictReview {
     /// was superseded by incoming edits. The draft text is retained, but saving
     /// requires picking a fresh version or explicitly choosing to rebuild cards.
     superseded_pick: bool,
+    /// The draft kept when a pick was superseded, set only when that draft
+    /// was the picked version's text unchanged. B may save it even when it
+    /// is blank, which is how a picked no-cards version resolves.
+    superseded_draft: Option<String>,
     editing: bool,
     multi_token: bool,
 }
@@ -94,10 +98,18 @@ fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
         updated.picked_text = prev.picked_text;
         updated.preferred_cards = prev.preferred_cards;
         updated.superseded_pick = false;
+        updated.superseded_draft = None;
     } else {
         // An edited draft no longer saves the exact card set, but its pick
         // was only superseded if incoming edits removed that pair.
         let newly_superseded = prev.picked_text.is_some() && !pick_still_offered;
+        updated.superseded_draft = if newly_superseded && draft_unchanged {
+            Some(draft_text)
+        } else if prev.superseded_pick {
+            prev.superseded_draft
+        } else {
+            None
+        };
         updated.picked_text = None;
         updated.preferred_cards = None;
         updated.superseded_pick = prev.superseded_pick || newly_superseded;
@@ -190,6 +202,7 @@ impl ConflictReview {
             preferred_cards,
             picked_text,
             superseded_pick: false,
+            superseded_draft: None,
             editing: false,
             multi_token: conflict.multi_token,
         }
@@ -442,10 +455,20 @@ impl StudyDesk {
     }
 
     fn save_conflict_resolution(&mut self, store: &mut PagedBrain) -> anyhow::Result<String> {
+        self.save_conflict_resolution_as(store, false)
+    }
+
+    /// `rebuild` is the writer's explicit B on a superseded pick: save the
+    /// kept draft and rebuild cards from it.
+    fn save_conflict_resolution_as(
+        &mut self,
+        store: &mut PagedBrain,
+        rebuild: bool,
+    ) -> anyhow::Result<String> {
         let Some(conflict) = &self.conflict else {
             return Ok(String::new());
         };
-        if conflict.superseded_pick {
+        if conflict.superseded_pick && !rebuild {
             anyhow::bail!(
                 "Earlier version pick was superseded; pick a version (1-9) or press B to rebuild cards from your draft"
             );
@@ -460,7 +483,14 @@ impl StudyDesk {
                 .options
                 .iter()
                 .any(|opt| opt.text.trim().is_empty() && opt.text == text);
-        if text.trim().is_empty() && !exact_card_set_pick && !matches_blank_option {
+        let rebuilds_kept_blank_draft = rebuild
+            && conflict.superseded_pick
+            && conflict.superseded_draft.as_deref() == Some(text.as_str());
+        if text.trim().is_empty()
+            && !exact_card_set_pick
+            && !matches_blank_option
+            && !rebuilds_kept_blank_draft
+        {
             anyhow::bail!("Card text cannot be blank");
         }
         let outcome = match (&conflict.picked_text, &conflict.preferred_cards) {
@@ -560,6 +590,7 @@ impl StudyDesk {
                             .then(|| option.text.clone());
                         conflict.preferred_cards = option.preferred_cards;
                         conflict.superseded_pick = false;
+                        conflict.superseded_draft = None;
                         conflict.editing = true;
                         return Ok(Some(format!(
                             "Picked version {}. Edit or press Enter to save",
@@ -576,8 +607,9 @@ impl StudyDesk {
                     return Ok(None);
                 }
                 KeyCode::Char('b') if conflict.superseded_pick => {
-                    conflict.superseded_pick = false;
-                    return Ok(Some(self.save_conflict_resolution(store)?));
+                    // The pick stays superseded until the save succeeds, so a
+                    // failed save keeps B on offer.
+                    return Ok(Some(self.save_conflict_resolution_as(store, true)?));
                 }
                 KeyCode::Char('s') if key.kind == KeyEventKind::Press => {
                     let item = conflict.item;
