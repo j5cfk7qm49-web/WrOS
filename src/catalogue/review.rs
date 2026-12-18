@@ -271,14 +271,43 @@ pub fn stage_local_media(
     source: &Path,
     cancel: &AtomicBool,
 ) -> Result<StagedMedia, String> {
+    stage_local_media_inner(library, source, None, cancel)
+}
+
+pub fn stage_local_media_named(
+    library: &Path,
+    source: &Path,
+    display_name: &str,
+    cancel: &AtomicBool,
+) -> Result<StagedMedia, String> {
+    stage_local_media_inner(library, source, Some(display_name), cancel)
+}
+
+fn stage_local_media_inner(
+    library: &Path,
+    source: &Path,
+    display_name: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<StagedMedia, String> {
     fs::create_dir_all(library).map_err(|e| e.to_string())?;
-    let pending = grimoire_brain::library::filing::stage_local_media(
-        library,
-        source.parent().ok_or("Choose a file")?,
-        source,
-        cancel,
-        |_, _| {},
-    )
+    let pending = if let Some(display_name) = display_name {
+        grimoire_brain::library::filing::stage_local_media_named(
+            library,
+            source.parent().ok_or("Choose a file")?,
+            source,
+            display_name,
+            cancel,
+            |_, _| {},
+        )
+    } else {
+        grimoire_brain::library::filing::stage_local_media(
+            library,
+            source.parent().ok_or("Choose a file")?,
+            source,
+            cancel,
+            |_, _| {},
+        )
+    }
     .map_err(|e| e.to_string())?;
     let media = pending.media().clone();
     let kind = media.kind;

@@ -1646,8 +1646,16 @@ impl App {
                         Some(staged),
                     )
                 };
-            let media =
-                crate::catalogue::review::stage_local_media(&library, &source_path, cancel)?;
+            let media = if entry.source == DropSource::Local && source_path.file_name().and_then(|n| n.to_str()).is_none() {
+                crate::catalogue::review::stage_local_media_named(
+                    &library,
+                    &source_path,
+                    &entry.name,
+                    cancel,
+                )?
+            } else {
+                crate::catalogue::review::stage_local_media(&library, &source_path, cancel)?
+            };
             if media.media.sha256 != expected_sha {
                 return Err("The staged copy changed. Refresh and try again.".into());
             }

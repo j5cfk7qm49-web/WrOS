@@ -139,13 +139,62 @@ pub fn stage_local_media(
     cancel: &AtomicBool,
     progress: impl FnMut(u64, u64),
 ) -> Result<StagedMedia> {
-    stage_local_media_with_space(library, source_root, input, cancel, progress, ensure_space)
+    stage_local_media_with_name_and_space(
+        library,
+        source_root,
+        input,
+        None,
+        cancel,
+        progress,
+        ensure_space,
+    )
+}
+
+/// Stage a local PDF or audio file while supplying a UTF-8 display name when
+/// the source filename stem contains non-UTF-8 bytes.
+pub fn stage_local_media_named(
+    library: &Path,
+    source_root: &Path,
+    input: &Path,
+    display_name: &str,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<StagedMedia> {
+    stage_local_media_with_name_and_space(
+        library,
+        source_root,
+        input,
+        Some(std::ffi::OsStr::new(display_name)),
+        cancel,
+        progress,
+        ensure_space,
+    )
 }
 
 pub(crate) fn stage_local_media_with_space(
     library: &Path,
     source_root: &Path,
     input: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+    check_space: impl Fn(&File, u64) -> io::Result<()>,
+) -> Result<StagedMedia> {
+    stage_local_media_with_name_and_space(
+        library,
+        source_root,
+        input,
+        None,
+        cancel,
+        progress,
+        check_space,
+    )
+}
+
+fn stage_local_media_with_name_and_space(
+    library: &Path,
+    source_root: &Path,
+    input: &Path,
+    display_name: Option<&std::ffi::OsStr>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
     check_space: impl Fn(&File, u64) -> io::Result<()>,
@@ -169,7 +218,7 @@ pub(crate) fn stage_local_media_with_space(
     }
     stage_media_stream(
         library,
-        name,
+        display_name.unwrap_or(name),
         kind,
         before.len(),
         max_bytes,
