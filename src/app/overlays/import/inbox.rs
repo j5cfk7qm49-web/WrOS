@@ -1189,27 +1189,26 @@ pub(crate) fn find_edition_by_hash(
     store: &mut PagedBrain,
     sha256: &str,
 ) -> Option<(EditionKey, String)> {
-    const PAGE: u16 = 120;
-    let mut offset = 0u32;
-    let filter = grimoire_brain::library::Filter::default();
-    loop {
-        let (works, total) = store.library_works_with_count(&filter, offset, PAGE).ok()?;
-        if works.is_empty() {
-            return None;
-        }
-        for work in &works {
-            let editions = store.work_editions(work.id).ok()?;
-            for (key, edition) in editions {
-                if edition.files.iter().any(|file| file.sha256 == sha256) {
-                    return Some((key, edition.title().to_owned()));
-                }
-            }
-        }
-        offset = offset.saturating_add(u32::try_from(works.len()).unwrap_or(u32::MAX));
-        if u64::from(offset) >= total {
-            return None;
+    for kind in [
+        grimoire_brain::library::MediaKind::Pdf,
+        grimoire_brain::library::MediaKind::Epub,
+        grimoire_brain::library::MediaKind::Audio,
+    ] {
+        if let Ok(Some(key)) = store.edition_with_media(sha256, kind) {
+            let title = store
+                .work_editions(key.work)
+                .ok()
+                .and_then(|editions| {
+                    editions
+                        .into_iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, ed)| ed.title().to_owned())
+                })
+                .unwrap_or_else(|| "Library edition".to_owned());
+            return Some((key, title));
         }
     }
+    None
 }
 
 impl App {
