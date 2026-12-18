@@ -1466,7 +1466,7 @@ impl Reader {
                     && sel.page == page.index
                 {
                     sel.move_caret(page, code, shift);
-                    let row = page.row_for_unit(sel.caret);
+                    let row = sel.caret_row(page);
                     if row < self.top {
                         self.top = row;
                     } else if row >= self.top + self.rows {
@@ -2370,6 +2370,70 @@ mod tests {
             images: false,
             other_content: false,
         }
+    }
+
+    #[test]
+    fn cr261_review_end_caret_stays_in_a_one_row_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs, _events) = reader_with_mock_worker(dir.path(), edition);
+        let facts = PageFacts {
+            width: 600.0,
+            height: 800.0,
+            crop: PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 600.0,
+                top: 800.0,
+            },
+            rotation: 0,
+            label: None,
+            images: false,
+            other_content: true,
+        };
+        let glyphs: Vec<crate::pdf_reader::Glyph> = "alpha beta gamma"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| crate::pdf_reader::Glyph {
+                offset: u32::try_from(i).unwrap(),
+                value: ch,
+                bounds: Some(PdfRect {
+                    left: 20.0 + i as f32 * 8.0,
+                    bottom: 700.0,
+                    right: 27.0 + i as f32 * 8.0,
+                    top: 712.0,
+                }),
+                generated: false,
+            })
+            .collect();
+        let mut page = CachedPage::from_result(0, facts, Ok(glyphs));
+        // Row 0: "alpha " (0..6), Row 1: "beta " (6..11), Row 2: "gamma".
+        page.ensure_wrapped(10);
+        reader.selection = SelectionState::enter(&page, 0);
+        reader.cache.insert(page, 0, 0);
+        reader.count = Some(1);
+        reader.target = 0;
+        reader.rows = 1;
+        reader.top = 0;
+
+        let mut notice = String::new();
+        let _ = reader.key(KeyEvent::from(KeyCode::End), &mut notice);
+        let sel = reader.selection.as_ref().expect("still selecting");
+        assert_eq!(sel.caret, 6, "End lands at the end of row 0");
+        let page = reader.cache.get(0).unwrap();
+        assert_eq!(sel.caret_row(page), 0);
+        assert_eq!(
+            reader.top, 0,
+            "the row that owns the End caret stays in view"
+        );
     }
 
     fn reader_with_mock_worker(
