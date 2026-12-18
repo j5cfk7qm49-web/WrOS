@@ -1160,7 +1160,7 @@ fn bounded_rebuilder_equivalence_across_batch_sizes_reference_and_sqlite() {
             .unwrap()
             .unwrap_or_else(|| panic!("fixture edition {key:?} missing from baseline rebuild"));
         assert_eq!(
-            edition.bibliography.get("edition").map(String::as_str),
+            edition.bibliography.get("edition").and_then(|v| v.as_str()),
             Some("1st"),
             "fixture edition bibliography mismatch for {key:?}"
         );
