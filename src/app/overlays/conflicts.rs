@@ -365,7 +365,34 @@ impl App {
             }
         }
 
-        let trashed = match project::trash(&root, &copy) {
+        let retire_result: anyhow::Result<std::path::PathBuf> = (|| {
+            let live_copy = std::fs::read_to_string(&copy)?;
+            if grimoire_core::sync::Fingerprint::of(&live_copy) != copy_fp {
+                anyhow::bail!("the Drive copy changed on disk before it could be moved");
+            }
+            let to = project::trash(&root, &copy)?;
+            // If the copy changed between our check and the rename, put it back
+            // rather than settling a version that was never merged.
+            match std::fs::read_to_string(&to) {
+                Ok(moved_text) if grimoire_core::sync::Fingerprint::of(&moved_text) == copy_fp => {
+                    Ok(to)
+                }
+                Ok(_) => {
+                    if !copy.exists() {
+                        let _ = std::fs::rename(&to, &copy);
+                    }
+                    anyhow::bail!("the Drive copy changed on disk while being moved to Trash")
+                }
+                Err(err) => {
+                    if !copy.exists() {
+                        let _ = std::fs::rename(&to, &copy);
+                    }
+                    Err(err.into())
+                }
+            }
+        })();
+
+        let trashed = match retire_result {
             Ok(to) => to,
             Err(e) => {
                 let rolled_back = matches!(
