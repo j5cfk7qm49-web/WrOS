@@ -929,7 +929,7 @@ fn find_indirect_object_end(buf: &[u8]) -> Option<usize> {
     None
 }
 
-fn parse_pdf_dict_slice(bytes: &[u8]) -> Option<(usize, usize)> {
+fn find_pdf_dict_start(bytes: &[u8]) -> Option<usize> {
     let mut idx = 0;
     while idx < bytes.len() {
         idx = skip_pdf_ws_and_comments(bytes, idx);
@@ -937,34 +937,38 @@ fn parse_pdf_dict_slice(bytes: &[u8]) -> Option<(usize, usize)> {
             return None;
         }
         if bytes[idx..].starts_with(b"<<") {
-            let dict_start = idx;
-            idx += 2;
-            let mut depth = 1usize;
-            while idx < bytes.len() && depth > 0 {
-                idx = skip_pdf_ws_and_comments(bytes, idx);
-                if idx >= bytes.len() {
-                    return None;
-                }
-                match bytes[idx] {
-                    b'(' => idx = skip_pdf_literal_string(bytes, idx),
-                    b'<' if bytes.get(idx + 1) == Some(&b'<') => {
-                        depth += 1;
-                        idx += 2;
-                    }
-                    b'<' => idx = skip_pdf_hex_string(bytes, idx),
-                    b'>' if bytes.get(idx + 1) == Some(&b'>') => {
-                        depth -= 1;
-                        idx += 2;
-                    }
-                    _ => idx += 1,
-                }
-            }
-            return (depth == 0).then_some((dict_start, idx));
+            return Some(idx);
         }
         let next = skip_pdf_value(bytes, idx);
         idx = if next > idx { next } else { idx + 1 };
     }
     None
+}
+
+fn parse_pdf_dict_slice(bytes: &[u8]) -> Option<(usize, usize)> {
+    let dict_start = find_pdf_dict_start(bytes)?;
+    let mut idx = dict_start + 2;
+    let mut depth = 1usize;
+    while idx < bytes.len() && depth > 0 {
+        idx = skip_pdf_ws_and_comments(bytes, idx);
+        if idx >= bytes.len() {
+            return None;
+        }
+        match bytes[idx] {
+            b'(' => idx = skip_pdf_literal_string(bytes, idx),
+            b'<' if bytes.get(idx + 1) == Some(&b'<') => {
+                depth += 1;
+                idx += 2;
+            }
+            b'<' => idx = skip_pdf_hex_string(bytes, idx),
+            b'>' if bytes.get(idx + 1) == Some(&b'>') => {
+                depth -= 1;
+                idx += 2;
+            }
+            _ => idx += 1,
+        }
+    }
+    (depth == 0).then_some((dict_start, idx))
 }
 
 fn read_indirect_object(
@@ -1172,7 +1176,7 @@ fn read_active_catalog_xmp(
         None => {
             // Catalog exceeded the bounded read window; scan its top-level prefix
             // and avoid falling back to stale raw packets if /Metadata wasn't reached.
-            let pos = find_bytes(&catalog, b"<<")?;
+            let pos = find_pdf_dict_start(&catalog)?;
             &catalog[pos..]
         }
     };
@@ -1935,5 +1939,13 @@ mod tests {
             Some("10.1000/unfiltered-note"),
             "strings containing /Filter or downstream must not break XMP stream header parsing"
         );
+    }
+
+    #[test]
+    fn find_pdf_dict_start_skips_comments() {
+        let raw = b"1 0 obj\n% << fake >>\n<< /Type /Catalog /Metadata 2 0 R";
+        let pos = find_pdf_dict_start(raw).unwrap();
+        assert!(raw[pos..].starts_with(b"<< /Type /Catalog"));
+        assert_eq!(find_top_level_dict_value(&raw[pos..], b"/Metadata"), Some(b"<< /Type /Catalog /Metadata ".len()));
     }
 }
