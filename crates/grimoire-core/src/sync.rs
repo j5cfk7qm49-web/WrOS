@@ -226,23 +226,41 @@ fn park_with(
         if n == 1 {
             after_pick(&copy);
         }
-        match publish_no_clobber(&tmp, &copy) {
-            Ok(()) => {
-                #[cfg(unix)]
-                if let Ok(d) = fs::File::open(dir) {
-                    let _ = d.sync_all();
+        let mut last_err = None;
+        let mut already_exists = false;
+        for pause in [0u64, 10, 25, 50, 100] {
+            if pause > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+            }
+            match publish_no_clobber(&tmp, &copy) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    if let Ok(d) = fs::File::open(dir) {
+                        let _ = d.sync_all();
+                    }
+                    return Ok(copy);
                 }
-                return Ok(copy);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                n += 1;
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                return Err(e)
-                    .with_context(|| format!("publishing conflict copy {}", copy.display()));
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    already_exists = true;
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !tmp.exists() => {
+                    last_err = Some(e);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
             }
         }
+        if already_exists {
+            n += 1;
+            continue;
+        }
+        let _ = fs::remove_file(&tmp);
+        let e =
+            last_err.unwrap_or_else(|| io::Error::other("conflict copy could not be published"));
+        return Err(e).with_context(|| format!("publishing conflict copy {}", copy.display()));
     }
 }
 
