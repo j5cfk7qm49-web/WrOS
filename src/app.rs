@@ -2110,6 +2110,43 @@ impl App {
 
     // ---- undo, cut and paste -------------------------------------------
 
+    fn apply_frontmatter(node: &mut grimoire_core::project::Node, front: Option<String>) {
+        node.front = front;
+        node.pov = node.meta("pov");
+        node.status = node.meta("status");
+        node.compile = !node.parked
+            && node
+                .meta("compile")
+                .map(|v| !matches!(v.to_lowercase().as_str(), "false" | "no" | "0"))
+                .unwrap_or(true);
+        node.title = node
+            .meta("title")
+            .unwrap_or_else(|| {
+                let stem = node
+                    .path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let stripped = stem
+                    .char_indices()
+                    .find(|(_, c)| !c.is_ascii_digit() && *c != '-' && *c != '_' && *c != ' ')
+                    .map(|(i, _)| &stem[i..])
+                    .unwrap_or(&stem);
+                let words: Vec<String> = stripped
+                    .split(['-', '_', ' '])
+                    .filter(|w| !w.is_empty())
+                    .map(|w| {
+                        let mut c = w.chars();
+                        match c.next() {
+                            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                            None => String::new(),
+                        }
+                    })
+                    .collect();
+                if words.is_empty() { stem } else { words.join(" ") }
+            });
+    }
+
     pub fn undo(&mut self) {
         if !self.focus.is_editor() || self.open.is_none() || self.replace_undoable {
             self.tree_step(true);
@@ -2122,7 +2159,7 @@ impl App {
                 && !self.project.nodes[i].read_only
                 && self.project.nodes[i].front != front
             {
-                self.project.nodes[i].front = front;
+                Self::apply_frontmatter(&mut self.project.nodes[i], front);
                 front_changed = true;
             }
             self.flush();
@@ -2146,7 +2183,7 @@ impl App {
                 && !self.project.nodes[i].read_only
                 && self.project.nodes[i].front != front
             {
-                self.project.nodes[i].front = front;
+                Self::apply_frontmatter(&mut self.project.nodes[i], front);
                 front_changed = true;
             }
             self.flush();
@@ -4855,7 +4892,7 @@ impl App {
         let old_front = self.project.nodes[idx].front.clone();
         let (front, body) = grimoire_core::project::split_frontmatter(text);
         let front_only = self.editor.text() == body && old_front != front;
-        self.project.nodes[idx].front = front.clone();
+        Self::apply_frontmatter(&mut self.project.nodes[idx], front.clone());
         self.editor.set_text_with_meta(
             &body,
             grimoire_core::measure::Origin::Restore,
@@ -8347,6 +8384,54 @@ synopsis: Scene B
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod frontmatter_undo_tests {
+    use super::*;
+
+    #[test]
+    fn apply_frontmatter_refreshes_compile_title_pov_and_status() {
+        let mut node = grimoire_core::project::Node {
+            kind: grimoire_core::project::Kind::Scene,
+            area: grimoire_core::project::Area::Manuscript,
+            title: "Original".into(),
+            path: std::path::PathBuf::from("01-opening-scene.md"),
+            depth: 1,
+            expanded: false,
+            children: Vec::new(),
+            in_manuscript: true,
+            compile: true,
+            front_matter: false,
+            front: None,
+            body: "Hello.\n".into(),
+            dirty: false,
+            pov: None,
+            status: None,
+            seen: None,
+            stat: None,
+            read_only: false,
+            parked: false,
+            clash: false,
+            copy_of: None,
+            disk: grimoire_core::project::DiskState::default(),
+        };
+
+        App::apply_frontmatter(
+            &mut node,
+            Some("title: Draft One\ncompile: false\npov: Mara\nstatus: rough\n".into()),
+        );
+        assert!(!node.compile);
+        assert_eq!(node.title, "Draft One");
+        assert_eq!(node.pov.as_deref(), Some("Mara"));
+        assert_eq!(node.status.as_deref(), Some("rough"));
+
+        App::apply_frontmatter(&mut node, None);
+        assert!(node.compile);
+        assert_eq!(node.title, "Opening Scene");
+        assert_eq!(node.pov, None);
+        assert_eq!(node.status, None);
     }
 }
 
