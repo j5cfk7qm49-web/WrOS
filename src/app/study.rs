@@ -79,22 +79,28 @@ struct ConflictReview {
 
 fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
     let draft_text = prev.editor.text();
-    let had_pick = prev.picked_text.is_some() || prev.superseded_pick;
-    let keep_picked = prev.picked_text.as_deref() == Some(draft_text.as_str())
-        && prev.preferred_cards.is_some()
-        && updated
-            .options
-            .iter()
-            .any(|opt| opt.text == draft_text && opt.preferred_cards == prev.preferred_cards);
+    // Whether the picked text/card-set pair is still on offer, apart from
+    // whether the draft is still that text.
+    let pick_still_offered = prev.preferred_cards.is_some()
+        && prev.picked_text.as_deref().is_some_and(|picked| {
+            updated
+                .options
+                .iter()
+                .any(|opt| opt.text == picked && opt.preferred_cards == prev.preferred_cards)
+        });
+    let draft_unchanged = prev.picked_text.as_deref() == Some(draft_text.as_str());
     updated.editor = prev.editor;
-    if keep_picked {
+    if pick_still_offered && draft_unchanged {
         updated.picked_text = prev.picked_text;
         updated.preferred_cards = prev.preferred_cards;
         updated.superseded_pick = false;
     } else {
+        // An edited draft no longer saves the exact card set, but its pick
+        // was only superseded if incoming edits removed that pair.
+        let newly_superseded = prev.picked_text.is_some() && !pick_still_offered;
         updated.picked_text = None;
         updated.preferred_cards = None;
-        updated.superseded_pick = had_pick;
+        updated.superseded_pick = prev.superseded_pick || newly_superseded;
     }
 }
 

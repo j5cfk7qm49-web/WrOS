@@ -2512,3 +2512,187 @@ fn cr258_arch_1_superseded_pick_keeps_draft_and_refuses_silent_card_rebuild() {
         "explicit B must rebuild cards from the retained draft text"
     );
 }
+
+/// Three peers saving card versions of one note: returns the harness, the
+/// note, its text token, and the three peers' brains (devices 101, 202, 303),
+/// each holding the day and the note.
+fn three_peer_note(
+    tag: &str,
+) -> (
+    StudyHarness,
+    NodeId,
+    OpId,
+    [(PagedBrain, tempfile::TempDir); 3],
+) {
+    let mut h = harness(tag);
+    let mut peers = [101u64, 202, 303].map(|device| {
+        let dir = tempfile::tempdir().unwrap();
+        (PagedBrain::open(dir.path(), device).unwrap(), dir)
+    });
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 101,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+    let base = peers[0]
+        .0
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    let created_note = peers[0]
+        .0
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::Create {
+                node: note,
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+            },
+        })
+        .unwrap();
+    for edits in [&base, &created_note] {
+        for (peer, _) in &mut peers[1..] {
+            peer.import(edits).unwrap();
+        }
+        store(&mut h.d).import(edits).unwrap();
+    }
+    (h, note, token, peers)
+}
+
+fn note_cards_edit(
+    note: NodeId,
+    token: OpId,
+    id: OpId,
+    deps: BTreeSet<OpId>,
+    text: &str,
+    cards: Vec<Card>,
+) -> Edit {
+    Edit {
+        id,
+        dependencies: deps,
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards,
+            added_links: BTreeSet::new(),
+        },
+    }
+}
+
+fn press_version_from(h: &mut StudyHarness, device: u64) {
+    let digit = (1..=9u8)
+        .find(|i| h.d.shows(&format!("{i}. [device {device}")))
+        .unwrap_or_else(|| panic!("no conflict version from device {device}"));
+    h.d.key(KeyCode::Char(char::from(b'0' + digit)));
+}
+
+#[test]
+fn cr261_4967621010_edited_draft_is_not_called_superseded_when_its_pick_remains() {
+    let (mut h, note, token, mut peers) = three_peer_note("cr261-010");
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let c = OpId {
+        clock: 10,
+        device: 303,
+    };
+    let a_text = "Version A :: answer";
+    let e1 = peers[0]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            a,
+            BTreeSet::from([token]),
+            a_text,
+            grimoire_brain::review::cards_for_text(a_text, &[], a),
+        ))
+        .unwrap();
+    let e2 = peers[1]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            b,
+            BTreeSet::from([token]),
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    // Pick version A, then edit the draft.
+    press_version_from(&mut h, 101);
+    h.d.key(KeyCode::End);
+    h.d.typed(" edited");
+
+    // An independent version C arrives; A is still one of the versions.
+    let c_text = "Version C :: other";
+    let e3 = peers[2]
+        .0
+        .append(note_cards_edit(
+            note,
+            token,
+            c,
+            BTreeSet::from([token]),
+            c_text,
+            grimoire_brain::review::cards_for_text(c_text, &[], c),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e3).unwrap();
+
+    h.d.key(KeyCode::Enter);
+    assert!(
+        h.d.app.msg.contains("Newer versions arrived"),
+        "expected the newer-versions notice, got: {}",
+        h.d.app.msg
+    );
+    assert!(
+        !h.d.shows("pick was superseded"),
+        "version A is still offered, so the edited draft's pick was not superseded"
+    );
+
+    // Saving the edited draft now works and keeps the writer's words.
+    h.d.key(KeyCode::Char('e'));
+    h.d.key(KeyCode::Enter);
+    assert!(
+        !h.d.app.msg.contains("superseded"),
+        "saving the edited draft must not report a superseded pick, got: {}",
+        h.d.app.msg
+    );
+    assert!(store(&mut h.d).study_conflicts().unwrap().is_empty());
+    assert!(
+        store(&mut h.d)
+            .note(note)
+            .unwrap()
+            .unwrap()
+            .contains("edited"),
+        "the edited draft is what gets saved"
+    );
+}
