@@ -1550,6 +1550,7 @@ mod rc36_tests {
         let proj = ReferenceProjection::new(revision(1, 0));
         let read = proj.open_read().expect("open_read");
         let mut out = String::new();
+        let mut stats = RenderStats::default();
         write_field_read(
             &mut out,
             "",
@@ -1558,6 +1559,7 @@ mod rc36_tests {
             &BTreeMap::new(),
             &ExportSupplement::default(),
             &read,
+            &mut stats,
         )
         .expect("write_field_read");
 
