@@ -810,6 +810,7 @@ mod tests {
             }),
             Box::new(FakeSink(Arc::clone(&sink_state))),
         );
+        p.limits.available_override = Some(1024 * 1024 * 1024);
         p.play_at(0).unwrap();
         let a_file = sink_state.lock().unwrap().active_path.clone().unwrap();
         assert_eq!(p.current().unwrap().title, "A");
@@ -850,6 +851,7 @@ mod tests {
             }),
             Box::new(FakeSink(Arc::clone(&sink_state2))),
         );
+        p2.limits.available_override = Some(1024 * 1024 * 1024);
         p2.play_at(0).unwrap();
         let a_file2 = sink_state2.lock().unwrap().active_path.clone().unwrap();
         assert!(p2.play_at(1).is_err());
@@ -874,6 +876,7 @@ mod tests {
             }),
             Box::new(FakeSink(Arc::clone(&sink_state3))),
         );
+        p3.limits.available_override = Some(1024 * 1024 * 1024);
         p3.play_at(0).unwrap();
         sink_state3.lock().unwrap().empty = true;
         calls3.lock().unwrap().clear();
