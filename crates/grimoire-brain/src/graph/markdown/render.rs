@@ -118,31 +118,48 @@ pub fn render_revision<R: ReadRevision>(
     // Pass 1b: Unfiled roots and their reachable descendants (visited at most once).
     let mut unfiled_discovery_error: Option<String> = None;
     if options.include_unfiled {
-        let mut candidate_unfiled = supplement.unfiled_roots.clone();
-        let mut seen_unfiled: BTreeSet<NodeId> = candidate_unfiled.iter().copied().collect();
+        let mut candidate_unfiled: Vec<(NodeId, bool)> = supplement
+            .unfiled_roots
+            .iter()
+            .copied()
+            .map(|id| (id, false))
+            .collect();
+        let mut seen_unfiled: BTreeSet<NodeId> =
+            candidate_unfiled.iter().map(|(id, _)| *id).collect();
         match read.unfiled_roots() {
             Ok(ids) => {
                 for id in ids {
                     if seen_unfiled.insert(id) {
-                        candidate_unfiled.push(id);
+                        candidate_unfiled.push((id, true));
                     }
                 }
             }
             Err(err) => {
-                unfiled_discovery_error = Some(err.to_string());
+                record_warning(&mut unfiled_discovery_error, err.to_string());
             }
         }
-        for unfiled_id in candidate_unfiled {
+        for (unfiled_id, discovered) in candidate_unfiled {
             check_cancel(cancel)?;
             if canonical.contains_key(&unfiled_id) {
                 continue;
             }
-            let item_read = read.item(unfiled_id)?;
+            let item_read = match read.item(unfiled_id) {
+                Ok(val) => val,
+                Err(err) if discovered => {
+                    record_warning(
+                        &mut unfiled_discovery_error,
+                        format!("skipped unfiled root {}: {err}", unfiled_id.external_id()),
+                    );
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            };
             let Some(item) = live_item(item_read.status, item_read.item) else {
                 continue;
             };
             let heading = item_heading(unfiled_id, &item.body);
-            canonical.insert(
+            let mut staged = canonical.clone();
+            staged.insert(
                 unfiled_id,
                 CanonicalLocation {
                     filename: UNFILED_FILENAME.to_owned(),
@@ -151,15 +168,30 @@ pub fn render_revision<R: ReadRevision>(
                     canonical_placement: None,
                 },
             );
-            unfiled_roots.push(unfiled_id);
-            discover_descendants(
+            match discover_descendants(
                 read,
                 unfiled_id,
                 UNFILED_FILENAME,
                 page_size,
-                &mut canonical,
+                &mut staged,
                 cancel,
-            )?;
+            ) {
+                Ok(()) => {
+                    canonical = staged;
+                    unfiled_roots.push(unfiled_id);
+                }
+                Err(ExportError::Cancelled) => return Err(ExportError::Cancelled),
+                Err(err) if discovered => {
+                    record_warning(
+                        &mut unfiled_discovery_error,
+                        format!(
+                            "skipped unfiled subtree {}: {err}",
+                            unfiled_id.external_id()
+                        ),
+                    );
+                }
+                Err(err) => return Err(err),
+            }
         }
     }
 
@@ -1119,6 +1151,16 @@ fn all_outgoing_connections<R: ReadRevision>(
             Some(next) => cursor = Some(next),
             None => return Ok(all),
         }
+    }
+}
+
+fn record_warning(slot: &mut Option<String>, message: String) {
+    match slot {
+        Some(existing) => {
+            existing.push_str("; ");
+            existing.push_str(&message);
+        }
+        None => *slot = Some(message),
     }
 }
 
