@@ -470,6 +470,11 @@ impl PinnedSqliteRead {
         &self.conn
     }
 
+    /// Mutable access, needed to install the query progress handler.
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub fn stamp(&self) -> &ReadStamp {
         &self.stamp
     }
@@ -492,7 +497,7 @@ impl Drop for PinnedSqliteRead {
 /// temp-space budgets, and row caps.
 #[cfg(feature = "runtime")]
 pub fn run_sqlite_query(
-    conn: &Connection,
+    conn: &mut Connection,
     stamp: &ReadStamp,
     req: RunRequest<'_>,
 ) -> Result<RunOutcome, ProjectionError> {
@@ -564,7 +569,8 @@ pub fn run_sqlite_query(
                 false
             }
         }),
-    );
+    )
+    .map_err(sql_err)?;
     let watchdog = SqliteInterruptWatchdog::start(
         conn.get_interrupt_handle(),
         cancel.clone(),
@@ -592,7 +598,7 @@ pub fn run_sqlite_query(
     // Always stop the interrupt watchdog and drop all private temp tables before
     // returning, even on cancellation, timeout, or budget exhaustion.
     watchdog.stop();
-    conn.progress_handler(0, None::<fn() -> bool>);
+    let _ = conn.progress_handler(0, None::<fn() -> bool>);
     for drop_sql in cleanup_ddls.iter().rev() {
         let _ = conn.execute_batch(drop_sql);
     }
@@ -1349,7 +1355,7 @@ impl QueryCoordinator {
         let revision = stamp.revision.clone();
         thread::spawn(move || {
             let res = (|| -> Result<RunOutcome, ProjectionError> {
-                let conn = Connection::open_with_flags(
+                let mut conn = Connection::open_with_flags(
                     &db_path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )
@@ -1369,7 +1375,7 @@ impl QueryCoordinator {
                 conn.busy_timeout(Duration::from_secs(2)).map_err(sql_err)?;
                 conn.execute_batch("BEGIN DEFERRED;").map_err(sql_err)?;
                 let outcome = run_sqlite_query(
-                    &conn,
+                    &mut conn,
                     &stamp,
                     RunRequest {
                         saved: &saved,
@@ -1469,10 +1475,10 @@ mod rc36_r158b_tests {
     #[cfg(feature = "runtime")]
     #[test]
     fn rc36_cr250_049() {
-        let conn = Connection::open_in_memory().expect("open sqlite");
-        let saved = crate::graph::query::SavedDefinition::from_legacy(
-            crate::schema::SavedQuery::Text("alpha".to_string()),
-        );
+        let mut conn = Connection::open_in_memory().expect("open sqlite");
+        let saved = crate::graph::query::SavedDefinition::from(crate::schema::SavedQuery::Text(
+            "alpha".to_string(),
+        ));
         let checked =
             crate::graph::query::check_definition(&saved, Limits::default()).expect("check legacy");
         let stamp = ReadStamp {
@@ -1483,14 +1489,14 @@ mod rc36_r158b_tests {
             },
             status: crate::graph::projection::IndexStatus::Current,
         };
-        let cancel = CancelHandle::new();
+        let cancel = CancelHandle::default();
         let config = RunnerConfig {
             progress_interval_ops: 1,
             ..RunnerConfig::default()
         };
         conn.execute_batch(QUERY_SCHEMA_SQL).expect("schema");
         let outcome = run_sqlite_query(
-            &conn,
+            &mut conn,
             &stamp,
             RunRequest {
                 request_id: RequestId(1),
@@ -1530,11 +1536,12 @@ mod rc36_r158b_tests {
                 sql: "SELECT 1".to_string(),
                 params: Vec::new(),
                 columns: Vec::new(),
+                preserves_legacy_order: false,
             },
             columns: Vec::new(),
         };
         let mut cleanup_ddls = Vec::new();
-        let cancel = CancelHandle::new();
+        let cancel = CancelHandle::default();
         let res = execute_staged_plan(
             &conn,
             &staged,

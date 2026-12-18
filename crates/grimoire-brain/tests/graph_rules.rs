@@ -1194,7 +1194,7 @@ mod sqlite_runtime_tests {
         let db_path = dir.path().join("query-test.sqlite");
         let db = PinnedSqliteQueryDb::create_from_reference(&db_path, &f.store, stamp.clone())
             .expect("create sqlite query db");
-        let pinned = db.open_pinned_readonly().expect("open readonly snapshot");
+        let mut pinned = db.open_pinned_readonly().expect("open readonly snapshot");
 
         // Read-only guarantee: main tables cannot be mutated on the pinned connection.
         assert!(
@@ -1252,7 +1252,7 @@ mod sqlite_runtime_tests {
             )
             .expect("ref run");
             let sql_out = run_sqlite_query(
-                pinned.connection(),
+                pinned.connection_mut(),
                 &stamp,
                 RunRequest {
                     saved: &saved,
@@ -1283,7 +1283,7 @@ mod sqlite_runtime_tests {
         let dense_db =
             PinnedSqliteQueryDb::create_from_reference(&dense_path, &dense_store, stamp.clone())
                 .expect("create dense db");
-        let dense_pinned = dense_db.open_pinned_readonly().expect("open dense");
+        let mut dense_pinned = dense_db.open_pinned_readonly().expect("open dense");
         let (dense_saved, dense_checked) = parse_and_check(
             "rule reach(?x, ?y) :- edge(_, ?x, @supports, ?y).\n\
              rule reach(?x, ?z) :- reach(?x, ?y), edge(_, ?y, @supports, ?z).\n\
@@ -1293,7 +1293,7 @@ mod sqlite_runtime_tests {
         );
 
         let cand_out = run_sqlite_query(
-            dense_pinned.connection(),
+            dense_pinned.connection_mut(),
             &stamp,
             RunRequest {
                 saved: &dense_saved,
@@ -1317,7 +1317,7 @@ mod sqlite_runtime_tests {
         );
 
         let scratch_out = run_sqlite_query(
-            dense_pinned.connection(),
+            dense_pinned.connection_mut(),
             &stamp,
             RunRequest {
                 saved: &dense_saved,

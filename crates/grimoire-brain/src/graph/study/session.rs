@@ -354,7 +354,7 @@ mod rc36_r158b_tests {
         }
 
         fn item(&self, _id: NodeId) -> Result<crate::graph::projection::ItemRead, ProjectionError> {
-            unimplemented!()
+            unreachable!("EmptyRead is only asked for its stamp")
         }
 
         fn children(
@@ -363,17 +363,17 @@ mod rc36_r158b_tests {
             _cursor: Option<&crate::graph::projection::Cursor>,
             _count: usize,
         ) -> Result<Page<crate::graph::items::Placement>, ProjectionError> {
-            unimplemented!()
+            unreachable!("EmptyRead is only asked for its stamp")
         }
 
         fn connections(
             &self,
             _item: NodeId,
-            _direction: crate::graph::projection::Direction,
+            _direction: crate::graph::edges::Direction,
             _cursor: Option<&crate::graph::projection::Cursor>,
             _count: usize,
         ) -> Result<Page<crate::graph::edges::EdgeRecord>, ProjectionError> {
-            unimplemented!()
+            unreachable!("EmptyRead is only asked for its stamp")
         }
 
         fn due_cards(

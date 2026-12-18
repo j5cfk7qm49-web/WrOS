@@ -323,9 +323,9 @@ mod sqlite_parity_r127 {
             st.clone(),
         )
         .expect("sqlite db");
-        let pinned = db.open_pinned_readonly().expect("pinned");
+        let mut pinned = db.open_pinned_readonly().expect("pinned");
         let sqlite = run_sqlite_query(
-            pinned.connection(),
+            pinned.connection_mut(),
             &st,
             RunRequest {
                 saved: &saved,

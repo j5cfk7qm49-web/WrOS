@@ -2389,13 +2389,16 @@ mod rc36_r158b_tests {
     fn rc36_cr250_053() {
         let clauses_65 = vec!["item(?i)"; 65].join(", ");
         let text_65 = format!("return (?i) where {clauses_65}.");
-        let saved_65 = crate::graph::query::SavedDefinition::from_advanced(
-            crate::graph::query::parser::parse_query(&text_65, Limits::default())
-                .expect("parse 65"),
-        );
-        let checked_65 = crate::graph::query::check_definition(&saved_65, Limits::default())
+        let limits = crate::graph::query::Limits::default();
+        let saved_65 = crate::graph::query::SavedDefinition {
+            version: crate::graph::query::QUERY_VERSION,
+            definition: crate::graph::query::QueryDefinition::Advanced(
+                crate::graph::query::parse_query(&text_65, limits).expect("parse 65"),
+            ),
+        };
+        let checked_65 = crate::graph::query::check_definition(&saved_65, limits)
             .expect("check 65 passes default 128-clause limit");
-        let err = compile_sql(&checked_65, 10, 0)
+        let err = compile_simple(&checked_65, 10, 0)
             .expect_err("65-table conjunction must be rejected before SQLite execution");
         assert!(
             err.to_string().contains("64"),
