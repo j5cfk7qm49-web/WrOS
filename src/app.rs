@@ -3371,6 +3371,7 @@ impl App {
             self.commit_saves_inner(false);
         }
         let live = search::book(&self.project, &self.parents, query, self.find_opts);
+        let mut checked_lines = std::collections::HashSet::new();
         let same = self.find_opts == reviewed_opts
             && live.len() == reviewed.len()
             && live.iter().zip(reviewed.iter()).all(|(a, b)| {
@@ -3378,7 +3379,7 @@ impl App {
                     && a.line == b.line
                     && a.start == b.start
                     && a.end == b.end
-                    && a.text == b.text
+                    && (!checked_lines.insert((&a.path, a.line)) || a.text == b.text)
             });
         if !same {
             if let Overlay::FindBook {
