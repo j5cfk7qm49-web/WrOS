@@ -479,7 +479,7 @@ impl ReadableDir {
         (st.st_mode & libc::S_IFMT) == libc::S_IFREG
     }
 
-    fn read_to_string(&self, name: &str) -> io::Result<String> {
+    fn open_regular_read(&self, name: &str) -> io::Result<fs::File> {
         use std::ffi::CString;
         use std::os::fd::{AsRawFd, FromRawFd};
 
@@ -489,13 +489,21 @@ impl ReadableDir {
             libc::openat(
                 self.fd.as_raw_fd(),
                 c_name.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
             )
         };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut file = unsafe { fs::File::from_raw_fd(raw) };
+        let file = unsafe { fs::File::from_raw_fd(raw) };
+        if !file.metadata()?.file_type().is_file() {
+            return Err(io::Error::other("Markdown copy is not a regular file"));
+        }
+        Ok(file)
+    }
+
+    fn read_to_string(&self, name: &str) -> io::Result<String> {
+        let mut file = self.open_regular_read(name)?;
         let mut text = String::new();
         file.read_to_string(&mut text)?;
         Ok(text)
@@ -668,8 +676,23 @@ impl ReadableDir {
         fs::symlink_metadata(self.path.join(name)).is_ok_and(|meta| meta.file_type().is_file())
     }
 
+    fn open_regular_read(&self, name: &str) -> io::Result<fs::File> {
+        let path = self.path.join(name);
+        if !fs::symlink_metadata(&path)?.file_type().is_file() {
+            return Err(io::Error::other("Markdown copy is not a regular file"));
+        }
+        let file = fs::File::open(path)?;
+        if !file.metadata()?.file_type().is_file() {
+            return Err(io::Error::other("Markdown copy is not a regular file"));
+        }
+        Ok(file)
+    }
+
     fn read_to_string(&self, name: &str) -> io::Result<String> {
-        fs::read_to_string(self.path.join(name))
+        let mut file = self.open_regular_read(name)?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(text)
     }
 
     fn stage(&self, name: &str) -> Result<StagedCopy<'_>> {
