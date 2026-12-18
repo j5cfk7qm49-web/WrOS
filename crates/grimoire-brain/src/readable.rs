@@ -220,6 +220,12 @@ fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Resu
                 .query_row([], |row| row.get(0))
                 .optional()?;
             read.commit()?;
+            if !dir.matches_path(directory) {
+                return Err(io::Error::other(
+                    "Markdown copies directory changed; waiting to retry",
+                )
+                .into());
+            }
             if let Some(stamp) = stamp {
                 let version = stamp_text(&stamp);
                 if dir.read_to_string(".version").ok().as_deref() != Some(&version) {
@@ -239,9 +245,21 @@ fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Resu
                 return Ok(());
             }
             read.commit()?;
+            if !dir.matches_path(directory) {
+                return Err(io::Error::other(
+                    "Markdown copies directory changed; waiting to retry",
+                )
+                .into());
+            }
             staged.publish()?;
         } else {
             read.commit()?;
+            if !dir.matches_path(directory) {
+                return Err(io::Error::other(
+                    "Markdown copies directory changed; waiting to retry",
+                )
+                .into());
+            }
             dir.remove_file(&file_name)?;
         }
         db.prepare_cached("DELETE FROM readable_pending WHERE page=?1 AND stamp=?2")?
@@ -411,6 +429,7 @@ fn is_page(db: &Connection, key: &str) -> Result<bool> {
 #[cfg(target_os = "linux")]
 struct ReadableDir {
     fd: std::os::fd::OwnedFd,
+    id: (u64, u64),
 }
 
 #[cfg(target_os = "linux")]
@@ -468,7 +487,25 @@ impl ReadableDir {
             }
             OwnedFd::from_raw_fd(raw)
         };
-        Ok(Self { fd: dir_fd })
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        let rc = unsafe { libc::fstat(dir_fd.as_raw_fd(), stat.as_mut_ptr()) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let st = unsafe { stat.assume_init() };
+        Ok(Self {
+            fd: dir_fd,
+            id: (st.st_dev, st.st_ino),
+        })
+    }
+
+    fn matches_path(&self, directory: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(directory).is_ok_and(|meta| {
+            !meta.file_type().is_symlink()
+                && meta.file_type().is_dir()
+                && (meta.dev(), meta.ino()) == self.id
+        })
     }
 
     fn list_names(&self) -> Result<Vec<String>> {
@@ -713,6 +750,11 @@ impl ReadableDir {
         Ok(Self {
             path: directory.to_path_buf(),
         })
+    }
+
+    fn matches_path(&self, directory: &Path) -> bool {
+        fs::symlink_metadata(directory)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
     }
 
     fn list_names(&self) -> Result<Vec<String>> {
