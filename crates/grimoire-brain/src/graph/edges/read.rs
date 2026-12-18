@@ -173,9 +173,11 @@ impl EndpointDirectory {
         edits
             .into_iter()
             .filter(|edit| pending.contains(&edit.id))
-            .filter_map(|edit| match &edit.change {
+            .filter_map(|edit| match edit.content() {
                 Change::Create { node, .. } => Some(*node),
-                Change::CreateWithText { .. } => Some(NodeId::Note(edit.id)),
+                Change::CreateWithText { .. } | Change::CreateWork { .. } => {
+                    Some(NodeId::Note(edit.id))
+                }
                 Change::Split { right, .. } => Some(*right),
                 _ => None,
             })
