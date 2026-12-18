@@ -2115,7 +2115,8 @@ impl App {
             self.tree_step(true);
             return;
         }
-        if let Some(meta) = self.editor.undo_step() {
+        let current_front = self.open.map(|i| self.project.nodes[i].front.clone());
+        if let Some(meta) = self.editor.undo_step_with_meta(current_front) {
             let mut front_changed = false;
             if let (Some(i), Some(front)) = (self.open, meta)
                 && !self.project.nodes[i].read_only
@@ -2138,7 +2139,8 @@ impl App {
             self.tree_step(false);
             return;
         }
-        if let Some(meta) = self.editor.redo_step() {
+        let current_front = self.open.map(|i| self.project.nodes[i].front.clone());
+        if let Some(meta) = self.editor.redo_step_with_meta(current_front) {
             let mut front_changed = false;
             if let (Some(i), Some(front)) = (self.open, meta)
                 && !self.project.nodes[i].read_only

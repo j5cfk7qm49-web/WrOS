@@ -301,12 +301,24 @@ impl Editor {
 
     /// Step back, returning any restored document metadata attached to the step.
     pub fn undo_step(&mut self) -> Option<Option<Option<String>>> {
+        self.undo_step_with_meta(None)
+    }
+
+    /// Step back, recording `current_meta` as the inverse redo metadata when
+    /// the step carries document metadata (so later Details edits survive undo+redo).
+    pub fn undo_step_with_meta(
+        &mut self,
+        current_meta: Option<Option<String>>,
+    ) -> Option<Option<Option<String>>> {
         let s = self.hist.undo.pop()?;
         let restored_meta = s.meta.as_ref().map(|(before, _)| before.clone());
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
-        cur.meta = s.meta.clone();
+        cur.meta = s.meta.as_ref().map(|(before, after)| {
+            let latest = current_meta.unwrap_or_else(|| after.clone());
+            (before.clone(), latest)
+        });
         if self.measuring {
             self.enqueue(
                 Origin::Undo,
@@ -333,12 +345,24 @@ impl Editor {
 
     /// Step forward, returning any reapplied document metadata attached to the step.
     pub fn redo_step(&mut self) -> Option<Option<Option<String>>> {
+        self.redo_step_with_meta(None)
+    }
+
+    /// Step forward, recording `current_meta` as the inverse undo metadata when
+    /// the step carries document metadata (so later Details edits survive redo+undo).
+    pub fn redo_step_with_meta(
+        &mut self,
+        current_meta: Option<Option<String>>,
+    ) -> Option<Option<Option<String>>> {
         let s = self.hist.redo.pop()?;
         let restored_meta = s.meta.as_ref().map(|(_, after)| after.clone());
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
-        cur.meta = s.meta.clone();
+        cur.meta = s.meta.as_ref().map(|(before, after)| {
+            let latest = current_meta.unwrap_or_else(|| before.clone());
+            (latest, after.clone())
+        });
         if self.measuring {
             self.enqueue(
                 Origin::Redo,
@@ -1816,5 +1840,29 @@ mod revision_stamp_tests {
         // Undo history is retained on the clone.
         assert!(b.undo());
         assert_eq!(b.text(), "hello");
+    }
+
+    #[test]
+    fn cr264_4972265687_undo_redo_preserves_later_metadata_edits() {
+        let mut ed = Editor::new("old body");
+        let a = Some("synopsis: A".to_owned());
+        let b = Some("synopsis: B".to_owned());
+        let c = Some("synopsis: C".to_owned());
+        let d = Some("synopsis: D".to_owned());
+        ed.set_text_with_meta("new body", a.clone(), b);
+
+        // Writer changes Details from B to C, then undoes and redoes: must recover C.
+        assert_eq!(
+            ed.undo_step_with_meta(Some(c.clone())),
+            Some(Some(a.clone()))
+        );
+        assert_eq!(ed.text(), "old body");
+        // Writer changes Details from A to D before redoing: must recover C, then undo back to D.
+        assert_eq!(ed.redo_step_with_meta(Some(d.clone())), Some(Some(c)));
+        assert_eq!(ed.text(), "new body");
+        assert_eq!(
+            ed.undo_step_with_meta(Some(Some("synopsis: C".to_owned()))),
+            Some(Some(d))
+        );
     }
 }
