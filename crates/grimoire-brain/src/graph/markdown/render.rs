@@ -513,8 +513,23 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
             let first_non_empty = item.body.lines().find(|line| !line.trim().is_empty());
             if first_non_empty.is_some_and(is_code_fence_line) {
                 let mut open_fence: Option<(u8, usize)> = None;
+                let mut open_html_end: Option<&'static str> = None;
                 for line in lines {
                     let _ = writeln!(out, "{line}");
+                    if open_fence.is_none() {
+                        if let Some(end_marker) = open_html_end {
+                            if line.to_ascii_lowercase().contains(end_marker) {
+                                open_html_end = None;
+                            }
+                            continue;
+                        }
+                        if let Some(end_marker) = html_raw_block_start(line) {
+                            if !line.to_ascii_lowercase().contains(end_marker) {
+                                open_html_end = Some(end_marker);
+                            }
+                            continue;
+                        }
+                    }
                     update_open_fence(&mut open_fence, line);
                 }
                 if let Some((ch, min_len)) = open_fence {
@@ -1043,6 +1058,33 @@ fn update_open_fence(open_fence: &mut Option<(u8, usize)>, line: &str) {
     }
 }
 
+fn html_raw_block_start(line: &str) -> Option<&'static str> {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return None;
+    }
+    let trimmed = &line[leading_spaces..];
+    if trimmed.starts_with("<!--") {
+        return Some("-->");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for (tag, end) in [
+        ("<pre", "</pre>"),
+        ("<script", "</script>"),
+        ("<style", "</style>"),
+        ("<textarea", "</textarea>"),
+    ] {
+        if let Some(rest) = lower.strip_prefix(tag)
+            && (rest.is_empty()
+                || rest.starts_with('>')
+                || rest.starts_with(|c: char| c.is_ascii_whitespace()))
+        {
+            return Some(end);
+        }
+    }
+    None
+}
+
 fn is_code_fence_line(line: &str) -> bool {
     code_fence_prefix(line).is_some()
 }
@@ -1354,6 +1396,49 @@ mod rc36_tests {
         assert!(
             fence_end < child_pos,
             "closing fence must precede child bullet:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn cr265_4973522816_ignores_literal_fence_inside_html_pre() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nlet x = 1;\n```\n\n<pre>\n```\n</pre>";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child note"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        assert!(
+            !root_file.contents.contains("</pre>\n```"),
+            "literal fence inside <pre> must not append a stray closing fence:\n{}",
+            root_file.contents
+        );
+        assert!(
+            root_file.contents.contains("Child note"),
+            "child bullet must stay rendered after </pre>:\n{}",
             root_file.contents
         );
     }
