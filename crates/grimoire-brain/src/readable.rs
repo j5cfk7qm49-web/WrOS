@@ -1274,15 +1274,11 @@ mod cr264h_dir_tests {
         db.execute_batch(
             "CREATE TABLE view_state(stamp BLOB);
              CREATE TABLE live_notes(node TEXT PRIMARY KEY, body TEXT NOT NULL);
-             CREATE TABLE live_outline(parent TEXT NOT NULL, node TEXT NOT NULL, position INTEGER NOT NULL);
-             CREATE TABLE note_links(node TEXT NOT NULL, target TEXT NOT NULL);
-             CREATE TABLE note_tags(node TEXT NOT NULL, target TEXT NOT NULL);
-             CREATE TABLE note_fields(node TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL);
-             CREATE TABLE saved_queries(node TEXT NOT NULL, query TEXT NOT NULL);
-             CREATE TABLE readable_reset(stamp BLOB);
-             CREATE TABLE readable_pending(page TEXT PRIMARY KEY, stamp BLOB);",
+             CREATE TABLE live_outline(parent TEXT NOT NULL, node TEXT NOT NULL, position INTEGER NOT NULL);",
         )
-        .expect("schema");
+        .expect("base schema");
+        crate::search::create_tables(&db).expect("search schema");
+        create_tables(&db).expect("readable schema");
         let root_id = NodeId::Note(crate::model::OpId {
             clock: 1,
             device: 1,
