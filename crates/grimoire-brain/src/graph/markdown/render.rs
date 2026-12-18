@@ -1148,6 +1148,71 @@ fn is_html_block_tag(name: &str) -> bool {
     )
 }
 
+fn is_valid_html_attributes(mut s: &str) -> bool {
+    loop {
+        let ws = s
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        s = &s[ws..];
+        if s.is_empty() {
+            return true;
+        }
+        // Must be separated from the tag name or previous attribute by whitespace.
+        if ws == 0 {
+            return false;
+        }
+        // Attribute name: starts with ASCII letter, '_', or ':'.
+        let bytes = s.as_bytes();
+        if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_' || bytes[0] == b':') {
+            return false;
+        }
+        let name_len = bytes
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(**b, b'_' | b'.' | b':' | b'-'))
+            .count();
+        s = &s[name_len..];
+        // Optional whitespace, '=', whitespace, value.
+        let after_name = s.trim_start_matches([' ', '\t']);
+        let Some(after_eq) = after_name.strip_prefix('=') else {
+            continue;
+        };
+        let val = after_eq.trim_start_matches([' ', '\t']);
+        if val.is_empty() {
+            return false;
+        }
+        match val.as_bytes()[0] {
+            b'"' => {
+                let Some(end) = val[1..].find('"') else {
+                    return false;
+                };
+                s = &val[1 + end + 1..];
+            }
+            b'\'' => {
+                let Some(end) = val[1..].find('\'') else {
+                    return false;
+                };
+                s = &val[1 + end + 1..];
+            }
+            _ => {
+                let vlen = val
+                    .bytes()
+                    .take_while(|b| {
+                        !matches!(
+                            b,
+                            b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'=' | b'<' | b'>' | b'`'
+                        )
+                    })
+                    .count();
+                if vlen == 0 {
+                    return false;
+                }
+                s = &val[vlen..];
+            }
+        }
+    }
+}
+
 fn is_complete_html_tag_alone(trimmed: &str) -> bool {
     let Some(inner) = trimmed.strip_prefix('<') else {
         return false;
@@ -1163,15 +1228,15 @@ fn is_complete_html_tag_alone(trimmed: &str) -> bool {
     if name_len == 0 || !rest.as_bytes()[0].is_ascii_alphabetic() {
         return false;
     }
-    let after_name = rest[name_len..].trim_end();
+    let after_name = rest[name_len..].trim_end_matches([' ', '\t']);
     if closing {
-        return after_name == ">";
+        return after_name.trim_start_matches([' ', '\t']) == ">";
     }
     let Some(before_close) = after_name.strip_suffix('>') else {
         return false;
     };
     let before_close = before_close.strip_suffix('/').unwrap_or(before_close);
-    !before_close.contains('<') && !before_close.contains('>')
+    is_valid_html_attributes(before_close)
 }
 
 fn html_block_start(line: &str) -> Option<OpenHtmlBlock> {
@@ -1758,5 +1823,16 @@ mod rc36_tests {
             e_visits <= n * 4,
             "expected linear edge visits for {n} flat roots, got {e_visits}"
         );
+    }
+
+    #[test]
+    fn cr265_4977214282_autolink_does_not_start_html_block() {
+        assert!(!is_complete_html_tag_alone("<https://example.com>"));
+        assert!(!is_complete_html_tag_alone("<user@example.com>"));
+        assert!(is_complete_html_tag_alone("<span>"));
+        assert!(is_complete_html_tag_alone("<span class=\"note\">"));
+        assert!(is_complete_html_tag_alone("</span>"));
+        assert!(is_complete_html_tag_alone("<custom-el data-x=1 />"));
+        assert!(html_block_start("<https://example.com>").is_none());
     }
 }
