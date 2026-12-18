@@ -149,8 +149,7 @@ impl ReadableWorker {
                 let mut first = true;
                 let mut last_dir: Option<(u64, u64)> = None;
                 while work.recv().is_ok() && !stop_worker.load(Ordering::Relaxed) {
-                    if let Err(error) =
-                        export(&db, &directory, &stop_worker, first, &mut last_dir)
+                    if let Err(error) = export(&db, &directory, &stop_worker, first, &mut last_dir)
                     {
                         first = true;
                         let _ = report.try_send(error.to_string());
@@ -188,10 +187,7 @@ impl Drop for ReadableWorker {
 
 fn ensure_dir_unchanged(dir: &ReadableDir, directory: &Path) -> Result<()> {
     if !dir.matches_path(directory) {
-        return Err(io::Error::other(
-            "Markdown copies directory changed; waiting to retry",
-        )
-        .into());
+        return Err(io::Error::other("Markdown copies directory changed; waiting to retry").into());
     }
     Ok(())
 }
