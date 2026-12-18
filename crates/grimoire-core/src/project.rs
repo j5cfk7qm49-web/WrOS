@@ -1407,7 +1407,17 @@ fn dir_scan_readable(path: &Path) -> bool {
     let Ok(rd) = fs::read_dir(path) else {
         return false;
     };
-    rd.into_iter().all(|entry| entry.is_ok())
+    for entry in rd {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        // A 0444 directory can enumerate names while refusing metadata lookups;
+        // require metadata access before treating the folder as recovered.
+        if fs::symlink_metadata(entry.path()).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Every folder and `.md` file under `dir`, as [`Project::load`] would read
@@ -5827,4 +5837,26 @@ sections = [\"nested-keep\"]
         let after = fs::read_to_string(&cfg).unwrap();
         assert!(after.contains("custom = nan"));
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn cr264_4976658566_dir_scan_readable_requires_metadata_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("chapter");
+    fs::create_dir(&dir).expect("mkdir");
+    fs::write(dir.join("cover.png"), b"png").expect("write");
+
+    assert!(dir_scan_readable(&dir));
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o444)).expect("chmod 0444");
+    let readable_0444 = dir_scan_readable(&dir);
+    // Restore permissions before dropping tempdir.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(!readable_0444, "0444 folder without metadata access must not look recovered");
+    }
+    assert!(dir_scan_readable(&dir));
 }
