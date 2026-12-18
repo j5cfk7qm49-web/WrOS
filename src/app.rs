@@ -8401,7 +8401,9 @@ synopsis: Scene B
         let included = format!("---\ncompile: true\n---\n{marker}\n");
         let excluded = format!("---\ncompile: false\n---\n{marker}\n");
         let export_md = |project: &grimoire_core::project::Project| -> String {
-            let generated = export(
+            // With the only scene left out, export refuses outright: that
+            // counts as "the marker is not in the book".
+            let generated = match export(
                 project,
                 &ExportOptions {
                     docx: false,
@@ -8414,8 +8416,13 @@ synopsis: Scene B
                     parts: None,
                     scope: Scope::Whole,
                 },
-            )
-            .expect("export markdown");
+            ) {
+                Ok(generated) => generated,
+                Err(e) if e.to_string().contains("nothing written to export yet") => {
+                    return String::new();
+                }
+                Err(e) => panic!("export markdown: {e:#}"),
+            };
             generated
                 .files
                 .iter()
