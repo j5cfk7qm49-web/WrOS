@@ -332,6 +332,47 @@ fn readable_keeps_root_paragraphs() {
     wait_for(&brain, &doc_path, "Second paragraph.");
     wait_for(&brain, &child_path, "Moved body line.");
 
+    let repeat = brain
+        .create_note_with_text(Place::default(), "Repeat\nRepeat")
+        .unwrap();
+    let oneline = brain
+        .create_note_with_text(Place::default(), "Only Heading")
+        .unwrap();
+    let repeat_path = copies.join(format!("{}.md", repeat.external_id()));
+    let oneline_path = copies.join(format!("{}.md", oneline.external_id()));
+    wait_for(&brain, &repeat_path, "# Repeat\n\nRepeat\n");
+    wait_for(&brain, &oneline_path, "# Only Heading\n");
+
+    // Wait for the worker to publish the current .version marker and drain pending jobs
+    // so reopening below tests targeted repair rather than a full rebuild.
+    let version_path = copies.join(".version");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let db = rusqlite::Connection::open(cache.join("live.sqlite")).unwrap();
+        let stamp: Option<Vec<u8>> = db
+            .query_row("SELECT stamp FROM view_state", [], |row| row.get(0))
+            .ok();
+        let pending: i64 = db
+            .query_row("SELECT COUNT(*) FROM readable_pending", [], |row| {
+                row.get(0)
+            })
+            .unwrap_or(1);
+        let expected_version =
+            stamp.map(|bytes| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        if pending == 0
+            && expected_version.is_some()
+            && std::fs::read_to_string(&version_path).ok() == expected_version
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worker did not write matching .version and empty queue; error {:?}",
+            brain.readable_error()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
     let doc_md = std::fs::read_to_string(&doc_path).unwrap();
     assert!(doc_md.contains("# Root Heading\n\nSecond paragraph.\nThird line.\n"));
     assert_eq!(doc_md.matches("Second paragraph.").count(), 1);
@@ -340,16 +381,27 @@ fn readable_keeps_root_paragraphs() {
     assert_eq!(child_md.matches("Moved body line.").count(), 1);
     drop(brain);
 
-    // Reopen with a matching .version stamp and an older first-line-only copy:
-    // the worker must still repair the truncated copy.
+    // Reopen with a matching .version stamp and truncated copies:
+    // - doc: older first-line-only copy
+    // - repeat: heading matches body text ("Repeat\nRepeat")
+    // - oneline: zero-byte copy of a one-line note
     std::fs::write(
         &doc_path,
         format!("<a id=\"{}\"></a>\n# Root Heading\n\n", doc.external_id()),
     )
     .unwrap();
+    std::fs::write(
+        &repeat_path,
+        format!("<a id=\"{}\"></a>\n# Repeat\n\n", repeat.external_id()),
+    )
+    .unwrap();
+    std::fs::write(&oneline_path, "").unwrap();
+
     let mut brain = PagedBrain::open_library(&root, &cache).unwrap();
     assert!(brain.note(doc).unwrap().is_some());
     wait_for(&brain, &doc_path, "Second paragraph.");
+    wait_for(&brain, &repeat_path, "# Repeat\n\nRepeat\n");
+    wait_for(&brain, &oneline_path, "# Only Heading\n");
     assert!(
         std::fs::read_to_string(&doc_path)
             .unwrap()
