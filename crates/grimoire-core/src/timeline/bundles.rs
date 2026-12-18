@@ -1184,4 +1184,28 @@ fn cr264_4974097226_classifies_full_stderr_for_rev_parse_and_fsck() {
         )
         .expect("genuine corruption is Ok(true)")
     );
+
+    #[test]
+    fn classify_probe_error_catches_permission_denied_alongside_fatal_corrupt() {
+        let rev_parse_stderr =
+            "error: unable to open .git/objects/aa/bbbb: Permission denied\nfatal: object aabbbb is corrupt\n";
+        let err = classify_probe_error("couldn't verify timeline HEAD", rev_parse_stderr)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Permission denied"),
+            "expected permission denied error, got: {err:#}"
+        );
+
+        let fsck_stderr =
+            "fatal: object ccdddd is corrupt\nerror: failed to read object ccdddd: Permission denied\n";
+        let err = classify_probe_error("couldn't verify timeline objects", fsck_stderr)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Permission denied"),
+            "expected permission denied error, got: {err:#}"
+        );
+
+        // Genuine missing object without I/O or permission error stays confirmed damage.
+        assert!(classify_probe_error("couldn't verify timeline objects", "missing blob 1234\n").unwrap());
+    }
 }
