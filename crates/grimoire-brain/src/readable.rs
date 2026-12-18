@@ -995,7 +995,6 @@ fn write_details(
     Ok(())
 }
 
-
 #[cfg(test)]
 mod cr264g_fence_tests {
     fn scan_open_fence(lines: &[&str]) -> Option<String> {
