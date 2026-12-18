@@ -230,8 +230,8 @@ mod tests {
                 clock as i64,
             );
             db.execute(
-                "INSERT INTO library_editions(id,work,creation,title,author,identifiers,data)
-                 VALUES (?1,?2,?3,?4,'','',?5)",
+                "INSERT INTO library_editions(id,work,creation,title,author,added,identifiers,data)
+                 VALUES (?1,?2,?3,?4,'',0,'',?5)",
                 params![
                     serde_json::to_string(&key).unwrap(),
                     &work_json,
