@@ -1347,7 +1347,15 @@ impl Project {
         }
         let in_tree: std::collections::BTreeSet<PathBuf> =
             self.nodes.iter().map(|n| n.path.clone()).collect();
-        on_disk != in_tree
+        if on_disk != in_tree {
+            return true;
+        }
+        // Retry a scan if a previously unreadable folder is readable again.
+        self.nodes.iter().any(|n| {
+            matches!(n.kind, Kind::Category | Kind::Container)
+                && n.disk.unavailable.is_some()
+                && fs::read_dir(&n.path).is_ok()
+        })
     }
 
     pub fn dirty_count(&self) -> usize {
