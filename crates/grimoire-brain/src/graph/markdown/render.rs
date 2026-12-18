@@ -563,11 +563,7 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
                     }
                     let was_fenced = open_fence.is_some();
                     update_open_fence(&mut open_fence, line);
-                    if was_fenced || open_fence.is_some() || line.trim().is_empty() {
-                        in_paragraph = false;
-                    } else {
-                        in_paragraph = true;
-                    }
+                    in_paragraph = !(was_fenced || open_fence.is_some() || line.trim().is_empty());
                 }
                 if let Some((ch, min_len)) = open_fence {
                     let closing: String = std::iter::repeat_n(ch as char, min_len).collect();
