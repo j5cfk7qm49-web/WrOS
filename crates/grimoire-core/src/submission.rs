@@ -453,9 +453,59 @@ fn has_ambiguous_multiline_header(text: &str) -> bool {
         if delim.is_some() && t.starts_with('[') {
             return true;
         }
-        for d in ["\"\"\"", "'''"] {
-            if l.matches(d).count() % 2 == 1 {
-                delim = if delim == Some(d) { None } else { Some(d) };
+        let bytes = l.as_bytes();
+        let mut i = 0;
+        let mut in_basic = false;
+        let mut in_literal = false;
+        while i < bytes.len() {
+            if let Some(d) = delim {
+                if d == "\"\"\"" && bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i..].starts_with(d.as_bytes()) {
+                    delim = None;
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if in_basic {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_basic = false;
+                }
+                i += 1;
+                continue;
+            }
+            if in_literal {
+                if bytes[i] == b'\'' {
+                    in_literal = false;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'#' {
+                break;
+            }
+            if bytes[i..].starts_with(b"\"\"\"") {
+                delim = Some("\"\"\"");
+                i += 3;
+            } else if bytes[i..].starts_with(b"'''") {
+                delim = Some("'''");
+                i += 3;
+            } else if bytes[i] == b'"' {
+                in_basic = true;
+                i += 1;
+            } else if bytes[i] == b'\'' {
+                in_literal = true;
+                i += 1;
+            } else {
+                i += 1;
             }
         }
     }
