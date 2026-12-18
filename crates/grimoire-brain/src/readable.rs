@@ -1032,7 +1032,7 @@ mod cr264g_fence_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod cr264h_dir_tests {
     use super::*;
 
