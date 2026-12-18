@@ -1373,17 +1373,25 @@ impl Project {
         if on_disk != in_tree {
             return true;
         }
-        // Retry a scan if a previously unreadable folder is readable again.
+        // Retry a scan if a previously unreadable folder can be read completely again.
         self.nodes.iter().any(|n| {
             matches!(n.kind, Kind::Category | Kind::Container)
                 && n.disk.unavailable.is_some()
-                && fs::read_dir(&n.path).is_ok()
+                && dir_scan_readable(&n.path)
         })
     }
 
     pub fn dirty_count(&self) -> usize {
         self.nodes.iter().filter(|n| n.dirty).count()
     }
+}
+
+
+fn dir_scan_readable(path: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(path) else {
+        return false;
+    };
+    rd.into_iter().all(|entry| entry.is_ok())
 }
 
 /// Every folder and `.md` file under `dir`, as [`Project::load`] would read
@@ -5717,5 +5725,12 @@ sections = [\"nested-keep\"]
         let res = p.ensure_whole();
         let _ = fs::set_permissions(&ch, fs::Permissions::from_mode(0o755));
         assert!(res.is_err(), "expected ensure_whole to block export when Scene.md cannot be statted");
+    }
+
+    #[test]
+    fn cr264_4974097211_dir_scan_readable_checks_full_iteration() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(dir_scan_readable(d.path()));
+        assert!(!dir_scan_readable(&d.path().join("missing")));
     }
 }
