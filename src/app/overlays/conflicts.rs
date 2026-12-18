@@ -442,12 +442,27 @@ impl App {
                             "left both as they were: couldn't move the Drive copy to Trash ({e})"
                         );
                     }
-                    Ok(grimoire_core::sync::RollbackOutcome::Unchanged { .. }) => {
-                        let _ = self.reload_tree();
-                        finish_overlay(self, false);
-                        self.msg = format!(
-                            "merge incomplete: couldn't move the Drive copy to Trash ({e}), and {title} changed on disk so rollback was skipped (earlier version saved in history) — review both files"
-                        );
+                    Ok(grimoire_core::sync::RollbackOutcome::Unchanged { on_disk }) => {
+                        if grimoire_core::sync::Fingerprint::of(&on_disk) == merged_fp {
+                            self.record(TreeStep::Settled {
+                                what: format!("merge Drive's edits into {title}"),
+                                moves: Vec::new(),
+                                texts: vec![(original.clone(), ours, text)],
+                                links: false,
+                            });
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            let m = self.mod_label();
+                            self.msg = format!(
+                                "merged {title}, but couldn't move the Drive copy to Trash ({e}) or roll back automatically; copy kept beside scene · {m}Z undoes"
+                            );
+                        } else {
+                            let _ = self.reload_tree();
+                            finish_overlay(self, false);
+                            self.msg = format!(
+                                "merge incomplete: couldn't move the Drive copy to Trash ({e}), and {title} changed on disk so rollback was skipped (earlier version saved in history) — review both files"
+                            );
+                        }
                     }
                     Ok(grimoire_core::sync::RollbackOutcome::ExchangedWithConflict {
                         preserved,
