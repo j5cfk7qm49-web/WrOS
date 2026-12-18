@@ -518,6 +518,30 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn epub_selection_text(&self) -> Option<(String, String)> {
+        let (_, model, _, start, end) = self
+            .commonplace
+            .read
+            .epub
+            .book
+            .as_ref()?
+            .selection_context()?;
+        if start.block_index != end.block_index {
+            return None;
+        }
+        let block = grimoire_core::epub::reading::block_text(&model.blocks[start.block_index]);
+        // The caret sits on the last selected character, as in a saved capture.
+        use grimoire_core::unicode_segmentation::UnicodeSegmentation;
+        let end_byte = block
+            .get(end.byte_offset..)?
+            .graphemes(true)
+            .next()
+            .map_or(end.byte_offset, |last| end.byte_offset + last.len());
+        let selected = block.get(start.byte_offset..end_byte)?.to_string();
+        Some((block, selected))
+    }
+
+    #[cfg(test)]
     pub(crate) fn epub_layout_measure(&self) -> Option<usize> {
         self.commonplace
             .read
