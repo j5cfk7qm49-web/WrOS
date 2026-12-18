@@ -313,9 +313,21 @@ fn id3v2_payload_prefix(mut file: &File, buf: &[u8]) -> Option<[u8; 4]> {
     (n >= 2).then_some(out)
 }
 
-fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
+/// What an MP4 `ftyp` box says about the file.
+#[derive(Debug, PartialEq, Eq)]
+enum Mp4Brand {
+    /// An audio brand (M4A, M4B or M4P).
+    Audio,
+    /// A generic ISO brand that audio and video both use. Only the tracks
+    /// can tell them apart.
+    Generic,
+    /// Not audio, or not MP4 at all.
+    Other,
+}
+
+fn mp4_brand(buf: &[u8]) -> Mp4Brand {
     if buf.len() < 12 || &buf[4..8] != b"ftyp" {
-        return false;
+        return Mp4Brand::Other;
     }
     let major = &buf[8..12];
     let non_audio_major = matches!(
@@ -332,10 +344,10 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
             | b"qt  "
     );
     if non_audio_major {
-        return false;
+        return Mp4Brand::Other;
     }
     if matches!(major, b"M4A " | b"M4B " | b"M4P ") {
-        return true;
+        return Mp4Brand::Audio;
     }
     let box_size = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
     let end = if box_size >= 16 {
@@ -352,11 +364,8 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
         .iter()
         .any(|brand| matches!(brand, b"M4A " | b"M4B " | b"M4P "))
     {
-        return true;
+        return Mp4Brand::Audio;
     }
-    // A generic ISO major (what many tools write for AAC audio) names no
-    // audio brand. Accept it unless a compatible brand says the file holds
-    // video or a picture.
     let generic_major = matches!(
         major,
         b"isom"
@@ -372,30 +381,125 @@ fn is_audio_mp4_ftyp(buf: &[u8]) -> bool {
             | b"mp42"
             | b"dash"
     );
-    generic_major
-        && !compatible.iter().any(|brand| {
-            matches!(
-                brand,
-                b"avc1"
-                    | b"avc2"
-                    | b"avc3"
-                    | b"hvc1"
-                    | b"hev1"
-                    | b"av01"
-                    | b"M4V "
-                    | b"M4VH"
-                    | b"M4VP"
-                    | b"qt  "
-                    | b"heic"
-                    | b"heix"
-                    | b"hevc"
-                    | b"avif"
-                    | b"avis"
-                    | b"mif1"
-                    | b"msf1"
-                    | b"jp2 "
-            )
-        })
+    if generic_major && !compatible.iter().any(is_picture_or_video_brand) {
+        Mp4Brand::Generic
+    } else {
+        Mp4Brand::Other
+    }
+}
+
+fn is_picture_or_video_brand(brand: &[u8; 4]) -> bool {
+    matches!(
+        brand,
+        b"avc1"
+            | b"avc2"
+            | b"avc3"
+            | b"hvc1"
+            | b"hev1"
+            | b"av01"
+            | b"M4V "
+            | b"M4VH"
+            | b"M4VP"
+            | b"qt  "
+            | b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"avif"
+            | b"avis"
+            | b"mif1"
+            | b"msf1"
+            | b"jp2 "
+    )
+}
+
+/// The most MP4 boxes the track check looks at before it gives up.
+const MP4_BOX_LIMIT: usize = 4096;
+
+/// Whether the file's `moov` box holds a sound track and no video track,
+/// read from each `trak/mdia/hdlr` handler type. Boxes are skipped by their
+/// sizes, so a large `mdat` before `moov` costs one seek. A file whose
+/// `moov` is missing, malformed or past the box limit is not audio.
+fn mp4_tracks_are_audio_only(mut file: &File) -> bool {
+    use std::io::{Seek, SeekFrom};
+
+    let Ok(len) = file.seek(SeekFrom::End(0)) else {
+        return false;
+    };
+    let mut budget = MP4_BOX_LIMIT;
+    let found = mp4_handlers(file, 0, len, &mut budget);
+    let _ = file.seek(SeekFrom::Start(0));
+    found.is_some_and(|(sound, video)| sound && !video)
+}
+
+/// One box header at `at`: its type, where its contents start and where it ends.
+fn mp4_box(mut file: &File, at: u64, end: u64) -> Option<([u8; 4], u64, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut header = [0u8; 16];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut header[..8]).ok()?;
+    let kind: [u8; 4] = header[4..8].try_into().ok()?;
+    let (size, contents) = match u32::from_be_bytes(header[..4].try_into().ok()?) {
+        0 => (end - at, at + 8),
+        1 => {
+            file.read_exact(&mut header[8..16]).ok()?;
+            (u64::from_be_bytes(header[8..16].try_into().ok()?), at + 16)
+        }
+        size => (u64::from(size), at + 8),
+    };
+    let box_end = at.checked_add(size)?;
+    (size >= contents - at && box_end <= end).then_some((kind, contents, box_end))
+}
+
+/// Walks `moov/trak/mdia/hdlr` below `[start, end)` and reports whether a
+/// sound (`soun`) and a video (`vide`) handler were seen.
+fn mp4_handlers(file: &File, start: u64, end: u64, budget: &mut usize) -> Option<(bool, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut at = start;
+    while at < end {
+        *budget = budget.checked_sub(1)?;
+        let (kind, contents, box_end) = mp4_box(file, at, end)?;
+        if &kind == b"moov" {
+            let mut found = (false, false);
+            let mut trak = contents;
+            while trak < box_end {
+                *budget = budget.checked_sub(1)?;
+                let (kind, contents, trak_end) = mp4_box(file, trak, box_end)?;
+                if &kind == b"trak" {
+                    let mut mdia = contents;
+                    while mdia < trak_end {
+                        *budget = budget.checked_sub(1)?;
+                        let (kind, contents, mdia_end) = mp4_box(file, mdia, trak_end)?;
+                        if &kind == b"mdia" {
+                            let mut hdlr = contents;
+                            while hdlr < mdia_end {
+                                *budget = budget.checked_sub(1)?;
+                                let (kind, contents, hdlr_end) = mp4_box(file, hdlr, mdia_end)?;
+                                if &kind == b"hdlr" && hdlr_end - contents >= 12 {
+                                    let mut handler = [0u8; 12];
+                                    let mut reader = file;
+                                    reader.seek(SeekFrom::Start(contents)).ok()?;
+                                    reader.read_exact(&mut handler).ok()?;
+                                    match &handler[8..12] {
+                                        b"soun" => found.0 = true,
+                                        b"vide" => found.1 = true,
+                                        _ => {}
+                                    }
+                                }
+                                hdlr = hdlr_end;
+                            }
+                        }
+                        mdia = mdia_end;
+                    }
+                }
+                trak = trak_end;
+            }
+            return Some(found);
+        }
+        at = box_end;
+    }
+    None
 }
 
 fn ogg_first_page_payload(buf: &[u8]) -> Option<&[u8]> {
@@ -429,7 +533,11 @@ fn validate_audio_header(mut file: &File, filename: &str) -> Result<(), String> 
                     && (buf[1] & 0x18) != 0x08
                     && (buf[1] & 0x06) != 0x00)
         }
-        "m4a" | "m4b" => is_audio_mp4_ftyp(buf),
+        "m4a" | "m4b" => match mp4_brand(buf) {
+            Mp4Brand::Audio => true,
+            Mp4Brand::Generic => mp4_tracks_are_audio_only(file),
+            Mp4Brand::Other => false,
+        },
         "aac" => {
             buf.starts_with(b"ADIF")
                 || is_adts_sync(buf)
@@ -3143,26 +3251,39 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             validate_audio_header(&File::open(&path).unwrap(), name)
         };
-        // What an mp4 muxer writes for AAC audio: generic major, no audio brand.
-        assert!(
-            check(
-                "talk.m4a",
-                b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2mp41"
-            )
-            .is_ok()
+        // What an mp4 muxer writes for AAC audio: generic major, no audio
+        // brand, one sound track, with media data before the movie box.
+        let generic = b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2mp41";
+        let talk = mp4(generic, &[b"soun"], true);
+        assert!(check("talk.m4a", &talk).is_ok());
+        let book = mp4(
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom",
+            &[b"soun"],
+            false,
         );
-        assert!(
-            check(
-                "book.m4b",
-                b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
-            )
-            .is_ok()
-        );
-        // A video named .m4a still fails.
+        assert!(check("book.m4b", &book).is_ok());
+        // The same brands with a video track, renamed .m4a, fail.
+        assert!(check("movie.m4a", &mp4(generic, &[b"vide", b"soun"], true)).is_err());
+        assert!(check("silent.m4a", &mp4(generic, &[b"vide"], false)).is_err());
+        // Generic brands with no movie box, or no sound track, fail.
+        assert!(check("bare.m4a", generic).is_err());
+        assert!(check("text.m4a", &mp4(generic, &[b"text"], false)).is_err());
+        // A movie box past the box limit fails.
+        let mut far = generic.to_vec();
+        for _ in 0..MP4_BOX_LIMIT {
+            far.extend_from_slice(b"\x00\x00\x00\x08free");
+        }
+        far.extend_from_slice(&mp4(b"", &[b"soun"], false));
+        assert!(check("far.m4a", &far).is_err());
+        // A video brand named .m4a still fails before any track check.
         assert!(
             check(
                 "clip.m4a",
-                b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
+                &mp4(
+                    b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41",
+                    &[b"soun"],
+                    false
+                )
             )
             .is_err()
         );
@@ -3181,6 +3302,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// An MP4 file: `ftyp`, an optional `mdat`, then a `moov` holding one
+    /// `trak/mdia/hdlr` per handler type.
+    fn mp4(ftyp: &[u8], handlers: &[&[u8; 4]], media_first: bool) -> Vec<u8> {
+        fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        }
+        let mut moov = boxed(b"mvhd", &[0; 100]);
+        for handler in handlers {
+            let mut hdlr = vec![0; 8];
+            hdlr.extend_from_slice(*handler);
+            hdlr.extend_from_slice(&[0; 13]);
+            let mut mdia = boxed(b"mdhd", &[0; 24]);
+            mdia.extend(boxed(b"hdlr", &hdlr));
+            let mut trak = boxed(b"tkhd", &[0; 84]);
+            trak.extend(boxed(b"mdia", &mdia));
+            moov.extend(boxed(b"trak", &trak));
+        }
+        let mut out = ftyp.to_vec();
+        if media_first {
+            out.extend(boxed(b"mdat", &[7; 4096]));
+        }
+        out.extend(boxed(b"moov", &moov));
+        out
     }
 
     #[test]

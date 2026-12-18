@@ -25,7 +25,8 @@ the rest in the background. If later pages have selectable text, the
 status switches to **PDF ready**. If the background check cannot finish,
 WrOS tells you instead of calling the file image-only. Audio files are
 checked against their format header and rejected if the header does not
-match.
+match. An .m4a or .m4b file that only names a general MP4 type must hold
+a sound track and no video track, so a renamed video stays out.
 
 With online catalogues on, press l for **Look up details…**. Check the
 query and providers before you press Enter to send it. The file stays
