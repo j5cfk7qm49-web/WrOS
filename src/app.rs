@@ -8384,6 +8384,62 @@ synopsis: Scene B
 
         let _ = fs::remove_dir_all(&root);
     }
+    #[test]
+    fn cr264_4974097229_export_reflects_compile_false_after_undo_and_redo() {
+        use grimoire_core::export::{ExportOptions, Scope, export};
+
+        let root = book("cr264-4974097229");
+        let mut app = open(&root);
+        let idx = app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.kind == grimoire_core::project::Kind::Scene)
+            .expect("scene");
+        let scene = app.project.nodes[idx].path.clone();
+        let marker = "UNIQUE_COMPILE_MARKER";
+        let included = format!("---\ncompile: true\n---\n{marker}\n");
+        let excluded = format!("---\ncompile: false\n---\n{marker}\n");
+        let export_md = |project: &grimoire_core::project::Project| -> String {
+            let generated = export(
+                project,
+                &ExportOptions {
+                    docx: false,
+                    pdf: false,
+                    epub: false,
+                    markdown: true,
+                    paperback: false,
+                    paperback_pdf: false,
+                    trim: None,
+                    parts: None,
+                    scope: Scope::Whole,
+                },
+            )
+            .expect("export markdown");
+            generated
+                .files
+                .iter()
+                .map(|path| fs::read_to_string(path).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        app.open_scene(idx);
+        app.restore_version(&scene, &included);
+        assert!(export_md(&app.project).contains(marker));
+
+        app.focus = Focus::Editor;
+        app.restore_version(&scene, &excluded);
+        assert!(!export_md(&app.project).contains(marker));
+
+        // Undo immediately without reopening: scene must be exported again.
+        app.undo();
+        assert!(export_md(&app.project).contains(marker));
+
+        // Redo immediately without reopening: scene must be excluded again.
+        app.redo();
+        assert!(!export_md(&app.project).contains(marker));
+    }
 }
 
 #[cfg(test)]
@@ -8431,66 +8487,6 @@ mod frontmatter_undo_tests {
         assert_eq!(node.title, "Opening Scene");
         assert_eq!(node.pov, None);
         assert_eq!(node.status, None);
-    }
-
-    #[test]
-    fn cr264_4974097229_export_reflects_compile_false_after_undo_and_redo() {
-        use grimoire_core::export::{ExportOptions, Scope, export};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("book");
-        grimoire_core::project::Project::create(&root, "Test Book").unwrap();
-        let project = grimoire_core::project::Project::load(&root).unwrap();
-        let mut app = App::new(project, crate::theme::Theme::dark());
-        let idx = app
-            .project
-            .nodes
-            .iter()
-            .position(|n| n.kind == grimoire_core::project::Kind::Scene)
-            .expect("scene");
-        let scene = app.project.nodes[idx].path.clone();
-        let marker = "UNIQUE_COMPILE_MARKER";
-        let included = format!("---\ncompile: true\n---\n{marker}\n");
-        let excluded = format!("---\ncompile: false\n---\n{marker}\n");
-        let export_md = |project: &grimoire_core::project::Project| -> String {
-            let generated = export(
-                project,
-                &ExportOptions {
-                    docx: false,
-                    pdf: false,
-                    epub: false,
-                    markdown: true,
-                    paperback: false,
-                    paperback_pdf: false,
-                    trim: None,
-                    parts: None,
-                    scope: Scope::Whole,
-                },
-            )
-            .expect("export markdown");
-            generated
-                .files
-                .iter()
-                .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-
-        app.open_scene(idx);
-        app.restore_version(&scene, &included);
-        assert!(export_md(&app.project).contains(marker));
-
-        app.focus = Focus::Editor;
-        app.restore_version(&scene, &excluded);
-        assert!(!export_md(&app.project).contains(marker));
-
-        // Undo immediately without reopening: scene must be exported again.
-        app.undo();
-        assert!(export_md(&app.project).contains(marker));
-
-        // Redo immediately without reopening: scene must be excluded again.
-        app.redo();
-        assert!(!export_md(&app.project).contains(marker));
     }
 }
 
