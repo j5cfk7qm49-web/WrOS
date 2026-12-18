@@ -24,7 +24,7 @@ Hold an editing key to repeat it.
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
 | `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, or a source editor, or undo an outline change |
 | `Ctrl-Y` | redo in the same places |
-| `Ctrl-F` | find in the scene; again for the whole project (in read, opens Find in book) |
+| `Ctrl-F` | find in the scene; again for the whole project (in an open PDF or EPUB, opens Find in book) |
 | `Ctrl-D` | focus mode |
 | `Ctrl-V` | paste, from the computer's clipboard |
 | `Ctrl-A` | select the whole scene |
