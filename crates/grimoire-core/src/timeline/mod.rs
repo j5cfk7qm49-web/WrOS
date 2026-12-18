@@ -8,7 +8,10 @@ use std::fs;
 use std::path::Path;
 
 mod bundles;
-pub use bundles::{Bundle, is_damaged, machine_name, mark_uploaded, next_bundle, rebuild};
+pub use bundles::{
+    Bundle, is_damaged, machine_name, mark_uploaded, next_bundle, probe_damaged,
+    probe_damaged_with_fsck_timeout, rebuild,
+};
 
 /// Book-relative globs for generated files and machine-local or unsettled state.
 pub const EXCLUDED: &[&str] = &[
@@ -167,7 +170,7 @@ pub fn mark_session(root: &Path, now: DateTime<Local>) -> Result<Option<String>>
     let stem = format!("session/{}", now.format("%Y-%m-%d-%H%M"));
     let mut name = stem.clone();
     let mut suffix = 2;
-    while tags.iter().any(|tag| tag.name == name) {
+    while tags.iter().any(|tag| tag.local && tag.name == name) {
         name = format!("{stem}-{suffix}");
         suffix += 1;
     }
@@ -266,6 +269,7 @@ fn timeline_head(root: &Path) -> Result<String> {
 }
 
 struct SessionTag {
+    local: bool,
     name: String,
     commit: String,
     label: String,
@@ -276,20 +280,41 @@ fn session_tags(root: &Path) -> Result<Vec<SessionTag>> {
         root,
         [
             "for-each-ref",
+            "--sort=refname",
             "--sort=-creatordate",
-            "--format=%(refname:strip=2)%00%(*objectname)%00%(contents:subject)",
+            "--format=%(refname)%00%(objecttype)%00%(*objectname)%00%(contents:subject)",
             "refs/tags/session/",
+            "refs/machines/",
         ],
     )
     .stdout()?;
     Ok(String::from_utf8_lossy(&raw)
         .lines()
         .filter_map(|line| {
-            let mut fields = line.splitn(3, '\0');
+            let mut fields = line.splitn(4, '\0');
+            let refname = fields.next()?;
+            let objecttype = fields.next()?;
+            let commit = fields.next()?;
+            let label = fields.next()?;
+            if objecttype != "tag" || commit.is_empty() {
+                return None;
+            }
+            let (local, name) = if let Some(name) = refname.strip_prefix("refs/tags/") {
+                (true, name.to_string())
+            } else if refname.starts_with("refs/machines/") {
+                let (_, tail) = refname.split_once("/tags/session/")?;
+                if tail.is_empty() {
+                    return None;
+                }
+                (false, format!("session/{tail}"))
+            } else {
+                return None;
+            };
             Some(SessionTag {
-                name: fields.next()?.into(),
-                commit: fields.next()?.into(),
-                label: fields.next()?.into(),
+                local,
+                name,
+                commit: commit.into(),
+                label: label.into(),
             })
         })
         .collect())
@@ -297,7 +322,18 @@ fn session_tags(root: &Path) -> Result<Vec<SessionTag>> {
 
 fn session_labels(tags: &[SessionTag]) -> HashMap<&str, &str> {
     let mut labels = HashMap::new();
-    for tag in tags.iter().filter(|tag| !tag.commit.is_empty()) {
+    for tag in tags
+        .iter()
+        .filter(|tag| tag.local && !tag.commit.is_empty())
+    {
+        labels
+            .entry(tag.commit.as_str())
+            .or_insert(tag.label.as_str());
+    }
+    for tag in tags
+        .iter()
+        .filter(|tag| !tag.local && !tag.commit.is_empty())
+    {
         labels
             .entry(tag.commit.as_str())
             .or_insert(tag.label.as_str());
