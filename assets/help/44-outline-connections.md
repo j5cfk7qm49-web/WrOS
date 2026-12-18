@@ -23,7 +23,9 @@ points at this note and `→` one that goes from it.
   if two devices changed it at once, both versions.
 - `A` adds a relationship. `Delete` takes one connection away and leaves the
   notes and any other connections between them alone. `Ctrl-Z` brings it back.
-  Changes made on another device in the meantime are kept.
+  Changes made on another device in the meantime are kept. If another device
+  deleted this same connection, `Ctrl-Z` brings it back there too. The row
+  then says "two versions".
 - `@` still adds a plain link from the list, as before.
 
 If a card draft or a PDF or EPUB source editor is open, Connections waits
