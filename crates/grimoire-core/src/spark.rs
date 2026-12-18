@@ -20,7 +20,7 @@ pub const HISTORY_LIMIT: usize = 128;
 pub const FAVORITE_LIMIT: usize = 64;
 pub const DISMISSED_LIMIT: usize = 128;
 pub const RECENT_LIMIT: usize = 12;
-pub const EXPORT_LIMIT: usize = 256;
+pub const SPARK_MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
 pub const GENRES: [&str; 9] = [
     "realist",
     "speculative",
@@ -510,7 +510,6 @@ impl Validate for State {
             || self.favorites.len() > FAVORITE_LIMIT
             || self.dismissed.len() > DISMISSED_LIMIT
             || self.recent.len() > RECENT_LIMIT
-            || self.exports.len() > EXPORT_LIMIT
         {
             bail!("unsupported/invalid Spark state; original preserved");
         }
@@ -768,10 +767,11 @@ pub struct Engine<'a> {
 impl<'a> Engine<'a> {
     pub fn load(root: &Path, seed: u64, bank: &'a Corpus) -> Result<Self> {
         Ok(Self {
-            store: Store::load(
+            store: Store::load_with_limit(
                 root,
                 Path::new(".grimoire/writingdeck/spark/state.json"),
                 State::new(seed),
+                SPARK_MAX_BYTES,
             )?,
             bank,
             root: fs::canonicalize(root)?,
@@ -943,6 +943,81 @@ impl<'a> Engine<'a> {
             Ok(())
         })
     }
+    /// Verify that every part of a multi-part export (for example Save + Scene)
+    /// can be recorded and written before starting any part.
+    pub fn preflight_export(&self, parts: &[(ExportKind, Option<u64>)]) -> Result<()> {
+        self.store.verify()?;
+        let result = self
+            .state()
+            .current
+            .clone()
+            .context("Select a result first")?;
+        let mut next = self.state().clone();
+        for &(kind, scratch_id) in parts {
+            let prior = next
+                .exports
+                .iter()
+                .find(|r| r.result.id == result.id && r.kind == kind)
+                .cloned();
+            let receipt = if let Some(r) = prior {
+                r
+            } else {
+                let target = export_path(&result.id, kind, scratch_id)?;
+                let text = markdown(self.bank, &result, kind)?;
+                let r = ExportReceipt {
+                    result: result.clone(),
+                    kind,
+                    target,
+                    scratch_id,
+                    sha256: sha256(text.as_bytes()),
+                    phase: Phase::Prepared,
+                };
+                next.exports.push(r.clone());
+                r
+            };
+            let role = if kind == ExportKind::Scene {
+                "manuscript"
+            } else {
+                "notes"
+            };
+            let full = crate::workflow::source_path(&self.root, &receipt.target, role)?;
+            match fs::symlink_metadata(&full) {
+                Ok(meta) => {
+                    if !meta.is_file() || meta.file_type().is_symlink() {
+                        bail!("Spark target alias/special path refused; preserved");
+                    }
+                    let mut bytes = Vec::new();
+                    fs::File::open(&full)?
+                        .take(16_385)
+                        .read_to_end(&mut bytes)?;
+                    if bytes.len() > 16_384 {
+                        bail!("Saved Spark source exceeds 16 KiB; preserved");
+                    }
+                    std::str::from_utf8(&bytes)
+                        .context("Saved Spark original is not UTF-8; preserved")?;
+                    if receipt.phase == Phase::Prepared && sha256(&bytes) != receipt.sha256 {
+                        bail!("Prepared Spark target differs; no overwrite or duplicate created");
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if receipt.phase == Phase::Ready {
+                        bail!("Saved Spark original missing; not recreated from metadata");
+                    }
+                    let text = markdown(self.bank, &result, kind)?;
+                    if sha256(text.as_bytes()) != receipt.sha256 {
+                        bail!("Prepared corpus content changed; preserved");
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        next.validate()?;
+        let text = serde_json::to_string_pretty(&next)? + "\n";
+        if text.len() > SPARK_MAX_BYTES {
+            bail!("metadata exceeds 64 MiB; original preserved");
+        }
+        Ok(())
+    }
     pub fn export(&mut self, kind: ExportKind, scratch_id: Option<u64>) -> Result<PathBuf> {
         // Retrying an already prepared/ready receipt must verify the store too;
         // otherwise a foreign state could be ignored before creating a source.
@@ -961,11 +1036,6 @@ impl<'a> Engine<'a> {
         let receipt = if let Some(r) = prior {
             r
         } else {
-            if self.state().exports.len() >= EXPORT_LIMIT {
-                bail!(
-                    "256 export receipts retained; capacity exhausted, no original rewritten. Receipt pruning is not automated"
-                );
-            }
             let target = export_path(&result.id, kind, scratch_id)?;
             let text = markdown(self.bank, &result, kind)?;
             let receipt = ExportReceipt {

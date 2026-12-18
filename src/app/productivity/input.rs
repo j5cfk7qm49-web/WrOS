@@ -244,7 +244,9 @@ impl App {
                             let schedule = Schedule::november(year)?;
                             let start = grimoire_core::journal::date(&schedule.start)?;
                             self.productivity.update(|s| {
-                                if let Some(old)=s.schedule.take(){if s.schedule_history.len()>=120{bail!("120 earlier calendars retained; archive explicitly before replacing");}s.schedule_history.push(old);}
+                                if let Some(old) = s.schedule.take() {
+                                    s.schedule_history.push(old);
+                                }
                                 s.schedule = Some(schedule);
                                 Ok(())
                             })?;
