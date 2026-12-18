@@ -409,7 +409,10 @@ fn copy_is_incomplete(
     let mut cmp = CompareWriter::new(file);
     let rendered = match render(db, &mut cmp, node, key, stop) {
         Ok(done) => done,
-        Err(crate::projection::Error::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => {
+        Err(err)
+            if err.downcast_ref::<rusqlite::Error>()
+                == Some(&rusqlite::Error::QueryReturnedNoRows) =>
+        {
             return Ok(false);
         }
         Err(err) => return Err(err),
