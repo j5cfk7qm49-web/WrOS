@@ -158,6 +158,11 @@ impl PagedBrain {
             }
             None => return Err("The stored EPUB is missing".into()),
         };
+        if attachment.filed_path.is_none() {
+            // A pending PDF or audio publication for this edition settles
+            // first, so this write never changes the edition under it.
+            self.recover_media_publication()?;
+        }
         if attachment.filed_path.is_none()
             && let Some((owner, mut edition)) = self.epub_owner(hash, false)?
         {
@@ -214,6 +219,7 @@ impl PagedBrain {
         replacement: Option<&StagedEpub>,
     ) -> Result<()> {
         self.recover_epub_publication()?;
+        self.recover_media_publication()?;
         let attachment = self
             .epub_attachments(key)?
             .into_iter()
@@ -340,6 +346,7 @@ impl PagedBrain {
         share: bool,
     ) -> Result<EpubImport> {
         self.recover_epub_publication()?;
+        self.recover_media_publication()?;
         self.refresh_view()?;
         let media = &staged.media;
         let current = match &destination {
@@ -543,6 +550,7 @@ impl PagedBrain {
         preview: Option<EpubPaths>,
     ) -> Result<()> {
         self.recover_epub_publication()?;
+        self.recover_media_publication()?;
         let paths = self.plan_epub_moves(&current, &updated)?;
         if preview.as_ref().is_some_and(|preview| preview != &paths) {
             return Err("The proposed EPUB path changed. Review the edition again.".into());

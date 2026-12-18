@@ -2057,6 +2057,71 @@ mod tests {
     }
 
     #[test]
+    fn cr262_arch_an_epub_edit_settles_a_pending_pdf_publication_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let epub = write_epub(temp.path(), "Pending");
+        let pdf = write_pdf(temp.path(), "pending.pdf", "pending-pdf");
+        let staged_epub = stage_local(
+            &library,
+            epub.parent().unwrap(),
+            &epub,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        let key = match brain
+            .import_epub(
+                EpubDestination::New(edition_with_author("Pending", "Rao", 2024)),
+                &staged_epub,
+                false,
+            )
+            .unwrap()
+        {
+            EpubImport::Saved { key, .. } => key,
+            EpubImport::Duplicate { .. } => panic!("unexpected duplicate"),
+        };
+        drop(staged_epub);
+
+        // The PDF attach commits, but its recovery record is left behind.
+        let staged_pdf = stage(&library, &pdf);
+        let media = staged_pdf.media().clone();
+        assert!(
+            brain
+                .import_media_staged_inner(
+                    MediaDestination::Existing(key),
+                    &staged_pdf,
+                    false,
+                    Some(PublishCheckpoint::Journal),
+                )
+                .is_err()
+        );
+        drop(staged_pdf);
+        assert!(library.join(INTENT).is_file());
+
+        // An EPUB-only edit of the same edition settles that record first.
+        let mut renamed = brain.edition(key).unwrap().unwrap();
+        renamed
+            .bibliography
+            .insert("title".into(), json!("Settled"));
+        let paths = brain.preview_epub_edition(key, &renamed).unwrap();
+        brain.confirm_epub_edition(key, renamed, paths).unwrap();
+        assert!(!library.join(INTENT).exists());
+        drop(brain);
+
+        let mut reopened = PagedBrain::open_library(&library, &cache).unwrap();
+        assert_eq!(
+            reopened
+                .edition_with_media(&media.sha256, MediaKind::Pdf)
+                .unwrap(),
+            Some(key)
+        );
+        assert!(library.join("Books/Rao_Mira/Pending.pdf").is_file());
+    }
+
+    #[test]
     fn mixed_edition_renames_epub_pdf_and_audio_in_one_transaction() {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("Commonplace");
