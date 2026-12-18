@@ -16209,3 +16209,22 @@ fn export_commonplace_esc_closes_without_exporting() {
         "Esc in Export Commonplace must not write anything"
     );
 }
+#[test]
+fn cr262_4975348052_help_separates_a_taken_epub_name_from_a_lost_record() {
+    for help in [
+        include_str!("../assets/help/22-on-disk.md"),
+        include_str!("../assets/help/40-read-an-epub.md"),
+    ] {
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        // A free name is automatic only when the filing record is lost too.
+        assert!(flat.contains("lost its record of"), "{flat}");
+        // A different file at the recorded name needs Find the EPUB again….
+        assert!(
+            flat.contains("If a different file sits at the recorded name, opening says so"),
+            "{flat}"
+        );
+        assert!(flat.contains("**Find the EPUB again…** then"), "{flat}");
+        assert!(!flat.contains("If that name is taken, WrOS picks a free one"));
+        assert!(!flat.contains("opening it gives the name back, or a free one"));
+    }
+}
