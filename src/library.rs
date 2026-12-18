@@ -1018,6 +1018,23 @@ mod tests {
                 Err(anyhow!("offline before callback"))
             }
         }
+        struct NoopSink;
+        impl SinkBackend for NoopSink {
+            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+                Ok(())
+            }
+            fn is_paused(&self) -> bool {
+                false
+            }
+            fn play(&mut self) {}
+            fn pause(&mut self) {}
+            fn position(&self) -> f64 {
+                0.0
+            }
+            fn empty(&self) -> bool {
+                false
+            }
+        }
         let seq = NEXT_STAGE.load(Ordering::Relaxed);
         let existing = std::env::temp_dir().join(format!(
             "grimoire-now-playing-{}-{seq}.audio",
@@ -1031,11 +1048,10 @@ mod tests {
             duration: 100.0,
             url: "u://a".into(),
         }];
-        let sink_state = Arc::new(Mutex::new(SinkState::default()));
         let mut p = Jukebox::with_test_io(
             Box::new(Fake(tracks)),
             Box::new(FailingLoader),
-            Box::new(FakeSink(sink_state)),
+            Box::new(NoopSink),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
         let err = p.play_at(0);
@@ -1047,41 +1063,76 @@ mod tests {
 
     #[test]
     fn cr264_empty_sink_reports_stopped_and_toggle_reloads() {
+        use std::sync::{Arc, Mutex};
         let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
+        struct CountingLoader(Arc<Mutex<usize>>);
+        impl TrackLoader for CountingLoader {
+            fn fetch(
+                &self,
+                _track: &TrackRef,
+                read: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
+            ) -> Result<()> {
+                *self.0.lock().unwrap() += 1;
+                let mut cursor = std::io::Cursor::new(b"TRACK_A_BYTES".as_slice());
+                read(&mut cursor)
+            }
+        }
+        struct ToggleSink(Arc<Mutex<(bool, bool)>>);
+        impl SinkBackend for ToggleSink {
+            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+                let mut s = self.0.lock().unwrap();
+                s.0 = false;
+                s.1 = false;
+                Ok(())
+            }
+            fn is_paused(&self) -> bool {
+                self.0.lock().unwrap().0
+            }
+            fn play(&mut self) {
+                self.0.lock().unwrap().0 = false;
+            }
+            fn pause(&mut self) {
+                self.0.lock().unwrap().0 = true;
+            }
+            fn position(&self) -> f64 {
+                0.0
+            }
+            fn empty(&self) -> bool {
+                self.0.lock().unwrap().1
+            }
+        }
         let tracks = vec![TrackRef {
             title: "A".into(),
             artist: "Artist".into(),
             duration: 100.0,
             url: "u://a".into(),
         }];
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut responses = HashMap::new();
-        responses.insert("u://a".to_string(), Ok(b"TRACK_A_BYTES".to_vec()));
-        let sink_state = Arc::new(Mutex::new(SinkState::default()));
+        let fetches = Arc::new(Mutex::new(0usize));
+        let sink_state = Arc::new(Mutex::new((false, false)));
         let mut p = Jukebox::with_test_io(
             Box::new(Fake(tracks)),
-            Box::new(ScriptedLoader {
-                calls: Arc::clone(&calls),
-                responses,
-            }),
-            Box::new(FakeSink(Arc::clone(&sink_state))),
+            Box::new(CountingLoader(Arc::clone(&fetches))),
+            Box::new(ToggleSink(Arc::clone(&sink_state))),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
         p.play_at(0).unwrap();
-        assert!(p.progress().1, "loaded non-empty sink should report playing");
+        assert!(
+            p.progress().1,
+            "loaded non-empty sink should report playing"
+        );
 
-        sink_state.lock().unwrap().empty = true;
+        sink_state.lock().unwrap().1 = true;
         assert!(
             !p.progress().1,
             "empty sink must report stopped, not playing"
         );
         assert!(p.progress().2);
 
-        calls.lock().unwrap().clear();
+        *fetches.lock().unwrap() = 0;
         p.toggle().unwrap();
         assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            ["u://a"],
+            *fetches.lock().unwrap(),
+            1,
             "toggle on an empty sink must reload the current track"
         );
         assert!(p.progress().1);

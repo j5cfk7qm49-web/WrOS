@@ -202,9 +202,9 @@ mod tests {
     #[test]
     fn find_editions_ranks_nbsp_trimmed_exact_title_first() {
         let db = Connection::open_in_memory().unwrap();
-        crate::projection::create_tables(&db).unwrap();
+        create_tables(&db).unwrap();
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS live_notes(node TEXT PRIMARY KEY, body TEXT NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS live_notes(node TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS note_tags(node TEXT NOT NULL, target TEXT NOT NULL);",
         )
         .unwrap();
         let make_edition = |title: &str, clock: u64| {
@@ -223,11 +223,11 @@ mod tests {
             .unwrap();
             let key = EditionKey {
                 work,
-                id: OpId { clock, device: 1 },
+                edition: OpId { clock, device: 1 },
             };
             let edition = Edition::new(
                 crate::library::bibliography_for_work(Builtin::Book, title, &[]),
-                clock,
+                clock as i64,
             );
             db.execute(
                 "INSERT INTO library_editions(id,work,creation,title,author,identifiers,data)
