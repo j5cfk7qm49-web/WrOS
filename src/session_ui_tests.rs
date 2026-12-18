@@ -244,8 +244,32 @@ fn an_existing_theme_is_carried_to_the_start_screen_once_after_an_update() {
 
 #[test]
 fn daylight_slate_paints_canvas_and_surface_and_never_syncs_to_boot_theme() {
+    use std::sync::{Arc, Mutex};
+    use wros_sys::{Backend, Reply, Request, Simulated};
+    struct Capture(Arc<Mutex<Vec<Request>>>, Simulated);
+    impl Backend for Capture {
+        fn request(&mut self, request: Request) -> anyhow::Result<Reply> {
+            self.0.lock().unwrap().push(request.clone());
+            self.1.request(request)
+        }
+    }
+
     let mut desk = Desk::open(book("daylight-slate-ui", true), 120, 35);
+    desk.app.deck.simulate();
+    wait_system(&mut desk);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    desk.app
+        .deck
+        .use_test_backend(Box::new(Capture(calls.clone(), Simulated::laptop())));
     desk.app.deck.boot_settings_available = true;
+    let boot_theme_count = || {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r, Request::BootTheme(_)))
+            .count()
+    };
 
     // F9 opens Themes; Down moves from Grimoire to Daylight Slate; Enter keeps it.
     desk.key(KeyCode::F(9));
@@ -254,17 +278,21 @@ fn daylight_slate_paints_canvas_and_surface_and_never_syncs_to_boot_theme() {
     desk.key(KeyCode::Enter);
     assert_eq!(desk.app.theme.name, "Daylight Slate");
     desk.app.tick_deck();
-    assert!(
-        !desk.app.deck.busy,
-        "choosing Daylight Slate must not queue a boot-theme rebuild"
+    wait_system(&mut desk);
+    assert_eq!(
+        boot_theme_count(),
+        0,
+        "choosing Daylight Slate must not send Request::BootTheme"
     );
 
     // Startup boot-theme sync also skips Daylight Slate.
     let path = desk.root.join("boot-theme.toml");
     desk.app.sync_boot_theme_if_changed(&path);
     desk.app.tick_deck();
-    assert!(
-        !desk.app.deck.busy,
+    wait_system(&mut desk);
+    assert_eq!(
+        boot_theme_count(),
+        0,
         "startup boot-theme sync must leave boot, sign-in and lock dark"
     );
 
@@ -290,4 +318,18 @@ fn daylight_slate_paints_canvas_and_surface_and_never_syncs_to_boot_theme() {
         surface,
         "sidebar panel should use Daylight Slate surface #e6ece8"
     );
+
+    // Positive control: an eligible dark theme change sends Request::BootTheme once.
+    desk.app
+        .run_action(crate::palette::Action::Theme("Nord".into()));
+    desk.app.tick_deck();
+    wait_system(&mut desk);
+    assert_eq!(
+        boot_theme_count(),
+        1,
+        "dark-theme positive control must record one Request::BootTheme"
+    );
+    assert!(calls.lock().unwrap().contains(&Request::BootTheme(
+        wros_shell::tile_colours::boot_config(&desk.app.theme)
+    )));
 }
