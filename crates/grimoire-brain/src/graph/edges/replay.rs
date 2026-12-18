@@ -1127,18 +1127,34 @@ impl EdgeReplay for EdgeState {
 
 #[derive(Clone, Debug)]
 enum EdgeReplayStage {
-    CopyLegacyPending { cursor: Option<OpId> },
-    CopyGraphPending { cursor: Option<GraphOpId> },
-    ScanUndoneLegacy { cursor: Option<OpId> },
-    ScanLegacy { cursor: Option<OpId> },
-    ScanCommands { cursor: Option<GraphOpId> },
-    CollectUndoOps { cursor: Option<OperationId> },
-    ScanCancelledUndos { cursor: Option<OperationId> },
+    CopyLegacyPending {
+        cursor: Option<OpId>,
+    },
+    CopyGraphPending {
+        cursor: Option<GraphOpId>,
+    },
+    ScanUndoneLegacy {
+        cursor: Option<OpId>,
+    },
+    ScanLegacy {
+        cursor: Option<OpId>,
+    },
+    ScanCommands {
+        cursor: Option<GraphOpId>,
+    },
+    CollectUndoOps {
+        cursor: Option<OperationId>,
+    },
+    ScanCancelledUndos {
+        cursor: Option<OperationId>,
+    },
     ComputeTips {
         op_cursor: Option<OperationId>,
         dep_cursor: Option<OperationId>,
     },
-    ApplyOps { cursor: Option<OperationId> },
+    ApplyOps {
+        cursor: Option<OperationId>,
+    },
     Done,
 }
 
