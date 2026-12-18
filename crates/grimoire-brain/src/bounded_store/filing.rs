@@ -1420,10 +1420,29 @@ fn verify_backup(
                 remove_staged();
                 return Err(OCCUPIED.into());
             }
-            if let Err(error) = replace_entry(&kept, &staged_name, &folder, name) {
+            #[cfg(test)]
+            run_test_hook(&BEFORE_BACKUP_SWAP);
+            if let Err(error) = exchange_entries(&kept, &staged_name, &folder, name) {
                 remove_staged();
                 return Err(error.into());
             }
+            // The staged name now holds whatever `files/<sha256>` held at the
+            // swap. Anything other than the damaged copy already kept aside was
+            // written by someone else in the meantime: keep it too.
+            let displaced = kept.open_file(OsStr::new(&staged_name))?;
+            if Inode::of(&displaced)? != damaged_inode {
+                let mut number = 0_u32;
+                loop {
+                    let aside = format!("{name}.{number}");
+                    match kept.link(&displaced, &aside) {
+                        Ok(()) => break,
+                        Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+            remove_staged();
+            kept.file.sync_all()?;
             verify_path(root, &path, media)
         }
         other => other,
@@ -1433,6 +1452,8 @@ fn verify_backup(
 #[cfg(test)]
 std::thread_local! {
     static AFTER_REPLACEMENT_STAGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_BACKUP_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -1446,7 +1467,7 @@ fn run_test_hook(hook: &'static std::thread::LocalKey<TestHook>) {
     }
 }
 
-fn replace_entry(
+fn exchange_entries(
     source: &Directory<'_>,
     before: &str,
     target: &Directory<'_>,
@@ -1454,14 +1475,16 @@ fn replace_entry(
 ) -> io::Result<()> {
     let before = CString::new(before.as_bytes())?;
     let after = CString::new(after.as_bytes())?;
-    // Atomically replace the verified damaged backup entry in place so no
-    // concurrent reader or backup sees a missing `files/<sha256>` entry.
+    // Atomically swap the staged replacement with the backup entry, so no
+    // concurrent reader or backup sees a missing `files/<sha256>` entry and
+    // the displaced entry survives under the staged name.
     if unsafe {
-        libc::renameat(
+        libc::renameat2(
             source.file.as_raw_fd(),
             before.as_ptr(),
             target.file.as_raw_fd(),
             after.as_ptr(),
+            libc::RENAME_EXCHANGE,
         )
     } == -1
     {
@@ -2993,6 +3016,53 @@ mod tests {
             .filter(|name| name.contains(".replace."))
             .collect();
         assert!(staging.is_empty(), "stale staging links: {staging:?}");
+    }
+
+    #[test]
+    fn cr262_4968535315_a_file_written_during_the_backup_swap_is_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "verified pdf payload");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        let backup = library.join(backup_path(&media.sha256));
+        fs::remove_file(library.join("Books/Rao_Mira/Archive.pdf")).unwrap();
+        fs::remove_file(&backup).unwrap();
+        fs::write(&backup, b"corrupted").unwrap();
+
+        // Another process replaces files/<sha256> after the recheck.
+        let late = backup.clone();
+        BEFORE_BACKUP_SWAP.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&late).unwrap();
+                fs::write(&late, b"written during the swap").unwrap();
+            }));
+        });
+        let replacement = stage(&library, &pdf);
+        brain
+            .restore_media(key, &media.sha256, Some(&replacement))
+            .unwrap();
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+        // The repaired backup holds the original, and the late file is kept.
+        let kept: Vec<Vec<u8>> = fs::read_dir(library.join(DAMAGED))
+            .unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(
+            kept.iter().any(|bytes| bytes == b"written during the swap"),
+            "the displaced file must be kept"
+        );
     }
 
     #[test]
