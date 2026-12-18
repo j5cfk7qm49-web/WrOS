@@ -312,11 +312,6 @@ impl EdgeState {
         dependencies: BTreeSet<OperationId>,
         command: &EdgeCommand,
     ) -> Result<(), EdgeError> {
-        if dependencies.iter().any(|dependency| {
-            dependency.clock() >= operation.clock() || !self.causal.deps.contains_key(dependency)
-        }) {
-            return Err(EdgeError::InvalidDependency(operation));
-        }
         if let Some(existing_deps) = self.causal.deps.get(&operation) {
             let exact_duplicate = *existing_deps == dependencies
                 && self
@@ -327,6 +322,11 @@ impl EdgeState {
                 return Ok(());
             }
             return Err(EdgeError::ReusedOperation(operation));
+        }
+        if dependencies.iter().any(|dependency| {
+            dependency.clock() >= operation.clock() || !self.causal.deps.contains_key(dependency)
+        }) {
+            return Err(EdgeError::InvalidDependency(operation));
         }
         let previous_deps = self.causal.deps.insert(operation, dependencies.clone());
         match self.apply_command_internal(operation, command, false) {
@@ -1113,7 +1113,14 @@ impl EdgeReplay for EdgeState {
         operation: OperationId,
         command: &Self::Command,
     ) -> Result<(), Self::Error> {
-        let deps = self.tips.clone();
+        // Use stored dependencies when checking a replayed operation ID for
+        // idempotency; derive dependencies from current tips only for new ops.
+        let deps = self
+            .causal
+            .deps
+            .get(&operation)
+            .cloned()
+            .unwrap_or_else(|| self.tips.clone());
         self.apply_edge_with_dependencies(operation, deps, command)
     }
 }
