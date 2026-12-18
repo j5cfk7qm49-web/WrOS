@@ -293,7 +293,7 @@ fn recover_copies(db: &Connection, dir: &ReadableDir, stop: &AtomicBool) -> Resu
             let needs_refresh = if !dir.is_regular_file(&copy_name) {
                 true
             } else {
-                copy_missing_root_body(db, node, key, dir, &copy_name)?
+                copy_is_incomplete(db, node, key, dir, &copy_name, stop)?
             };
             if needs_refresh {
                 db.prepare_cached("INSERT OR IGNORE INTO readable_pending VALUES (?1,?2)")?
@@ -305,52 +305,101 @@ fn recover_copies(db: &Connection, dir: &ReadableDir, stop: &AtomicBool) -> Resu
     Ok(())
 }
 
-/// Detect pre-existing copies written before multiline root bodies were rendered,
-/// even when `.version` already matches the current store stamp.
-fn copy_missing_root_body(
+struct CompareWriter<R: Read> {
+    reader: R,
+    buf: [u8; 8192],
+    pos: usize,
+    len: usize,
+    mismatch: bool,
+}
+
+impl<R: Read> CompareWriter<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: [0; 8192],
+            pos: 0,
+            len: 0,
+            mismatch: false,
+        }
+    }
+
+    fn fill(&mut self) -> io::Result<usize> {
+        self.pos = 0;
+        self.len = self.reader.read(&mut self.buf)?;
+        Ok(self.len)
+    }
+
+    fn at_eof(&mut self) -> io::Result<bool> {
+        if self.mismatch {
+            return Ok(false);
+        }
+        if self.pos < self.len {
+            return Ok(false);
+        }
+        Ok(self.fill()? == 0)
+    }
+}
+
+impl<R: Read> Write for CompareWriter<R> {
+    fn write(&mut self, mut data: &[u8]) -> io::Result<usize> {
+        let total = data.len();
+        if self.mismatch {
+            return Ok(total);
+        }
+        while !data.is_empty() {
+            if self.pos == self.len && self.fill()? == 0 {
+                self.mismatch = true;
+                return Ok(total);
+            }
+            let take = data.len().min(self.len - self.pos);
+            if data[..take] != self.buf[self.pos..self.pos + take] {
+                self.mismatch = true;
+                return Ok(total);
+            }
+            self.pos += take;
+            data = &data[take..];
+        }
+        Ok(total)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Stream-compare an existing copy against the rendered output so missing root
+/// bodies, truncated children, and stale files are detected without buffering
+/// the entire page in memory.
+fn copy_is_incomplete(
     db: &Connection,
     node: NodeId,
     key: &str,
     dir: &ReadableDir,
     copy_name: &str,
+    stop: &AtomicBool,
 ) -> Result<bool> {
-    let Some(title): Option<String> = db
-        .prepare_cached("SELECT body FROM live_notes WHERE node=?1")?
-        .query_row([key], |row| row.get(0))
-        .optional()?
-    else {
+    let exists: bool = db
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM live_notes WHERE node=?1)")?
+        .query_row([key], |row| row.get(0))?;
+    if !exists {
         return Ok(false);
-    };
-    let mut lines = title.lines();
-    let heading = match node {
-        NodeId::Today(date) => date.to_string(),
-        NodeId::Builtin(tag) if title.is_empty() => tag.name().into(),
-        _ => lines.next().unwrap_or("").into(),
-    };
-    let rest: Vec<&str> = match node {
-        NodeId::Today(_) => title.lines().collect(),
-        NodeId::Builtin(_) if title.is_empty() => Vec::new(),
-        _ => lines.collect(),
-    };
-    let prefix = format!("<a id=\"{}\"></a>\n# {heading}\n\n", node.external_id());
-    let start = rest
-        .iter()
-        .position(|line| !line.is_empty())
-        .unwrap_or(rest.len());
-    if start >= rest.len() {
-        let existing = dir.read_to_string(copy_name).unwrap_or_default();
-        return Ok(!existing.starts_with(&prefix));
     }
-    let mut expected = String::new();
-    for line in &rest[start..] {
-        expected.push_str(line);
-        expected.push('\n');
-    }
-    let existing = dir.read_to_string(copy_name).unwrap_or_default();
-    let Some(after) = existing.strip_prefix(&prefix) else {
+    let Ok(file) = dir.open_regular_read(copy_name) else {
         return Ok(true);
     };
-    Ok(!after.starts_with(&expected))
+    let mut cmp = CompareWriter::new(file);
+    let rendered = match render(db, &mut cmp, node, key, stop) {
+        Ok(done) => done,
+        Err(crate::projection::Error::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => {
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    };
+    if !rendered {
+        return Ok(false);
+    }
+    Ok(cmp.mismatch || !cmp.at_eof()?)
 }
 
 fn is_page(db: &Connection, key: &str) -> Result<bool> {
