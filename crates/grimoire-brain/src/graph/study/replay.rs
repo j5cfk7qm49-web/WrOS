@@ -78,7 +78,7 @@ impl StudyState {
         let mut reviews: BTreeMap<OpId, Review> = BTreeMap::new();
 
         for (&id, edit) in &ready_legacy {
-            let active = !undone.contains(&id);
+            let active = !undone.contains(&id) && !items.is_undone(OperationId::Legacy(id));
             let content: &Change = if let Change::NoteCards {
                 node,
                 content,
