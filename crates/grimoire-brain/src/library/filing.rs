@@ -171,6 +171,7 @@ pub fn stage_local_media_named(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn stage_local_media_with_space(
     library: &Path,
     source_root: &Path,

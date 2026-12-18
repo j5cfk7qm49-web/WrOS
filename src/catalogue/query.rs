@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn cr264_4972257940_doi_resolver_is_case_insensitive_without_userinfo() {
         assert_eq!(
-            parse("https://DOI.ORG/10.2307/40149212"),
+            classify("https://DOI.ORG/10.2307/40149212"),
             Some(Query::Doi("10.2307/40149212".into()))
         );
         assert_eq!(doi("https://user@doi.org/10.2307/40149212"), None);

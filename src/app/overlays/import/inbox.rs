@@ -2267,7 +2267,7 @@ mod tests {
             project,
             crate::app::Setup {
                 music: crate::music::Config::default(),
-                theme: Theme::default(),
+                theme: crate::theme::default_theme(),
                 settings: crate::app::Settings::default(),
                 background: false,
             },
@@ -2340,7 +2340,7 @@ mod tests {
             project,
             crate::app::Setup {
                 music: crate::music::Config::default(),
-                theme: Theme::default(),
+                theme: crate::theme::default_theme(),
                 settings: crate::app::Settings::default(),
                 background: false,
             },
@@ -2540,7 +2540,7 @@ mod tests {
             project,
             crate::app::Setup {
                 music: crate::music::Config::default(),
-                theme: Theme::default(),
+                theme: crate::theme::default_theme(),
                 settings: crate::app::Settings::default(),
                 background: false,
             },
@@ -2652,7 +2652,7 @@ mod tests {
             project,
             crate::app::Setup {
                 music: crate::music::Config::default(),
-                theme: Theme::default(),
+                theme: crate::theme::default_theme(),
                 settings: crate::app::Settings::default(),
                 background: false,
             },
