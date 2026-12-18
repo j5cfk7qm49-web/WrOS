@@ -212,7 +212,9 @@ current filter; clear or change the filter with `f` to reach the others. Picking
 keeps its cards (including a blank no-cards version, which you can save
 directly), and puts back the note text they were made from. If newer
 versions arrive before you save, Study reloads the list while keeping your
-draft (`e` to edit) and any unchanged no-cards pick.
+draft (`e` to edit) and any unchanged no-cards pick. If an earlier version pick
+was superseded, `e` then `Enter` refuses to save it; pick a fresh version
+(`1`-`9`), or press `Esc`, then `b` to save your draft and rebuild cards.
 
 | Key | Does |
 |---|---|
