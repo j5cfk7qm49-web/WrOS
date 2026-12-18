@@ -187,13 +187,19 @@ impl App {
                 format!("Edit ledger not recorded: {e:#}; pending groups retained; r reload/retry");
             return false;
         }
-        if self
-            .productivity
-            .ledger
-            .fold_if_needed(&now.day())
-            .unwrap_or(false)
-        {
-            self.productivity.ledger.reload();
+        // The save above stands either way. Maintenance that fails, even after
+        // moving files, makes history incomplete rather than leaving the old
+        // complete flag in place; a later checkpoint rereads it.
+        match self.productivity.ledger.fold_if_needed(&now.day()) {
+            Ok(changed) if changed || !self.productivity.ledger.complete => {
+                self.productivity.ledger.reload();
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.productivity.ledger.complete = false;
+                self.productivity.ledger.warning =
+                    format!("Ledger unavailable/incomplete: {e:#}; originals preserved");
+            }
         }
         self.refresh_productivity_snapshot();
         let reading = self.productivity.sprint.as_ref().and_then(|s| {

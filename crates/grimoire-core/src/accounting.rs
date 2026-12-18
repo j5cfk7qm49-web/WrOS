@@ -352,6 +352,7 @@ const FOLD_JOURNAL: &str = "fold.pending";
 const FOLD_JOURNAL_TMP: &str = "fold.pending.tmp";
 const FOLD_STAGING_EXT: &str = "fold";
 /// How long a reader or writer waits for another process's fold or recovery.
+#[cfg_attr(not(unix), allow(dead_code))]
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const MAX_SCAN_FILES: usize = 16384;
 const MAX_SCAN_BYTES: usize = 64 * 1024 * 1024;
@@ -485,15 +486,53 @@ impl Ledger {
         if self.read_only && !self.pending.is_empty() {
             bail!("read-only ledger audit; pending groups retained, nothing written");
         }
+        let pending_days: BTreeSet<String> =
+            self.pending.iter().map(|p| p.entry.date.clone()).collect();
+        let ledger = self.ledger_dir()?;
+        // A day with an unfinished fold may still list a part the fold is about
+        // to replace with replacements prepared before this write. Finish that
+        // fold first, so new groups only ever land in parts recovery keeps.
+        if let Some(dir) = &ledger
+            && !self.pending.is_empty()
+        {
+            let marked: Vec<String> = pending_days
+                .iter()
+                .filter(|day| fs::symlink_metadata(dir.join(day).join(FOLD_JOURNAL)).is_ok())
+                .cloned()
+                .collect();
+            if !marked.is_empty()
+                && let Some(_maintenance) = DirLock::acquire(dir, true, false)?
+            {
+                for day in &marked {
+                    let day_path = dir.join(day);
+                    if fs::symlink_metadata(day_path.join(FOLD_JOURNAL)).is_ok() {
+                        self.recover_pending_fold(&day_path, day)?;
+                    }
+                }
+                self.retire_writers(&marked);
+            }
+        }
         // Share the ledger with other readers and writers, never with a fold or
         // recovery that is moving parts of a day this writer may append to.
-        let _lock = match self.ledger_dir()? {
+        let _lock = match &ledger {
             Some(dir) if !self.pending.is_empty() => Some(
-                DirLock::acquire(&dir, false, true)?
+                DirLock::acquire(dir, false, true)?
                     .context("ledger maintenance in progress; pending groups retained; retry")?,
             ),
             _ => None,
         };
+        // Under the shared lock no fold can start. A marker still here belongs to
+        // a fold another copy of WrOS is about to finish: keep the groups.
+        if let Some(dir) = &ledger
+            && !self.pending.is_empty()
+            && let Some(day) = pending_days
+                .iter()
+                .find(|day| fs::symlink_metadata(dir.join(day).join(FOLD_JOURNAL)).is_ok())
+        {
+            bail!(
+                "an unfinished ledger fold on {day} must finish before new groups are saved there; pending groups retained; retry"
+            );
+        }
         let mut written = 0;
         while let Some(entry) = self.pending.first().map(|p| p.entry.clone()) {
             if let Some(old) = self.known.iter().find(|e| e.id == entry.id) {
@@ -865,7 +904,7 @@ impl Ledger {
         if originals.len() <= 1 {
             return Ok(false);
         }
-        let mut entries: Vec<Entry> = Vec::new();
+        let mut read: Vec<(String, Vec<Entry>)> = Vec::new();
         let mut seen_ids = BTreeSet::new();
         let mut read_bytes = 0usize;
         for name in &originals {
@@ -884,68 +923,25 @@ impl Ledger {
             if *name != expected {
                 bail!("ledger filename/receipt mismatch");
             }
-            for entry in part.entries {
+            for entry in &part.entries {
                 if entry.date != day || !seen_ids.insert(entry.id.clone()) {
                     bail!("ledger dates or IDs conflict; no total guessed");
                 }
-                entries.push(entry);
             }
+            read.push((name.clone(), part.entries));
         }
-        let merged = merge_entries(entries);
+        // Folding renames every ID in the batch, so a duplicate elsewhere must be
+        // found now; afterwards nothing would show the conflict.
+        self.check_ids_outside_batch(ledger_root, day, &originals, &seen_ids)?;
         // Choose a unique session prefix for the folded parts that doesn't collide
         // with any existing file in the day directory or archive.
         let fold_session = unique_fold_session(ledger_root, day_path, day);
-        let mut parts: Vec<(String, Part)> = Vec::new();
-        let mut current: Vec<Entry> = Vec::new();
-        let mut part_no = 1u32;
-        let mut seq = 1u64;
-        for mut entry in merged {
-            entry.id = format!("{fold_session}-{seq:x}");
-            seq = seq.checked_add(1).context("folded ledger IDs exhausted")?;
-            entry.validate()?;
-            current.push(entry);
-            let candidate = Part {
-                version: 1,
-                session: fold_session.clone(),
-                part: part_no,
-                entries: current.clone(),
-            };
-            let fits = current.len() <= 128
-                && serde_json::to_vec_pretty(&candidate)?.len() < statefile::MAX_BYTES;
-            if !fits {
-                let last = current.pop().context("empty folded part")?;
-                if current.is_empty() {
-                    bail!("single ledger entry exceeds metadata size bound while folding");
-                }
-                let sealed = Part {
-                    version: 1,
-                    session: fold_session.clone(),
-                    part: part_no,
-                    entries: std::mem::take(&mut current),
-                };
-                parts.push((format!("{fold_session}-{part_no:06}.json"), sealed));
-                part_no = part_no
-                    .checked_add(1)
-                    .context("folded ledger parts exhausted")?;
-                current.push(last);
-            }
-        }
-        if !current.is_empty() {
-            parts.push((
-                format!("{fold_session}-{part_no:06}.json"),
-                Part {
-                    version: 1,
-                    session: fold_session.clone(),
-                    part: part_no,
-                    entries: current,
-                },
-            ));
-        }
-        // Only commit if folding actually reduces the number of files.
-        if parts.len() >= originals.len() {
+        let Some(plan) = plan_fold(day, &read, &fold_session)? else {
             return Ok(false);
-        }
-        let folded_names: Vec<String> = parts.iter().map(|(name, _)| name.clone()).collect();
+        };
+        let FoldPlan { parts, journal } = plan;
+        let originals = journal.originals.clone();
+        let folded_names = journal.folded.clone();
         // Check the archive destination before anything is written or moved.
         let archive_day = self.checked_archive_day(day)?;
         // Step 1: Write all folded parts to fresh staging files (.json.fold) and fsync them.
@@ -957,12 +953,8 @@ impl Ledger {
         }
         fsync_dir(day_path)?;
         // Step 2: Publish the complete fold journal atomically (written and synced
-        // under a temporary name, then renamed) before any original moves.
-        let journal = FoldJournal {
-            originals: originals.clone(),
-            folded: folded_names.clone(),
-        };
-        journal.validate()?;
+        // under a temporary name, then renamed) before any original moves. The
+        // plan already checked that the marker fits the reader's bound.
         let journal_path = day_path.join(FOLD_JOURNAL);
         let journal_tmp = day_path.join(FOLD_JOURNAL_TMP);
         write_new_synced(&journal_tmp, &serde_json::to_vec_pretty(&journal)?)?;
@@ -1025,14 +1017,24 @@ impl Ledger {
             return Ok(());
         }
         // Some originals were archived. Before moving anything else, every
-        // replacement must exist; otherwise keep the marker and report incomplete.
+        // replacement must exist and read as a valid part of this day; otherwise
+        // keep the marker and report incomplete.
         for folded in &journal.folded {
-            let staging = day_path.join(format!("{folded}.{FOLD_STAGING_EXT}"));
-            if !regular_file(&day_path.join(folded))? && !regular_file(&staging)? {
+            let staging = format!("{folded}.{FOLD_STAGING_EXT}");
+            let name = if regular_file(&day_path.join(folded))? {
+                folded.clone()
+            } else if regular_file(&day_path.join(&staging))? {
+                staging
+            } else {
                 bail!(
                     "interrupted ledger fold is missing replacement {folded}; marker and archived originals kept"
                 );
-            }
+            };
+            self.check_replacement(day, folded, &name).with_context(|| {
+                format!(
+                    "interrupted ledger fold replacement {folded} is unreadable; marker and archived originals kept"
+                )
+            })?;
         }
         let archive_day = self.checked_archive_day(day)?;
         for name in &journal.originals {
@@ -1067,6 +1069,84 @@ impl Ledger {
             bail!("ledger archive destination refused");
         }
         Ok(dir)
+    }
+    /// A replacement `folded` (stored as `stored`, staged or committed) must be a
+    /// bounded v1 part whose session and number match its name and whose entries
+    /// all belong to `day`.
+    fn check_replacement(&self, day: &str, folded: &str, stored: &str) -> Result<()> {
+        let relative = PathBuf::from(format!(".grimoire/writingdeck/ledger/{day}/{stored}"));
+        let bytes = statefile::read(&self.root, &relative)?.context("replacement disappeared")?;
+        let part: Part = serde_json::from_slice(&bytes)?;
+        part.validate()?;
+        if format!("{}-{:06}.json", part.session, part.part) != folded
+            || part.entries.iter().any(|e| e.date != day)
+        {
+            bail!("replacement name, part or day mismatch");
+        }
+        Ok(())
+    }
+    /// Folding gives the batch new IDs. Any active part outside the batch whose
+    /// session could have written one of the batch's IDs is read, and a shared ID
+    /// stops the fold with the same conflict a ledger read reports.
+    fn check_ids_outside_batch(
+        &self,
+        ledger_root: &Path,
+        day: &str,
+        batch: &[String],
+        ids: &BTreeSet<String>,
+    ) -> Result<()> {
+        let batch: BTreeSet<&str> = batch.iter().map(String::as_str).collect();
+        let mut read_bytes = 0usize;
+        for dir in fs::read_dir(ledger_root)? {
+            let dir = dir?;
+            let other = dir.file_name().to_string_lossy().to_string();
+            if crate::journal::date(&other).is_err()
+                || dir.file_type()?.is_symlink()
+                || !dir.file_type()?.is_dir()
+            {
+                continue;
+            }
+            for file in fs::read_dir(dir.path())? {
+                let file = file?;
+                let fname = file.file_name().to_string_lossy().to_string();
+                let part_name = fname
+                    .strip_suffix(&format!(".{FOLD_STAGING_EXT}"))
+                    .unwrap_or(&fname);
+                if !part_filename(part_name) || (other == day && batch.contains(fname.as_str())) {
+                    continue;
+                }
+                let Some((session, _)) = part_name
+                    .strip_suffix(".json")
+                    .and_then(|s| s.rsplit_once('-'))
+                else {
+                    continue;
+                };
+                let prefix = format!("{session}-");
+                if !ids
+                    .range(prefix.clone()..)
+                    .next()
+                    .is_some_and(|id| id.starts_with(&prefix))
+                {
+                    continue;
+                }
+                let relative =
+                    PathBuf::from(format!(".grimoire/writingdeck/ledger/{other}/{fname}"));
+                let bytes = statefile::read(&self.root, &relative)?
+                    .context("ledger part disappeared while folding")?;
+                read_bytes += bytes.len();
+                if read_bytes > MAX_SCAN_BYTES {
+                    bail!(
+                        "operation IDs outside the fold could not be checked within the 64 MiB budget; originals preserved"
+                    );
+                }
+                let part: Part = serde_json::from_slice(&bytes)
+                    .context("ledger part outside the fold is unreadable; originals preserved")?;
+                if part.entries.iter().any(|e| ids.contains(&e.id)) {
+                    bail!("ledger dates or IDs conflict; no total guessed; originals preserved");
+                }
+            }
+        }
+        Ok(())
     }
     fn ledger_dir(&self) -> Result<Option<PathBuf>> {
         let probe = statefile::checked(
@@ -1216,7 +1296,7 @@ impl Ledger {
 /// owns maintenance and readers never see a half-moved fold. Locking the
 /// directory creates no file, so a read-only audit leaves the project unchanged.
 struct DirLock {
-    _file: fs::File,
+    _file: Option<fs::File>,
 }
 impl DirLock {
     /// `wait` retries for up to `LOCK_WAIT`; otherwise one attempt. `None` means
@@ -1237,7 +1317,7 @@ impl DirLock {
         loop {
             // SAFETY: flock on a descriptor this function owns; no memory is shared.
             if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
-                return Ok(Some(Self { _file: file }));
+                return Ok(Some(Self { _file: Some(file) }));
             }
             let err = std::io::Error::last_os_error();
             match err.kind() {
@@ -1251,11 +1331,14 @@ impl DirLock {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    /// No advisory directory lock off Unix: opening a directory as a file needs
+    /// platform flags there, and ordinary reads must not depend on it.
     #[cfg(not(unix))]
     fn acquire(dir: &Path, _exclusive: bool, _wait: bool) -> Result<Option<Self>> {
-        Ok(Some(Self {
-            _file: fs::File::open(dir)?,
-        }))
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            bail!("invalid ledger directory");
+        }
+        Ok(Some(Self { _file: None }))
     }
 }
 
@@ -1382,6 +1465,97 @@ fn remove_unpublished_staging(day_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What a fold batch will publish: the replacement parts and the marker naming
+/// the originals they replace.
+struct FoldPlan {
+    parts: Vec<(String, Part)>,
+    journal: FoldJournal,
+}
+
+/// Plan a fold of a prefix of `read` (each original's name and entries). The
+/// plan always reduces the file count and its marker always fits the 1 MiB bound
+/// the marker reader enforces, so a crash after publishing it stays recoverable;
+/// a marker that would not fit shrinks the batch. Originals with no entries fold
+/// into one valid empty part. `None` means no prefix reduces anything.
+fn plan_fold(
+    day: &str,
+    read: &[(String, Vec<Entry>)],
+    fold_session: &str,
+) -> Result<Option<FoldPlan>> {
+    let mut take = read.len();
+    loop {
+        if take <= 1 {
+            return Ok(None);
+        }
+        let originals: Vec<String> = read[..take].iter().map(|(n, _)| n.clone()).collect();
+        let merged = merge_entries(read[..take].iter().flat_map(|(_, e)| e.iter().cloned()));
+        let mut parts: Vec<(String, Part)> = Vec::new();
+        let mut current: Vec<Entry> = Vec::new();
+        let mut part_no = 1u32;
+        let mut seq = 1u64;
+        let sealed = |part_no: u32, entries: Vec<Entry>| Part {
+            version: 1,
+            session: fold_session.to_owned(),
+            part: part_no,
+            entries,
+        };
+        for mut entry in merged {
+            entry.id = format!("{fold_session}-{seq:x}");
+            seq = seq.checked_add(1).context("folded ledger IDs exhausted")?;
+            entry.validate()?;
+            current.push(entry);
+            let candidate = sealed(part_no, current.clone());
+            let fits = current.len() <= 128
+                && serde_json::to_vec_pretty(&candidate)?.len() < statefile::MAX_BYTES;
+            if !fits {
+                let last = current.pop().context("empty folded part")?;
+                if current.is_empty() {
+                    bail!("single ledger entry exceeds metadata size bound while folding");
+                }
+                parts.push((
+                    format!("{fold_session}-{part_no:06}.json"),
+                    sealed(part_no, std::mem::take(&mut current)),
+                ));
+                part_no = part_no
+                    .checked_add(1)
+                    .context("folded ledger parts exhausted")?;
+                current.push(last);
+            }
+        }
+        // Empty originals still fold, into one empty part, so they never leave
+        // the marker without a replacement.
+        if !current.is_empty() || parts.is_empty() {
+            parts.push((
+                format!("{fold_session}-{part_no:06}.json"),
+                sealed(part_no, current),
+            ));
+        }
+        // Only commit if folding actually reduces the number of files.
+        if parts.len() >= originals.len() {
+            return Ok(None);
+        }
+        for (_, part) in &parts {
+            part.validate()?;
+            if part.entries.iter().any(|e| e.date != day) {
+                bail!("folded ledger entry outside its day");
+            }
+        }
+        let journal = FoldJournal {
+            originals,
+            folded: parts.iter().map(|(name, _)| name.clone()).collect(),
+        };
+        journal.validate()?;
+        let marker = serde_json::to_vec_pretty(&journal)?.len();
+        if marker <= statefile::MAX_BYTES {
+            return Ok(Some(FoldPlan { parts, journal }));
+        }
+        // Scale the batch to the bound, with a margin, and always shrink.
+        let scaled =
+            (take as u128 * statefile::MAX_BYTES as u128 * 9 / (marker as u128 * 10)) as usize;
+        take = scaled.min(take - 1);
+    }
+}
+
 fn unique_fold_session(ledger_root: &Path, day_path: &Path, day: &str) -> String {
     static FOLD_SERIAL: AtomicU64 = AtomicU64::new(0);
     let archive_day = archive_dir(ledger_root).join(day);
@@ -1436,9 +1610,15 @@ fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn fsync_dir(dir: &Path) -> Result<()> {
     let f = fs::File::open(dir)?;
     f.sync_all()?;
+    Ok(())
+}
+/// Directories can't be opened as files or synced this way off Unix.
+#[cfg(not(unix))]
+fn fsync_dir(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -1447,10 +1627,13 @@ thread_local! {
     static MERGE_CANDIDATES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// How many of a key's newest groups an entry is offered to while folding.
+const MERGE_WINDOW: usize = 4;
+
 /// Combine entries that share date, zone, source, mode and origin, keeping every
-/// counter and activity total. Entries are indexed by that key, so each entry is
-/// compared only with earlier entries it could merge into, and the first one
-/// that still has room takes it, as before.
+/// counter and activity total. Entries are indexed by that key, and each entry
+/// is offered only to the newest `MERGE_WINDOW` groups of its key, so the work
+/// stays linear even when many groups of one key are full.
 fn merge_entries(entries: impl IntoIterator<Item = Entry>) -> Vec<Entry> {
     let mut merged: Vec<Entry> = Vec::new();
     let mut index: HashMap<String, Vec<usize>> = HashMap::new();
@@ -1464,7 +1647,10 @@ fn merge_entries(entries: impl IntoIterator<Item = Entry>) -> Vec<Entry> {
         ))
         .unwrap_or_default();
         let bucket = index.entry(key).or_default();
-        let target = bucket.iter().copied().find(|&i| {
+        // Only the newest few groups of a key are candidates. A group that can't
+        // take an entry is soon pushed out by the group that entry starts, so full
+        // groups never make the search grow with the batch.
+        let target = bucket.iter().rev().take(MERGE_WINDOW).copied().find(|&i| {
             #[cfg(test)]
             MERGE_CANDIDATES.with(|c| c.set(c.get() + 1));
             let existing = &merged[i];
@@ -2698,22 +2884,25 @@ mod tests {
     fn r148_a_live_fold_is_not_recovered_by_a_second_loader() {
         let r = root("r148-live");
         let day = "2026-10-20";
+        // A ledger opened before the fold existed, so opening it recovered nothing.
+        let mut second = Ledger::load(&r);
         let (day_path, originals, folded) = r148_crash_fixture(&r, day);
         let ledger = r.join(".grimoire/writingdeck/ledger");
         // Another process owns maintenance and is between publishing its marker
-        // and moving originals.
+        // and moving originals. It holds the lock until told to let go.
         let (held, wait) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let owner = std::thread::spawn(move || {
             let lock = DirLock::acquire(&ledger, true, false).unwrap().unwrap();
             held.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(400));
+            released.recv().unwrap();
             drop(lock);
         });
         wait.recv().unwrap();
-        let second = Ledger::load(&r);
-        owner.join().unwrap();
-        assert!(second.complete, "{}", second.warning);
-        assert_eq!(r148_added(&second.known, day), 30);
+        assert!(
+            !second.fold_if_needed("2026-10-25").unwrap(),
+            "maintenance is deferred to the live owner"
+        );
         assert!(
             day_path.join(FOLD_JOURNAL).exists(),
             "the live fold's marker must remain"
@@ -2727,6 +2916,12 @@ mod tests {
         for name in &originals {
             assert!(day_path.join(name).exists());
         }
+        // Readers wait for the shared lock, so let the owner go first.
+        release.send(()).unwrap();
+        owner.join().unwrap();
+        let audit = Ledger::inspect(&r);
+        assert!(audit.complete, "{}", audit.warning);
+        assert_eq!(r148_added(&audit.known, day), 30);
         fs::remove_dir_all(r).unwrap();
     }
     #[test]
@@ -2884,6 +3079,24 @@ mod tests {
         );
         assert_eq!(merged.len(), 4097);
         assert_eq!(r148_added(&merged, day), 4096 + 5);
+        // Many groups of one key, each already at the operation limit: no two can
+        // merge, and full groups must not be searched again for every entry.
+        let full: Vec<Entry> = (0..4096u32)
+            .map(|i| {
+                let mut e = r148_entry(&format!("sk{i}"), day, 1);
+                e.counts.operations = 1_000_000_000;
+                e
+            })
+            .collect();
+        MERGE_CANDIDATES.with(|c| c.set(0));
+        let merged = merge_entries(full);
+        let checks = MERGE_CANDIDATES.with(|c| c.get());
+        assert!(
+            checks <= 4 * 4096,
+            "{checks} merge comparisons for one key with full groups"
+        );
+        assert_eq!(merged.len(), 4096);
+        assert_eq!(r148_added(&merged, day), 4096);
     }
     #[test]
     fn r148_a_writer_continues_after_its_part_is_folded_locally() {
@@ -2955,6 +3168,222 @@ mod tests {
             .observe(&t, source(), Mode::Revision, count(), vec![])
             .unwrap();
         assert!(deleted.flush().is_err());
+        fs::remove_dir_all(r).unwrap();
+    }
+    #[test]
+    fn r264f2_a_writer_open_during_an_interrupted_fold_keeps_its_groups() {
+        let r = root("r264f2-writer-fold");
+        let day = "2026-10-20";
+        let mut writer = Ledger::load(&r);
+        let t = time(0, "2026-10-20T10:00:00Z", "UTC");
+        writer
+            .observe(&t, source(), Mode::Drafting, count(), vec![])
+            .unwrap();
+        writer.flush().unwrap();
+        let own = format!("{}-000001.json", writer.session);
+        for i in 1..=2u32 {
+            let session = format!("sw{i}");
+            write_part_file(&r, day, &session, 1, vec![r148_entry(&session, day, 1)]);
+        }
+        // A fold of all three parts stopped after archiving one of them. Its
+        // replacement already counts the writer's first group; the writer's part
+        // is still active.
+        let day_path = r.join(format!(".grimoire/writingdeck/ledger/{day}"));
+        let mut entry = r148_entry("ffold", day, 3);
+        entry.counts.operations = 3;
+        let part = Part {
+            version: 1,
+            session: "ffold".into(),
+            part: 1,
+            entries: vec![entry],
+        };
+        fs::write(
+            day_path.join(format!("ffold-000001.json.{FOLD_STAGING_EXT}")),
+            serde_json::to_vec_pretty(&part).unwrap(),
+        )
+        .unwrap();
+        let journal = FoldJournal {
+            originals: vec![
+                "sw1-000001.json".into(),
+                "sw2-000001.json".into(),
+                own.clone(),
+            ],
+            folded: vec!["ffold-000001.json".into()],
+        };
+        fs::write(
+            day_path.join(FOLD_JOURNAL),
+            serde_json::to_vec_pretty(&journal).unwrap(),
+        )
+        .unwrap();
+        let archive_day = r.join(format!(".grimoire/writingdeck/ledger-archive/{day}"));
+        fs::create_dir_all(&archive_day).unwrap();
+        fs::rename(
+            day_path.join("sw1-000001.json"),
+            archive_day.join("sw1-000001.json"),
+        )
+        .unwrap();
+        let own_before = fs::read(day_path.join(&own)).unwrap();
+        // While another process still owns maintenance (and then stops without
+        // finishing), the writer keeps its group instead of appending to a part
+        // recovery is about to replace.
+        let ledger = r.join(".grimoire/writingdeck/ledger");
+        let (held, wait) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let lock = DirLock::acquire(&ledger, true, false).unwrap().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            drop(lock);
+        });
+        wait.recv().unwrap();
+        let t = time(1, "2026-10-20T10:05:00Z", "UTC");
+        writer
+            .observe(&t, source(), Mode::Revision, count(), vec![])
+            .unwrap();
+        let refused = writer.flush();
+        owner.join().unwrap();
+        assert!(refused.is_err(), "nothing may be saved into a folding day");
+        assert_eq!(writer.pending_count(), 1, "the group is retained");
+        assert_eq!(fs::read(day_path.join(&own)).unwrap(), own_before);
+        // With maintenance free, the writer finishes the fold first and saves the
+        // group in a part recovery keeps.
+        writer
+            .flush()
+            .expect("the writer saves after finishing the fold");
+        assert_eq!(writer.pending_count(), 0);
+        assert!(!day_path.join(FOLD_JOURNAL).exists());
+        assert_eq!(fs::read(archive_day.join(&own)).unwrap(), own_before);
+        let reopened = Ledger::load(&r);
+        assert!(reopened.complete, "{}", reopened.warning);
+        assert_eq!(r148_added(&reopened.known, day), 4);
+        fs::remove_dir_all(r).unwrap();
+    }
+    #[test]
+    fn r264f2_a_fold_never_hides_an_operation_id_shared_with_another_day() {
+        let r = root("r264f2-ids");
+        let day = "2026-10-20";
+        write_part_file(&r, day, "sd", 1, vec![r148_entry("sd", day, 1)]);
+        write_part_file(&r, day, "se", 1, vec![r148_entry("se", day, 1)]);
+        // The same operation ID in a valid part of a later day.
+        let other = "2026-10-21";
+        write_part_file(&r, other, "sd", 1, vec![r148_entry("sd", other, 1)]);
+        let mut l = Ledger::load(&r);
+        assert!(!l.complete);
+        assert!(l.warning.contains("conflict"), "{}", l.warning);
+        let before = r148_tree(&r);
+        assert!(l.fold_old_parts("2026-10-25").is_err());
+        assert_eq!(r148_tree(&r), before, "nothing moves while IDs conflict");
+        l.reload();
+        assert!(!l.complete);
+        assert!(l.warning.contains("conflict"), "{}", l.warning);
+        fs::remove_dir_all(r).unwrap();
+    }
+    #[test]
+    fn r264f2_a_fold_marker_always_fits_the_reader_bound() {
+        let day = "2026-10-20";
+        // 8,192 compatible one-entry parts with long session names fit the scan
+        // budgets, but naming them all would make a marker over 1 MiB.
+        let read: Vec<(String, Vec<Entry>)> = (0..8192u32)
+            .map(|i| {
+                let session = format!("{}{i:08}", "s".repeat(110));
+                let entries = vec![r148_entry(&session, day, 1)];
+                (format!("{session}-000001.json"), entries)
+            })
+            .collect();
+        let all: Vec<String> = read.iter().map(|(n, _)| n.clone()).collect();
+        let whole = FoldJournal {
+            originals: all.clone(),
+            folded: vec!["ffold-000001.json".into()],
+        };
+        assert!(serde_json::to_vec_pretty(&whole).unwrap().len() > statefile::MAX_BYTES);
+        let plan = plan_fold(day, &read, "ffold")
+            .unwrap()
+            .expect("a smaller batch still folds");
+        let marker = serde_json::to_vec_pretty(&plan.journal).unwrap();
+        assert!(
+            marker.len() <= statefile::MAX_BYTES,
+            "{} bytes",
+            marker.len()
+        );
+        let taken = plan.journal.originals.len();
+        assert!(taken > 1 && taken < all.len(), "{taken}");
+        assert_eq!(plan.journal.originals, all[..taken]);
+        let folded: Vec<Entry> = plan
+            .parts
+            .into_iter()
+            .flat_map(|(_, p)| p.entries)
+            .collect();
+        assert_eq!(r148_added(&folded, day), taken as u64);
+    }
+    #[test]
+    fn r264f2_recovery_keeps_the_marker_until_replacements_are_valid_parts() {
+        let day = "2026-10-20";
+        let wrong = Part {
+            version: 1,
+            session: "fother".into(),
+            part: 1,
+            entries: vec![r148_entry("fother", day, 30)],
+        };
+        for (tag, bad) in [
+            ("empty", Vec::new()),
+            ("misnamed", serde_json::to_vec_pretty(&wrong).unwrap()),
+        ] {
+            let r = root(&format!("r264f2-replacement-{tag}"));
+            let (day_path, originals, folded) = r148_crash_fixture(&r, day);
+            let staged = day_path.join(format!("{folded}.{FOLD_STAGING_EXT}"));
+            let good = fs::read(&staged).unwrap();
+            let archive_day = r.join(format!(".grimoire/writingdeck/ledger-archive/{day}"));
+            fs::create_dir_all(&archive_day).unwrap();
+            fs::rename(
+                day_path.join(&originals[0]),
+                archive_day.join(&originals[0]),
+            )
+            .unwrap();
+            fs::write(&staged, &bad).unwrap();
+            let l = Ledger::load(&r);
+            assert!(!l.complete, "{tag}: partial totals must not be complete");
+            assert!(day_path.join(FOLD_JOURNAL).exists(), "{tag}: marker kept");
+            assert!(day_path.join(&originals[1]).exists());
+            assert!(day_path.join(&originals[2]).exists());
+            assert!(!day_path.join(&folded).exists());
+            assert_eq!(fs::read_dir(&archive_day).unwrap().count(), 1);
+            // A valid replacement still finishes recovery.
+            fs::write(&staged, &good).unwrap();
+            let l = Ledger::load(&r);
+            assert!(l.complete, "{tag}: {}", l.warning);
+            assert_eq!(r148_added(&l.known, day), 30);
+            assert!(!day_path.join(FOLD_JOURNAL).exists());
+            fs::remove_dir_all(r).unwrap();
+        }
+    }
+    #[test]
+    fn r264f2_valid_empty_parts_fold_and_history_stays_available() {
+        let r = root("r264f2-empty");
+        let day = "2026-10-20";
+        for i in 1..=FOLD_FILES as u32 {
+            write_part_file(&r, day, &format!("sn{i}"), 1, vec![]);
+        }
+        let l = Ledger::load(&r);
+        assert!(l.complete, "{}", l.warning);
+        assert!(l.known.is_empty());
+        let day_path = r.join(format!(".grimoire/writingdeck/ledger/{day}"));
+        assert_eq!(fs::read_dir(&day_path).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(r.join(format!(".grimoire/writingdeck/ledger-archive/{day}")))
+                .unwrap()
+                .count(),
+            FOLD_FILES
+        );
+        // Nonempty parts still fold as before beside them.
+        let mut l = l;
+        for i in 1..=2u32 {
+            let session = format!("sv{i}");
+            write_part_file(&r, day, &session, 1, vec![r148_entry(&session, day, 2)]);
+        }
+        assert!(l.fold_old_parts("2026-10-25").unwrap());
+        l.reload();
+        assert!(l.complete, "{}", l.warning);
+        assert_eq!(r148_added(&l.known, day), 4);
+        assert_eq!(fs::read_dir(&day_path).unwrap().count(), 1);
         fs::remove_dir_all(r).unwrap();
     }
 }
