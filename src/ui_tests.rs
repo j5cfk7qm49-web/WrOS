@@ -16770,3 +16770,17 @@ fn r264f3_progress_help_gives_commands_a_writer_can_run() {
     assert!(!help.contains("`wros "), "a bare wros command can't be run");
     assert!(help.contains("`grimoire wros check-config PROJECT`"));
 }
+#[test]
+fn r264f3_progress_help_warns_about_rc35_totals_during_a_fold() {
+    let help = include_str!("../assets/help/33-productivity.md");
+    let folding = help
+        .split("\n\n")
+        .find(|p| p.contains("ledger-archive"))
+        .expect("the folding paragraph");
+    // The same paragraph says totals stay the same, so it names the exception.
+    assert!(folding.contains("stay the same"));
+    assert!(
+        folding.contains("rc35 can show smaller totals"),
+        "{folding}"
+    );
+}
