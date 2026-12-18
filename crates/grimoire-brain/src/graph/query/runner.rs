@@ -1250,6 +1250,7 @@ impl QueryCoordinator {
     }
 
     #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
     pub fn submit_reference_with_barrier(
         &mut self,
         store: Arc<ReferenceStore>,
