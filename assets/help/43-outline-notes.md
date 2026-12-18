@@ -96,9 +96,10 @@ answer, write `front ::` and put each answer line in a child note.
   clear or change the filter with `F` to reach the others. A blank no-cards
   option can be saved directly. If every saved version has no cards, saving
   edited conflict text keeps the item card-free, even if the text uses card
-  syntax. To add a card for it later, **Make card…** (`Shift-C` or
-  **Edit › Make card…**) creates a separate linked card and leaves the note
-  card-free. Then press `Enter` or `Ctrl-S` to save. If
+  syntax. Press `Enter` or `Ctrl-S` to save the conflict first. To add a card
+  for it after saving, select the note in Outline and use **Make card…**
+  (`Shift-C` or **Edit › Make card…**), which creates a separate linked card
+  and leaves the note card-free. If
   newer versions arrive while the list is open and you return to Study or
   press `Enter` or `Ctrl-S`, Study reloads them instead of saving over them,
   keeping your draft
