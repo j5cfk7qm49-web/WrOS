@@ -271,6 +271,41 @@ impl PagedBrain {
         Ok(None)
     }
 
+    /// The readable copy that background work should still compare with the
+    /// saved file: a separate file of the right size at the recorded readable
+    /// name. A shared inode or a size mismatch is settled cheaply by
+    /// [`Self::ensure_media_available`], so neither is returned. Nothing is
+    /// hashed here.
+    pub fn readable_copy_to_check(
+        &mut self,
+        key: EditionKey,
+        hash: &str,
+    ) -> Result<Option<String>> {
+        let Some(attachment) = self
+            .media_attachments(key)?
+            .into_iter()
+            .find(|attachment| attachment.media.sha256 == hash)
+        else {
+            return Ok(None);
+        };
+        let Some(filed) = attachment.filed_path else {
+            return Ok(None);
+        };
+        let root = Directory::open(self.library_root()?)?;
+        let (Some(backup), Some(readable)) = (
+            open_existing(&root, &backup_path(hash))?,
+            open_existing(&root, &filed)?,
+        ) else {
+            return Ok(None);
+        };
+        if Inode::of(&backup)? == Inode::of(&readable)?
+            || readable.metadata()?.len() != attachment.media.size
+        {
+            return Ok(None);
+        }
+        Ok(Some(filed))
+    }
+
     pub fn restore_media(
         &mut self,
         key: EditionKey,
@@ -2938,6 +2973,62 @@ mod tests {
             "separate intact copies are not read on the desk"
         );
         assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cr262_4968535290_a_same_size_damaged_readable_copy_is_checked_in_background() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let pdf = write_pdf(temp.path(), "Archive.pdf", "original readable pdf");
+        let staged = stage(&library, &pdf);
+        let (key, media, _) = saved(
+            brain
+                .import_media_staged(
+                    MediaDestination::New(edition_with_author("Archive", "Rao", 2024)),
+                    &staged,
+                    false,
+                )
+                .unwrap(),
+        );
+        drop(staged);
+        // One shared inode needs no background check.
+        assert_eq!(
+            brain.readable_copy_to_check(key, &media.sha256).unwrap(),
+            None
+        );
+
+        // Same length, different bytes: the size check cannot see it.
+        let readable = library.join("Books/Rao_Mira/Archive.pdf");
+        let mut damaged = fs::read(&pdf).unwrap();
+        let last = damaged.len() - 2;
+        damaged[last] ^= 0x20;
+        fs::remove_file(&readable).unwrap();
+        fs::write(&readable, &damaged).unwrap();
+        reset_verify_hashes();
+        assert_eq!(
+            brain.ensure_media_available(key, &media.sha256).unwrap(),
+            None
+        );
+        let path = brain
+            .readable_copy_to_check(key, &media.sha256)
+            .unwrap()
+            .expect("a separate readable copy of the right size is checked in background");
+        assert_eq!(verify_hash_count(), 0, "nothing is hashed on the desk");
+        assert!(!crate::library::readable_copy_matches(&library, &path, &media, || false).unwrap());
+        assert!(crate::library::open_hashed_media(&library, &media, u64::MAX, || false).is_ok());
+        assert_eq!(
+            fs::read(&readable).unwrap(),
+            damaged,
+            "the readable copy is left alone"
+        );
+
+        // An intact separate copy matches.
+        fs::remove_file(&readable).unwrap();
+        fs::copy(&pdf, &readable).unwrap();
+        assert!(crate::library::readable_copy_matches(&library, &path, &media, || false).unwrap());
     }
 
     #[test]

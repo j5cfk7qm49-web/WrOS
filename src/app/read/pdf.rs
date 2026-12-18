@@ -141,7 +141,7 @@ impl ReadPdf {
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]
         let data = self.data.clone().unwrap_or(data);
-        let mut reader = Reader::open(root, reference.target.edition, media, &data)?;
+        let mut reader = Reader::open(root, reference.target.edition, media, None, &data)?;
         reader.pending_restore = Some(capture::PendingRestore {
             reference: reference.clone(),
         });
@@ -369,11 +369,17 @@ impl ReadPdf {
             }
             Err(err) => return Err(anyhow::Error::msg(err)),
         };
+        let readable = match note {
+            Some(_) => None,
+            None => store
+                .readable_copy_to_check(edition_key, &media.sha256)
+                .map_err(anyhow::Error::msg)?,
+        };
         let root = store.library_root().map_err(anyhow::Error::msg)?.to_owned();
         let data = grimoire_core::paths::data_dir();
         #[cfg(test)]
         let data = self.data.clone().unwrap_or(data);
-        self.book = Some(Reader::open(root, edition_key, media, &data)?);
+        self.book = Some(Reader::open(root, edition_key, media, readable, &data)?);
         Ok(note)
     }
 
@@ -913,11 +919,17 @@ enum Panel {
 }
 
 impl Reader {
-    fn open(root: PathBuf, edition: EditionKey, media: Media, data: &Path) -> anyhow::Result<Self> {
+    fn open(
+        root: PathBuf,
+        edition: EditionKey,
+        media: Media,
+        readable: Option<String>,
+        data: &Path,
+    ) -> anyhow::Result<Self> {
         let path = Record::path(data, &media.sha256).context("Invalid stored PDF identity")?;
         let record = Record::load(&path, media.sha256.clone());
         let title = media.name.clone();
-        let worker = Some(Worker::start(root, media.clone())?);
+        let worker = Some(Worker::start(root, media.clone(), readable)?);
         let view_mode = record.graphical_view.unwrap_or(ViewMode::Original);
         Ok(Self {
             edition,
@@ -1351,6 +1363,7 @@ impl Reader {
                     self.fail_worker(error);
                     break;
                 }
+                Event::Notice(message) => notice = Some(message.into()),
             }
         }
         self.flush_pending_jobs();
@@ -2358,6 +2371,30 @@ mod tests {
             images: false,
             other_content: false,
         }
+    }
+
+    #[test]
+    fn cr262_4968535290_a_background_notice_reaches_the_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .unwrap();
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .unwrap();
+        let (mut reader, _jobs, events) = reader_with_mock_worker(dir.path(), edition);
+        events
+            .send(Event::Notice(
+                grimoire_brain::bounded_store::READABLE_COPY_DIFFERS,
+            ))
+            .unwrap();
+        assert_eq!(
+            reader.poll(&mut store).as_deref(),
+            Some(grimoire_brain::bounded_store::READABLE_COPY_DIFFERS)
+        );
     }
 
     fn reader_with_mock_worker(
