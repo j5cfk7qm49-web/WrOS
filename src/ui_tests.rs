@@ -16496,6 +16496,11 @@ fn r148_reload_does_not_report_success_while_history_is_incomplete() {
 }
 #[test]
 fn r148_check_config_accepts_large_settings_and_leaves_files_unchanged() {
+    // check-config also reads the personal diagnostic profile under HOME, so run
+    // with a private HOME instead of the developer's own settings.
+    if !shelf_home("r148_check_config_accepts_large_settings_and_leaves_files_unchanged") {
+        return;
+    }
     let mut d = metric_writer("r148-check-config", 100, 30);
     metric_clock(&mut d);
     d.typed("first ");
