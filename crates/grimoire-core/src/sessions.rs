@@ -1476,6 +1476,18 @@ impl Git {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
     }
 
+    /// Run a diagnostic git probe, preserving trimmed stderr on non-zero exit
+    /// so callers can distinguish I/O or permission failures from missing objects.
+    pub(crate) fn probe_outcome(self) -> Result<std::result::Result<String, String>> {
+        let what = self.subcommand();
+        let out = self.run().map_err(|f| anyhow!(f.describe(&what)))?;
+        if out.success {
+            Ok(Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()))
+        } else {
+            Ok(Err(summary(&out.stderr)))
+        }
+    }
+
     fn run(self) -> Result<Output, Failure> {
         if !self.dir.is_dir() {
             // Spawning in a missing folder also reports NotFound, which would

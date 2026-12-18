@@ -279,17 +279,44 @@ fn probe_damaged_inner(root: &Path, fsck_timeout: Option<std::time::Duration>) -
             return Ok(true);
         }
     }
-    if git(&root, ["rev-parse", "--verify", "HEAD^{commit}"])
-        .lookup()?
-        .is_none()
-    {
+    if let Err(diag) = git(&root, ["rev-parse", "--verify", "HEAD^{commit}"]).probe_outcome()? {
+        if is_io_probe_failure(&diag) {
+            bail!("couldn't verify timeline HEAD: {diag}");
+        }
         return Ok(true);
     }
     let mut fsck = git(&root, ["fsck", "--connectivity-only", "--no-dangling"]);
     if let Some(limit) = fsck_timeout {
         fsck = fsck.timeout(limit);
     }
-    Ok(fsck.lookup()?.is_none())
+    match fsck.probe_outcome()? {
+        Ok(_) => Ok(false),
+        Err(diag) if is_io_probe_failure(&diag) => {
+            bail!("couldn't verify timeline objects: {diag}");
+        }
+        Err(_) => Ok(true),
+    }
+}
+
+fn is_io_probe_failure(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    [
+        "permission denied",
+        "input/output error",
+        "unable to open",
+        "unable to read",
+        "cannot open",
+        "failed to read",
+        "could not open",
+        "resource temporarily unavailable",
+        "too many open files",
+        "no space left on device",
+        "eacces",
+        "eperm",
+        "eio",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// Whether the local timeline's HEAD or the objects it references are confirmed unreadable.
@@ -1073,5 +1100,15 @@ mod tests {
         assert_eq!(machine_name(), name);
         fs::remove_file(&path).unwrap();
         cleanup(&[&dir]);
+    }
+
+    #[test]
+    fn cr264_4974097226_distinguishes_io_probe_errors_from_missing_objects() {
+        assert!(is_io_probe_failure("fatal: unable to open loose object: Permission denied"));
+        assert!(is_io_probe_failure("error: failed to read object: Input/output error"));
+        assert!(is_io_probe_failure("fatal: cannot open .git/objects/pack/pack-abc.pack"));
+        assert!(!is_io_probe_failure("missing blob 0123456789abcdef"));
+        assert!(!is_io_probe_failure("fatal: Needed a single revision"));
+        assert!(!is_io_probe_failure("broken link from tree to blob"));
     }
 }
