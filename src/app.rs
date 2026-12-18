@@ -7541,8 +7541,8 @@ mod today_tests {
         let setup = |tag: &str| -> (PathBuf, PathBuf, PathBuf) {
             let root = book(tag);
             let scene = root.join("manuscript/01-Chapter-One/01-Scene.md");
-            let copy =
-                root.join("manuscript/01-Chapter-One/01-Scene (Ada's conflicted copy 2026-06-01).md");
+            let copy = root
+                .join("manuscript/01-Chapter-One/01-Scene (Ada's conflicted copy 2026-06-01).md");
             fs::write(
                 &scene,
                 "Original scene words.
@@ -8057,8 +8057,10 @@ synopsis: Restored synopsis
         .into();
         // The open scene's editor is copied over its body on flush, so change both.
         if app.open == Some(idx) {
-            app.editor.set_text("harbour glows.
-");
+            app.editor.set_text(
+                "harbour glows.
+",
+            );
         }
         app.mark_changed(idx);
         app.replace_hit(&hit, "lantern", "beacon");
