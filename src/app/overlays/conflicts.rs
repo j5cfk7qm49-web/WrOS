@@ -613,7 +613,15 @@ pub(super) fn draw_merge(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let marked = Style::default()
         .fg(t.warn)
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
-    let words = marked_words(&clash.mine, &clash.theirs);
+    let whitespace_only = clash.mine.trim().is_empty() && clash.theirs.trim().is_empty();
+    let words = if whitespace_only {
+        [
+            vec![(visible_whitespace_label(&clash.mine), true)],
+            vec![(visible_whitespace_label(&clash.theirs), true)],
+        ]
+    } else {
+        marked_words(&clash.mine, &clash.theirs)
+    };
     let mut panes = [(Rect::default(), 0); 2];
     let mut y = 2;
     for (i, name) in ["1  Yours", "2  Drive's"].into_iter().enumerate() {
@@ -924,4 +932,48 @@ pub(super) fn draw_settle(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         t,
     ));
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn visible_whitespace_label(text: &str) -> String {
+    if text.is_empty() {
+        return "(empty)".to_owned();
+    }
+    let newlines = text.matches('\n').count();
+    let spaces = text.chars().filter(|&c| c == ' ').count();
+    let tabs = text.chars().filter(|&c| c == '\t').count();
+    let mut parts = Vec::new();
+    if newlines > 0 {
+        let word = if newlines == 1 {
+            "line break"
+        } else {
+            "line breaks"
+        };
+        parts.push(format!("{newlines} {word}"));
+    }
+    if spaces > 0 {
+        let word = if spaces == 1 { "space" } else { "spaces" };
+        parts.push(format!("{spaces} {word}"));
+    }
+    if tabs > 0 {
+        let word = if tabs == 1 { "tab" } else { "tabs" };
+        parts.push(format!("{tabs} {word}"));
+    }
+    if parts.is_empty() {
+        "(whitespace)".to_owned()
+    } else {
+        format!("({})", parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod whitespace_label_tests {
+    use super::*;
+
+    #[test]
+    fn whitespace_only_choices_render_visible_labels() {
+        assert_eq!(visible_whitespace_label(""), "(empty)");
+        assert_eq!(visible_whitespace_label("\n"), "(1 line break)");
+        assert_eq!(visible_whitespace_label("\n\n"), "(2 line breaks)");
+        assert_eq!(visible_whitespace_label("  \n"), "(1 line break, 2 spaces)");
+    }
 }
