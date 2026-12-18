@@ -425,11 +425,10 @@ fn connection_row(edge: &DirectedEdge, direction: Direction) -> OutlineConnectio
     }
 }
 
-fn endpoint_line(directory: &EndpointDirectory, item: NodeId) -> EndpointLine {
-    let resolved = directory.resolve_endpoint(item);
-    let recovery = resolved.recovery_path().map(|path| match path {
+fn recovery_message(path: RecoveryPath) -> String {
+    match path {
         RecoveryPath::RestoreItem { .. } => {
-            "Deleted. Restore it from Unfiled or with Ctrl-Z where it was deleted".to_owned()
+            "Deleted. Restore it with Ctrl-Z where it was deleted".to_owned()
         }
         RecoveryPath::AwaitDependencies { .. } => {
             "Waiting for changes from another device to arrive".to_owned()
@@ -437,7 +436,12 @@ fn endpoint_line(directory: &EndpointDirectory, item: NodeId) -> EndpointLine {
         RecoveryPath::InspectMissing { .. } => {
             "Not in this Brain. The connection keeps its ID".to_owned()
         }
-    });
+    }
+}
+
+fn endpoint_line(directory: &EndpointDirectory, item: NodeId) -> EndpointLine {
+    let resolved = directory.resolve_endpoint(item);
+    let recovery = resolved.recovery_path().map(recovery_message);
     let title = match &resolved.state {
         EndpointState::Available { title, .. } => title.as_deref().map(first_line),
         EndpointState::Unavailable {
@@ -496,5 +500,23 @@ pub(super) fn graph_command(
         stale_anchor: false,
         created_item: None,
         created_placement: None,
+    }
+}
+
+#[cfg(test)]
+mod cr265_tests {
+    use super::*;
+    use crate::model::OpId;
+
+    #[test]
+    fn cr265_4974617478_deleted_recovery_omits_unfiled() {
+        let msg = recovery_message(RecoveryPath::RestoreItem {
+            item: NodeId::Note(OpId {
+                clock: 1,
+                device: 1,
+            }),
+        });
+        assert!(!msg.contains("Unfiled"), "unexpected Unfiled in: {msg}");
+        assert!(msg.contains("Ctrl-Z"), "missing Ctrl-Z in: {msg}");
     }
 }

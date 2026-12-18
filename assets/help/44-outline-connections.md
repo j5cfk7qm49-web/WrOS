@@ -13,10 +13,11 @@ lists every link and relationship the note has, both ways: `←` marks one that
 points at this note and `→` one that goes from it.
 
 - `Enter` opens the other note. If that note was deleted or is still on its way
-  from another device, `Enter` shows why and how to get it back instead. A note
-  only shows as on its way when the note itself is still coming. Missing for any
-  other reason, it shows as missing. Its ID stays on the connection, so nothing
-  is lost.
+  from another device, `Enter` shows why and how to get it back instead. A
+  deleted note can be brought back with `Ctrl-Z` on the device that deleted it.
+  A note only shows as on its way when the note itself is still coming. Missing
+  for any other reason, it shows as missing. Its ID stays on the connection, so
+  nothing is lost.
 - `I` shows the relationship's details: both notes, why you added it, and,
   if two devices changed it at once, both versions.
 - `A` adds a relationship. `Delete` takes one connection away and leaves the
