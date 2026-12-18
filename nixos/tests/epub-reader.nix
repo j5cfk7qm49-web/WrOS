@@ -319,6 +319,9 @@ pkgs.testers.runNixOSTest {
         reader.send_chars("writer-secret-password\n")
         reader.wait_until_fails(locker, timeout=30)
         wait_pair("splitv", .60, focus=0)
+        reader.send_chars(" AFTER_UNLOCK_OK")
+        reader.wait_until_succeeds("grep -rF 'AFTER_UNLOCK_OK' /home/writer/Documents/Grimoire/manuscript", timeout=30)
+        reader.fail("grep -rF 'DO_NOT_WRITE_WHILE_LOCKED' /home/writer/Documents")
 
     with subtest("Remember the arrangement independently for each project"):
         find_action("New project")
@@ -360,6 +363,9 @@ pkgs.testers.runNixOSTest {
         # can't pull the keyboard away from tty 3 later on.
         reader.wait_until_fails("pgrep -u writer -x sway", timeout=30)
         reader.wait_until_succeeds("pgrep -f '^[^ ]*/wros-greeter( |$)'", timeout=60)
+        worker_log = "/run/console-picture-worker-launches"
+        reader.succeed(f"rm -f {worker_log} /run/stop-worker-watch /run/worker-watch.pid")
+        reader.succeed(f"nohup sh -c 'while [ ! -e /run/stop-worker-watch ]; do pgrep -af \"^[^ ]*/wros-epub-picture( |$)\" >> {worker_log} 2>/dev/null || true; sleep 0.05; done' >/dev/null 2>&1 & echo $! > /run/worker-watch.pid")
         reader.succeed("openvt -c 3 -s -f -- runuser -u writer -- env TERM=linux WROS_SESSION=console grimoire")
         reader.wait_until_tty_matches("3", "File  Edit  View", timeout=30)
         find_action("read")
@@ -416,6 +422,8 @@ pkgs.testers.runNixOSTest {
         reader.wait_until_tty_matches("3", "Tide log 2026", timeout=30)
         reader.wait_until_tty_matches("3", "estuary", timeout=30)
         reader.fail(picture_worker)
+        reader.succeed("touch /run/stop-worker-watch && while kill -0 $(cat /run/worker-watch.pid) 2>/dev/null; do sleep 0.05; done")
+        reader.fail(f"test -s {worker_log}")
         reader.screenshot("epub-console-mixed-script")
   '';
 }
