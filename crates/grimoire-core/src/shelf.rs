@@ -167,14 +167,43 @@ where
 }
 
 /// How many files the book is and how much room they take.
+///
+/// Unlike [`entries_of`] (which refuses symlinks for ZIP creation), this
+/// inventory skips symlinks so an in-project alias does not make a nonempty
+/// project look empty in `grimoire where`.
 pub fn facts(root: &Path) -> Facts {
-    let mut f = Facts::default();
-    for (path, _, directory) in entries_of(root).unwrap_or_default() {
-        if !directory {
-            f.files += 1;
-            f.bytes += fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    fn walk_facts(root: &Path, dir: &Path, f: &mut Facts) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let inside: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            if inside.first().map(String::as_str) == Some(".git") {
+                continue;
+            }
+            if inside.first().map(String::as_str) == Some(".grimoire")
+                && inside.get(1).map(String::as_str) == Some("recovery")
+            {
+                continue;
+            }
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            } else if kind.is_dir() {
+                walk_facts(root, &path, f);
+            } else if kind.is_file() {
+                f.files += 1;
+                f.bytes += fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
+            }
         }
     }
+    let mut f = Facts::default();
+    walk_facts(root, root, &mut f);
     f
 }
 
