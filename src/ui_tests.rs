@@ -16674,7 +16674,9 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     // A fold of that window's part stopped after archiving it; its staged
     // replacement carries the group under the fold's own ID.
     let day_path = d.root.join(".grimoire/writingdeck/ledger/2026-10-25");
-    let archive = d.root.join(".grimoire/writingdeck/ledger-archive/2026-10-25");
+    let archive = d
+        .root
+        .join(".grimoire/writingdeck/ledger-archive/2026-10-25");
     fs::create_dir_all(&archive).unwrap();
     let theirs = format!("{}-000001.json", other.session);
     let mut part: serde_json::Value =
@@ -16699,10 +16701,65 @@ fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
     fs::rename(day_path.join(&theirs), archive.join(&theirs)).unwrap();
     d.typed("second ");
     assert!(d.app.checkpoint_productivity(true));
-    assert!(!day_path.join("fold.pending").exists(), "the save finished the fold");
     assert!(
-        d.app.productivity.ledger.known.iter().any(|e| e.id == "fx-1"),
+        !day_path.join("fold.pending").exists(),
+        "the save finished the fold"
+    );
+    assert!(
+        d.app
+            .productivity
+            .ledger
+            .known
+            .iter()
+            .any(|e| e.id == "fx-1"),
         "the other window's group is counted"
     );
     assert!(d.app.productivity.snapshot.complete);
+}
+#[test]
+fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
+    use grimoire_core::productivity::SprintStatus;
+    let mut d = metric_writer("r264f3-sprint-held", 100, 30);
+    let clock = metric_clock(&mut d);
+    d.typed("first ");
+    d.ctrl('s');
+    metric_new_sprint(&mut d, 1, "3");
+    d.key(KeyCode::Esc);
+    // A past day with enough parts to fold, and an archive that can't be made.
+    let day = d.root.join(".grimoire/writingdeck/ledger/2026-10-01");
+    fs::create_dir_all(&day).unwrap();
+    for i in 1..=1030u32 {
+        fs::write(
+            day.join(format!("sx{i}-000001.json")),
+            format!(r#"{{"version":1,"session":"sx{i}","part":1,"entries":[]}}"#),
+        )
+        .unwrap();
+    }
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive");
+    fs::write(&archive, b"not a folder").unwrap();
+    d.app.paste("one two ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(s.status, SprintStatus::Running);
+    assert!(
+        !s.metrics_incomplete,
+        "every edit was recorded, so the sprint only waits"
+    );
+    d.app.paste("three ");
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!d.app.productivity.ledger.complete);
+    // Once the fold can finish, the words written meanwhile count.
+    fs::remove_file(&archive).unwrap();
+    metric_advance(&clock, 1000);
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(
+        d.app.productivity.ledger.complete,
+        "{}",
+        d.app.productivity.ledger.warning
+    );
+    let s = d.app.productivity.sprint.as_ref().unwrap();
+    assert_eq!(s.status, SprintStatus::Completed, "{s:?}");
 }

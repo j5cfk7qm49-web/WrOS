@@ -3492,7 +3492,10 @@ mod tests {
             writer.flush().is_err(),
             "an outside edit to a part recovery kept is still a conflict"
         );
-        assert!(!day_path.join(FOLD_JOURNAL).exists(), "the fold was recovered");
+        assert!(
+            !day_path.join(FOLD_JOURNAL).exists(),
+            "the fold was recovered"
+        );
         assert_eq!(writer.pending_count(), 1, "the group is kept");
         assert_eq!(fs::read(&own).unwrap(), edited);
         assert_eq!(

@@ -335,6 +335,9 @@ impl App {
                             sprint.mode,
                             sprint.include_footnotes,
                         );
+                        // Pause and stop keep the baseline while history is
+                        // only temporarily incomplete; resume needs a reading.
+                        let held = self.sprint_reading();
                         if key == Key::Char('p')
                             && self
                                 .productivity
@@ -353,13 +356,13 @@ impl App {
                             .as_mut()
                             .context("Current sprint unavailable")?;
                         if key == Key::Char('x') {
-                            sprint.stop(&now, reading);
+                            sprint.stop_reading(&now, held);
                         } else if key == Key::Char('k') {
                             sprint.skip_break(&now)?;
                         } else if sprint.effective_paused() {
                             sprint.resume(&now, reading)?;
                         } else {
-                            sprint.pause(&now, reading);
+                            sprint.pause_reading(&now, held);
                         }
                         self.productivity.activity.pause();
                         self.productivity.update(|_| Ok(()))?;

@@ -5,7 +5,7 @@ use grimoire_core::{
     accounting::{Role, Source, Totals},
     editor::Editor,
     measure::{Counts, Mutation, Origin},
-    productivity::{self as model, Metric, Snapshot, SprintKind, SprintStatus},
+    productivity::{self as model, Metric, Reading, Snapshot, SprintKind, SprintStatus},
     project::Kind,
 };
 use std::collections::BTreeSet;
@@ -172,6 +172,21 @@ impl App {
             },
         );
     }
+    /// What the current sprint reads now. History that is only temporarily
+    /// incomplete (maintenance that can't finish yet, with every edit still
+    /// recorded or queued) is held, so the sprint keeps its baseline; only
+    /// edits that couldn't be recorded count as lost.
+    pub(super) fn sprint_reading(&self) -> Reading {
+        let p = &self.productivity;
+        let Some(s) = &p.sprint else {
+            return Reading::Lost;
+        };
+        match p.snapshot.lifetime(s.metric(), s.mode, s.include_footnotes) {
+            Some(r) => Reading::Complete(r),
+            None if !p.ledger.complete && p.unrecorded == Counts::default() => Reading::Held,
+            None => Reading::Lost,
+        }
+    }
     /// Debounced metadata checkpoints are independent of prose saves. A normal
     /// quit/book switch refuses to discard pending records; force quit remains
     /// an explicit, separately labelled user choice.
@@ -207,13 +222,9 @@ impl App {
             }
         }
         self.refresh_productivity_snapshot();
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         if let Some(s) = &mut self.productivity.sprint {
-            s.advance(&now, reading);
+            s.advance_reading(&now, reading);
         }
         if self.productivity.store.is_some() {
             let mut next = self.productivity.config.clone();
@@ -309,16 +320,12 @@ impl App {
             self.checkpoint_productivity(true);
             return;
         }
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         let finished = self
             .productivity
             .sprint
             .as_mut()
-            .is_some_and(|s| s.advance(&now, reading));
+            .is_some_and(|s| s.advance_reading(&now, reading));
         if finished
             || self.productivity.ledger.pending_count() > 0
             || self.productivity.sprint.as_ref().is_some_and(|s| {
@@ -353,13 +360,9 @@ impl App {
         // Materialize the live monotonic segment before comparing serialized
         // state: an un-ticked running timer is still unsaved local work.
         let now = self.productivity.clock.now();
-        let reading = self.productivity.sprint.as_ref().and_then(|s| {
-            self.productivity
-                .snapshot
-                .lifetime(s.metric(), s.mode, s.include_footnotes)
-        });
+        let reading = self.sprint_reading();
         if let Some(s) = &mut self.productivity.sprint {
-            s.advance(&now, reading);
+            s.advance_reading(&now, reading);
         }
         let root = self.project.root.clone();
         match model::Settings::load(&root) {

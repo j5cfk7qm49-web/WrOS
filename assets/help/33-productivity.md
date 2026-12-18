@@ -38,7 +38,7 @@ The offline November preset targets 50,000 **recorded editor net words** over No
 
 ## Sprints and milestones
 
-Time, net-word, revision, no-editing and measured-challenge-linked sprints use monotonic running time. Pause excludes later edits until explicit resume. Optional breaks pause the work sprint and have their own retained elapsed record; finishing a break does not force work to resume. Restart shows the last checkpoint paused: wall-clock absence is never added. A no-editing experiment **never discards a deletion**; the deletion is retained and the restriction is reported as broken/uncertain.
+Time, net-word, revision, no-editing and measured-challenge-linked sprints use monotonic running time. Pause excludes later edits until explicit resume. Optional breaks pause the work sprint and have their own retained elapsed record; finishing a break does not force work to resume. Restart shows the last checkpoint paused: wall-clock absence is never added. If the ledger is only incomplete for a while, say while a fold can't finish, a word sprint keeps going and counts those words once history is back. Only edits WrOS couldn't record end its count. A no-editing experiment **never discards a deletion**; the deletion is retained and the restriction is reported as broken/uncertain.
 
 Milestones are optional, deduplicated and non-punitive. Keyboard additions and revisions are measured quantities, not quality judgments. Finished-source statuses are author assertions; learning and subjective exercises are explicit actions/self-reports. Disabling retains the collection and awards nothing new. Notifications default to quiet and never interrupt focus writing.
 
