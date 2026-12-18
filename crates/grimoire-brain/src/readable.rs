@@ -892,47 +892,14 @@ fn render(
         .position(|line| !line.is_empty())
         .unwrap_or(rest.len());
     if start < rest.len() {
-        let mut open_fence: Option<(char, usize)> = None;
-        let mut open_html: Option<OpenHtmlBlock> = None;
+        let mut body = String::new();
         for line in &rest[start..] {
-            writeln!(output, "{line}")?;
-            if open_fence.is_none() {
-                if let Some(block) = open_html {
-                    match block {
-                        OpenHtmlBlock::UntilMarker(end_marker) => {
-                            if line.to_ascii_lowercase().contains(end_marker) {
-                                open_html = None;
-                            }
-                        }
-                        OpenHtmlBlock::UntilBlankLine => {
-                            if line.trim().is_empty() {
-                                open_html = None;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if let Some(block) = html_block_start(line) {
-                    match block {
-                        OpenHtmlBlock::UntilMarker(end_marker) => {
-                            if !line.to_ascii_lowercase().contains(end_marker) {
-                                open_html = Some(block);
-                            }
-                        }
-                        OpenHtmlBlock::UntilBlankLine => {
-                            open_html = Some(block);
-                        }
-                    }
-                    continue;
-                }
-            }
-            open_fence = next_code_fence_state(open_fence, line);
+            body.push_str(line);
+            body.push('\n');
         }
-        if let Some((ch, len)) = open_fence {
-            for _ in 0..len {
-                write!(output, "{ch}")?;
-            }
-            writeln!(output)?;
+        output.write_all(body.as_bytes())?;
+        if let Some(closing) = crate::markdown_fence::unclosed_fence(&body) {
+            writeln!(output, "{closing}")?;
         }
         writeln!(output)?;
     }
@@ -1025,227 +992,13 @@ fn write_details(
     Ok(())
 }
 
-fn next_code_fence_state(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)> {
-    let leading_spaces = line.bytes().take_while(|b| *b == b' ').count();
-    if leading_spaces > 3 {
-        return open;
-    }
-    let trimmed = &line[leading_spaces..];
-    let mut chars = trimmed.chars();
-    let Some(marker) = chars.next().filter(|c| *c == '`' || *c == '~') else {
-        return open;
-    };
-    let count = 1 + chars.clone().take_while(|c| *c == marker).count();
-    if count < 3 {
-        return open;
-    }
-    let after = &trimmed[count * marker.len_utf8()..];
-    match open {
-        None => {
-            if marker == '`' && after.contains('`') {
-                None
-            } else {
-                Some((marker, count))
-            }
-        }
-        Some((open_char, open_len)) => {
-            if marker == open_char && count >= open_len && after.trim().is_empty() {
-                None
-            } else {
-                open
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum OpenHtmlBlock {
-    UntilMarker(&'static str),
-    UntilBlankLine,
-}
-
-fn is_html_block_tag(name: &str) -> bool {
-    matches!(
-        name,
-        "address"
-            | "article"
-            | "aside"
-            | "base"
-            | "basefont"
-            | "blockquote"
-            | "body"
-            | "caption"
-            | "center"
-            | "col"
-            | "colgroup"
-            | "dd"
-            | "details"
-            | "dialog"
-            | "dir"
-            | "div"
-            | "dl"
-            | "dt"
-            | "fieldset"
-            | "figcaption"
-            | "figure"
-            | "footer"
-            | "form"
-            | "frame"
-            | "frameset"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "head"
-            | "header"
-            | "hr"
-            | "html"
-            | "iframe"
-            | "legend"
-            | "li"
-            | "link"
-            | "main"
-            | "menu"
-            | "menuitem"
-            | "nav"
-            | "noframes"
-            | "ol"
-            | "optgroup"
-            | "option"
-            | "p"
-            | "param"
-            | "search"
-            | "section"
-            | "summary"
-            | "table"
-            | "tbody"
-            | "td"
-            | "tfoot"
-            | "th"
-            | "thead"
-            | "title"
-            | "tr"
-            | "track"
-            | "ul"
-    )
-}
-
-fn is_complete_html_tag_alone(trimmed: &str) -> bool {
-    let Some(inner) = trimmed.strip_prefix('<') else {
-        return false;
-    };
-    let (closing, rest) = match inner.strip_prefix('/') {
-        Some(r) => (true, r),
-        None => (false, inner),
-    };
-    let name_len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
-        .count();
-    if name_len == 0 || !rest.as_bytes()[0].is_ascii_alphabetic() {
-        return false;
-    }
-    let after_name = rest[name_len..].trim_end();
-    if closing {
-        return after_name == ">";
-    }
-    let Some(before_close) = after_name.strip_suffix('>') else {
-        return false;
-    };
-    let before_close = before_close.strip_suffix('/').unwrap_or(before_close);
-    !before_close.contains('<') && !before_close.contains('>')
-}
-
-fn html_block_start(line: &str) -> Option<OpenHtmlBlock> {
-    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
-    if leading_spaces > 3 {
-        return None;
-    }
-    let trimmed = &line[leading_spaces..];
-    if trimmed.starts_with("<!--") {
-        return Some(OpenHtmlBlock::UntilMarker("-->"));
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for (tag, end) in [
-        ("<pre", "</pre>"),
-        ("<script", "</script>"),
-        ("<style", "</style>"),
-        ("<textarea", "</textarea>"),
-    ] {
-        if let Some(rest) = lower.strip_prefix(tag)
-            && (rest.is_empty()
-                || rest.starts_with('>')
-                || rest.starts_with(|c: char| c.is_ascii_whitespace()))
-        {
-            return Some(OpenHtmlBlock::UntilMarker(end));
-        }
-    }
-    if let Some(after_lt) = lower.strip_prefix('<') {
-        let after_slash = after_lt.strip_prefix('/').unwrap_or(after_lt);
-        let name_len = after_slash
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric())
-            .count();
-        if name_len > 0 && is_html_block_tag(&after_slash[..name_len]) {
-            let rest = &after_slash[name_len..];
-            if rest.is_empty()
-                || rest.starts_with('>')
-                || rest.starts_with("/>")
-                || rest.starts_with(|c: char| c.is_ascii_whitespace())
-            {
-                return Some(OpenHtmlBlock::UntilBlankLine);
-            }
-        }
-    }
-    if is_complete_html_tag_alone(trimmed) {
-        return Some(OpenHtmlBlock::UntilBlankLine);
-    }
-    None
-}
 
 #[cfg(test)]
 mod cr264g_fence_tests {
-    use super::*;
-
-    fn scan_open_fence(lines: &[&str]) -> Option<(char, usize)> {
-        let mut open_fence: Option<(char, usize)> = None;
-        let mut open_html: Option<OpenHtmlBlock> = None;
-        for line in lines {
-            if open_fence.is_none() {
-                if let Some(block) = open_html {
-                    match block {
-                        OpenHtmlBlock::UntilMarker(end_marker) => {
-                            if line.to_ascii_lowercase().contains(end_marker) {
-                                open_html = None;
-                            }
-                        }
-                        OpenHtmlBlock::UntilBlankLine => {
-                            if line.trim().is_empty() {
-                                open_html = None;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if let Some(block) = html_block_start(line) {
-                    match block {
-                        OpenHtmlBlock::UntilMarker(end_marker) => {
-                            if !line.to_ascii_lowercase().contains(end_marker) {
-                                open_html = Some(block);
-                            }
-                        }
-                        OpenHtmlBlock::UntilBlankLine => {
-                            open_html = Some(block);
-                        }
-                    }
-                    continue;
-                }
-            }
-            open_fence = next_code_fence_state(open_fence, line);
-        }
-        open_fence
+    fn scan_open_fence(lines: &[&str]) -> Option<String> {
+        let mut body = lines.join("\n");
+        body.push('\n');
+        crate::markdown_fence::unclosed_fence(&body)
     }
 
     #[test]
@@ -1256,7 +1009,26 @@ mod cr264g_fence_tests {
             scan_open_fence(&["<div>", "```", "</div>", "", "after"]),
             None
         );
-        assert_eq!(scan_open_fence(&["```rust", "let x = 1;"]), Some(('`', 3)));
+        assert_eq!(
+            scan_open_fence(&["```rust", "let x = 1;"]).as_deref(),
+            Some("```")
+        );
+    }
+
+    #[test]
+    fn cr264_4979578289_malformed_tag_does_not_suppress_fence() {
+        assert_eq!(
+            scan_open_fence(&["<x a=\"b\"c>", "```", "code"]).as_deref(),
+            Some("```")
+        );
+    }
+
+    #[test]
+    fn cr264_4979578309_inline_html_in_paragraph_does_not_suppress_fence() {
+        assert_eq!(
+            scan_open_fence(&["Paragraph", "<span>", "```", "code"]).as_deref(),
+            Some("```")
+        );
     }
 }
 
