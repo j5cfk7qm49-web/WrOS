@@ -11,7 +11,8 @@ use crate::graph::fields::validate::TaxonomyView;
 use crate::graph::fields::{Diagnostic, DiagnosticKind};
 use crate::graph::projection::{FactChange, ProjectionError, Revision, SchemaPreview};
 use crate::graph::query::{
-    Atom, CancelHandle, Cell, Clause, Limit, Limits, Query, QueryDefinition, SavedDefinition, Term,
+    Atom, CancelHandle, Cell, Clause, Limit, Limits, Query, QueryDefinition, Relation,
+    SavedDefinition, Term,
 };
 use crate::graph::taxonomy::TypeId;
 use crate::graph::{GraphOpId, Lifecycle, OperationId};
@@ -69,10 +70,7 @@ struct OverlayTaxonomy<'a> {
 impl TaxonomyView for OverlayTaxonomy<'_> {
     fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
         self.base
-            .effective_types(item)
-            .into_iter()
-            .filter(|ty| self.is_type_live(*ty))
-            .collect()
+            .effective_types_with_liveness(item, &|ty| self.is_type_live(ty))
     }
 
     fn is_type_live(&self, ty: TypeId) -> bool {
@@ -115,11 +113,16 @@ pub fn preview_schema(
     let mut touched_types = BTreeSet::new();
 
     for (index, change) in proposal.iter().enumerate() {
-        check_budget(cancel, started, limits, index)?;
+        check_budget(cancel, started, limits, index + 1)?;
         let preview_op = OperationId::Graph(GraphOpId {
             clock: u64::MAX,
             device: index as u64,
         });
+        if let FactChange::Entry(entry_id, None) = change
+            && let Some(existing) = proposed.entry(*entry_id)
+        {
+            touched_fields.insert(existing.field);
+        }
         proposed.apply_fact_change(preview_op, change);
         match change {
             FactChange::Field(field, _) => {
@@ -212,8 +215,17 @@ pub fn preview_schema(
         }
     }
 
-    let dependent_queries =
-        find_dependent_queries(store.saved_queries(), &touched_fields, &touched_types);
+    let dependent_queries = find_dependent_queries(
+        store.saved_queries(),
+        &touched_fields,
+        &touched_types,
+        cancel,
+        started,
+        limits,
+        candidates_checked,
+    )?;
+
+    check_budget(cancel, started, limits, candidates_checked)?;
 
     let preview = SchemaPreview {
         affected: summary.affected_items.len(),
@@ -291,15 +303,23 @@ fn find_dependent_queries(
     queries: &BTreeMap<NodeId, SavedDefinition>,
     touched_fields: &BTreeSet<FieldId>,
     touched_types: &BTreeSet<TypeId>,
-) -> Vec<NodeId> {
+    cancel: &CancelHandle,
+    started: Instant,
+    limits: Limits,
+    candidates_checked: usize,
+) -> Result<Vec<NodeId>, ProjectionError> {
+    check_budget(cancel, started, limits, candidates_checked)?;
     if touched_fields.is_empty() && touched_types.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    queries
-        .iter()
-        .filter(|(_, saved)| query_depends_on(&saved.definition, touched_fields, touched_types))
-        .map(|(&node, _)| node)
-        .collect()
+    let mut dependent = Vec::new();
+    for (&node, saved) in queries {
+        check_budget(cancel, started, limits, candidates_checked)?;
+        if query_depends_on(&saved.definition, touched_fields, touched_types) {
+            dependent.push(node);
+        }
+    }
+    Ok(dependent)
 }
 
 fn query_depends_on(
@@ -360,6 +380,12 @@ fn atom_depends_on(
     touched_fields: &BTreeSet<FieldId>,
     touched_types: &BTreeSet<TypeId>,
 ) -> bool {
+    if atom.relation == Relation::Value
+        && !touched_fields.is_empty()
+        && matches!(atom.terms.get(1), Some(Term::Variable(_) | Term::Wildcard))
+    {
+        return true;
+    }
     atom.terms
         .iter()
         .any(|t| term_depends_on(t, touched_fields, touched_types))
@@ -374,5 +400,527 @@ fn term_depends_on(
         Term::Literal(Cell::Field(field)) => touched_fields.contains(field),
         Term::Literal(Cell::Type(ty)) => touched_types.contains(ty),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::LibraryId;
+    use crate::graph::fields::validate::StaticTaxonomy;
+    use crate::graph::fields::{FieldDefinition, Restrictions, ValueKind};
+    use crate::model::OpId;
+
+    fn test_revision() -> Revision {
+        Revision {
+            library: LibraryId(1),
+            frontier: BTreeSet::new(),
+            schema: 1,
+        }
+    }
+
+    #[test]
+    fn rc36_cr250_015() {
+        let store = FieldStore::default();
+        let taxonomy = StaticTaxonomy::default();
+        let revision = test_revision();
+        let cancel = CancelHandle::default();
+        let field = FieldId::Custom(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let proposal = vec![FactChange::Field(
+            field,
+            Some(FieldDefinition {
+                id: field,
+                name: "Status".into(),
+                kind: ValueKind::Text,
+                restrictions: Restrictions::default(),
+                choices: Vec::new(),
+                lifecycle: Lifecycle::Live,
+            }),
+        )];
+
+        // Empty proposal fits a zero candidate limit.
+        let zero_limits = Limits {
+            candidates: 0,
+            ..Limits::default()
+        };
+        assert!(
+            preview_schema(
+                &store,
+                &taxonomy,
+                &[],
+                revision.clone(),
+                &[],
+                zero_limits,
+                &cancel
+            )
+            .is_ok()
+        );
+
+        // One proposal change exceeds candidates: 0.
+        let err = preview_schema(
+            &store,
+            &taxonomy,
+            &[],
+            revision.clone(),
+            &proposal,
+            zero_limits,
+            &cancel,
+        );
+        assert!(
+            matches!(
+                err,
+                Err(ProjectionError::LimitReached(Limit::StagedCandidates))
+            ),
+            "expected StagedCandidates limit with candidates=0 and 1 change, got {err:?}"
+        );
+
+        // Exactly configured number of changes (1) passes with candidates: 1.
+        let one_limit = Limits {
+            candidates: 1,
+            ..Limits::default()
+        };
+        assert!(
+            preview_schema(
+                &store,
+                &taxonomy,
+                &[],
+                revision,
+                &proposal,
+                one_limit,
+                &cancel
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_016() {
+        use crate::graph::fields::{EntryId, FieldEntry, StoredValue, Value};
+        use crate::graph::{Creation, Version};
+
+        let mut store = FieldStore::default();
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let query_node = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let field = FieldId::Custom(OpId {
+            clock: 3,
+            device: 1,
+        });
+        let entry_id = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 4,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let unknown_entry = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 99,
+                device: 1,
+            },
+            slot: 0,
+        });
+
+        let setup_op = OperationId::Graph(GraphOpId {
+            clock: 4,
+            device: 1,
+        });
+        store.apply_fact_change(
+            setup_op,
+            &FactChange::Field(
+                field,
+                Some(FieldDefinition {
+                    id: field,
+                    name: "Status".into(),
+                    kind: ValueKind::Text,
+                    restrictions: Restrictions::default(),
+                    choices: Vec::new(),
+                    lifecycle: Lifecycle::Live,
+                }),
+            ),
+        );
+        store.apply_fact_change(
+            setup_op,
+            &FactChange::Entry(
+                entry_id,
+                Some(FieldEntry {
+                    id: entry_id,
+                    item,
+                    field,
+                    versions: vec![Version {
+                        origin: setup_op,
+                        value: Some(StoredValue {
+                            typed: Some(Value::Text("open".into())),
+                            original: Some("open".into()),
+                        }),
+                    }],
+                }),
+            ),
+        );
+        store.set_saved_query(
+            query_node,
+            Some(SavedDefinition::from(SavedQuery::Field {
+                field,
+                value: "open".into(),
+            })),
+        );
+
+        let taxonomy = StaticTaxonomy::default();
+        let cancel = CancelHandle::default();
+
+        // Deleting the entry must report the saved field query as dependent.
+        let result = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &[FactChange::Entry(entry_id, None)],
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview entry deletion");
+        assert_eq!(result.preview.dependent_queries, vec![query_node]);
+
+        // Deleting an unknown entry must NOT add a dependency.
+        let unknown_result = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &[FactChange::Entry(unknown_entry, None)],
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview unknown entry deletion");
+        assert!(unknown_result.preview.dependent_queries.is_empty());
+    }
+
+    #[test]
+    fn rc36_cr250_017() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CancelDuringLastValidation {
+            inner: StaticTaxonomy,
+            cancel: CancelHandle,
+            calls: AtomicUsize,
+            cancel_on_call: usize,
+        }
+
+        impl TaxonomyView for CancelDuringLastValidation {
+            fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if n >= self.cancel_on_call {
+                    self.cancel.cancel();
+                }
+                self.inner.effective_types(item)
+            }
+
+            fn is_type_live(&self, ty: TypeId) -> bool {
+                self.inner.is_type_live(ty)
+            }
+
+            fn is_item_live(&self, item: NodeId) -> bool {
+                self.inner.is_item_live(item)
+            }
+
+            fn type_display_name(&self, ty: TypeId) -> Option<String> {
+                self.inner.type_display_name(ty)
+            }
+        }
+
+        let mut store = FieldStore::default();
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let query_node = NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let field = FieldId::Custom(OpId {
+            clock: 3,
+            device: 1,
+        });
+        let setup_op = OperationId::Graph(GraphOpId {
+            clock: 3,
+            device: 1,
+        });
+        let def = FieldDefinition {
+            id: field,
+            name: "Status".into(),
+            kind: ValueKind::Text,
+            restrictions: Restrictions::default(),
+            choices: Vec::new(),
+            lifecycle: Lifecycle::Live,
+        };
+        use crate::graph::fields::{EntryId, FieldEntry, StoredValue, Value};
+        use crate::graph::{Creation, Version};
+        store.apply_fact_change(setup_op, &FactChange::Field(field, Some(def.clone())));
+        let entry_id = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 4,
+                device: 1,
+            },
+            slot: 0,
+        });
+        store.apply_fact_change(
+            setup_op,
+            &FactChange::Entry(
+                entry_id,
+                Some(FieldEntry {
+                    id: entry_id,
+                    item,
+                    field,
+                    versions: vec![Version {
+                        origin: setup_op,
+                        value: Some(StoredValue {
+                            typed: Some(Value::Text("open".into())),
+                            original: Some("open".into()),
+                        }),
+                    }],
+                }),
+            ),
+        );
+        store.set_saved_query(
+            query_node,
+            Some(SavedDefinition::from(SavedQuery::Field {
+                field,
+                value: "open".into(),
+            })),
+        );
+
+        let cancel = CancelHandle::default();
+        // Calls to effective_types: 2 during relevant_field_ids (before/after),
+        // then during before/after validate_field_detailed. Trigger on call 4
+        // (during the last field validation, after the loop's check_budget).
+        let taxonomy = CancelDuringLastValidation {
+            inner: StaticTaxonomy::default(),
+            cancel: cancel.clone(),
+            calls: AtomicUsize::new(0),
+            cancel_on_call: 4,
+        };
+
+        let res = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &[FactChange::Field(field, Some(def))],
+            Limits::default(),
+            &cancel,
+        );
+        assert!(
+            cancel.is_cancelled(),
+            "hook must have triggered cancellation"
+        );
+        assert!(
+            matches!(res, Err(ProjectionError::Cancelled)),
+            "cancellation during last field validation must abort before returning, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_018() {
+        use crate::graph::query::{QUERY_VERSION, Relation};
+
+        let mut store = FieldStore::default();
+        let touched_field = FieldId::Custom(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let other_field = FieldId::Custom(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let var_query_node = NodeId::Note(OpId {
+            clock: 3,
+            device: 1,
+        });
+        let lit_other_node = NodeId::Note(OpId {
+            clock: 4,
+            device: 1,
+        });
+
+        let var_query = Query {
+            columns: vec![
+                Term::Variable("item".into()),
+                Term::Variable("field".into()),
+                Term::Variable("val".into()),
+            ],
+            body: vec![Clause::Positive(Atom {
+                relation: Relation::Value,
+                terms: vec![
+                    Term::Variable("item".into()),
+                    Term::Variable("field".into()),
+                    Term::Variable("val".into()),
+                ],
+            })],
+            rules: Vec::new(),
+        };
+        let lit_other_query = Query {
+            columns: vec![Term::Variable("item".into())],
+            body: vec![Clause::Positive(Atom {
+                relation: Relation::Value,
+                terms: vec![
+                    Term::Variable("item".into()),
+                    Term::Literal(Cell::Field(other_field)),
+                    Term::Variable("val".into()),
+                ],
+            })],
+            rules: Vec::new(),
+        };
+
+        store.set_saved_query(
+            var_query_node,
+            Some(SavedDefinition {
+                version: QUERY_VERSION,
+                definition: QueryDefinition::Advanced(var_query),
+            }),
+        );
+        store.set_saved_query(
+            lit_other_node,
+            Some(SavedDefinition {
+                version: QUERY_VERSION,
+                definition: QueryDefinition::Advanced(lit_other_query),
+            }),
+        );
+
+        let taxonomy = StaticTaxonomy::default();
+        let cancel = CancelHandle::default();
+        let proposal = vec![FactChange::Field(
+            touched_field,
+            Some(FieldDefinition {
+                id: touched_field,
+                name: "Status".into(),
+                kind: ValueKind::Text,
+                restrictions: Restrictions::default(),
+                choices: Vec::new(),
+                lifecycle: Lifecycle::Live,
+            }),
+        )];
+
+        let res = preview_schema(
+            &store,
+            &taxonomy,
+            &[],
+            test_revision(),
+            &proposal,
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview");
+        assert_eq!(res.preview.dependent_queries, vec![var_query_node]);
+    }
+
+    #[test]
+    fn rc36_cr250_014() {
+        use crate::graph::fields::{Cardinality, FieldBinding};
+        use crate::graph::taxonomy::TypeDefinition;
+
+        let mut store = FieldStore::default();
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let retired_ty = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 2,
+            device: 1,
+        }));
+        let still_retired_ty = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 3,
+            device: 1,
+        }));
+        let essential_field = FieldId::Custom(OpId {
+            clock: 4,
+            device: 1,
+        });
+        let still_retired_field = FieldId::Custom(OpId {
+            clock: 5,
+            device: 1,
+        });
+        let setup_op = OperationId::Graph(GraphOpId {
+            clock: 5,
+            device: 1,
+        });
+
+        for (field, name, owner) in [
+            (essential_field, "Summary", retired_ty),
+            (still_retired_field, "LegacyCode", still_retired_ty),
+        ] {
+            store.apply_fact_change(
+                setup_op,
+                &FactChange::Field(
+                    field,
+                    Some(FieldDefinition {
+                        id: field,
+                        name: name.into(),
+                        kind: ValueKind::Text,
+                        restrictions: Restrictions::default(),
+                        choices: Vec::new(),
+                        lifecycle: Lifecycle::Live,
+                    }),
+                ),
+            );
+            store.apply_fact_change(
+                setup_op,
+                &FactChange::Binding(
+                    owner,
+                    field,
+                    Some(FieldBinding {
+                        owner,
+                        field,
+                        cardinality: Cardinality::One,
+                        essential: true,
+                        restrictions: Restrictions::default(),
+                        shown: true,
+                    }),
+                ),
+            );
+        }
+
+        let mut taxonomy = StaticTaxonomy::default();
+        taxonomy.set_effective_types(item, [retired_ty, still_retired_ty]);
+        taxonomy.retire_type(retired_ty);
+        taxonomy.retire_type(still_retired_ty);
+
+        let cancel = CancelHandle::default();
+        let proposal = vec![FactChange::Type(
+            retired_ty,
+            Some(TypeDefinition {
+                id: retired_ty,
+                lifecycle: Lifecycle::Live,
+            }),
+        )];
+
+        let res = preview_schema(
+            &store,
+            &taxonomy,
+            &[item],
+            test_revision(),
+            &proposal,
+            Limits::default(),
+            &cancel,
+        )
+        .expect("preview reactivation");
+
+        assert_eq!(
+            res.summary.missing_essential, 1,
+            "reactivating retired_ty must report 1 MissingEssential (and keep still_retired_ty filtered)"
+        );
+        assert!(res.summary.affected_items.contains(&item));
+        assert_eq!(res.preview.examples.len(), 1);
+        assert_eq!(res.preview.examples[0].field, essential_field);
+        assert_eq!(
+            res.preview.examples[0].kind,
+            DiagnosticKind::MissingEssential
+        );
     }
 }
