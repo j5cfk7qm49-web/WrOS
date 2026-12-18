@@ -2365,3 +2365,150 @@ fn rc36_nrev_142_002_refresh_preserves_conflict_draft_across_view_switch() {
         "pressing e after view-switch refresh must restore the exact draft"
     );
 }
+
+#[test]
+fn cr258_arch_1_superseded_pick_keeps_draft_and_refuses_silent_card_rebuild() {
+    let mut h = harness("cr258-arch-1");
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut peer1 = PagedBrain::open(dir1.path(), 101).unwrap();
+    let mut peer2 = PagedBrain::open(dir2.path(), 202).unwrap();
+
+    let day = NodeId::Today(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    let created = OpId {
+        clock: 1,
+        device: 101,
+    };
+    let token = OpId {
+        clock: 2,
+        device: 101,
+    };
+    let note = NodeId::Note(token);
+
+    let base = peer1
+        .append(Edit {
+            id: created,
+            dependencies: BTreeSet::new(),
+            change: Change::Create {
+                node: day,
+                place: Place::default(),
+            },
+        })
+        .unwrap();
+    peer2.import(&base).unwrap();
+    store(&mut h.d).import(&base).unwrap();
+
+    let created_note = peer1
+        .append(Edit {
+            id: token,
+            dependencies: BTreeSet::from([created]),
+            change: Change::Create {
+                node: note,
+                place: Place {
+                    parent: Some(day),
+                    after: None,
+                },
+            },
+        })
+        .unwrap();
+    peer2.import(&created_note).unwrap();
+    store(&mut h.d).import(&created_note).unwrap();
+
+    let quote = "Quote with :: separator";
+    let card_edit = |id: OpId, deps: BTreeSet<OpId>, text: &str, cards: Vec<Card>| Edit {
+        id,
+        dependencies: deps,
+        change: Change::NoteCards {
+            node: note,
+            content: Box::new(Change::EditText {
+                token,
+                text: text.into(),
+            }),
+            cards,
+            added_links: BTreeSet::new(),
+        },
+    };
+    let a = OpId {
+        clock: 10,
+        device: 101,
+    };
+    let b = OpId {
+        clock: 10,
+        device: 202,
+    };
+    let a_next = OpId {
+        clock: 11,
+        device: 101,
+    };
+    // Peer 1 saves an explicitly empty card set for the quote containing `::`.
+    let e1 = peer1
+        .append(card_edit(a, BTreeSet::from([token]), quote, Vec::new()))
+        .unwrap();
+    // Peer 2 concurrently saves a parsed card on the same note, creating a conflict.
+    let e2 = peer2
+        .append(card_edit(
+            b,
+            BTreeSet::from([token]),
+            CLOZE,
+            grimoire_brain::review::cards_for_text(CLOZE, &[], b),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1).unwrap();
+    store(&mut h.d).import(&e2).unwrap();
+
+    h.d.app.switch_desk_view(DeskView::Study);
+    h.d.draw();
+    assert!(h.d.shows("Card conflict"));
+    assert!(h.d.shows("Quote with :: separator (no cards)"));
+    // Pick option 1: peer 1's empty card set.
+    h.d.key(KeyCode::Char('1'));
+
+    // Peer 1 supersedes its own pick with a newer version while peer 2 still conflicts.
+    let e1_superseded = peer1
+        .append(card_edit(
+            a_next,
+            BTreeSet::from([a]),
+            "Superseding :: Version",
+            grimoire_brain::review::cards_for_text("Superseding :: Version", &[], a_next),
+        ))
+        .unwrap();
+    store(&mut h.d).import(&e1_superseded).unwrap();
+
+    // First save fails with ConflictVersionsChanged and keeps the recovered draft text.
+    h.d.key(KeyCode::Enter);
+    assert!(
+        h.d.app.msg.contains("Newer versions arrived"),
+        "expected ConflictVersionsChanged notice, got: {}",
+        h.d.app.msg
+    );
+
+    // Reopening the retained draft with E and pressing Enter must NOT silently save and
+    // derive cards from the superseded no-cards pick.
+    h.d.key(KeyCode::Char('e'));
+    h.d.key(KeyCode::Enter);
+    assert!(
+        !store(&mut h.d).study_conflicts().unwrap().is_empty(),
+        "reopening a superseded pick with E and pressing Enter must not silently resolve and derive cards"
+    );
+    assert!(
+        due_card_ids(&mut h, note).is_empty(),
+        "superseded no-cards pick must not silently create study cards"
+    );
+
+    // Exit edit mode and explicitly press B to rebuild cards from the retained draft text.
+    h.d.key(KeyCode::Esc);
+    h.d.key(KeyCode::Char('b'));
+    assert!(
+        store(&mut h.d).study_conflicts().unwrap().is_empty(),
+        "explicit B must resolve conflict using the retained draft text"
+    );
+    assert_eq!(
+        store(&mut h.d).note(note).unwrap().unwrap(),
+        quote,
+        "retained draft text must never be lost"
+    );
+    assert!(
+        !due_card_ids(&mut h, note).is_empty(),
+        "explicit B must rebuild cards from the retained draft text"
+    );
+}

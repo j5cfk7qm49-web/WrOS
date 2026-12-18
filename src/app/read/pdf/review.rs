@@ -19,7 +19,9 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use super::super::epub::edit;
 use super::super::{App, CataloguePick, ReadDesk, Theme, draw_draft};
-use crate::catalogue::review::{FieldKind, LookupPlan, ReviewForm, ReviewLookup, StagedMedia};
+use crate::catalogue::review::{
+    FieldKind, FileStatus, LookupPlan, ReviewForm, ReviewLookup, StagedMedia,
+};
 use crate::catalogue::{Fetch, SearchStatus};
 
 #[derive(Clone, Debug)]
@@ -283,7 +285,12 @@ impl PdfReview {
                         rows.push(if *confirmed {
                             "Keep file · Confirmed".into()
                         } else {
-                            "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            if matches!(self.staged.status, FileStatus::MetadataUnavailable { .. })
+                            {
+                                "Keep file · Press K to confirm keeping this unverified PDF".into()
+                            } else {
+                                "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            }
                         });
                     }
                     let footer = if self.staged.status.requires_keep_confirmation() && !*confirmed {
@@ -334,7 +341,12 @@ impl PdfReview {
                         rows.push(if form.keep_blocked_confirmed {
                             "Keep file · Confirmed".into()
                         } else {
-                            "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            if matches!(self.staged.status, FileStatus::MetadataUnavailable { .. })
+                            {
+                                "Keep file · Press K to confirm keeping this unverified PDF".into()
+                            } else {
+                                "Keep file · Press K to confirm keeping this blocked PDF".into()
+                            }
                         });
                     }
                     if let Some(status_line) = self.lookup_status_line() {
@@ -912,11 +924,17 @@ impl App {
                         &mut self.commonplace.read,
                         &mut review.staged,
                         &destination,
+                        review.drop_entry.clone(),
                     ) {
-                        Ok(notice) => {
+                        Ok(CommitOutcome::Saved(notice)) => {
                             if let Some(entry) = review.drop_entry {
                                 entry.record_saved(store, &review.staged.media.sha256);
                             }
+                            review.lookup.close();
+                            self.msg = notice;
+                            return Ok(());
+                        }
+                        Ok(CommitOutcome::PendingDuplicate(notice)) => {
                             review.lookup.close();
                             self.msg = notice;
                             return Ok(());
@@ -957,6 +975,10 @@ impl App {
             ) => match plan {
                 Ok(plan) => {
                     let providers = plan.providers;
+                    let plan = match &destination {
+                        MediaDestination::New(form) => plan.with_form_snapshot(form),
+                        MediaDestination::Existing { .. } => plan,
+                    };
                     match review.lookup.start(plan, Instant::now()) {
                         Ok(()) => {
                             self.msg = format!("Looking up details in {providers}…");
@@ -1066,12 +1088,18 @@ impl App {
     }
 }
 
+enum CommitOutcome {
+    Saved(String),
+    PendingDuplicate(String),
+}
+
 fn commit_staged_media(
     store: &mut PagedBrain,
     read: &mut ReadDesk,
     staged: &mut StagedMedia,
     destination: &MediaDestination,
-) -> Result<String, String> {
+    drop_entry: Option<crate::app::overlays::import::inbox::DropEntry>,
+) -> Result<CommitOutcome, String> {
     let pending = staged
         .staged
         .as_ref()
@@ -1093,19 +1121,27 @@ fn commit_staged_media(
                     *target,
                     key,
                     title,
+                    drop_entry,
                 );
-                return Ok("This file is already in Commonplace".into());
+                return Ok(CommitOutcome::PendingDuplicate(
+                    "This file is already in Commonplace".into(),
+                ));
             }
             read.select_filed_edition(store, key)
                 .map_err(|e| e.to_string())?;
-            return Ok(format!("Already in Library · {title}"));
+            return Ok(CommitOutcome::Saved(format!(
+                "Already in Library · {title}"
+            )));
         }
         MediaImport::Saved { key, .. } => key,
     };
     read.select_filed_edition(store, key)
         .map_err(|e| e.to_string())?;
     let kind = media_word(staged.media.kind);
-    Ok(format!("{kind} saved · {}", staged.media.name))
+    Ok(CommitOutcome::Saved(format!(
+        "{kind} saved · {}",
+        staged.media.name
+    )))
 }
 
 /// Check whether `path` is an absolute path to a reviewable PDF or audio file.
@@ -1125,5 +1161,91 @@ impl App {
             .as_ref()
             .map(|r| r.lookup.candidates().iter().map(|c| c.provider).collect())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn wait_retired_review_resolves(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        self.commonplace
+            .read
+            .pdf
+            .review
+            .as_mut()
+            .map(|r| r.lookup.wait_retired_resolves(timeout))
+            .unwrap_or(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod rc36_cr249_035_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn rc36_cr249_035_duplicate_dialog_returns_pending_outcome() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("library");
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let mut store = PagedBrain::open_library(&lib, &cache).unwrap();
+        let make_edition = |title: &str, ts: i64| {
+            let rec = serde_json::json!({ "id": title, "type": "book", "title": title })
+                .as_object()
+                .cloned()
+                .unwrap();
+            grimoire_brain::library::Edition::new(rec, ts)
+        };
+        let key_a = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                make_edition("Edition A", 1),
+            )
+            .unwrap();
+        let key_b = store
+            .create_work(
+                grimoire_brain::model::Place::default(),
+                make_edition("Edition B", 2),
+            )
+            .unwrap();
+        let pdf = dir.path().join("same.pdf");
+        fs::write(
+            &pdf,
+            b"%PDF-1.4
+1 0 obj<<>>endobj
+trailer<<>>
+%%EOF
+",
+        )
+        .unwrap();
+        let first = crate::catalogue::review::stage_local_media(
+            &lib,
+            &pdf,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        store
+            .import_media_staged(
+                FilingDestination::Existing(key_a),
+                first.staged.as_ref().unwrap(),
+                false,
+            )
+            .unwrap();
+        // The first staged copy holds the staging lock until it is released.
+        drop(first);
+        let mut second = crate::catalogue::review::stage_local_media(
+            &lib,
+            &pdf,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut read = ReadDesk::default();
+        let dest = MediaDestination::Existing(key_b, Box::new(make_edition("Edition B", 2)), false);
+        let outcome = commit_staged_media(&mut store, &mut read, &mut second, &dest, None).unwrap();
+        assert!(
+            matches!(outcome, CommitOutcome::PendingDuplicate(_)),
+            "attaching a duplicate PDF to a different edition must return PendingDuplicate, not Saved"
+        );
     }
 }

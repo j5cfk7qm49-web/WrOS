@@ -21,9 +21,11 @@ values. Press e to edit a field and Enter to finish editing. The date
 someone made the file may differ from the publication date.
 
 For PDFs, WrOS checks the first few pages for text right away and scans
-the rest in the background. If later pages have selectable text, the
+the rest in the background. While the scan runs, it says **Image-only so
+far · checking the rest…**. It says **Image-only PDF** only after every
+page is checked with no text. If later pages have selectable text, the
 status switches to **PDF ready**. If the background check cannot finish,
-WrOS tells you instead of calling the file image-only. Audio files are
+WrOS says the text check did not finish. Audio files are
 checked against their format header and rejected if the header does not
 match.
 

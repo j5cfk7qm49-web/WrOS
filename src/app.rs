@@ -5905,6 +5905,10 @@ impl App {
         if self.bar_click(x, y) || self.settings_click(x, y) {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self.drop_inbox_click(x, y) {
+            return;
+        }
         if self.overlay == Overlay::None && hit(self.progress_hit, x, y) {
             self.run_action(Action::Progress);
             return;
