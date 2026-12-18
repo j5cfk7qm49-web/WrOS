@@ -1876,7 +1876,7 @@ mod revision_stamp_tests {
             Origin::Programmatic,
             (Some("A".into()), Some("A".into())),
         );
-        assert_eq!(ed.undo(), Some(None));
+        assert_eq!(ed.undo_step(), Some(None));
         assert_eq!(ed.text(), "before");
 
         ed.set_text_with_meta(
@@ -1884,6 +1884,6 @@ mod revision_stamp_tests {
             Origin::Programmatic,
             (Some("A".into()), Some("B".into())),
         );
-        assert_eq!(ed.undo(), Some(Some(Some("A".into()))));
+        assert_eq!(ed.undo_step(), Some(Some(Some("A".into()))));
     }
 }

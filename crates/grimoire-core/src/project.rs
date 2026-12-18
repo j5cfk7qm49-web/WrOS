@@ -904,9 +904,8 @@ impl Project {
                     depth,
                     area,
                     Unavailable {
-                        reason: "This linked Markdown alias can't be read while it is in the Trash; restore it to reopen it.".into(),
-                        icloud: false,
-                        permission: false,
+                        tag: "alias",
+                        why: "This linked Markdown alias can't be read while it is in the Trash; restore it to reopen it.".into(),
                     },
                     None,
                 ));
@@ -5825,9 +5824,7 @@ sections = [\"nested-keep\"]
         let mut contents = fs::read_to_string(&cfg).unwrap();
         contents.push_str("\ncustom = nan\n");
         fs::write(&cfg, contents).unwrap();
-        let mut p = Project::load(root).unwrap();
-        p.set_section_order(vec![Area::Notes, Area::Manuscript])
-            .unwrap();
+        save_section_order(root, &[Area::Notes, Area::Manuscript]).unwrap();
         let after = fs::read_to_string(&cfg).unwrap();
         assert!(after.contains("custom = nan"));
     }

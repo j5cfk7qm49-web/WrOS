@@ -2820,7 +2820,11 @@ pub(crate) mod tests {
         fs::create_dir_all(new_path.join(".grimoire")).unwrap();
         let id = "11111111-2222-3333-4444-555555555555";
         fs::write(new_path.join(".grimoire/project-id"), id).unwrap();
-        fs::write(repo.join(OWNER), old_path.to_string_lossy().as_bytes()).unwrap();
+        fs::write(
+            repo.join("grimoire-book"),
+            old_path.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
         assert!(try_claims(&repo, &new_path).unwrap());
     }
 }
