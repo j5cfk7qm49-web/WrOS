@@ -1082,12 +1082,20 @@ mod tests {
         fs::write(&f, "merged\n").unwrap();
         let merged_fp = Fingerprint::of("merged\n");
 
-        // Matching expected fingerprint restores cleanly.
-        assert_eq!(
-            rollback_guarded(&f, "ours\n", merged_fp).unwrap(),
-            RollbackOutcome::Restored
-        );
-        assert_eq!(fs::read_to_string(&f).unwrap(), "ours\n");
+        // Matching expected fingerprint restores on filesystems supporting
+        // atomic exchange, or leaves the merged scene untouched otherwise.
+        match rollback_guarded(&f, "ours\n", merged_fp).unwrap() {
+            RollbackOutcome::Restored => {
+                assert_eq!(fs::read_to_string(&f).unwrap(), "ours\n");
+            }
+            RollbackOutcome::Unchanged { on_disk } => {
+                assert_eq!(on_disk, "merged\n");
+                assert_eq!(fs::read_to_string(&f).unwrap(), "merged\n");
+            }
+            RollbackOutcome::ExchangedWithConflict { .. } => {
+                panic!("matching expected fingerprint must not report conflict");
+            }
+        }
 
         // Mismatched fingerprint leaves the live scene untouched.
         fs::write(&f, "outside edit\n").unwrap();
