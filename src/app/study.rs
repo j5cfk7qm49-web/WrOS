@@ -209,7 +209,7 @@ impl ConflictReview {
         }
         if self.superseded_pick {
             out.push_str(
-                "\n\nYour earlier version pick was superseded, so its card set is gone. Your draft text is kept. Pick a version (1-9), or press B to save this draft and rebuild cards from it.",
+                "\n\nYour earlier version pick was superseded, so its card set is gone. Your draft text is kept. Pick a version (1-9), or press Esc, then B to save this draft and rebuild cards from it.",
             );
         }
         if self.multi_token {
@@ -443,7 +443,7 @@ impl StudyDesk {
         };
         if conflict.superseded_pick {
             anyhow::bail!(
-                "Earlier version pick was superseded; pick a version (1-9) or press B to rebuild cards from your draft"
+                "Earlier version pick was superseded; pick a version (1-9) or press Esc, then B to rebuild cards from your draft"
             );
         }
         let text = conflict.editor.text();
