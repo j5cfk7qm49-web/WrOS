@@ -251,7 +251,13 @@ fn split_trailing_eol<'a>(
 }
 
 /// Settle one stretch between segments all three versions share.
-fn resolve(base: &[String], mine: &[String], theirs: &[String], pieces: &mut Vec<Piece>) {
+fn resolve(
+    base: &[String],
+    mine: &[String],
+    theirs: &[String],
+    pieces: &mut Vec<Piece>,
+    at_end: bool,
+) {
     let take = |side: &[String], pieces: &mut Vec<Piece>| {
         pieces.extend(side.iter().cloned().map(Piece::Same));
     };
@@ -262,14 +268,21 @@ fn resolve(base: &[String], mine: &[String], theirs: &[String], pieces: &mut Vec
     } else if base.len() > 1 && mine.len() == base.len() && theirs.len() == base.len() {
         // Neighbouring edits, segment for segment: ask only where both changed.
         for i in 0..base.len() {
-            resolve(&base[i..=i], &mine[i..=i], &theirs[i..=i], pieces);
+            resolve(
+                &base[i..=i],
+                &mine[i..=i],
+                &theirs[i..=i],
+                pieces,
+                at_end && i + 1 == base.len(),
+            );
         }
-    } else if let Some((b_head, b_tail, m_head, m_tail, t_head, t_tail)) =
-        split_trailing_eol(base, mine, theirs)
+    } else if at_end
+        && let Some((b_head, b_tail, m_head, m_tail, t_head, t_tail)) =
+            split_trailing_eol(base, mine, theirs)
     {
         // Merge an optional EOF newline independently of the final paragraph.
-        resolve(b_head, m_head, t_head, pieces);
-        resolve(b_tail, m_tail, t_tail, pieces);
+        resolve(b_head, m_head, t_head, pieces, false);
+        resolve(b_tail, m_tail, t_tail, pieces, true);
     } else {
         pieces.push(Piece::Clash(Clash {
             mine: mine.concat(),
@@ -284,7 +297,7 @@ pub fn three_way(base: &str, mine: &str, theirs: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let too_big = base.len().saturating_mul(mine.len().max(theirs.len())) > ALIGN_LIMIT;
     if too_big {
-        resolve(&base, &mine, &theirs, &mut pieces);
+        resolve(&base, &mine, &theirs, &mut pieces, true);
         return pieces;
     }
     let (in_mine, in_theirs) = (align(&base, &mine), align(&base, &theirs));
@@ -300,7 +313,13 @@ pub fn three_way(base: &str, mine: &str, theirs: &str) -> Vec<Piece> {
             }
         };
         let Some((x, y)) = at else { continue };
-        resolve(&base[b..anchor], &mine[m..x], &theirs[t..y], &mut pieces);
+        resolve(
+            &base[b..anchor],
+            &mine[m..x],
+            &theirs[t..y],
+            &mut pieces,
+            anchor == base.len(),
+        );
         if anchor < base.len() {
             pieces.push(Piece::Same(base[anchor].clone()));
         }
@@ -535,5 +554,23 @@ mod tests {
         let pieces = three_way("A", "A.", "A\n");
         assert_eq!(clashes(&pieces), 0);
         assert_eq!(assemble(&pieces, &[]), "A.\n");
+    }
+
+    #[test]
+    fn cr264_4974106375_keeps_paragraph_separator_when_taking_drive_edit() {
+        // Interior stretch before shared "P2" with differing segment lengths:
+        // mine adds a paragraph keeping "\n\n", theirs replaces the separator
+        // with "\n" (or drops it). Taking Mine must keep "\n\n" before P2.
+        let pieces = three_way(
+            "P1\n\nP2",
+            "P1 mine\n\nExtra\n\nP2",
+            "P1 theirs\nP2",
+        );
+        assert_eq!(clashes(&pieces), 1);
+        assert_eq!(
+            assemble(&pieces, &[Choice::Mine]),
+            "P1 mine\n\nExtra\n\nP2"
+        );
+        assert_eq!(assemble(&pieces, &[Choice::Theirs]), "P1 theirs\nP2");
     }
 }
