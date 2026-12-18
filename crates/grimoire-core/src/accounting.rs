@@ -950,6 +950,7 @@ impl Ledger {
             return Ok(false);
         }
         let mut read: Vec<(String, Vec<Entry>)> = Vec::new();
+        let mut as_read: BTreeMap<String, crate::sync::Fingerprint> = BTreeMap::new();
         let mut seen_ids = BTreeSet::new();
         let mut read_bytes = 0usize;
         for name in &originals {
@@ -962,6 +963,7 @@ impl Ledger {
                     "ledger day grew past the 64 MiB fold budget while folding; originals preserved"
                 );
             }
+            as_read.insert(name.clone(), crate::sync::Fingerprint::of_bytes(&bytes));
             let part: Part = serde_json::from_slice(&bytes)?;
             part.validate()?;
             let expected = format!("{}-{:06}.json", part.session, part.part);
@@ -1008,14 +1010,46 @@ impl Ledger {
         write_new_synced(&journal_tmp, &serde_json::to_vec_pretty(&journal)?)?;
         fs::rename(&journal_tmp, &journal_path)?;
         fsync_dir(day_path)?;
-        // Step 3: Move originals into ledger-archive/<day>/ beside ledger/ (never deleting them).
+        // Step 3: Move originals into ledger-archive/<day>/ beside ledger/ (never
+        // deleting them). A writer that doesn't take the ledger lock (rc35) may
+        // still append to a part after it was read; such a part must never be
+        // archived out of the active history. Each original must still be what
+        // the plan read, and none may reappear once moved; otherwise the fold of
+        // this day is rolled back and left for a later pass.
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut changed = false;
         for name in &originals {
+            #[cfg(test)]
+            tests::before_archiving(day_path, Some(name));
             let from = day_path.join(name);
             if !regular_file(&from)? {
                 continue;
             }
+            let now = fs::read(&from).map(|b| crate::sync::Fingerprint::of_bytes(&b));
+            if now.ok().as_ref() != as_read.get(name) {
+                changed = true;
+                break;
+            }
             let to = unique_archive_dest(&archive_day, name);
             fs::rename(&from, &to)?;
+            moved.push((from, to));
+        }
+        #[cfg(test)]
+        tests::before_archiving(day_path, None);
+        if !changed {
+            for (from, to) in &moved {
+                let archived = fs::read(to).map(|b| crate::sync::Fingerprint::of_bytes(&b));
+                let name = from.file_name().map(|n| n.to_string_lossy().to_string());
+                let planned = name.as_ref().and_then(|n| as_read.get(n));
+                if fs::symlink_metadata(from).is_ok() || archived.ok().as_ref() != planned {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            self.roll_back_fold(day_path, &archive_day, &moved, &folded_names)?;
+            return Ok(false);
         }
         fsync_dir(&archive_day)?;
         fsync_dir(day_path)?;
@@ -1033,6 +1067,33 @@ impl Ledger {
             ids.parts.insert((day.to_owned(), name), (len, part_ids));
         }
         Ok(true)
+    }
+    /// Undo a fold that found an original changed while it was archiving: put
+    /// every moved original back (a part that reappeared in the day stays as
+    /// the newer copy), then drop the replacements and the marker.
+    fn roll_back_fold(
+        &self,
+        day_path: &Path,
+        archive_day: &Path,
+        moved: &[(PathBuf, PathBuf)],
+        folded: &[String],
+    ) -> Result<()> {
+        for (from, to) in moved.iter().rev() {
+            if fs::symlink_metadata(from).is_err() {
+                fs::rename(to, from)?;
+            }
+        }
+        fsync_dir(day_path)?;
+        fsync_dir(archive_day)?;
+        for name in folded {
+            let staging = day_path.join(format!("{name}.{FOLD_STAGING_EXT}"));
+            if regular_file(&staging)? {
+                fs::remove_file(&staging)?;
+            }
+        }
+        fs::remove_file(day_path.join(FOLD_JOURNAL))?;
+        fsync_dir(day_path)?;
+        Ok(())
     }
     /// Finish or roll back an interrupted fold. The caller holds the exclusive
     /// lock, so the fold being recovered cannot still be running elsewhere.
@@ -1913,6 +1974,18 @@ mod tests {
     /// Counts parts read to check operation IDs outside a fold.
     pub(super) fn outside_part_read() {
         OUTSIDE_READS.with(|c| c.set(c.get() + 1));
+    }
+    thread_local! {
+        static ARCHIVE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(&Path, Option<&str>)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    /// Called by a fold before it archives each original, and once after all.
+    pub(super) fn before_archiving(day: &Path, name: Option<&str>) {
+        ARCHIVE_HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f(day, name);
+            }
+        });
     }
     /// Called by `flush` right after its non-blocking attempt at maintenance.
     pub(super) fn maintenance_attempted() {
@@ -3418,6 +3491,70 @@ mod tests {
             assert_eq!(r148_added(&l.known, day), 2);
         }
         fs::remove_dir_all(r).unwrap();
+    }
+    #[test]
+    fn r264f3_a_fold_never_archives_a_part_an_old_writer_changed() {
+        // An rc35 writer doesn't take the ledger lock. Its append can land on a
+        // part before the fold archives it, or replace a part just moved.
+        for late in [false, true] {
+            let r = root(&format!("r264f3-old-writer-{late}"));
+            let day = "2026-10-20";
+            write_part_file(&r, day, "sa", 1, vec![r148_entry("sa", day, 1)]);
+            write_part_file(&r, day, "sb", 1, vec![r148_entry("sb", day, 1)]);
+            let day_path = r.join(format!(".grimoire/writingdeck/ledger/{day}"));
+            let appended = {
+                let mut second = r148_entry("sb", day, 5);
+                second.id = "sb-2".into();
+                let part = Part {
+                    version: 1,
+                    session: "sb".into(),
+                    part: 1,
+                    entries: vec![r148_entry("sb", day, 1), second],
+                };
+                serde_json::to_vec_pretty(&part).unwrap()
+            };
+            let edit = appended.clone();
+            ARCHIVE_HOOK.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move |dir: &Path, name: Option<&str>| {
+                    let target = dir.join("sb-000001.json");
+                    let now = if late {
+                        name.is_none()
+                    } else {
+                        name == Some("sb-000001.json")
+                    };
+                    if now {
+                        fs::write(&target, &edit).unwrap();
+                    }
+                }));
+            });
+            let mut l = Ledger::load(&r);
+            assert!(l.complete, "{}", l.warning);
+            let folded = l.fold_old_parts("2026-10-25");
+            ARCHIVE_HOOK.with(|h| *h.borrow_mut() = None);
+            assert!(!folded.unwrap(), "the day is left for a later pass");
+            assert!(!day_path.join(FOLD_JOURNAL).exists());
+            assert_eq!(fs::read(day_path.join("sb-000001.json")).unwrap(), appended);
+            assert!(day_path.join("sa-000001.json").is_file());
+            let staged = fs::read_dir(&day_path)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().ends_with(FOLD_STAGING_EXT))
+                .count();
+            assert_eq!(staged, 0);
+            l.reload();
+            assert!(l.complete, "{}", l.warning);
+            assert_eq!(
+                r148_added(&l.known, day),
+                7,
+                "the appended edit still counts"
+            );
+            // With nothing changing, the next pass folds the day.
+            assert!(l.fold_old_parts("2026-10-25").unwrap());
+            l.reload();
+            assert!(l.complete, "{}", l.warning);
+            assert_eq!(r148_added(&l.known, day), 7);
+            fs::remove_dir_all(r).unwrap();
+        }
     }
     #[test]
     fn r264f2_a_fold_marker_always_fits_the_reader_bound() {
