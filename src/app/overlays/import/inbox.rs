@@ -519,7 +519,7 @@ pub(crate) fn scan_local_inbox(
     let has_more = end < total;
     let page = entries.drain(offset..end).collect();
     let notice = truncated.then(|| {
-        format!("Showing the first {MAX_DIRECT_CHILDREN} items in Library Drop. Move finished files out to see more.")
+        format!("Checked the first {MAX_DIRECT_CHILDREN} entries in Library Drop (hidden files count too). Move the PDF you want to a smaller drop folder or attach it by path.")
     });
     LocalScan {
         notice,
