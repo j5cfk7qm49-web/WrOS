@@ -906,9 +906,16 @@ impl App {
                 if review.staged.status.requires_keep_confirmation()
                     && !destination.keep_confirmed()
                 {
-                    self.msg =
+                    self.msg = if matches!(
+                        review.staged.status,
+                        FileStatus::MetadataUnavailable { .. }
+                    ) {
+                        "WrOS could not verify that this PDF opens. Press K to confirm Keep file first."
+                            .into()
+                    } else {
                         "Reading is blocked for this PDF. Press K to confirm Keep file first."
-                            .into();
+                            .into()
+                    };
                     Stage::Review {
                         destination,
                         editing: None,

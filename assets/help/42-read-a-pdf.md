@@ -37,10 +37,11 @@ here. Press c to see candidates. Your own edits take priority, and
 automatic prefill keeps your current Type until you apply a candidate
 or edit Type yourself.
 
-Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, press k for **Keep file** first.
-You can keep it even if it won't open. If the PDF helper fails or times
-out while reading metadata, WrOS leaves metadata unavailable and lets
-you fill in details and save without pressing **Keep file**.
+Press Enter or s to save. Esc backs out. For a damaged or password-protected PDF, or if WrOS could not verify
+that the PDF opens, press k for **Keep file** first. You can keep it
+even if it won't open. If only the metadata check fails or times out
+after the PDF opened, WrOS leaves metadata unavailable and lets you fill
+in details and save without pressing **Keep file**.
 If another edition already has the file, you can open that edition or
 attach a reference to the same copy. The original stays in the drop folder. Your copy stays in Commonplace,
 even offline. If you change an edition's title or author, you can check
