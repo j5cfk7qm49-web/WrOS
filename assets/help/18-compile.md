@@ -32,7 +32,9 @@ keep when both this desk and Google Drive changed the same source.
 Type `@` at the start of a word to pick a source. Type `@@` for a literal at
 sign. Project and Commonplace matches appear first, followed by **Catalogue** rows.
 Search by title, author, ISBN or DOI. To look up a web page, paste its HTTPS
-address or type it and press Enter. Use `↑` and `↓` to select a row, or press
+address or type it and press Enter. If the address has a user name or
+password in it (`https://name:secret@…`), take that part out first. WrOS won't
+send it, and says so. Use `↑` and `↓` to select a row, or press
 `→` on a catalogue book to see its editions. Press Enter to pick the source.
 You can also search from the top of **Add a source** to fill in the form.
 
