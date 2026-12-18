@@ -216,18 +216,22 @@ fn segments(text: &str) -> Vec<String> {
     out
 }
 
+/// Each side split into its body and its trailing line-ending-only segment:
+/// (base body, base EOL, mine body, mine EOL, theirs body, theirs EOL).
+type EolSplit<'a> = (
+    &'a [String],
+    &'a [String],
+    &'a [String],
+    &'a [String],
+    &'a [String],
+    &'a [String],
+);
+
 fn split_trailing_eol<'a>(
     base: &'a [String],
     mine: &'a [String],
     theirs: &'a [String],
-) -> Option<(
-    &'a [String],
-    &'a [String],
-    &'a [String],
-    &'a [String],
-    &'a [String],
-    &'a [String],
-)> {
+) -> Option<EolSplit<'a>> {
     let split = |side: &'a [String]| -> (&'a [String], &'a [String]) {
         if let Some(last) = side.last()
             && !last.is_empty()

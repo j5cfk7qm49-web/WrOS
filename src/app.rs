@@ -3562,45 +3562,45 @@ impl App {
             unrestored
         };
 
-        let put_texts = |want_before: bool| -> std::result::Result<
-            Vec<(&PathBuf, &str, &str)>,
-            (anyhow::Error, Vec<String>),
-        > {
-            let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
-            for (path, before, after) in texts {
-                let (expect, write) = if want_before {
-                    (after.as_str(), before.as_str())
-                } else {
-                    (before.as_str(), after.as_str())
-                };
-                let now = match fs::read_to_string(path) {
-                    Ok(text) => text,
-                    Err(e) => {
+        // A failed step's error, with the files it could not put back.
+        type PutFailure = (anyhow::Error, Vec<String>);
+        let put_texts =
+            |want_before: bool| -> std::result::Result<Vec<(&PathBuf, &str, &str)>, PutFailure> {
+                let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
+                for (path, before, after) in texts {
+                    let (expect, write) = if want_before {
+                        (after.as_str(), before.as_str())
+                    } else {
+                        (before.as_str(), after.as_str())
+                    };
+                    let now = match fs::read_to_string(path) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            let unrestored = rollback_texts(&written);
+                            let err = anyhow::anyhow!(
+                                "couldn't read {}: {e}",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            );
+                            return Err((err, unrestored));
+                        }
+                    };
+                    if now != expect {
                         let unrestored = rollback_texts(&written);
                         let err = anyhow::anyhow!(
-                            "couldn't read {}: {e}",
+                            "{} has changed since",
                             path.file_name().unwrap_or_default().to_string_lossy()
                         );
                         return Err((err, unrestored));
                     }
-                };
-                if now != expect {
-                    let unrestored = rollback_texts(&written);
-                    let err = anyhow::anyhow!(
-                        "{} has changed since",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    );
-                    return Err((err, unrestored));
+                    let _ = history::snapshot(&root, path, expect, None);
+                    if let Err(e) = project::write_atomic(path, write) {
+                        let unrestored = rollback_texts(&written);
+                        return Err((e, unrestored));
+                    }
+                    written.push((path, expect, write));
                 }
-                let _ = history::snapshot(&root, path, expect, None);
-                if let Err(e) = project::write_atomic(path, write) {
-                    let unrestored = rollback_texts(&written);
-                    return Err((e, unrestored));
-                }
-                written.push((path, expect, write));
-            }
-            Ok(written)
-        };
+                Ok(written)
+            };
 
         if back {
             let written = match put_texts(true) {
