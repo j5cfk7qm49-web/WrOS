@@ -293,9 +293,11 @@ where
             if *directory {
                 z.add_directory(name, opts)?;
             } else {
-                let mut file = open_regular_nofollow(path)?;
+                let file = open_regular_nofollow(path)?;
+                let remaining = max_unpacked.saturating_sub(written_total);
+                let mut limited = io::Read::take(file, remaining.saturating_add(1));
                 z.start_file(name, opts)?;
-                let copied = io::copy(&mut file, &mut z)?;
+                let copied = io::copy(&mut limited, &mut z)?;
                 written_total = written_total
                     .checked_add(copied)
                     .filter(|&sum| sum <= max_unpacked)
