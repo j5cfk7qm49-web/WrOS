@@ -1169,7 +1169,7 @@ mod tests {
 
     #[test]
     fn cr264_4972250503_identity_free_copy_skips_mixed_case_sync_json() {
-        let dir = TempDir::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("Source");
         let dest = dir.path().join("Dest");
         put(&source, "scene.md", "hello");
