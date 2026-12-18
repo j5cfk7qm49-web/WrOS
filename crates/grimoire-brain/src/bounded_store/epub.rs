@@ -172,9 +172,11 @@ impl PagedBrain {
                     edition,
                 })?;
                 self.append(edit)?;
-            } else {
+            } else if self.epub_was_filed(hash)? {
                 // No readable name survived the restore: file the verified
                 // backup again at a collision-safe path under the publication lock.
+                // A legacy EPUB that was never filed stays hash-only until the
+                // writer imports it again.
                 let before = Some(fingerprint(&edition)?);
                 let filed = self.plan_epub_path(&root, &edition, None, &HashSet::new())?;
                 set_filing(&mut edition, hash, &filed);
@@ -621,6 +623,20 @@ impl PagedBrain {
             }
         }
         Ok(EpubPaths { version, moves })
+    }
+
+    /// Whether this EPUB was ever filed under a readable name: some saved
+    /// version of an edition carries its filing. That is what tells a
+    /// restored EPUB whose filing was stripped from a legacy one that only
+    /// ever had `files/<sha256>`.
+    fn epub_was_filed(&self, hash: &str) -> Result<bool> {
+        let history = self.journal.graph_history()?;
+        Ok(history.legacy.values().any(|edit| match &edit.change {
+            Change::CreateWork { edition, .. } | Change::PutEdition { edition, .. } => {
+                filing(edition, hash).is_some()
+            }
+            _ => false,
+        }))
     }
 
     fn epub_owner(&self, hash: &str, filed_only: bool) -> Result<Option<(EditionKey, Edition)>> {
@@ -1964,6 +1980,42 @@ mod tests {
             b"someone else"
         );
         assert!(!library.join(INTENT).exists());
+    }
+
+    #[test]
+    fn cr262_4968535217_opening_a_legacy_epub_leaves_it_unfiled() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let file = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let legacy = import_media(&library, &file).unwrap();
+        let key = brain
+            .create_work(Place::default(), edition("Legacy", "Rao"))
+            .unwrap();
+        brain.record_media(key, legacy.clone()).unwrap();
+        let before = brain.edition(key).unwrap().unwrap();
+
+        assert!(brain.open_epub(key, &legacy.sha256).is_ok());
+        assert_eq!(
+            brain.epub_attachments(key).unwrap()[0].filed_path,
+            None,
+            "opening a legacy EPUB must not file it under Books/"
+        );
+        assert!(
+            !library.join("Books").exists()
+                || fs::read_dir(library.join("Books"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+        );
+        assert_eq!(brain.edition(key).unwrap().unwrap(), before);
+        assert_eq!(
+            fs::metadata(library.join(backup_path(&legacy.sha256)))
+                .unwrap()
+                .nlink(),
+            1
+        );
     }
 
     #[test]

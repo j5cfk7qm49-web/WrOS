@@ -56,7 +56,12 @@ EPUB editions live in Commonplace, usually at `~/Documents/Commonplace`. Look
 in `Books/<Author>/<Title>.epub` for the readable copy. WrOS keeps a second
 name for the same bytes in `files/` so Commonplace's encrypted backup and
 Go back to rc35 can still use the attachment. Readable filenames can be
-restored from those verified bytes. If that second name holds damaged bytes,
+restored from those verified bytes. Opening a book does this by itself
+when the book had a readable name before and lost it, for example after
+restoring a backup without `Books/`. If that name is taken, WrOS picks a
+free one beside it. An EPUB added before readable filenames existed stays
+under its `files/` name when you open it. Add it again to give it a
+readable name. If that second name holds damaged bytes,
 choosing the original EPUB again repairs it, and the damaged copy is kept in
 `.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
 If both names are missing, choosing the original restores them when they
