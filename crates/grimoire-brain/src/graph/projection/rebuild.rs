@@ -339,6 +339,7 @@ pub struct BoundedRebuilder<'a, B: GenerationBackend> {
     state: Option<State<B>>,
     total_steps: usize,
     catch_up_rounds: usize,
+    base_active_generation: Option<GenerationId>,
     carried_unknown_envelopes: Vec<UnknownEnvelope>,
 }
 
@@ -360,6 +361,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
             state: Some(State::PinJournal),
             total_steps: 0,
             catch_up_rounds: 0,
+            base_active_generation: manager.active_record().map(|r| r.generation),
             carried_unknown_envelopes: Vec::new(),
         }
     }
@@ -1121,6 +1123,7 @@ impl<'a, B: GenerationBackend> BoundedRebuilder<'a, B> {
                     self.space.as_ref(),
                     self.config.fail_activation_before_commit,
                     self.config.fail_activation_manifest_sync,
+                    self.base_active_generation,
                     cancel,
                 )?;
                 drop(publish_guard);

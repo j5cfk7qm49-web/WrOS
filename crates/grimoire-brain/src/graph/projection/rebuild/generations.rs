@@ -1056,6 +1056,7 @@ impl<B: GenerationBackend> GenerationManager<B> {
         space: &dyn SpaceChecker,
         fail_before_commit: bool,
         fail_manifest_sync: bool,
+        base_active_generation: Option<GenerationId>,
         cancel: &crate::graph::query::CancelHandle,
     ) -> Result<GenerationRecord, RebuildError> {
         check_space(&self.root, staged.staged_bytes, budget, space)?;
@@ -1113,7 +1114,12 @@ impl<B: GenerationBackend> GenerationManager<B> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = guard.active.clone();
+        // Reject a candidate with a smaller tail only if another generation
+        // replaced the active baseline while this rebuild was running. A fresh
+        // rebuild started after journal recovery quarantined the newest update
+        // still observes the same active generation and must be allowed through.
         if let Some(ref active) = previous
+            && Some(active.generation) != base_active_generation
             && journal_tail < active.journal_tail
         {
             guard
