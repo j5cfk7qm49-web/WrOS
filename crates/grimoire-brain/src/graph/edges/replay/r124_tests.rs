@@ -1081,3 +1081,58 @@ fn cr265_4972635416_unit_hook_fires_on_skipped_first_record() {
         "expected hook to cancel at unit 1 on skipped pending record, got {status:?}"
     );
 }
+
+#[test]
+fn cr265_4973522811_compute_tips_respects_budget_and_cancel() {
+    let n1 = NodeId::Note(op(1, 1));
+    let n2 = NodeId::Note(op(2, 1));
+    let mut legacy = BTreeMap::new();
+    let mut prev: Vec<OpId> = Vec::new();
+    for clock in 1..=20u64 {
+        let id = op(clock, 1);
+        let e = edit(
+            id,
+            &prev,
+            Change::SetLink {
+                node: n1,
+                target: n2,
+                present: clock % 2 == 1,
+            },
+        );
+        legacy.insert(id, e);
+        prev = vec![id];
+    }
+    let history = History::new(legacy, BTreeMap::new()).expect("history");
+    let no_cancel = CancelHandle::default();
+    let mut stepper = EdgeReplayStepper::new();
+    while stepper.stage_name() != "ComputeTips" {
+        let status = stepper
+            .step(Some(&history), 1, &no_cancel)
+            .expect("advance to ComputeTips");
+        assert!(matches!(status, StepStatus::More { .. }));
+    }
+
+    // Budget 1 must charge 1 unit and stay in ComputeTips on a 20-op graph.
+    let one = stepper
+        .step(Some(&history), 1, &no_cancel)
+        .expect("step budget 1");
+    assert!(matches!(one, StepStatus::More { units: 1 }));
+    assert_eq!(stepper.stage_name(), "ComputeTips");
+
+    // Cancelling after 1 charged unit inside a larger budget must stop at 1.
+    let cancel = CancelHandle::default();
+    let stopped = stepper
+        .step_with_unit_hook(Some(&history), 10, &cancel, |charged| {
+            if charged == 1 {
+                cancel.cancel();
+            }
+        })
+        .expect("mid-step cancel");
+    assert!(matches!(stopped, StepStatus::More { units: 1 }));
+    assert_eq!(stepper.stage_name(), "ComputeTips");
+
+    // Resuming completes with the exact single tip op(20, 1).
+    let state = run_to_completion(3, &no_cancel, |b, c| stepper.step(Some(&history), b, c))
+        .expect("complete replay");
+    assert_eq!(state.tips, BTreeSet::from([OperationId::Legacy(op(20, 1))]));
+}

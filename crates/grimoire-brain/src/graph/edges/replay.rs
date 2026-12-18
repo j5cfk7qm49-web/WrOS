@@ -165,6 +165,7 @@ impl CausalGraph {
         self.deps.insert(operation, dependencies);
     }
 
+    #[cfg(test)]
     fn tips(&self) -> BTreeSet<OperationId> {
         let mut frontier: BTreeSet<OperationId> = self.deps.keys().copied().collect();
         for deps in self.deps.values() {
@@ -1133,6 +1134,7 @@ enum EdgeReplayStage {
     ScanCommands { cursor: Option<GraphOpId> },
     CollectUndoOps { cursor: Option<OperationId> },
     ScanCancelledUndos { cursor: Option<OperationId> },
+    ComputeTips { cursor: Option<OperationId> },
     ApplyOps { cursor: Option<OperationId> },
     Done,
 }
@@ -1148,6 +1150,7 @@ pub(crate) struct EdgeReplayStepper {
     graph_actions: BTreeMap<OperationId, Vec<EdgeCommand>>,
     undo_ops: BTreeSet<OperationId>,
     cancelled_undos: BTreeSet<OperationId>,
+    tips_non_tips: BTreeSet<OperationId>,
     state: EdgeState,
 }
 
@@ -1163,6 +1166,7 @@ impl EdgeReplayStepper {
             graph_actions: BTreeMap::new(),
             undo_ops: BTreeSet::new(),
             cancelled_undos: BTreeSet::new(),
+            tips_non_tips: BTreeSet::new(),
             state: EdgeState::default(),
         }
     }
@@ -1183,6 +1187,7 @@ impl EdgeReplayStepper {
             graph_actions,
             undo_ops: BTreeSet::new(),
             cancelled_undos: BTreeSet::new(),
+            tips_non_tips: BTreeSet::new(),
             state: EdgeState::default(),
         }
     }
@@ -1197,6 +1202,7 @@ impl EdgeReplayStepper {
             EdgeReplayStage::ScanCommands { .. } => "ScanCommands",
             EdgeReplayStage::CollectUndoOps { .. } => "CollectUndoOps",
             EdgeReplayStage::ScanCancelledUndos { .. } => "ScanCancelledUndos",
+            EdgeReplayStage::ComputeTips { .. } => "ComputeTips",
             EdgeReplayStage::ApplyOps { .. } => "ApplyOps",
             EdgeReplayStage::Done => "Done",
         }
@@ -1473,14 +1479,32 @@ impl EdgeReplayStepper {
                             }
                         }
                     } else {
-                        let causal = std::mem::take(&mut self.causal);
-                        let tips = causal.tips();
+                        self.tips_non_tips.clear();
                         self.state = EdgeState {
-                            causal,
-                            tips,
                             pending: std::mem::take(&mut self.pending),
                             ..EdgeState::default()
                         };
+                        self.stage = EdgeReplayStage::ComputeTips { cursor: None };
+                    }
+                }
+                EdgeReplayStage::ComputeTips { ref mut cursor } => {
+                    let bound = match *cursor {
+                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                        None => (Bound::Unbounded, Bound::Unbounded),
+                    };
+                    if let Some((&op, deps)) = self.causal.deps.range(bound).next() {
+                        *cursor = Some(op);
+                        units += 1;
+                        if !self.tips_non_tips.contains(&op) {
+                            self.state.tips.insert(op);
+                        }
+                        for &dep in deps {
+                            self.tips_non_tips.insert(dep);
+                            self.state.tips.remove(&dep);
+                        }
+                    } else {
+                        self.tips_non_tips.clear();
+                        self.state.causal = std::mem::take(&mut self.causal);
                         self.stage = EdgeReplayStage::ApplyOps { cursor: None };
                     }
                 }
