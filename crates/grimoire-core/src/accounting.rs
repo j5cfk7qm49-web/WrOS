@@ -381,6 +381,9 @@ pub struct Ledger {
     unfoldable: BTreeMap<String, (usize, u64)>,
     /// A read-only audit never folds, recovers or writes.
     read_only: bool,
+    /// Set when a save finished an interrupted fold, so the caller rereads
+    /// history: the fold may have published groups `known` never saw.
+    reread: bool,
     pub warning: String,
     pub complete: bool,
 }
@@ -414,11 +417,17 @@ impl Ledger {
             next_part: BTreeMap::new(),
             unfoldable: BTreeMap::new(),
             read_only,
+            reread: false,
             warning: String::new(),
             complete: false,
         };
         s.reload();
         s
+    }
+    /// True once after a save finished an interrupted fold; the caller should
+    /// reload. Cleared by reading it and by every reload.
+    pub fn take_reread(&mut self) -> bool {
+        std::mem::take(&mut self.reread)
     }
     pub fn pending_count(&self) -> usize {
         self.pending.len()
@@ -518,6 +527,7 @@ impl Ledger {
                             "an unfinished ledger fold on {day} could not be finished; pending groups retained"
                         )));
                     }
+                    self.reread = true;
                 }
                 // Writers stay as they are. Below, a writer moves to a new part
                 // only when recovery archived its own part unchanged
@@ -724,6 +734,7 @@ impl Ledger {
     }
     pub fn reload(&mut self) {
         self.writers.clear();
+        self.reread = false;
         if !self.read_only {
             let today = Local::now().format("%Y-%m-%d").to_string();
             if let Err(e) = self.fold_if_needed(&today) {

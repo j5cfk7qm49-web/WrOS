@@ -16639,3 +16639,70 @@ fn r264f3_a_recovery_that_fails_while_saving_marks_history_incomplete() {
     );
     assert!(d.app.productivity.snapshot.complete);
 }
+#[test]
+fn r264f3_a_save_that_finishes_a_fold_rereads_what_the_fold_published() {
+    use grimoire_core::accounting::{Ledger, Mode, Role, Source};
+    use grimoire_core::measure::{Counts, Mutation, Origin};
+    let mut d = metric_writer("r264f3-flush-reread", 100, 30);
+    metric_clock(&mut d);
+    d.typed("first ");
+    assert!(d.app.checkpoint_productivity(true));
+    // A second window saves a group today after this one loaded its ledger.
+    let mut other = Ledger::load(&d.root);
+    let now = d.app.productivity.clock.now();
+    other
+        .observe(
+            &now,
+            Source {
+                path: "manuscript/other.md".into(),
+                role: Role::Manuscript,
+            },
+            Mode::Drafting,
+            Mutation {
+                origin: Origin::Typing,
+                counts: Counts {
+                    added: 7,
+                    inserted_chars: 28,
+                    operations: 1,
+                    ..Counts::default()
+                },
+            },
+            vec![],
+        )
+        .unwrap();
+    other.flush().unwrap();
+    // A fold of that window's part stopped after archiving it; its staged
+    // replacement carries the group under the fold's own ID.
+    let day_path = d.root.join(".grimoire/writingdeck/ledger/2026-10-25");
+    let archive = d.root.join(".grimoire/writingdeck/ledger-archive/2026-10-25");
+    fs::create_dir_all(&archive).unwrap();
+    let theirs = format!("{}-000001.json", other.session);
+    let mut part: serde_json::Value =
+        serde_json::from_slice(&fs::read(day_path.join(&theirs)).unwrap()).unwrap();
+    part["session"] = "fx".into();
+    part["entries"][0]["id"] = "fx-1".into();
+    fs::write(
+        day_path.join("fx-000001.json.fold"),
+        serde_json::to_vec_pretty(&part).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        day_path.join("sx1-000001.json"),
+        r#"{"version":1,"session":"sx1","part":1,"entries":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        day_path.join("fold.pending"),
+        format!(r#"{{"originals":["sx1-000001.json","{theirs}"],"folded":["fx-000001.json"]}}"#),
+    )
+    .unwrap();
+    fs::rename(day_path.join(&theirs), archive.join(&theirs)).unwrap();
+    d.typed("second ");
+    assert!(d.app.checkpoint_productivity(true));
+    assert!(!day_path.join("fold.pending").exists(), "the save finished the fold");
+    assert!(
+        d.app.productivity.ledger.known.iter().any(|e| e.id == "fx-1"),
+        "the other window's group is counted"
+    );
+    assert!(d.app.productivity.snapshot.complete);
+}

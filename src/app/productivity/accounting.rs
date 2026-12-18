@@ -192,9 +192,11 @@ impl App {
         }
         // The save above stands either way. Maintenance that fails, even after
         // moving files, makes history incomplete rather than leaving the old
-        // complete flag in place; a later checkpoint rereads it.
+        // complete flag in place; a later checkpoint rereads it. A save that
+        // finished an interrupted fold also rereads, like a fold here would.
+        let reread = self.productivity.ledger.take_reread();
         match self.productivity.ledger.fold_if_needed(&now.day()) {
-            Ok(changed) if changed || !self.productivity.ledger.complete => {
+            Ok(changed) if changed || reread || !self.productivity.ledger.complete => {
                 self.productivity.ledger.reload();
             }
             Ok(_) => {}
