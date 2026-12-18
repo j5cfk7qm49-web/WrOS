@@ -1787,30 +1787,41 @@ fn eval_legacy_reference(
     limit: usize,
     offset: usize,
 ) -> Result<Vec<Vec<Cell>>, SqlCompileError> {
+    eval_legacy_reference_with_cap_status(store, legacy, limit, offset).map(|(rows, _)| rows)
+}
+
+pub(crate) fn eval_legacy_reference_with_cap_status(
+    store: &ReferenceStore,
+    legacy: &CheckedLegacyQuery,
+    limit: usize,
+    offset: usize,
+) -> Result<(Vec<Vec<Cell>>, bool), SqlCompileError> {
     match &legacy.query {
         SavedQuery::Text(text) => {
             if literal_phrase(text)?.is_none() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
             let phrase_tokens = tokenize_fts(text);
             if phrase_tokens.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
             // Mirror SQLite legacy search: take the first 128 FTS matches by rowid before ranking.
             const LEGACY_FTS_CANDIDATE_CAP: usize = 128;
             let mut scored: Vec<(usize, usize, usize, NodeId)> = Vec::new();
             let mut candidates = 0usize;
+            let mut candidate_cap_hit = false;
             for (rowid, item) in store.items.iter().enumerate() {
                 let body_tokens = tokenize_fts(&item.body);
                 let hits = count_phrase_matches(&body_tokens, &phrase_tokens);
                 if hits > 0 {
+                    if candidates >= LEGACY_FTS_CANDIDATE_CAP {
+                        candidate_cap_hit = true;
+                        break;
+                    }
                     candidates += 1;
                     if matches!(item.status, ItemStatus::Live | ItemStatus::Unfiled) {
                         // Higher hit count, shorter body, then rowid (mirrors SQLite FTS5 rank + rowid).
                         scored.push((hits, body_tokens.len(), rowid, item.id));
-                    }
-                    if candidates >= LEGACY_FTS_CANDIDATE_CAP {
-                        break;
                     }
                 }
             }
@@ -1819,12 +1830,13 @@ fn eval_legacy_reference(
                     .then_with(|| a.1.cmp(&b.1))
                     .then_with(|| a.2.cmp(&b.2))
             });
-            Ok(scored
+            let rows = scored
                 .into_iter()
                 .skip(offset)
                 .take(limit)
                 .map(|(_, _, _, id)| vec![Cell::Item(id)])
-                .collect())
+                .collect();
+            Ok((rows, candidate_cap_hit))
         }
         SavedQuery::Tagged(tag) => {
             let mut items: Vec<NodeId> = store
@@ -1834,12 +1846,15 @@ fn eval_legacy_reference(
                 .map(|&(item, _)| item)
                 .collect();
             sort_and_dedup_nodes(&mut items);
-            Ok(items
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(|id| vec![Cell::Item(id)])
-                .collect())
+            Ok((
+                items
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|id| vec![Cell::Item(id)])
+                    .collect(),
+                false,
+            ))
         }
         SavedQuery::Field { field, value } => {
             let mut items: Vec<NodeId> = store
@@ -1849,12 +1864,15 @@ fn eval_legacy_reference(
                 .map(|(item, _, _)| *item)
                 .collect();
             sort_and_dedup_nodes(&mut items);
-            Ok(items
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(|id| vec![Cell::Item(id)])
-                .collect())
+            Ok((
+                items
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|id| vec![Cell::Item(id)])
+                    .collect(),
+                false,
+            ))
         }
         SavedQuery::LinksTo(target) => {
             let mut items: Vec<NodeId> = store
@@ -1864,12 +1882,15 @@ fn eval_legacy_reference(
                 .map(|e| e.from)
                 .collect();
             sort_and_dedup_nodes(&mut items);
-            Ok(items
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(|id| vec![Cell::Item(id)])
-                .collect())
+            Ok((
+                items
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|id| vec![Cell::Item(id)])
+                    .collect(),
+                false,
+            ))
         }
         SavedQuery::LinksFrom(node) => {
             let mut items: Vec<NodeId> = store
@@ -1879,12 +1900,15 @@ fn eval_legacy_reference(
                 .map(|e| e.to)
                 .collect();
             sort_and_dedup_nodes(&mut items);
-            Ok(items
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(|id| vec![Cell::Item(id)])
-                .collect())
+            Ok((
+                items
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|id| vec![Cell::Item(id)])
+                    .collect(),
+                false,
+            ))
         }
     }
 }
@@ -2404,5 +2428,38 @@ mod rc36_r158b_tests {
             err.to_string().contains("64"),
             "error should mention SQLite's 64-table join limit: {err}"
         );
+    }
+
+    #[test]
+    fn cr265_4972635455_candidate_cap_marks_incomplete() {
+        let make_store = |count: u64| {
+            let mut store = ReferenceStore::default();
+            for idx in 1..=count {
+                store.items.push(ReferenceItem {
+                    id: NodeId::Note(crate::graph::OpId {
+                        clock: idx,
+                        device: 1,
+                    }),
+                    body: "alpha".to_string(),
+                    status: ItemStatus::Live,
+                });
+            }
+            store
+        };
+        let legacy = CheckedLegacyQuery {
+            query: SavedQuery::Text("alpha".to_string()),
+        };
+
+        let (rows_128, cap_hit_128) =
+            eval_legacy_reference_with_cap_status(&make_store(128), &legacy, 1000, 0)
+                .expect("eval 128");
+        assert_eq!(rows_128.len(), 128);
+        assert!(!cap_hit_128, "exactly 128 matches fits within the cap");
+
+        let (rows_129, cap_hit_129) =
+            eval_legacy_reference_with_cap_status(&make_store(129), &legacy, 1000, 0)
+                .expect("eval 129");
+        assert_eq!(rows_129.len(), 128);
+        assert!(cap_hit_129, "129 matches must report candidate cap hit");
     }
 }
