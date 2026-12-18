@@ -1078,7 +1078,14 @@ impl Reader {
             self.page_view.on_page_change();
             self.restored_notice = None;
             self.selection = None;
-            self.pending_scroll_to = None;
+            // Keep a reveal queued for the page being opened (a search hit on
+            // another page); drop one left over from any other page.
+            if self
+                .pending_scroll_to
+                .is_some_and(|(page, _)| page != index)
+            {
+                self.pending_scroll_to = None;
+            }
             if self
                 .pending_restore
                 .as_ref()
@@ -2750,6 +2757,49 @@ mod tests {
             pan_y > 0,
             "Original view must pan vertically to reveal an offscreen search hit"
         );
+    }
+
+    #[test]
+    fn cr261_4967620966_search_hit_on_another_page_keeps_its_reveal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            PagedBrain::open_library(&dir.path().join("library"), &dir.path().join("cache"))
+                .expect("open_library");
+        let edition = store
+            .create_work(
+                Place::default(),
+                Edition::new(bibliography_for_work(Builtin::Book, "Sample", &[]), 0),
+            )
+            .expect("create_work");
+        let (mut reader, _jobs_rx, events_tx) = reader_with_mock_worker(dir.path(), edition);
+        events_tx.send(Event::Opened(3)).expect("open");
+        events_tx
+            .send(Event::Page(0, Ok((dummy_facts(), Ok(Vec::new())))))
+            .expect("page 0");
+        let _ = reader.poll(&mut store);
+        assert_eq!(reader.target, 0);
+
+        reader.search.hits.push(super::text::SearchHit {
+            page: 2,
+            label: None,
+            fitted_start: 40,
+            fitted_end: 46,
+            source_start: 40,
+            source_end: 46,
+            snippet: "needle".into(),
+        });
+        reader.jump_to_hit(0);
+        assert_eq!(reader.target, 2);
+        assert_eq!(
+            reader.pending_scroll_to,
+            Some((2, 40)),
+            "a search hit on another page must still be revealed once that page loads"
+        );
+
+        // A reveal left over from another page is still dropped on a page change.
+        reader.pending_scroll_to = Some((2, 40));
+        reader.go(1);
+        assert!(reader.pending_scroll_to.is_none());
     }
 
     #[test]
