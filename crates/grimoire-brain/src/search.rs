@@ -543,9 +543,16 @@ mod tests {
 
         let (page2, cursor2) =
             matching_note_ids_page(&db, &tag_query, cursor1.as_ref(), 2).expect("tag page 2");
-        assert!(
-            page2.contains(&n4),
-            "page 2 should still reach n4: {page2:?}"
+        let page2_set: BTreeSet<NodeId> = page2.iter().copied().collect();
+        assert_eq!(
+            page2_set,
+            BTreeSet::from([n3, n4]),
+            "page 2 should contain exactly n3 and n4: {page2:?}"
+        );
+        assert_eq!(
+            page2.len(),
+            2,
+            "page 2 should not duplicate hits: {page2:?}"
         );
         assert!(cursor2.is_some() || page2.len() == 2);
 
@@ -566,9 +573,11 @@ mod tests {
             seen.extend(tp);
             tc = next;
         }
-        assert!(
-            seen.contains(&n4),
-            "text paging must still reach n4: {seen:?}"
+        // n1 was deleted and n2 was edited away from "estuary" during the tag check above.
+        assert_eq!(
+            seen,
+            BTreeSet::from([n3, n4]),
+            "text paging must return every surviving match plus the first hit read before deletion: {seen:?}"
         );
     }
 }

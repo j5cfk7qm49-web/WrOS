@@ -365,7 +365,7 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
 
     // Simulate a stop after a later export staged its files and wrote its
     // temporary LATEST file, but before it renamed either into place.
-    let staging = dest.join(".staging-999-1");
+    let staging = dest.join(".staging-4294967294-1");
     fs::create_dir(&staging).expect("simulate staging folder");
     fs::write(
         staging.join(".wros-markdown-export-folder"),
@@ -373,9 +373,9 @@ fn a_stop_mid_export_leaves_the_prior_export_named_and_the_next_export_cleans_up
     )
     .expect("simulate exporter staging folder marker");
     fs::write(staging.join(INDEX_FILENAME), "half-written").expect("simulate staged file");
-    let owned_latest_tmp = staging.join(".wros-latest.tmp-999-1");
+    let owned_latest_tmp = staging.join(".wros-latest.tmp-4294967294-1");
     fs::write(&owned_latest_tmp, "export-9999\n").expect("simulate owned temporary LATEST");
-    let loose_latest_tmp = dest.join("LATEST.txt.tmp-999-1");
+    let loose_latest_tmp = dest.join("LATEST.txt.tmp-4294967294-1");
     fs::write(&loose_latest_tmp, "export-9999\n").expect("simulate loose LATEST.txt.tmp");
 
     let named = latest_markdown_export(&dest)
@@ -508,6 +508,7 @@ fn preparing_an_export_leaves_reading_the_history_to_the_export_thread() {
     let dest = dir.path().join("out");
 
     let before = PagedLoroStore::graph_history_reads_on_this_thread();
+    let before_mat = PagedLoroStore::graph_history_materializations_on_this_thread();
     let prepared = brain
         .prepare_markdown_export(&dest, &ExportOptions::default(), &[])
         .expect("prepare export");
@@ -516,14 +517,28 @@ fn preparing_an_export_leaves_reading_the_history_to_the_export_thread() {
         before,
         "preparing the export read the whole history on the calling thread"
     );
+    assert_eq!(
+        PagedLoroStore::graph_history_materializations_on_this_thread(),
+        before_mat,
+        "preparing the export materialized graph history on the calling thread"
+    );
 
     brain
         .create_note_with_text(Place::default(), "Written later")
         .expect("create later page");
-    let report = std::thread::spawn(move || prepared.run(&CancelHandle::default()))
-        .join()
-        .expect("export thread")
-        .expect("export runs");
+    let (report, worker_mat) = std::thread::spawn(move || {
+        let worker_before = PagedLoroStore::graph_history_materializations_on_this_thread();
+        let report = prepared.run(&CancelHandle::default());
+        let worker_after = PagedLoroStore::graph_history_materializations_on_this_thread();
+        (report, worker_after - worker_before)
+    })
+    .join()
+    .expect("export thread");
+    let report = report.expect("export runs");
+    assert!(
+        worker_mat >= 1,
+        "the export thread must materialize the pinned graph history"
+    );
     let text = read_all_markdown(&report.published_dir);
     assert!(text.contains("Pinned page"), "{text}");
     assert!(!text.contains("Written later"), "{text}");
