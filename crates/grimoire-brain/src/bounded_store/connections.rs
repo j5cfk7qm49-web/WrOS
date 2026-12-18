@@ -376,7 +376,12 @@ impl PagedBrain {
             .history
             .v1_snapshot()
             .map_err(|error| format!("The Brain could not read its links: {error:?}"))?;
-        let mut directory = EndpointDirectory::from_legacy_snapshot(&snapshot);
+        // Only edits that create an item make it pending; a pending SetLink or a
+        // creation whose target differs from its edit ID must not be mistaken.
+        let mut directory = EndpointDirectory::from_legacy_snapshot_and_edits(
+            &snapshot,
+            cache.history.legacy.values(),
+        );
         let ids: Vec<NodeId> = cache.items.items().keys().copied().collect();
         for id in ids {
             let status = cache.items.status(id);
