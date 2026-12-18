@@ -2705,7 +2705,11 @@ fn tree_entries_in(dir: &Path, root: Option<&Path>) -> Vec<PathBuf> {
                 .collect()
         })
         .unwrap_or_default();
-    let stems = sync::md_stems(dir);
+    let stems: std::collections::HashSet<String> = v
+        .iter()
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .collect();
     let hint = sync::provider_of(dir);
     v.retain(|p| {
         fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
