@@ -382,6 +382,19 @@ impl CommonplaceDesk {
         self.outline.as_mut().map(|outline| &mut outline.epub_edit)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn epub_edit_open(&self) -> bool {
+        self.outline
+            .as_ref()
+            .is_some_and(|outline| outline.epub_edit.is_some())
+    }
+
+    pub(super) fn markdown_export_modal_open(&self) -> bool {
+        self.markdown_export
+            .as_ref()
+            .is_some_and(export_markdown::MarkdownExportState::is_modal)
+    }
+
     /// Load Outline's page again after a note changed, keeping its place.
     #[cfg(target_os = "linux")]
     pub(super) fn reload_outline(&mut self) -> anyhow::Result<()> {
@@ -2598,6 +2611,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rc36_cr253_007_export_modal_opens_outline_notes_help() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        app.run_connection_action(ConnectionAction::EditQuery);
+        assert_eq!(app.help_context(), "outline-connections");
+
+        app.open_brain_markdown_export();
+        assert!(app.commonplace.markdown_export_modal_open());
+        assert_eq!(
+            app.help_context(),
+            "outline-notes",
+            "F1 with the Markdown export prompt active must open outline-notes, not outline-connections"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn rc36_cr249_027_commonplace_paste_routes_to_pdf_edit() {
@@ -3543,6 +3573,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn nrev_142_001_open_source_and_reattach_protect_capture_and_dirty_bookmarks() {
         use grimoire_brain::pdf_reference::{

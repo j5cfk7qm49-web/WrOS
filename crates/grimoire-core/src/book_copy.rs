@@ -32,6 +32,26 @@ pub fn copy_book(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
+    copy_book_inner(source, dest, false, cancel, progress)
+}
+
+/// Copy a book without inheriting the source's `.grimoire/sync.json` identity.
+pub fn copy_book_without_sync_identity(
+    source: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
+    copy_book_inner(source, dest, true, cancel, progress)
+}
+
+fn copy_book_inner(
+    source: &Path,
+    dest: &Path,
+    skip_sync_identity: bool,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
     check_cancel(cancel, source)?;
     ensure!(is_book(source), "not a project: {}", source.display());
     ensure_absent(dest)?;
@@ -47,7 +67,7 @@ pub fn copy_book(
         "cannot copy a project into itself: {}",
         dest.display()
     );
-    let entries = collect(source, false, cancel)?;
+    let entries = collect(source, false, skip_sync_identity, cancel)?;
     let staging = Staging::new(parent)?;
     let mut total = Progress::default();
     for entry in &entries {
@@ -60,7 +80,7 @@ pub fn copy_book(
             copy_file(&from, &to, cancel, &mut total, progress)?;
         }
     }
-    verify_entries(source, &entries, false, cancel)?;
+    verify_entries(source, &entries, false, skip_sync_identity, cancel)?;
     for entry in entries.iter().filter(|entry| !entry.directory) {
         verify_file(
             &source.join(&entry.path),
@@ -80,6 +100,28 @@ pub fn replace_with_copy(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PathBuf> {
+    replace_with_copy_inner(source, local, today, false, cancel, progress)
+}
+
+/// Replace a local book with a copy that omits the source's `.grimoire/sync.json`.
+pub fn replace_with_copy_without_sync_identity(
+    source: &Path,
+    local: &Path,
+    today: NaiveDate,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf> {
+    replace_with_copy_inner(source, local, today, true, cancel, progress)
+}
+
+fn replace_with_copy_inner(
+    source: &Path,
+    local: &Path,
+    today: NaiveDate,
+    skip_sync_identity: bool,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf> {
     ensure!(is_book(local), "not a project: {}", local.display());
     separate_books(source, local)?;
     let parent = parent_of(local)?;
@@ -89,7 +131,7 @@ pub fn replace_with_copy(
             break path;
         }
     };
-    copy_book(source, &incoming, cancel, progress)?;
+    copy_book_inner(source, &incoming, skip_sync_identity, cancel, progress)?;
     let incoming = Staging(incoming);
     check_cancel(cancel, local)?;
     let name = local
@@ -129,7 +171,7 @@ pub fn merge_into(
     ensure!(is_book(source), "not a project: {}", source.display());
     ensure!(is_book(local), "not a project: {}", local.display());
     separate_books(source, local)?;
-    let entries = collect(source, true, cancel)?;
+    let entries = collect(source, true, false, cancel)?;
     let staging = Staging::new(parent_of(local)?)?;
     let mut report = MergeReport::default();
     let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -195,7 +237,7 @@ pub fn merge_into(
         )?;
         copies.push((from, target));
     }
-    verify_entries(source, &entries, true, cancel)?;
+    verify_entries(source, &entries, true, false, cancel)?;
     for (i, (from, _)) in copies.iter().enumerate() {
         verify_file(from, &staging.0.join(i.to_string()), cancel)?;
     }
@@ -329,7 +371,12 @@ struct Entry {
     directory: bool,
 }
 
-fn collect(root: &Path, skip_state: bool, cancel: &AtomicBool) -> Result<Vec<Entry>> {
+fn collect(
+    root: &Path,
+    skip_state: bool,
+    skip_sync_identity: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
@@ -346,6 +393,9 @@ fn collect(root: &Path, skip_state: bool, cancel: &AtomicBool) -> Result<Vec<Ent
             let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
             let path = relative.join(entry.file_name());
             if skip_state && path == Path::new(".grimoire") {
+                continue;
+            }
+            if skip_sync_identity && path == Path::new(".grimoire/sync.json") {
                 continue;
             }
             let kind = entry
@@ -373,9 +423,10 @@ fn verify_entries(
     source: &Path,
     entries: &[Entry],
     skip_state: bool,
+    skip_sync_identity: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let current = collect(source, skip_state, cancel)?;
+    let current = collect(source, skip_state, skip_sync_identity, cancel)?;
     if entries != current.as_slice() {
         let i = entries
             .iter()
@@ -1047,5 +1098,63 @@ mod tests {
         assert_eq!(tree(&outside), before);
         assert!(!local.join("notes/New.md").exists());
         no_staging(&f.0);
+    }
+
+    #[test]
+    fn rc36_maj_c_003_excludes_sync_identity_before_publish() {
+        let root = Fixture::new("maj-c-003");
+        let source = root.book("UsbBook");
+        let dest = root.0.join("CopiedBook");
+        let local = root.book("LocalBook");
+        put(&source, "scenes/one.md", "usb");
+        put(&source, ".grimoire/sync.json", r#"{"project_id":"usb"}"#);
+        put(&local, "scenes/one.md", "local");
+        put(&local, ".grimoire/sync.json", r#"{"project_id":"local"}"#);
+
+        let cancel = AtomicBool::new(false);
+        copy_book_without_sync_identity(&source, &dest, &cancel, &mut |_| {}).unwrap();
+        assert!(
+            !dest.join(".grimoire/sync.json").exists(),
+            "copied USB book must not publish .grimoire/sync.json"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join("scenes/one.md")).unwrap(),
+            "usb"
+        );
+
+        // Cancelled replace must keep local's prior .grimoire/sync.json intact.
+        let cancelled = AtomicBool::new(true);
+        assert!(
+            replace_with_copy_without_sync_identity(
+                &source,
+                &local,
+                when().date(),
+                &cancelled,
+                &mut |_| {}
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(local.join(".grimoire/sync.json")).unwrap(),
+            r#"{"project_id":"local"}"#
+        );
+
+        // Successful replace must not inherit USB's .grimoire/sync.json.
+        let saved = replace_with_copy_without_sync_identity(
+            &source,
+            &local,
+            when().date(),
+            &cancel,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(
+            !local.join(".grimoire/sync.json").exists(),
+            "replaced local book must not publish USB .grimoire/sync.json"
+        );
+        assert_eq!(
+            fs::read_to_string(saved.join(".grimoire/sync.json")).unwrap(),
+            r#"{"project_id":"local"}"#
+        );
     }
 }

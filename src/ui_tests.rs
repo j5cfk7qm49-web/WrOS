@@ -6000,7 +6000,23 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
     assert_eq!(log[0]["folder"], "drive:WrOS");
     assert_eq!(log[1]["operation"], "drive-materialize");
     assert_eq!(log[1]["remote"], "drive:WrOS/Clip says Hello World.");
-    assert_eq!(log[1]["destination"], dest.to_string_lossy().as_ref());
+    // Drive books are materialized in a private staging folder beside the
+    // destination, then renamed into place.
+    let staged = std::path::PathBuf::from(log[1]["destination"].as_str().unwrap());
+    let stage_dir = staged.parent().unwrap();
+    assert_eq!(
+        stage_dir.parent(),
+        Some(crate::books::documents().as_path())
+    );
+    assert!(
+        stage_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".wros-import-drive-")
+    );
+    assert_eq!(staged.file_name(), dest.file_name());
+    assert!(!stage_dir.exists(), "the staging folder must be removed");
     assert_eq!(
         log[2],
         serde_json::json!({

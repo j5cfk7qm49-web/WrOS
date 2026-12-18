@@ -534,7 +534,7 @@ impl FittedText {
     /// spellings match the same original source span. Ordinary mid-line hyphens stay literal.
     #[cfg(test)]
     pub fn search(&self, query: &str, max_hits: usize) -> Vec<PageMatch> {
-        self.search_with_cancel(query, max_hits, || false)
+        self.search_with_cancel(query, max_hits, || false).0
     }
 
     pub fn search_with_cancel(
@@ -542,17 +542,19 @@ impl FittedText {
         query: &str,
         max_hits: usize,
         cancelled: impl Fn() -> bool,
-    ) -> Vec<PageMatch> {
+    ) -> (Vec<PageMatch>, bool) {
         let needle = normalize_query(query);
         if needle.is_empty() || max_hits == 0 || self.units.is_empty() {
-            return Vec::new();
+            return (Vec::new(), true);
         }
         let mut matches = Vec::new();
         let mut seen_spans: HashSet<Vec<(u32, u32)>> = HashSet::new();
         let mut scratch = MatchScratch::new(needle.len());
         let mut pos = 0;
+        let mut completed = true;
         while pos < self.units.len() && matches.len() < max_hits {
             if cancelled() {
+                completed = false;
                 break;
             }
             if matches!(
@@ -581,7 +583,7 @@ impl FittedText {
                 pos += 1;
             }
         }
-        matches
+        (matches, completed)
     }
 }
 
@@ -1378,11 +1380,12 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
 
         let polls = std::cell::Cell::new(0usize);
-        let cancelled_hits = fitted.search_with_cancel("a", MAX_SEARCH_HITS, || {
+        let (cancelled_hits, completed) = fitted.search_with_cancel("a", MAX_SEARCH_HITS, || {
             let n = polls.get();
             polls.set(n + 1);
             n >= 3
         });
+        assert!(!completed);
         assert!(cancelled_hits.len() < 5);
     }
 }

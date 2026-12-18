@@ -48,16 +48,18 @@ pub fn doi(input: &str) -> Option<String> {
 }
 
 fn is_address(input: &str) -> bool {
-    let Some((scheme, rest)) = input.split_once("://") else {
+    let Some((scheme, _)) = input.split_once("://") else {
         return false;
     };
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+}
+
+pub fn address_has_userinfo(input: &str) -> bool {
+    let Some((_, rest)) = input.split_once("://") else {
         return false;
-    }
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_and_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = host_and_port.split(':').next().unwrap_or_default();
-    !host.trim_end_matches('.').eq_ignore_ascii_case("doi.org")
+    authority.contains('@')
 }
 
 fn valid_isbn(value: &str) -> bool {
