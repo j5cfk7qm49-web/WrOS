@@ -763,36 +763,68 @@ mod tests {
         )
         .unwrap();
 
+        // Rendezvous with cancellation and timeout so a staging failure in one
+        // worker releases the other instead of deadlocking the test.
+        struct Rendezvous {
+            state: std::sync::Mutex<(usize, bool)>,
+            cv: std::sync::Condvar,
+        }
+        impl Rendezvous {
+            fn new() -> Self {
+                Self {
+                    state: std::sync::Mutex::new((0, false)),
+                    cv: std::sync::Condvar::new(),
+                }
+            }
+            fn wait(&self) {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.0 += 1;
+                if guard.0 >= 2 {
+                    self.cv.notify_all();
+                    return;
+                }
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while guard.0 < 2 && !guard.1 {
+                    let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        break;
+                    };
+                    let (g, _) = self
+                        .cv
+                        .wait_timeout(guard, rem)
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+            }
+            fn cancel(&self) {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.1 = true;
+                self.cv.notify_all();
+            }
+        }
+
         // 1. Concurrent conflict copies in the scene folder.
-        let barrier = Arc::new(Barrier::new(2));
+        let barrier = Arc::new(Rendezvous::new());
         let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
         let (d1, d2) = (scene_dir.clone(), scene_dir.clone());
         let (s1, s2) = (scene.clone(), scene.clone());
         let t1 = std::thread::spawn(move || {
-            park_with(
-                &d1,
-                &s1,
-                "Draft Alpha.
-",
-                "2026-09-17 15-04",
-                &|_| {
-                    b1.wait();
-                },
-            )
-            .unwrap()
+            let res = park_with(&d1, &s1, "Draft Alpha.\n", "2026-09-17 15-04", &|_| {
+                b1.wait();
+            });
+            if res.is_err() {
+                b1.cancel();
+            }
+            res.unwrap()
         });
         let t2 = std::thread::spawn(move || {
-            park_with(
-                &d2,
-                &s2,
-                "Draft Beta.
-",
-                "2026-09-17 15-04",
-                &|_| {
-                    b2.wait();
-                },
-            )
-            .unwrap()
+            let res = park_with(&d2, &s2, "Draft Beta.\n", "2026-09-17 15-04", &|_| {
+                b2.wait();
+            });
+            if res.is_err() {
+                b2.cancel();
+            }
+            res.unwrap()
         });
         let p1 = t1.join().unwrap();
         let p2 = t2.join().unwrap();
@@ -833,35 +865,27 @@ mod tests {
 
         // 2. Same invariant in Trash for a deleted original.
         fs::remove_file(&scene).unwrap();
-        let barrier = Arc::new(Barrier::new(2));
+        let barrier = Arc::new(Rendezvous::new());
         let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
         let (d1, d2) = (trash_dir.clone(), trash_dir.clone());
         let (s1, s2) = (scene.clone(), scene.clone());
         let t1 = std::thread::spawn(move || {
-            park_with(
-                &d1,
-                &s1,
-                "Deleted Alpha.
-",
-                "2026-09-17 15-04",
-                &|_| {
-                    b1.wait();
-                },
-            )
-            .unwrap()
+            let res = park_with(&d1, &s1, "Deleted Alpha.\n", "2026-09-17 15-04", &|_| {
+                b1.wait();
+            });
+            if res.is_err() {
+                b1.cancel();
+            }
+            res.unwrap()
         });
         let t2 = std::thread::spawn(move || {
-            park_with(
-                &d2,
-                &s2,
-                "Deleted Beta.
-",
-                "2026-09-17 15-04",
-                &|_| {
-                    b2.wait();
-                },
-            )
-            .unwrap()
+            let res = park_with(&d2, &s2, "Deleted Beta.\n", "2026-09-17 15-04", &|_| {
+                b2.wait();
+            });
+            if res.is_err() {
+                b2.cancel();
+            }
+            res.unwrap()
         });
         let tp1 = t1.join().unwrap();
         let tp2 = t2.join().unwrap();
