@@ -273,6 +273,7 @@ fn timeline_head(root: &Path) -> Result<String> {
 
 struct SessionTag {
     local: bool,
+    annotated: bool,
     name: String,
     commit: String,
     label: String,
@@ -299,9 +300,7 @@ fn session_tags(root: &Path) -> Result<Vec<SessionTag>> {
             let objecttype = fields.next()?;
             let commit = fields.next()?;
             let label = fields.next()?;
-            if objecttype != "tag" || commit.is_empty() {
-                return None;
-            }
+            let annotated = objecttype == "tag" && !commit.is_empty();
             let (local, name) = if let Some(name) = refname.strip_prefix("refs/tags/") {
                 (true, name.to_string())
             } else if refname.starts_with("refs/machines/") {
@@ -315,6 +314,7 @@ fn session_tags(root: &Path) -> Result<Vec<SessionTag>> {
             };
             Some(SessionTag {
                 local,
+                annotated,
                 name,
                 commit: commit.into(),
                 label: label.into(),
@@ -327,7 +327,7 @@ fn session_labels(tags: &[SessionTag]) -> HashMap<&str, &str> {
     let mut labels = HashMap::new();
     for tag in tags
         .iter()
-        .filter(|tag| tag.local && !tag.commit.is_empty())
+        .filter(|tag| tag.local && tag.annotated && !tag.commit.is_empty())
     {
         labels
             .entry(tag.commit.as_str())
@@ -335,7 +335,7 @@ fn session_labels(tags: &[SessionTag]) -> HashMap<&str, &str> {
     }
     for tag in tags
         .iter()
-        .filter(|tag| !tag.local && !tag.commit.is_empty())
+        .filter(|tag| !tag.local && tag.annotated && !tag.commit.is_empty())
     {
         labels
             .entry(tag.commit.as_str())
