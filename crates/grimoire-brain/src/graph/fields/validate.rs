@@ -23,6 +23,19 @@ pub trait TaxonomyView {
     /// All active types an item belongs to, including inherited ancestors.
     fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId>;
 
+    /// All types an item belongs to (including inherited ancestors) resolved
+    /// against `is_live` instead of the view's current lifecycle state.
+    fn effective_types_with_liveness(
+        &self,
+        item: NodeId,
+        is_live: &dyn Fn(TypeId) -> bool,
+    ) -> BTreeSet<TypeId> {
+        self.effective_types(item)
+            .into_iter()
+            .filter(|ty| is_live(*ty))
+            .collect()
+    }
+
     /// Whether a type definition is currently live (not retired).
     fn is_type_live(&self, ty: TypeId) -> bool;
 
@@ -53,6 +66,7 @@ fn satisfies_target_type(
 #[derive(Clone, Debug, Default)]
 pub struct StaticTaxonomy {
     pub item_types: BTreeMap<NodeId, BTreeSet<TypeId>>,
+    pub type_parents: BTreeMap<TypeId, BTreeSet<TypeId>>,
     pub retired_types: BTreeSet<TypeId>,
     pub non_live_items: BTreeSet<NodeId>,
     pub type_names: BTreeMap<TypeId, String>,
@@ -61,6 +75,10 @@ pub struct StaticTaxonomy {
 impl StaticTaxonomy {
     pub fn set_effective_types(&mut self, item: NodeId, types: impl IntoIterator<Item = TypeId>) {
         self.item_types.insert(item, types.into_iter().collect());
+    }
+
+    pub fn set_type_parents(&mut self, ty: TypeId, parents: impl IntoIterator<Item = TypeId>) {
+        self.type_parents.insert(ty, parents.into_iter().collect());
     }
 
     pub fn set_type_name(&mut self, ty: TypeId, name: impl Into<String>) {
@@ -78,16 +96,39 @@ impl StaticTaxonomy {
 
 impl TaxonomyView for StaticTaxonomy {
     fn effective_types(&self, item: NodeId) -> BTreeSet<TypeId> {
+        self.effective_types_with_liveness(item, &|ty| self.is_type_live(ty))
+    }
+
+    fn effective_types_with_liveness(
+        &self,
+        item: NodeId,
+        is_live: &dyn Fn(TypeId) -> bool,
+    ) -> BTreeSet<TypeId> {
         if !self.is_item_live(item) {
             return BTreeSet::new();
         }
-        self.item_types
+        let mut resolved = BTreeSet::new();
+        let mut stack: Vec<TypeId> = self
+            .item_types
             .get(&item)
             .into_iter()
             .flatten()
             .copied()
-            .filter(|ty| self.is_type_live(*ty))
-            .collect()
+            .filter(|ty| is_live(*ty))
+            .collect();
+        while let Some(ty) = stack.pop() {
+            if !resolved.insert(ty) {
+                continue;
+            }
+            if let Some(parents) = self.type_parents.get(&ty) {
+                for &parent in parents {
+                    if is_live(parent) && !resolved.contains(&parent) {
+                        stack.push(parent);
+                    }
+                }
+            }
+        }
+        resolved
     }
 
     fn is_type_live(&self, ty: TypeId) -> bool {
@@ -689,13 +730,14 @@ pub fn validate_entries(
                 diag_set.insert((Some(entry.id), DiagnosticKind::Unparseable));
             }
             Some(val) => {
-                let violation = effective.definition.as_ref().and_then(|def| {
-                    validate_typed_value(def, &effective.restrictions, taxonomy, val)
-                });
-                if let Some(kind) = violation {
-                    diag_set.insert((Some(entry.id), kind));
-                } else if allow_agreed {
-                    agreed_set.insert(val.clone());
+                if let Some(def) = &effective.definition {
+                    if let Some(kind) =
+                        validate_typed_value(def, &effective.restrictions, taxonomy, val)
+                    {
+                        diag_set.insert((Some(entry.id), kind));
+                    } else if allow_agreed {
+                        agreed_set.insert(val.clone());
+                    }
                 }
             }
         }
@@ -778,13 +820,22 @@ pub fn disambiguate_fields(
     for label in &labels {
         *label_counts.entry(label.disambiguated.clone()).or_default() += 1;
     }
+    let mut reserved: BTreeSet<String> = labels
+        .iter()
+        .filter(|l| label_counts.get(&l.disambiguated).copied().unwrap_or(0) == 1)
+        .map(|l| l.disambiguated.clone())
+        .collect();
     for label in &mut labels {
         if label_counts.get(&label.disambiguated).copied().unwrap_or(0) > 1 {
-            label.disambiguated = format!(
-                "{} [{}]",
-                label.disambiguated,
-                format_field_fallback(label.field)
-            );
+            let base = label.disambiguated.clone();
+            let id_tag = format_field_fallback(label.field);
+            let mut candidate = format!("{base} [{id_tag}]");
+            let mut counter = 2usize;
+            while !reserved.insert(candidate.clone()) {
+                candidate = format!("{base} [{id_tag} #{counter}]");
+                counter += 1;
+            }
+            label.disambiguated = candidate;
         }
     }
     labels
@@ -812,4 +863,109 @@ fn format_field_fallback(field: FieldId) -> String {
 /// union of `target_types` clauses (convenience helper for callers).
 pub fn is_restrictions_empty(r: &Restrictions) -> bool {
     r.permitted.is_none() && r.target_types.is_none()
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::{Creation, GraphOpId, OperationId, Version};
+    use crate::model::OpId;
+
+    #[test]
+    fn rc36_cr250_020() {
+        let item = NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        });
+        let field = FieldId::Custom(OpId {
+            clock: 2,
+            device: 1,
+        });
+        let op = OperationId::Graph(GraphOpId {
+            clock: 3,
+            device: 1,
+        });
+        let entry_id = EntryId::Created(Creation {
+            operation: GraphOpId {
+                clock: 3,
+                device: 1,
+            },
+            slot: 0,
+        });
+        let entry = FieldEntry {
+            id: entry_id,
+            item,
+            field,
+            versions: vec![Version {
+                origin: op,
+                value: Some(StoredValue {
+                    typed: Some(Value::Text("orphan".into())),
+                    original: Some("orphan".into()),
+                }),
+            }],
+        };
+
+        let taxonomy = StaticTaxonomy::default();
+        let effective = resolve_effective_field(
+            field,
+            &[],
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &taxonomy,
+            None,
+        );
+        assert!(effective.definition.is_none());
+
+        let detailed = validate_entries(item, effective, &[&entry], &taxonomy);
+        assert!(
+            detailed.validation.agreed.is_empty(),
+            "entry without field definition must not be reported as agreed, got {:?}",
+            detailed.validation.agreed
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_021() {
+        let source_ty = TypeId::LegacyCompanion(NodeId::Note(OpId {
+            clock: 1,
+            device: 1,
+        }));
+        let mut taxonomy = StaticTaxonomy::default();
+        taxonomy.set_type_name(source_ty, "Source");
+
+        let f1 = FieldId::Custom(OpId {
+            clock: 10,
+            device: 1,
+        });
+        let f2 = FieldId::Custom(OpId {
+            clock: 11,
+            device: 1,
+        });
+        let f3 = FieldId::Custom(OpId {
+            clock: 12,
+            device: 1,
+        });
+        let f1_suffix = format_field_fallback(f1);
+        let colliding_name = format!("Date (Source) [{f1_suffix}]");
+
+        let labels = disambiguate_fields(
+            &[
+                (f1, "Date", &[source_ty]),
+                (f2, "Date", &[source_ty]),
+                (f3, colliding_name.as_str(), &[source_ty]),
+            ],
+            &taxonomy,
+        );
+        let unique: BTreeSet<&str> = labels.iter().map(|l| l.disambiguated.as_str()).collect();
+        assert_eq!(
+            unique.len(),
+            labels.len(),
+            "all disambiguated labels must be unique after suffixing, got {:?}",
+            labels
+                .iter()
+                .map(|l| l.disambiguated.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(labels[2].disambiguated, colliding_name);
+    }
 }

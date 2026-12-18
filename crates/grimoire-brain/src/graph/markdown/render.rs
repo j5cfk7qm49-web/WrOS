@@ -116,7 +116,14 @@ pub fn render_revision<R: ReadRevision>(
 
     // Pass 1b: Unfiled roots and their reachable descendants (visited at most once).
     if options.include_unfiled {
-        for &unfiled_id in &supplement.unfiled_roots {
+        let mut candidate_unfiled = supplement.unfiled_roots.clone();
+        let mut seen_unfiled: BTreeSet<NodeId> = candidate_unfiled.iter().copied().collect();
+        for id in read.unfiled_roots()? {
+            if seen_unfiled.insert(id) {
+                candidate_unfiled.push(id);
+            }
+        }
+        for unfiled_id in candidate_unfiled {
             check_cancel(cancel)?;
             if canonical.contains_key(&unfiled_id) {
                 continue;
@@ -226,36 +233,37 @@ fn discover_descendants<R: ReadRevision>(
     canonical: &mut BTreeMap<NodeId, CanonicalLocation>,
     cancel: &CancelHandle,
 ) -> Result<(), ExportError> {
-    let mut stack = vec![root];
-    while let Some(parent_id) = stack.pop() {
+    // Push placements in reverse order and claim canonical ownership only when
+    // popping, so DFS visits match rendered document order.
+    let mut stack: Vec<Placement> = Vec::new();
+    let root_children = all_children(read, Parent::Item(root), page_size, cancel)?;
+    for placement in root_children.into_iter().rev() {
+        stack.push(placement);
+    }
+    while let Some(placement) = stack.pop() {
         check_cancel(cancel)?;
-        let children = all_children(read, Parent::Item(parent_id), page_size, cancel)?;
-        // Push in reverse so DFS visits children in placement order, guaranteeing
-        // the earliest placement in document order wins canonical ownership.
-        let mut newly_discovered = Vec::new();
-        for placement in children {
-            check_cancel(cancel)?;
-            if canonical.contains_key(&placement.child) {
-                continue;
-            }
-            let item_read = read.item(placement.child)?;
-            let Some(item) = live_item(item_read.status, item_read.item) else {
-                continue;
-            };
-            let title = item_heading(placement.child, &item.body);
-            canonical.insert(
-                placement.child,
-                CanonicalLocation {
-                    filename: filename.to_owned(),
-                    anchor: anchor_id(placement.child),
-                    title,
-                    canonical_placement: Some(placement.id),
-                },
-            );
-            newly_discovered.push(placement.child);
+        if canonical.contains_key(&placement.child) {
+            continue;
         }
-        for child in newly_discovered.into_iter().rev() {
-            stack.push(child);
+        let item_read = read.item(placement.child)?;
+        let Some(item) = live_item(item_read.status, item_read.item) else {
+            continue;
+        };
+        let title = item_heading(placement.child, &item.body);
+        canonical.insert(
+            placement.child,
+            CanonicalLocation {
+                filename: filename.to_owned(),
+                anchor: anchor_id(placement.child),
+                title,
+                canonical_placement: Some(placement.id),
+            },
+        );
+        let children = all_children(read, Parent::Item(placement.child), page_size, cancel)?;
+        for child_placement in children.into_iter().rev() {
+            if !canonical.contains_key(&child_placement.child) {
+                stack.push(child_placement);
+            }
         }
     }
     Ok(())
@@ -500,6 +508,18 @@ fn write_root_body_continuation(out: &mut String, id: NodeId, item: &Item) {
             }
         }
         _ => {
+            // If the body begins with a fenced code block, `item_heading` uses
+            // the external ID instead, so keep the entire body intact.
+            let first_non_empty = item.body.lines().find(|line| !line.trim().is_empty());
+            if first_non_empty.is_some_and(is_code_fence_line) {
+                for line in lines {
+                    let _ = writeln!(out, "{line}");
+                }
+                if !item.body.is_empty() {
+                    out.push('\n');
+                }
+                return;
+            }
             // Skip the first non-empty line already used as the `# Heading`.
             let mut skipped_heading = false;
             let mut wrote_any = false;
@@ -656,6 +676,43 @@ fn write_field_read<R: ReadRevision>(
                 supplement,
                 read,
             )?);
+        }
+        // Keep diagnosed invalid entries visible alongside agreed values
+        // without duplicating values already rendered above.
+        let diagnosed_entries: BTreeSet<_> = field
+            .validation
+            .diagnostics
+            .iter()
+            .filter_map(|diag| diag.entry)
+            .collect();
+        if !diagnosed_entries.is_empty() {
+            for entry in &field.entries {
+                if !diagnosed_entries.contains(&entry.id) {
+                    continue;
+                }
+                for version in &entry.versions {
+                    let Some(stored) = &version.value else {
+                        continue;
+                    };
+                    let rendered = if let Some(typed) = &stored.typed {
+                        Some(format_field_value(
+                            typed,
+                            field,
+                            current_file,
+                            canonical,
+                            supplement,
+                            read,
+                        )?)
+                    } else {
+                        stored.original.clone()
+                    };
+                    if let Some(text) = rendered
+                        && !rendered_values.contains(&text)
+                    {
+                        rendered_values.push(text);
+                    }
+                }
+            }
         }
     } else {
         // Preserve raw or provisional values when validation has no agreed value
@@ -945,6 +1002,15 @@ fn resolve_type_label<R: ReadRevision>(
     }
 }
 
+fn is_code_fence_line(line: &str) -> bool {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return false;
+    }
+    let trimmed = &line[leading_spaces..];
+    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+}
+
 fn item_heading(id: NodeId, body: &str) -> String {
     match id {
         NodeId::Today(date) => date.to_string(),
@@ -952,6 +1018,7 @@ fn item_heading(id: NodeId, body: &str) -> String {
         _ => body
             .lines()
             .find(|line| !line.trim().is_empty())
+            .filter(|line| !is_code_fence_line(line))
             .map(|line| line.trim().to_owned())
             .unwrap_or_else(|| id.external_id()),
     }
@@ -1046,5 +1113,304 @@ impl From<ProjectionError> for ExportError {
             ProjectionError::Cancelled => Self::Cancelled,
             other => Self::Projection(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod rc36_tests {
+    use super::*;
+    use crate::graph::items::{OrderKey, Position};
+    use crate::graph::projection::{
+        Delta, FactChange, GRAPH_PROJECTION_SCHEMA, ItemRead, Projection, ReferenceProjection,
+        Revision,
+    };
+    use crate::graph::{Creation, GraphOpId, LibraryId, OperationId};
+    use crate::model::OpId;
+
+    fn note(clock: u64) -> NodeId {
+        NodeId::Note(OpId { clock, device: 1 })
+    }
+
+    fn creation(clock: u64, slot: u32) -> Creation {
+        Creation {
+            operation: GraphOpId { clock, device: 1 },
+            slot,
+        }
+    }
+
+    fn revision(library: u64, clock: u64) -> Revision {
+        let mut frontier = BTreeSet::new();
+        if clock > 0 {
+            frontier.insert(OperationId::Graph(GraphOpId { clock, device: 1 }));
+        }
+        Revision {
+            library: LibraryId(library),
+            frontier,
+            schema: GRAPH_PROJECTION_SCHEMA,
+        }
+    }
+
+    fn live_item_change(id: NodeId, body: &str) -> FactChange {
+        FactChange::Item(
+            id,
+            Some(ItemRead {
+                status: ItemStatus::Live,
+                item: Some(Item {
+                    id,
+                    lifecycle: Lifecycle::Live,
+                    body: body.to_owned(),
+                    tokens: Vec::new(),
+                }),
+            }),
+        )
+    }
+
+    fn placement_change(id_clock: u64, child: NodeId, parent: Parent, rank: u64) -> FactChange {
+        let id = PlacementId::Created(creation(id_clock, 0));
+        FactChange::Placement(
+            id,
+            Some(Placement {
+                id,
+                child,
+                position: Position {
+                    parent,
+                    after: None,
+                    order: OrderKey(vec![rank]),
+                },
+                lifecycle: Lifecycle::Live,
+            }),
+        )
+    }
+
+    #[test]
+    fn rc36_cr250_070() {
+        let root = note(1);
+        let a = note(2);
+        let b = note(3);
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, "Root"),
+                live_item_change(a, "Alpha"),
+                live_item_change(b, "Beta"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, a, Parent::Item(root), 1),
+                placement_change(12, b, Parent::Item(root), 2),
+                placement_change(13, b, Parent::Item(a), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        let beta_anchor = format!("<a id=\"{}\"></a>Beta", anchor_id(b));
+        let alpha_pos = root_file.contents.find("Alpha").expect("Alpha in output");
+        let beta_canon_pos = root_file
+            .contents
+            .find(&beta_anchor)
+            .expect("canonical Beta in output");
+        let shared_pos = root_file
+            .contents
+            .find("shared block")
+            .expect("shared block link for Beta");
+        assert!(
+            alpha_pos < beta_canon_pos && beta_canon_pos < shared_pos,
+            "Beta must be canonical under Alpha before the later sibling link:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_071() {
+        let root = note(1);
+        let child = note(2);
+        let body = "```rust\nfn main() {}\n```";
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes: vec![
+                live_item_change(root, body),
+                live_item_change(child, "Child"),
+                placement_change(10, root, Parent::Root, 1),
+                placement_change(11, child, Parent::Item(root), 1),
+            ],
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let root_file = output
+            .files
+            .iter()
+            .find(|f| f.root == Some(root))
+            .expect("root file");
+        assert!(
+            !root_file.contents.contains("# ```"),
+            "code fence must not be turned into heading:\n{}",
+            root_file.contents
+        );
+        assert!(
+            root_file.contents.contains("```rust\nfn main() {}\n```"),
+            "full fenced code block must stay intact in body:\n{}",
+            root_file.contents
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_072() {
+        use crate::graph::Version;
+        use crate::graph::fields::{
+            Diagnostic, DiagnosticKind, EntryId, FieldDefinition, FieldEntry, Restrictions,
+            StoredValue, Validation, ValueKind,
+        };
+        use crate::model::FieldId;
+        use chrono::NaiveDate;
+
+        let item_id = note(1);
+        let field_id = FieldId::Graph(creation(20, 0));
+        let valid_entry_id = EntryId::Created(creation(21, 0));
+        let bad_entry_id = EntryId::Created(creation(22, 0));
+        let valid_date = NaiveDate::from_ymd_opt(2026, 5, 14).expect("valid date");
+
+        let field = FieldRead {
+            definition: FieldDefinition {
+                id: field_id,
+                name: "Dates".to_owned(),
+                kind: ValueKind::Date,
+                restrictions: Restrictions::default(),
+                choices: Vec::new(),
+                lifecycle: Lifecycle::Live,
+            },
+            bindings: Vec::new(),
+            entries: vec![
+                FieldEntry {
+                    id: valid_entry_id,
+                    item: item_id,
+                    field: field_id,
+                    versions: vec![Version {
+                        origin: OperationId::Graph(creation(21, 0).operation),
+                        value: Some(StoredValue {
+                            typed: Some(Value::Date(valid_date)),
+                            original: Some("2026-05-14".to_owned()),
+                        }),
+                    }],
+                },
+                FieldEntry {
+                    id: bad_entry_id,
+                    item: item_id,
+                    field: field_id,
+                    versions: vec![Version {
+                        origin: OperationId::Graph(creation(22, 0).operation),
+                        value: Some(StoredValue {
+                            typed: None,
+                            original: Some("spring 2026".to_owned()),
+                        }),
+                    }],
+                },
+            ],
+            validation: Validation {
+                agreed: vec![Value::Date(valid_date)],
+                diagnostics: vec![Diagnostic {
+                    item: item_id,
+                    field: field_id,
+                    entry: Some(bad_entry_id),
+                    kind: DiagnosticKind::Unparseable,
+                }],
+            },
+        };
+
+        let proj = ReferenceProjection::new(revision(1, 0));
+        let read = proj.open_read().expect("open_read");
+        let mut out = String::new();
+        write_field_read(
+            &mut out,
+            "",
+            &field,
+            "root.md",
+            &BTreeMap::new(),
+            &ExportSupplement::default(),
+            &read,
+        )
+        .expect("write_field_read");
+
+        assert!(
+            out.contains("2026-05-14"),
+            "valid agreed date must appear:\n{out}"
+        );
+        assert_eq!(
+            out.matches("2026-05-14").count(),
+            1,
+            "valid agreed date must not be duplicated:\n{out}"
+        );
+        assert!(
+            out.contains("spring 2026"),
+            "diagnosed unparseable entry must appear alongside agreed values:\n{out}"
+        );
+    }
+
+    #[test]
+    fn rc36_cr250_073() {
+        use crate::graph::projection::{edge_visits, placement_visits, reset_scan_counters};
+
+        let n: usize = 300;
+        let mut changes = Vec::with_capacity(n * 2);
+        for i in 1..=n as u64 {
+            let id = note(i);
+            changes.push(live_item_change(id, &format!("Note {i}")));
+            changes.push(placement_change(10_000 + i, id, Parent::Root, i));
+        }
+
+        let mut proj = ReferenceProjection::new(revision(1, 0));
+        let delta = Delta {
+            from: revision(1, 0),
+            to: revision(1, 1),
+            changes,
+        };
+        proj.apply_delta(&delta).expect("apply delta");
+        let read = proj.open_read().expect("open_read");
+        let cancel = CancelHandle::default();
+
+        reset_scan_counters();
+        let output = render_revision(
+            &read,
+            &ExportOptions::default(),
+            &ExportSupplement::default(),
+            &cancel,
+        )
+        .expect("render");
+        let p_visits = placement_visits();
+        let e_visits = edge_visits();
+
+        assert_eq!(output.stats.canonical_items, n);
+        // Without indexing, 300 flat roots cause 601 * 300 = 180,300 placement visits.
+        // With parent/edge indexes, only root children (n) are visited.
+        assert!(
+            p_visits <= n * 4,
+            "expected linear placement visits for {n} flat roots, got {p_visits}"
+        );
+        assert!(
+            e_visits <= n * 4,
+            "expected linear edge visits for {n} flat roots, got {e_visits}"
+        );
     }
 }
