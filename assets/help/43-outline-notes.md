@@ -74,7 +74,9 @@ answer, write `front ::` and put each answer line in a child note.
 - **Make card…** (`Shift-C`, **Edit › Make card…**, or `Ctrl-K`) starts a new
   card linked to the selected note without changing that note. On a PDF or EPUB
   capture, it pre-fills a clean prompt with the quote and shows a live card
-  count as you type. Saving places the new card right after the source note in
+  count as you type. If the quote contains `::`, WrOS spaces it to `: :` in the
+  prompt so it stays part of the front of the card, while the source note stays
+  unchanged. Saving places the new card right after the source note in
   an outline, or under Today when you start from Unfiled or search. Like a note
   draft, a card draft stays open across view switches and day changes, and saves
   when you quit (or closes cleanly if left blank).
