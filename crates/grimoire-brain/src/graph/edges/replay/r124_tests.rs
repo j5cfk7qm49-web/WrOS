@@ -1136,3 +1136,81 @@ fn cr265_4973522811_compute_tips_respects_budget_and_cancel() {
         .expect("complete replay");
     assert_eq!(state.tips, BTreeSet::from([OperationId::Legacy(op(20, 1))]));
 }
+
+#[test]
+fn cr265_4973522811_high_fan_in_resumes_between_dependencies() {
+    let n1 = NodeId::Note(op(1, 1));
+    let n2 = NodeId::Note(op(2, 1));
+    let mut legacy = BTreeMap::new();
+    let mut all_deps = Vec::new();
+    for clock in 1..=200u64 {
+        let id = op(clock, 1);
+        legacy.insert(
+            id,
+            edit(
+                id,
+                &[],
+                Change::SetLink {
+                    node: n1,
+                    target: n2,
+                    present: true,
+                },
+            ),
+        );
+        all_deps.push(id);
+    }
+    let fan_in_id = op(201, 1);
+    legacy.insert(
+        fan_in_id,
+        edit(
+            fan_in_id,
+            &all_deps,
+            Change::SetLink {
+                node: n1,
+                target: n2,
+                present: false,
+            },
+        ),
+    );
+
+    let history = History::new(legacy, BTreeMap::new()).expect("history");
+    let expected = replay_history_reference(&history).expect("reference replay");
+    let no_cancel = CancelHandle::default();
+    let mut stepper = EdgeReplayStepper::new();
+    while stepper.stage_name() != "ComputeTips" {
+        let status = stepper
+            .step(Some(&history), 1, &no_cancel)
+            .expect("advance to ComputeTips");
+        assert!(matches!(status, StepStatus::More { .. }));
+    }
+
+    // Advance into the fan-in operation's dependency set with budget 1.
+    // 200 root ops + 1 step to enter op(201, 1) + 1 step on its first dep = 202 steps.
+    let mut compute_steps = 0usize;
+    for _ in 0..202 {
+        let status = stepper
+            .step(Some(&history), 1, &no_cancel)
+            .expect("single-unit step");
+        assert!(matches!(status, StepStatus::More { units: 1 }));
+        assert_eq!(stepper.stage_name(), "ComputeTips");
+        compute_steps += 1;
+    }
+    assert_eq!(compute_steps, 202);
+
+    // Mid-step cancel inside the 200-dependency set stops at 1 charged unit.
+    let cancel = CancelHandle::default();
+    let stopped = stepper
+        .step_with_unit_hook(Some(&history), 50, &cancel, |charged| {
+            if charged == 1 {
+                cancel.cancel();
+            }
+        })
+        .expect("mid-step cancel");
+    assert!(matches!(stopped, StepStatus::More { units: 1 }));
+    assert_eq!(stepper.stage_name(), "ComputeTips");
+
+    let state = run_to_completion(7, &no_cancel, |b, c| stepper.step(Some(&history), b, c))
+        .expect("resume to completion");
+    assert_eq!(state.tips, expected.tips);
+    assert_eq!(state.tips, BTreeSet::from([OperationId::Legacy(fan_in_id)]));
+}

@@ -1134,7 +1134,10 @@ enum EdgeReplayStage {
     ScanCommands { cursor: Option<GraphOpId> },
     CollectUndoOps { cursor: Option<OperationId> },
     ScanCancelledUndos { cursor: Option<OperationId> },
-    ComputeTips { cursor: Option<OperationId> },
+    ComputeTips {
+        op_cursor: Option<OperationId>,
+        dep_cursor: Option<OperationId>,
+    },
     ApplyOps { cursor: Option<OperationId> },
     Done,
 }
@@ -1479,33 +1482,51 @@ impl EdgeReplayStepper {
                             }
                         }
                     } else {
-                        self.tips_non_tips.clear();
                         self.state = EdgeState {
                             pending: std::mem::take(&mut self.pending),
                             ..EdgeState::default()
                         };
-                        self.stage = EdgeReplayStage::ComputeTips { cursor: None };
+                        self.stage = EdgeReplayStage::ComputeTips {
+                            op_cursor: None,
+                            dep_cursor: None,
+                        };
                     }
                 }
-                EdgeReplayStage::ComputeTips { ref mut cursor } => {
-                    let bound = match *cursor {
-                        Some(last) => (Bound::Excluded(last), Bound::Unbounded),
-                        None => (Bound::Unbounded, Bound::Unbounded),
-                    };
-                    if let Some((&op, deps)) = self.causal.deps.range(bound).next() {
-                        *cursor = Some(op);
+                EdgeReplayStage::ComputeTips {
+                    ref mut op_cursor,
+                    ref mut dep_cursor,
+                } => {
+                    let next_dep = op_cursor.and_then(|op| {
+                        let deps = self.causal.deps.get(&op)?;
+                        let dep_bound = match *dep_cursor {
+                            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                            None => (Bound::Unbounded, Bound::Unbounded),
+                        };
+                        deps.range(dep_bound).next().copied()
+                    });
+                    if let Some(dep) = next_dep {
+                        *dep_cursor = Some(dep);
                         units += 1;
-                        if !self.tips_non_tips.contains(&op) {
-                            self.state.tips.insert(op);
-                        }
-                        for &dep in deps {
-                            self.tips_non_tips.insert(dep);
-                            self.state.tips.remove(&dep);
-                        }
+                        self.tips_non_tips.insert(dep);
+                        self.state.tips.remove(&dep);
                     } else {
-                        self.tips_non_tips.clear();
-                        self.state.causal = std::mem::take(&mut self.causal);
-                        self.stage = EdgeReplayStage::ApplyOps { cursor: None };
+                        let op_bound = match *op_cursor {
+                            Some(last) => (Bound::Excluded(last), Bound::Unbounded),
+                            None => (Bound::Unbounded, Bound::Unbounded),
+                        };
+                        if let Some((&next_op, _)) = self.causal.deps.range(op_bound).next() {
+                            *op_cursor = Some(next_op);
+                            *dep_cursor = None;
+                            units += 1;
+                            if !self.tips_non_tips.contains(&next_op) {
+                                self.state.tips.insert(next_op);
+                            }
+                        } else if let Some(_removed) = self.tips_non_tips.pop_first() {
+                            units += 1;
+                        } else {
+                            self.state.causal = std::mem::take(&mut self.causal);
+                            self.stage = EdgeReplayStage::ApplyOps { cursor: None };
+                        }
                     }
                 }
                 EdgeReplayStage::ApplyOps { ref mut cursor } => {
