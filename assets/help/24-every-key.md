@@ -19,12 +19,12 @@ Hold an editing key to repeat it.
 | `Super+2` | switch to read |
 | `Super+3` | switch to Outline |
 | `Super+4` | switch to Study |
-| `Tab` | the next pane; `Shift-Tab` the one before |
+| `Tab` | the next pane; `Shift-Tab` the one before (in an open EPUB, choose links) |
 | `Ctrl-S` | save now (autosave already does) |
 | `Ctrl-Q` | quit in a desktop session; installed WrOS keeps the writing app open |
 | `Ctrl-Z` | undo typing in the page, an EPUB search or bookmark box, or a source editor, or undo an outline change |
 | `Ctrl-Y` | redo in the same places |
-| `Ctrl-F` | find in the scene; again for the whole project |
+| `Ctrl-F` | find in the scene; again for the whole project (in read, opens Find in book) |
 | `Ctrl-D` | focus mode |
 | `Ctrl-V` | paste, from the computer's clipboard |
 | `Ctrl-A` | select the whole scene |
@@ -129,9 +129,11 @@ from a jump or leaves the book.
 The same scrolling keys move through pictures and fixed pages. The text
 console shows the caption or description in the reading flow.
 
-In a PDF, Left and Right or [ and ] turn file pages. Up and Down scroll
-within a page. Page Up and Page Down scroll a screen, and Home and End
-go to the first and last lines. Press g for **Go to page…**, then enter a
+In a PDF, [ and ] always turn file pages. With no selection, Left and Right
+turn pages when the page fits the pane width, and pan when zoomed wider than
+the pane. Up and Down scroll within a page. Page Up and Page Down scroll a
+screen when the page is taller than the pane, or turn pages when it fits, and
+Home and End go to the first and last lines. Press g for **Go to page…**, then enter a
 file page number or a PDF page label. Use the arrows and Enter to choose
 between pages that share a label. Press b for **Bookmarks** and Shift-B
 to add one. In Bookmarks, Enter jumps, e renames and Delete opens a
@@ -140,8 +142,10 @@ bookmark name boxes. Esc cancels a box or goes back to the edition.
 
 On the graphical desk, a PDF opens in **Original page**. Press o to switch
 between **Original page** and **Fitted text**. Press + or = to zoom in, - to
-zoom out, and 0 to fit to the pane. When zoomed in, arrows, Page Up, Page Down,
-Home, End and the scroll wheel pan, while [ and ] turn pages. Drag with the
+zoom out, and 0 to fit to the pane. When zoomed in with no selection, Left and Right pan only when the page is
+wider than the pane (otherwise they turn pages), Page Up and Page Down pan
+only when the page is taller than the pane (otherwise they turn pages), Up,
+Down, Home, End and the scroll wheel pan, and [ and ] always turn pages. Drag with the
 pointer or press v and Shift with an arrow to select text, y or Ctrl-C to copy,
 and Esc to clear a selection before leaving the PDF.
 
@@ -152,9 +156,11 @@ results or with a selection, n also adds a note. Ctrl-H toggles line-end
 hyphens in a capture. Use Shift-H in a quote preview.
 
 In **File › Review drops…**, r refreshes, n and p change pages and Enter
-reviews a copy. When reviewing a new work, e edits a field, Tab changes
-its source, l previews a lookup and c shows candidates. Press k to keep
-a blocked PDF. Enter or s saves the review. See *Read a PDF*.
+reviews a copy. When reviewing a PDF or audio drop, e edits a field, Tab
+changes its source, l previews a lookup and c shows candidates. Press k to
+keep a blocked PDF, and Enter or s to save a PDF or audio review. EPUB drops
+open the separate EPUB review, where e edits a field and Enter confirms the
+import (s does not). See *Read a PDF* and *Read an EPUB*.
 
 On the graphical desk with two to four views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
@@ -196,10 +202,12 @@ a sentence. For an answer on several lines, write `front ::` and put
 each answer line in a child note. Press `Shift-C` (**Make card…**) on any note or
 capture to start a separate linked card draft without changing the note.
 When a card has conflicting versions from sync, Study lists them numbered
-with device and time so you can pick one, press `e` to edit, or press `s`
-to set the conflict aside for this session and study ready cards. Press
-`s` again to bring back set-aside conflicts that match your current filter;
-clear or change the filter with `f` to reach the others. Picking a version
+with device and time. Press `1` to `9` to pick a version (which opens it for
+editing), `e` to edit the draft directly, or `s` to set the conflict aside
+for this session and study ready cards. While editing a conflict, press
+`Enter` or `Ctrl-S` to save the resolution and `Esc` to return to version
+selection. Press `s` again to bring back set-aside conflicts that match your
+current filter; clear or change the filter with `f` to reach the others. Picking a version
 keeps its cards (including a blank no-cards version, which you can save
 directly), and puts back the note text they were made from. If newer
 versions arrive before you save, Study reloads the list while keeping your
@@ -207,12 +215,12 @@ draft (`e` to edit) and any unchanged no-cards pick.
 
 | Key | Does |
 |---|---|
-| `Enter` or `Space` | reveal the answer |
+| `Enter` or `Space` | reveal the answer; during conflict editing, Enter (or Ctrl-S) saves the resolution |
 | `0` `1` `2` `3` `4` `5` | grade how well you remembered the answer |
 | `f` | filter by #tag or saved search title. Enter an empty filter for all cards |
 | `↑` `↓` | scroll long cards |
 | `r` | check for cards that have come due |
-| `Esc` | cancel the filter or open the menu |
+| `Esc` | return to version selection during conflict editing, cancel the filter, or open the menu |
 
 ## The outline
 

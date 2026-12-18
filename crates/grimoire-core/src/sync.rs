@@ -14,6 +14,7 @@
 use crate::project::write_atomic;
 use anyhow::{Context, Result};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -156,6 +157,22 @@ pub fn write_conflict_copy(path: &Path, text: &str) -> Result<PathBuf> {
 /// clashes in the same minute get "… 2", "… 3": a parked version must never
 /// land on top of another one.
 fn park(dir: &Path, scene: &Path, text: &str) -> Result<PathBuf> {
+    let when = chrono::Local::now().format("%Y-%m-%d %H-%M").to_string();
+    park_with(dir, scene, text, &when, &|_| {})
+}
+
+fn park_with(
+    dir: &Path,
+    scene: &Path,
+    text: &str,
+    when: &str,
+    after_pick: &dyn Fn(&Path),
+) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     let stem = scene
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -164,18 +181,110 @@ fn park(dir: &Path, scene: &Path, text: &str) -> Result<PathBuf> {
         .extension()
         .map(|e| e.to_string_lossy().to_string())
         .unwrap_or_else(|| "md".into());
-    let when = chrono::Local::now().format("%Y-%m-%d %H-%M");
     let machine = crate::resume::machine_name();
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let base = format!("{stem} (from {machine}, {when})");
-    let mut copy = dir.join(format!("{base}.{ext}"));
-    let mut n = 2;
-    while copy.exists() {
-        copy = dir.join(format!("{base} {n}.{ext}"));
-        n += 1;
+
+    // Stage the full, synced bytes in a private sibling that sync clients ignore.
+    let seed = dir.join(format!("{base}.{ext}"));
+    let mut tmp = crate::atomic::temp_path(&seed);
+    let mut f = loop {
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let base_tmp = crate::atomic::temp_path(&seed);
+                let name = base_tmp.file_name().unwrap_or_default().to_string_lossy();
+                tmp = base_tmp.with_file_name(format!(
+                    "{}.{}.tmp",
+                    name.trim_end_matches(".tmp"),
+                    NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+                ));
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("creating conflict copy in {}", dir.display()));
+            }
+        }
+    };
+    let written = (|| -> io::Result<()> {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    })();
+    drop(f);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing conflict copy in {}", dir.display()));
     }
-    write_atomic(&copy, text)?;
-    Ok(copy)
+
+    let mut n = 1usize;
+    loop {
+        let copy = if n == 1 {
+            dir.join(format!("{base}.{ext}"))
+        } else {
+            dir.join(format!("{base} {n}.{ext}"))
+        };
+        if n == 1 {
+            after_pick(&copy);
+        }
+        match publish_no_clobber(&tmp, &copy) {
+            Ok(()) => {
+                #[cfg(unix)]
+                if let Ok(d) = fs::File::open(dir) {
+                    let _ = d.sync_all();
+                }
+                return Ok(copy);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                n += 1;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e)
+                    .with_context(|| format!("publishing conflict copy {}", copy.display()));
+            }
+        }
+    }
+}
+
+/// Publish a fully written private sibling `tmp` to `dest` without replacing
+/// any existing file. Retrying on `AlreadyExists` lets concurrent callers land
+/// under distinct names even where hard links are unavailable.
+fn publish_no_clobber(tmp: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(tmp.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+        let to = CString::new(dest.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+        // SAFETY: both pointers are valid NUL-terminated paths for the duration of the syscall.
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EEXIST) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, err));
+        }
+        if !matches!(
+            err.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+        ) {
+            return Err(err);
+        }
+    }
+    fs::hard_link(tmp, dest)?;
+    let _ = fs::remove_file(tmp);
+    Ok(())
 }
 
 /// A scene that vanished from disk (deleted or moved by something else) while
@@ -619,5 +728,141 @@ mod tests {
         assert!(name.starts_with("The Crossing (from "), "{name}");
         assert!(name.ends_with(".md"), "{name}");
         fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn rc36_maj_c_002() {
+        use std::sync::{Arc, Barrier};
+        let dir = std::env::temp_dir().join(format!("grimoire-sync-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let scene_dir = dir.join("manuscript/01-Chapter");
+        let trash_dir = crate::project::trash_dir(&dir);
+        fs::create_dir_all(&scene_dir).unwrap();
+        let scene = scene_dir.join("01-Scene.md");
+        fs::write(
+            &scene,
+            "Base scene.
+",
+        )
+        .unwrap();
+
+        // 1. Concurrent conflict copies in the scene folder.
+        let barrier = Arc::new(Barrier::new(2));
+        let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
+        let (d1, d2) = (scene_dir.clone(), scene_dir.clone());
+        let (s1, s2) = (scene.clone(), scene.clone());
+        let t1 = std::thread::spawn(move || {
+            park_with(
+                &d1,
+                &s1,
+                "Draft Alpha.
+",
+                "2026-09-17 15-04",
+                &|_| {
+                    b1.wait();
+                },
+            )
+            .unwrap()
+        });
+        let t2 = std::thread::spawn(move || {
+            park_with(
+                &d2,
+                &s2,
+                "Draft Beta.
+",
+                "2026-09-17 15-04",
+                &|_| {
+                    b2.wait();
+                },
+            )
+            .unwrap()
+        });
+        let p1 = t1.join().unwrap();
+        let p2 = t2.join().unwrap();
+        assert_ne!(
+            p1, p2,
+            "concurrent callers must not overwrite the same conflict copy"
+        );
+        let mut contents = vec![
+            fs::read_to_string(&p1).unwrap(),
+            fs::read_to_string(&p2).unwrap(),
+        ];
+        contents.sort();
+        assert_eq!(
+            contents,
+            vec![
+                "Draft Alpha.
+",
+                "Draft Beta.
+"
+            ]
+        );
+        assert!(
+            copy_of(
+                &p1.file_stem().unwrap().to_string_lossy(),
+                &|s| s == "01-Scene",
+                None
+            )
+            .is_some()
+        );
+        assert!(
+            copy_of(
+                &p2.file_stem().unwrap().to_string_lossy(),
+                &|s| s == "01-Scene",
+                None
+            )
+            .is_some()
+        );
+
+        // 2. Same invariant in Trash for a deleted original.
+        fs::remove_file(&scene).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let (b1, b2) = (Arc::clone(&barrier), Arc::clone(&barrier));
+        let (d1, d2) = (trash_dir.clone(), trash_dir.clone());
+        let (s1, s2) = (scene.clone(), scene.clone());
+        let t1 = std::thread::spawn(move || {
+            park_with(
+                &d1,
+                &s1,
+                "Deleted Alpha.
+",
+                "2026-09-17 15-04",
+                &|_| {
+                    b1.wait();
+                },
+            )
+            .unwrap()
+        });
+        let t2 = std::thread::spawn(move || {
+            park_with(
+                &d2,
+                &s2,
+                "Deleted Beta.
+",
+                "2026-09-17 15-04",
+                &|_| {
+                    b2.wait();
+                },
+            )
+            .unwrap()
+        });
+        let tp1 = t1.join().unwrap();
+        let tp2 = t2.join().unwrap();
+        assert_ne!(tp1, tp2, "concurrent Trash parks must get distinct names");
+        let mut tcontents = vec![
+            fs::read_to_string(&tp1).unwrap(),
+            fs::read_to_string(&tp2).unwrap(),
+        ];
+        tcontents.sort();
+        assert_eq!(
+            tcontents,
+            vec![
+                "Deleted Alpha.
+",
+                "Deleted Beta.
+"
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
