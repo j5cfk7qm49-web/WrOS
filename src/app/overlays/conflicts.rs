@@ -370,7 +370,40 @@ impl App {
             if grimoire_core::sync::Fingerprint::of(&live_copy) != copy_fp {
                 anyhow::bail!("the Drive copy changed on disk before it could be moved");
             }
-            let to = project::trash(&root, &copy)?;
+            let trash_dir = project::trash_dir(&root);
+            let before_trash: std::collections::HashSet<_> = std::fs::read_dir(&trash_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .collect();
+            let to = match project::trash(&root, &copy) {
+                Ok(to) => to,
+                Err(err) => {
+                    if !copy.exists()
+                        && let Some(moved) = std::fs::read_dir(&trash_dir)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| e.ok().map(|e| e.path()))
+                            .find(|p| {
+                                !before_trash.contains(p)
+                                    && p.file_name().is_some_and(|n| {
+                                        copy.file_name().is_some_and(|cn| {
+                                            n.to_string_lossy()
+                                                .ends_with(&cn.to_string_lossy().to_string())
+                                        })
+                                    })
+                            })
+                    {
+                        anyhow::bail!(
+                            "{err}; the Drive copy was already moved to {}",
+                            moved.display()
+                        );
+                    }
+                    return Err(err);
+                }
+            };
             // If the copy changed between our check and the rename, put it back
             // rather than settling a version that was never merged.
             match std::fs::read_to_string(&to) {
