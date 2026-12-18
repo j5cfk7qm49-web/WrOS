@@ -3136,4 +3136,85 @@ mod tests {
         assert!(brain.open_epub(key, &media.sha256).is_ok());
         assert_eq!(sha256_hex(&library.join(filed)), media.sha256);
     }
+
+    #[test]
+    fn cr262_4968535255_a_pdf_added_after_a_stuck_epub_intent_still_reopens() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let staged = stage(&library, &source);
+        let media = staged.media().clone();
+        let root = Directory::open(&library).unwrap();
+        let saved_backup = backup_path(&media.sha256);
+        let filed = "Books/Rao_Mira/Tide.epub";
+        let mut ed = edition("Tide", "Rao");
+        set_filing(&mut ed, &media.sha256, filed);
+        ed.files.push(media.clone());
+        let after = fingerprint(&ed).unwrap();
+        brain.refresh_view().unwrap();
+        let edit = brain
+            .local_edit(Change::CreateWork {
+                place: Place::default(),
+                edition: ed,
+            })
+            .unwrap();
+        let key = EditionKey {
+            work: NodeId::Note(edit.id),
+            edition: edit.id,
+        };
+        let links = [saved_backup.as_str(), filed]
+            .into_iter()
+            .map(|p| Link {
+                media: media.clone(),
+                path: p.into(),
+                inode: Inode::of(&staged.file).unwrap(),
+            })
+            .collect();
+        let intent = Intent {
+            key,
+            before: None,
+            after,
+            links,
+            moves: Vec::new(),
+        };
+        let guard = brain.journal.lock_library_publication().unwrap();
+        brain
+            .publish_epub_with_cleanup(&root, intent, edit, Some(&staged.file), &guard, |_| {
+                Err("simulated intent removal failure".into())
+            })
+            .unwrap();
+        drop(guard);
+        drop(staged);
+        assert!(library.join(INTENT).is_file());
+
+        // The next save on the same edition is a PDF import.
+        let pdf = temp.path().join("Tide.pdf");
+        fs::write(&pdf, "%PDF-1.7\n%tide\n%%EOF\n").unwrap();
+        let staged_pdf = crate::library::filing::stage_local_media(
+            &library,
+            temp.path(),
+            &pdf,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        brain
+            .import_media_staged(
+                crate::bounded_store::MediaDestination::Existing(key),
+                &staged_pdf,
+                false,
+            )
+            .unwrap();
+        drop(staged_pdf);
+
+        drop(brain);
+        let mut brain = PagedBrain::open_library(&library, &cache)
+            .expect("Commonplace reopens after the EPUB intent and a later PDF import");
+        assert!(!library.join(INTENT).exists());
+        assert!(brain.open_epub(key, &media.sha256).is_ok());
+        let edition = brain.edition(key).unwrap().unwrap();
+        assert_eq!(edition.files.len(), 2, "both attachments stay saved");
+    }
 }

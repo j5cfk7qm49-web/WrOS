@@ -160,6 +160,7 @@ impl PagedBrain {
         hash: &str,
         cancelled: impl Fn() -> bool,
     ) -> Result<File> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -206,6 +207,7 @@ impl PagedBrain {
     /// verification runs in the cancellable open path, while any missing link
     /// is verified before a repair link is published.
     pub fn ensure_media_available(&mut self, key: EditionKey, hash: &str) -> Result<()> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -262,6 +264,7 @@ impl PagedBrain {
         hash: &str,
         replacement: Option<&StagedMedia>,
     ) -> Result<()> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         let attachment = self
             .media_attachments(key)?
@@ -401,6 +404,7 @@ impl PagedBrain {
         #[cfg(test)] stop_at: Option<PublishCheckpoint>,
         #[cfg(not(test))] _stop_at: Option<()>,
     ) -> Result<MediaImport> {
+        self.recover_epub_publication()?;
         self.recover_media_publication()?;
         self.refresh_view()?;
         let media = &staged.media;
