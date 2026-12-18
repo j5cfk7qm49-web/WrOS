@@ -347,6 +347,19 @@ impl<'a> Directory<'a> {
     }
 
     pub(crate) fn rename(&self, before: &str, target: &Self, after: &str) -> io::Result<()> {
+        self.rename_unsynced(before, target, after)?;
+        target.file.sync_all()?;
+        self.file.sync_all()
+    }
+
+    /// The same no-replace rename without syncing either folder, for a caller
+    /// that must finish handling the moved entry before a sync can fail.
+    pub(crate) fn rename_unsynced(
+        &self,
+        before: &str,
+        target: &Self,
+        after: &str,
+    ) -> io::Result<()> {
         let before = CString::new(before.as_bytes())?;
         let after = CString::new(after.as_bytes())?;
         // No external entry can be replaced by this same-filesystem rename.
@@ -362,8 +375,7 @@ impl<'a> Directory<'a> {
         {
             return Err(io::Error::last_os_error());
         }
-        target.file.sync_all()?;
-        self.file.sync_all()
+        Ok(())
     }
 
     pub(crate) const DIFFERS: &'static str = "The stored attachment differs from its fingerprint";

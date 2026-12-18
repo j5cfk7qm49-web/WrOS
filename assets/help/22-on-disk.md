@@ -67,6 +67,8 @@ under its `files/` name when you open it. Add it again to give it a
 readable name. If that second name holds damaged bytes,
 choosing the original EPUB again repairs it, and the damaged copy is kept in
 `.wros-damaged-epub/` beside `files/`, so nothing is thrown away.
+If renaming a book was cut short just as another file took its old name,
+the next open keeps that file in `.wros-damaged-epub/` too.
 If both names are missing, choosing the original restores them when they
 are free. If the two names point to separate copies, move the readable
 copy aside and try the repair again.
