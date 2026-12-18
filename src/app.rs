@@ -3544,7 +3544,11 @@ impl App {
         let rollback_texts = |written: &[(&PathBuf, &str, &str)]| -> Vec<String> {
             let mut unrestored = Vec::new();
             for (p, old, wrote) in written.iter().rev() {
-                let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = p
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 if fs::read_to_string(p).ok().as_deref() == Some(*wrote) {
                     if project::write_atomic(p, old).is_err() {
                         unrestored.push(name);
@@ -3556,43 +3560,45 @@ impl App {
             unrestored
         };
 
-        let put_texts =
-            |want_before: bool| -> std::result::Result<Vec<(&PathBuf, &str, &str)>, (anyhow::Error, Vec<String>)> {
-                let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
-                for (path, before, after) in texts {
-                    let (expect, write) = if want_before {
-                        (after.as_str(), before.as_str())
-                    } else {
-                        (before.as_str(), after.as_str())
-                    };
-                    let now = match fs::read_to_string(path) {
-                        Ok(text) => text,
-                        Err(e) => {
-                            let unrestored = rollback_texts(&written);
-                            let err = anyhow::anyhow!(
-                                "couldn't read {}: {e}",
-                                path.file_name().unwrap_or_default().to_string_lossy()
-                            );
-                            return Err((err, unrestored));
-                        }
-                    };
-                    if now != expect {
+        let put_texts = |want_before: bool| -> std::result::Result<
+            Vec<(&PathBuf, &str, &str)>,
+            (anyhow::Error, Vec<String>),
+        > {
+            let mut written: Vec<(&PathBuf, &str, &str)> = Vec::new();
+            for (path, before, after) in texts {
+                let (expect, write) = if want_before {
+                    (after.as_str(), before.as_str())
+                } else {
+                    (before.as_str(), after.as_str())
+                };
+                let now = match fs::read_to_string(path) {
+                    Ok(text) => text,
+                    Err(e) => {
                         let unrestored = rollback_texts(&written);
                         let err = anyhow::anyhow!(
-                            "{} has changed since",
+                            "couldn't read {}: {e}",
                             path.file_name().unwrap_or_default().to_string_lossy()
                         );
                         return Err((err, unrestored));
                     }
-                    let _ = history::snapshot(&root, path, expect, None);
-                    if let Err(e) = project::write_atomic(path, write) {
-                        let unrestored = rollback_texts(&written);
-                        return Err((e, unrestored));
-                    }
-                    written.push((path, expect, write));
+                };
+                if now != expect {
+                    let unrestored = rollback_texts(&written);
+                    let err = anyhow::anyhow!(
+                        "{} has changed since",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    );
+                    return Err((err, unrestored));
                 }
-                Ok(written)
-            };
+                let _ = history::snapshot(&root, path, expect, None);
+                if let Err(e) = project::write_atomic(path, write) {
+                    let unrestored = rollback_texts(&written);
+                    return Err((e, unrestored));
+                }
+                written.push((path, expect, write));
+            }
+            Ok(written)
+        };
 
         if back {
             let written = match put_texts(true) {

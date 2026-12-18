@@ -87,7 +87,8 @@ fn preserve_conflict_draft(prev: ConflictReview, updated: &mut ConflictReview) {
                 .iter()
                 .any(|opt| opt.text == picked && opt.preferred_cards == prev.preferred_cards)
     });
-    let keep_picked = picked_pair_present && prev.picked_text.as_deref() == Some(draft_text.as_str());
+    let keep_picked =
+        picked_pair_present && prev.picked_text.as_deref() == Some(draft_text.as_str());
     updated.editor = prev.editor;
     if keep_picked {
         updated.picked_text = prev.picked_text;

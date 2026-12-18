@@ -146,9 +146,6 @@ mod tests {
             parse("https://DOI.ORG/10.2307/40149212"),
             Some(Query::Doi("10.2307/40149212".into()))
         );
-        assert_eq!(
-            doi("https://user@doi.org/10.2307/40149212"),
-            None
-        );
+        assert_eq!(doi("https://user@doi.org/10.2307/40149212"), None);
     }
 }

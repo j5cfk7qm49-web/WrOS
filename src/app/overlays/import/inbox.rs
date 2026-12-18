@@ -1646,7 +1646,9 @@ impl App {
                         Some(staged),
                     )
                 };
-            let media = if entry.source == DropSource::Local && source_path.file_name().and_then(|n| n.to_str()).is_none() {
+            let media = if entry.source == DropSource::Local
+                && source_path.file_name().and_then(|n| n.to_str()).is_none()
+            {
                 crate::catalogue::review::stage_local_media_named(
                     &library,
                     &source_path,
