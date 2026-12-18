@@ -1474,12 +1474,17 @@ impl DirLock {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    /// No advisory directory lock off Unix: opening a directory as a file needs
-    /// platform flags there, and ordinary reads must not depend on it.
+    /// No advisory directory lock off Unix, where WrOS doesn't ship. Rather than
+    /// pretend to lock, maintenance is never granted there: nothing folds or
+    /// recovers a fold, so a reader can't see a day half moved. Shared access
+    /// (reading and saving new groups) needs no lock without maintenance.
     #[cfg(not(unix))]
-    fn acquire(dir: &Path, _exclusive: bool, _wait: bool) -> Result<Option<Self>> {
+    fn acquire(dir: &Path, exclusive: bool, _wait: bool) -> Result<Option<Self>> {
         if !fs::symlink_metadata(dir)?.is_dir() {
             bail!("invalid ledger directory");
+        }
+        if exclusive {
+            return Ok(None);
         }
         Ok(Some(Self { _file: None }))
     }
@@ -1975,8 +1980,9 @@ mod tests {
     pub(super) fn outside_part_read() {
         OUTSIDE_READS.with(|c| c.set(c.get() + 1));
     }
+    type ArchiveHook = Box<dyn FnMut(&Path, Option<&str>)>;
     thread_local! {
-        static ARCHIVE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(&Path, Option<&str>)>>> =
+        static ARCHIVE_HOOK: std::cell::RefCell<Option<ArchiveHook>> =
             const { std::cell::RefCell::new(None) };
     }
     /// Called by a fold before it archives each original, and once after all.
@@ -3556,6 +3562,24 @@ mod tests {
             fs::remove_dir_all(r).unwrap();
         }
     }
+    #[cfg(not(unix))]
+    #[test]
+    fn r264f3_off_unix_nothing_folds_without_a_real_lock() {
+        let r = root("r264f3-no-unix-lock");
+        let day = "2026-10-20";
+        write_part_file(&r, day, "sa", 1, vec![r148_entry("sa", day, 1)]);
+        write_part_file(&r, day, "sb", 1, vec![r148_entry("sb", day, 1)]);
+        let mut l = Ledger::load(&r);
+        assert!(l.complete, "{}", l.warning);
+        let before = r148_tree(&r);
+        assert!(!l.fold_old_parts("2026-10-25").unwrap());
+        assert!(!l.fold_if_needed("2026-10-25").unwrap());
+        assert_eq!(r148_tree(&r), before, "no part moves without maintenance");
+        l.reload();
+        assert!(l.complete, "{}", l.warning);
+        assert_eq!(r148_added(&l.known, day), 2);
+        fs::remove_dir_all(r).unwrap();
+    }
     #[test]
     fn r264f2_a_fold_marker_always_fits_the_reader_bound() {
         let day = "2026-10-20";
@@ -3665,6 +3689,7 @@ mod tests {
         assert_eq!(fs::read_dir(&day_path).unwrap().count(), 1);
         fs::remove_dir_all(r).unwrap();
     }
+    #[cfg(unix)]
     #[test]
     fn r264f3_flush_never_recovers_a_fold_through_a_linked_day() {
         let r = root("r264f3-linked-day");
