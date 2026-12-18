@@ -16763,3 +16763,10 @@ fn r264f3_a_word_sprint_waits_while_history_is_briefly_incomplete() {
     let s = d.app.productivity.sprint.as_ref().unwrap();
     assert_eq!(s.status, SprintStatus::Completed, "{s:?}");
 }
+#[test]
+fn r264f3_progress_help_gives_commands_a_writer_can_run() {
+    let help = include_str!("../assets/help/33-productivity.md");
+    // The executable is grimoire, and the audit needs a project.
+    assert!(!help.contains("`wros "), "a bare wros command can't be run");
+    assert!(help.contains("`grimoire wros check-config PROJECT`"));
+}
