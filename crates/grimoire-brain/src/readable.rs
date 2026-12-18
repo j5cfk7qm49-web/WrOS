@@ -234,12 +234,12 @@ fn export(path: &Path, directory: &Path, stop: &AtomicBool, first: bool) -> Resu
         let id: NodeId = serde_json::from_str(&page)?;
         let file_name = format!("{}.md", id.external_id());
         if is_page(&read, &page)? {
-            let mut rendered = Vec::new();
-            if !render(&read, &mut rendered, id, &page, stop)? {
+            let mut staged = dir.stage(&file_name)?;
+            if !render(&read, &mut staged, id, &page, stop)? {
                 return Ok(());
             }
             read.commit()?;
-            dir.write_atomic(&file_name, &rendered)?;
+            staged.publish()?;
         } else {
             read.commit()?;
             dir.remove_file(&file_name)?;
@@ -503,25 +503,25 @@ impl ReadableDir {
         Ok(())
     }
 
-    fn write_atomic(&self, name: &str, bytes: &[u8]) -> Result<()> {
+    fn stage(&self, name: &str) -> Result<StagedCopy<'_>> {
         use std::ffi::CString;
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::sync::atomic::AtomicU64;
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let c_dest =
+        let dest =
             CString::new(name).map_err(|_| io::Error::other("invalid Markdown copy file name"))?;
         let tmp_name = format!(
             ".readable-{}-{}.tmp",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         );
-        let c_tmp = CString::new(tmp_name.as_str())
+        let tmp = CString::new(tmp_name.as_str())
             .map_err(|_| io::Error::other("invalid temporary copy file name"))?;
         let raw = unsafe {
             libc::openat(
                 self.fd.as_raw_fd(),
-                c_tmp.as_ptr(),
+                tmp.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 0o600,
             )
@@ -529,29 +529,19 @@ impl ReadableDir {
         if raw < 0 {
             return Err(io::Error::last_os_error().into());
         }
-        let write_result = (|| -> io::Result<()> {
-            let mut file = unsafe { fs::File::from_raw_fd(raw) };
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            let rc = unsafe {
-                libc::renameat(
-                    self.fd.as_raw_fd(),
-                    c_tmp.as_ptr(),
-                    self.fd.as_raw_fd(),
-                    c_dest.as_ptr(),
-                )
-            };
-            if rc < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            self.sync()
-        })();
-        if let Err(err) = write_result {
-            unsafe { libc::unlinkat(self.fd.as_raw_fd(), c_tmp.as_ptr(), 0) };
-            return Err(err.into());
-        }
-        Ok(())
+        Ok(StagedCopy {
+            dir: self,
+            file: Some(unsafe { fs::File::from_raw_fd(raw) }),
+            tmp,
+            dest,
+            published: false,
+        })
+    }
+
+    fn write_atomic(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let mut staged = self.stage(name)?;
+        staged.write_all(bytes)?;
+        staged.publish()
     }
 
     fn remove_file(&self, name: &str) -> Result<()> {
@@ -570,6 +560,69 @@ impl ReadableDir {
         }
         self.sync()?;
         Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct StagedCopy<'a> {
+    dir: &'a ReadableDir,
+    file: Option<fs::File>,
+    tmp: std::ffi::CString,
+    dest: std::ffi::CString,
+    published: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Write for StagedCopy<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("staging file closed"))?
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("staging file closed"))?
+            .flush()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl StagedCopy<'_> {
+    fn publish(mut self) -> Result<()> {
+        use std::os::fd::AsRawFd;
+
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+            file.sync_all()?;
+        }
+        let rc = unsafe {
+            libc::renameat(
+                self.dir.fd.as_raw_fd(),
+                self.tmp.as_ptr(),
+                self.dir.fd.as_raw_fd(),
+                self.dest.as_ptr(),
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.published = true;
+        self.dir.sync()?;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for StagedCopy<'_> {
+    fn drop(&mut self) {
+        let _ = self.file.take();
+        if !self.published {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::unlinkat(self.dir.fd.as_raw_fd(), self.tmp.as_ptr(), 0) };
+        }
     }
 }
 
@@ -612,13 +665,18 @@ impl ReadableDir {
         fs::read_to_string(self.path.join(name))
     }
 
+    fn stage(&self, name: &str) -> Result<StagedCopy<'_>> {
+        Ok(StagedCopy {
+            dir: self,
+            file: tempfile::NamedTempFile::new_in(&self.path)?,
+            dest: self.path.join(name),
+        })
+    }
+
     fn write_atomic(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.path)?;
-        temporary.write_all(bytes)?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(self.path.join(name))?;
-        storage::sync_directory(&self.path)?;
-        Ok(())
+        let mut staged = self.stage(name)?;
+        staged.write_all(bytes)?;
+        staged.publish()
     }
 
     fn remove_file(&self, name: &str) -> Result<()> {
@@ -627,6 +685,35 @@ impl ReadableDir {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct StagedCopy<'a> {
+    dir: &'a ReadableDir,
+    file: tempfile::NamedTempFile,
+    dest: PathBuf,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Write for StagedCopy<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl StagedCopy<'_> {
+    fn publish(mut self) -> Result<()> {
+        self.file.flush()?;
+        self.file.as_file().sync_all()?;
+        self.file.persist(&self.dest)?;
+        storage::sync_directory(&self.dir.path)?;
         Ok(())
     }
 }
